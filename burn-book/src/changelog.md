@@ -72,6 +72,14 @@ conflicts with it (E0119); delete the handwritten one.
   scale whole, as do other ops with a quantized output.
   ([#6577](https://github.com/tracel-ai/burn/pull/6577))
 
+- A sharded compute device logs at debug level each op that sends part of an input between
+  members. `ShardOptions::with_strict_gathers` fails an op that would gather a split input, so a
+  test or benchmark catches an op that lost its split.
+
+- **Breaking (experimental):** `ShardedComputeDevice::with_member_settings` and
+  `DispatchDevice::shard` take a `SplitGathers`: pass `SplitGathers::Allowed` to gather as before.
+  `ShardingError` has a new `SplitGathered` variant.
+
 #### Compilation and autotuning
 
 - Include the preceding `CompileOnly` pass's statistics in the following
@@ -309,6 +317,10 @@ Reports also include the measured cost of a kernel launch.
   included. Measurement files are version 8, and one of version 7 is refused: measure it again.
   ([#6651](https://github.com/tracel-ai/burn/pull/6651))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+
+- `Breakdown::reshardings` names the ops behind a run's collectives on a sharded compute device:
+  each op that asked for an input in another sharding, with the two shardings, how many times and
+  the bytes. Measurement files are version 7.
 
 #### Flex SIMD operations
 
