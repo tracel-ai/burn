@@ -1006,7 +1006,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_panicking_task_still_tears_its_session_down() {
-        let local_comm = Arc::new(LocalCommService::<Flex>::new(1));
+        let local_comm = Arc::new(LocalCommService::<Flex>::with_hosted_device_count(1));
         let (response_sender, mut responses) = mpsc::channel(1);
         let tasks = spawn_session(
             response_sender,
@@ -1045,7 +1045,7 @@ mod tests {
             "the session worker never let go"
         );
         assert!(
-            local_comm.is_empty().await,
+            local_comm.parks_no_transfer().await,
             "the exposed tensor outlived its session"
         );
         // Dropped only now, so the panic alone had to end the session.
@@ -1151,12 +1151,12 @@ mod tests {
         let (second_sender, mut second_responses) = mpsc::channel(4);
         let first = spawn_session(
             first_sender,
-            Arc::new(LocalCommService::new(1)),
+            Arc::new(LocalCommService::with_hosted_device_count(1)),
             capture_lock.clone(),
         );
         let second = spawn_session(
             second_sender,
-            Arc::new(LocalCommService::new(1)),
+            Arc::new(LocalCommService::with_hosted_device_count(1)),
             capture_lock,
         );
         prepare_capture(&first, &mut first_responses).await.unwrap();
@@ -1285,7 +1285,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_all_reduce_input_fails_the_member_waiting() {
-        let local_comm = Arc::new(LocalCommService::new(2));
+        let local_comm = Arc::new(LocalCommService::with_hosted_device_count(2));
         let (failed_sender, _failed_responses) = mpsc::channel(1);
         let (waiting_sender, mut waiting_responses) = mpsc::channel(1);
         let mut failed = handler_on(failed_sender, local_comm.clone());
@@ -1392,7 +1392,10 @@ mod tests {
     fn handler(
         response_sender: mpsc::Sender<TaskResponse>,
     ) -> SessionHandler<Flex, NoTensorTransfer> {
-        handler_on(response_sender, Arc::new(LocalCommService::new(1)))
+        handler_on(
+            response_sender,
+            Arc::new(LocalCommService::with_hosted_device_count(1)),
+        )
     }
 
     fn handler_on(

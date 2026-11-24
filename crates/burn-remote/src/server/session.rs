@@ -82,7 +82,7 @@ where
             "A remote server must host at least one device"
         );
         Self {
-            local_comm: Arc::new(LocalCommService::new(devices.len())),
+            local_comm: Arc::new(LocalCommService::with_hosted_device_count(devices.len())),
             devices: devices
                 .into_iter()
                 .map(|device| HostedDevice {
