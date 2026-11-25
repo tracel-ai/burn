@@ -136,6 +136,11 @@ and saved on any device that reaches its storage, a remote server's included.
   servers must be upgraded together (protocol version 14).
   ([#6485](https://github.com/tracel-ai/burn/pull/6485),
   [CubeCL #2144](https://github.com/tracel-ai/cubecl/pull/2144))
+- `Device::hardware_identities` names the hardware a device's tunes hold for, as its autotune tables
+  are named: every member's on a sharded compute device, and the server's on a remote one.
+  **Breaking:** `CubeCapabilities` gains `hardware`. Remote clients and servers must be upgraded
+  together (protocol version 17).
+  ([#6667](https://github.com/tracel-ai/burn/pull/6667))
 
 #### CubeK tile kernels
 
