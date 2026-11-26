@@ -191,7 +191,7 @@ mod tests {
             .resolve_tensor_int::<CubeBackend>(added)
             .unwrap();
 
-        into_data_sync(read).assert_eq(&TensorData::from([[2u32, 8], [43, 10]]), false);
+        into_data_sync(read).assert_eq(&TensorData::from([[2u32, 8], [43, 10]]), true);
     }
 
     #[test]
