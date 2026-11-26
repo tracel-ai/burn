@@ -167,3 +167,27 @@ impl From<CubeTensor> for CubeFusionHandle {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{CubeBackend, CubeDevice, ops::into_data_sync};
+    use burn_backend::{Scalar, TensorData, ops::IntTensorOps};
+    use burn_fusion::Fusion;
+
+    type Fused = Fusion<CubeBackend>;
+
+    #[test]
+    fn a_backend_int_tensor_is_an_operand_of_fused_operations() {
+        let device = CubeDevice::default();
+        let tensor = CubeBackend::int_from_data(TensorData::from([[1u32, 7], [42, 9]]), &device);
+
+        let added = Fused::int_add_scalar(Fused::int_from_backend(tensor), Scalar::from(1u32));
+        let read = added
+            .client
+            .clone()
+            .resolve_tensor_int::<CubeBackend>(added)
+            .unwrap();
+
+        into_data_sync(read).assert_eq(&TensorData::from([[2u32, 8], [43, 10]]), false);
+    }
+}

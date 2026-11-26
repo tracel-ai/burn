@@ -9,7 +9,7 @@ use burn_backend::{
     EnvironmentBundle, EnvironmentError, EnvironmentId, EnvironmentOrigin, EnvironmentSummary,
     ExecutionError, ExecutionMode, ExecutionModeToken, ExecutionStatistics, HostTransfer,
     MemoryReport, Peak, PeakError, PeakKey, ProfileDuration, ProfileOptions, ProfileToken,
-    PruneOptions, Pruned, SaveOptions, Shape, profile_with_tokens,
+    PruneOptions, Pruned, SaveOptions, Shape, TensorMetadata, profile_with_tokens,
     tensor::{BoolTensor, Device, FloatTensor, IntTensor, QuantizedTensor},
 };
 use burn_ir::{BackendIr, HandleContainer, OperationIr, TensorHandle, TensorIr};
@@ -31,6 +31,19 @@ pub(crate) fn server_error(err: CallError) -> ExecutionError {
 #[derive(Clone, Debug, Default)]
 pub struct Fusion<B: FusionBackend> {
     _backend: PhantomData<B>,
+}
+
+impl<B: FusionBackend> Fusion<B> {
+    /// `tensor` of the backend fusion runs on, as a tensor fusion orders with its own operations.
+    ///
+    /// For storage the backend builds outside its tensor operations, such as host memory a device
+    /// imports, which no [`TensorData`](burn_backend::TensorData) can describe.
+    pub fn int_from_backend(tensor: IntTensor<B>) -> IntTensor<Self> {
+        let client = get_client::<B>(&tensor.device());
+        let (dtype, shape) = (tensor.dtype(), tensor.shape());
+        let id = client.register_tensor_handle(B::int_tensor_handle(tensor));
+        FusionTensor::new(id, shape, dtype, client, crate::stream::StreamId::current())
+    }
 }
 
 impl<B: FusionBackend> BackendTypes for Fusion<B> {
