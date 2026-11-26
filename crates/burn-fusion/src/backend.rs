@@ -42,6 +42,8 @@ impl<B: FusionBackend> Fusion<B> {
     /// # Assumptions
     ///
     /// - `tensor` holds integers.
+    /// - No clone of `tensor` outlives the call: fusion may consume the storage of a tensor it
+    ///   holds alone, and a backend whose handles are ids, such as a router, shares that id.
     ///
     /// # Panics
     ///
