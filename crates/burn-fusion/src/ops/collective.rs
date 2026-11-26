@@ -18,8 +18,7 @@ use std::sync::{
 
 use crate::{
     Client, Fusion, FusionBackend, FusionRuntime, FusionTensor,
-    backend::server_error,
-    get_client,
+    backend::{registered, server_error},
     stream::{Operation, StreamId},
 };
 
@@ -266,28 +265,17 @@ impl<B: FusionBackend> InnerCollectives<B> {
                 .collect();
             return inner(inner_tensors)
                 .into_iter()
-                .map(|tensor| Self::registered(tensor, &handle))
+                .map(|tensor| registered::<B, _>(tensor, &handle))
                 .collect();
         }
         let tensors = resolved
             .into_iter()
             .map(|(resolved, metadata)| match resolved {
-                Ok(tensor) => Self::registered(tensor, &handle),
+                Ok(tensor) => registered::<B, _>(tensor, &handle),
                 Err(error) => metadata.carrying(error),
             })
             .collect();
         emulated(tensors)
-    }
-
-    fn registered<T, H>(tensor: T, handle: &H) -> FusionTensor<B::FusionRuntime>
-    where
-        T: TensorMetadata<Device = Device<B>>,
-        H: Fn(T) -> B::Handle,
-    {
-        let client = get_client::<B>(&tensor.device());
-        let (shape, dtype) = (tensor.shape(), tensor.dtype());
-        let id = client.register_tensor_handle(handle(tensor));
-        FusionTensor::new(id, shape, dtype, client, StreamId::current())
     }
 }
 

@@ -341,6 +341,9 @@ Reports also include the measured cost of a kernel launch.
 
 #### Fusion
 
+- `Fusion::int_from_backend` wraps an int tensor of the backend fusion runs on as a fusion tensor,
+  for storage a backend extension builds outside its tensor operations.
+
 - Speed up fused concatenation on CubeCL backends by selecting inputs from precomputed segment
   boundaries and reading aligned output vectors from a single input.
   ([#6618](https://github.com/tracel-ai/burn/pull/6618)) [@laggui](https://github.com/laggui),

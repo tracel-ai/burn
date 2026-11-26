@@ -38,12 +38,37 @@ impl<B: FusionBackend> Fusion<B> {
     ///
     /// For storage the backend builds outside its tensor operations, such as host memory a device
     /// imports, which no [`TensorData`](burn_backend::TensorData) can describe.
+    ///
+    /// # Assumptions
+    ///
+    /// - `tensor` holds integers.
+    ///
+    /// # Panics
+    ///
+    /// When `tensor` holds no integers, before anything is registered.
     pub fn int_from_backend(tensor: IntTensor<B>) -> IntTensor<Self> {
-        let client = get_client::<B>(&tensor.device());
-        let (dtype, shape) = (tensor.dtype(), tensor.shape());
-        let id = client.register_tensor_handle(B::int_tensor_handle(tensor));
-        FusionTensor::new(id, shape, dtype, client, crate::stream::StreamId::current())
+        let dtype = tensor.dtype();
+        assert!(
+            dtype.is_int() || dtype.is_uint(),
+            "an int tensor holds integers, not {dtype:?}"
+        );
+        registered::<B, _>(tensor, B::int_tensor_handle)
     }
+}
+
+/// `tensor` of the backend fusion runs on, its handle taken by `handle`, as a tensor of its
+/// device's fusion client on the current stream.
+pub(crate) fn registered<B: FusionBackend, T>(
+    tensor: T,
+    handle: impl FnOnce(T) -> B::Handle,
+) -> FusionTensor<B::FusionRuntime>
+where
+    T: TensorMetadata<Device = Device<B>>,
+{
+    let client = get_client::<B>(&tensor.device());
+    let (shape, dtype) = (tensor.shape(), tensor.dtype());
+    let id = client.register_tensor_handle(handle(tensor));
+    FusionTensor::new(id, shape, dtype, client, crate::stream::StreamId::current())
 }
 
 impl<B: FusionBackend> BackendTypes for Fusion<B> {
