@@ -171,7 +171,10 @@ impl From<CubeTensor> for CubeFusionHandle {
 #[cfg(test)]
 mod tests {
     use crate::{CubeBackend, CubeDevice, ops::into_data_sync};
-    use burn_backend::{Scalar, TensorData, ops::IntTensorOps};
+    use burn_backend::{
+        Scalar, TensorData,
+        ops::{FloatTensorOps, IntTensorOps},
+    };
     use burn_fusion::Fusion;
 
     type Fused = Fusion<CubeBackend>;
@@ -189,5 +192,14 @@ mod tests {
             .unwrap();
 
         into_data_sync(read).assert_eq(&TensorData::from([[2u32, 8], [43, 10]]), false);
+    }
+
+    #[test]
+    #[should_panic(expected = "an int tensor holds integers")]
+    fn a_backend_float_tensor_is_no_int_tensor() {
+        let device = CubeDevice::default();
+        let tensor = CubeBackend::float_from_data(TensorData::from([1.0f32, 2.0]), &device);
+
+        Fused::int_from_backend(tensor);
     }
 }
