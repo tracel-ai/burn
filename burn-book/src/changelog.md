@@ -1112,6 +1112,7 @@ loading those checkpoints by filtering to `linear_inner` and `linear_outer`.
 
 Fix device memory growing each time a multi-threaded dataloader is built, such as one per epoch.
 Workers now reuse the streams, and the memory pools they own, of workers that have exited.
+([#6681](https://github.com/tracel-ai/burn/pull/6681))
 
 #### Dataloader prefetch
 
