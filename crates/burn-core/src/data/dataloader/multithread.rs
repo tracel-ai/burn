@@ -1,13 +1,13 @@
 use burn_dataset::Dataset;
 use burn_dataset::transform::PartialDataset;
-use burn_tensor::Device;
+use burn_tensor::{Device, StreamId};
 use rand::distr::{Distribution, StandardUniform};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
 use super::batcher::Batcher;
 use super::{BatchDataLoader, BatchStrategy, DataLoader, DataLoaderIterator, Progress};
-use std::sync::{Arc, OnceLock, mpsc, mpsc::SyncSender};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc, mpsc::SyncSender};
 use std::thread;
 
 /// Finished batches each worker may queue ahead of the consumer by default.
@@ -15,6 +15,35 @@ use std::thread;
 const DEFAULT_PREFETCH_PER_WORKER: usize = 2;
 
 type RngSeed = <StdRng as SeedableRng>::Seed;
+
+/// Streams released by exited workers, reused by the workers of the next data loader.
+static IDLE_WORKER_STREAMS: Mutex<Vec<StreamId>> = Mutex::new(Vec::new());
+
+/// The stream a worker submits on, held for the worker's lifetime.
+///
+/// A new thread would otherwise get a new stream, and each stream keeps its own device memory
+/// pool. Returning the stream when the worker exits bounds the number of streams by the number
+/// of workers alive at once, rather than growing with every data loader built.
+struct WorkerStream(StreamId);
+
+impl WorkerStream {
+    fn acquire() -> Self {
+        let idle = IDLE_WORKER_STREAMS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop();
+        Self(idle.unwrap_or_else(StreamId::allocate))
+    }
+}
+
+impl Drop for WorkerStream {
+    fn drop(&mut self) {
+        IDLE_WORKER_STREAMS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(self.0);
+    }
+}
 
 /// A multi-threaded data loader that can be used to iterate over a dataset.
 pub struct MultiThreadDataLoader<I, O> {
@@ -211,33 +240,41 @@ where
                 let handle = thread::Builder::new()
                     .name(std::format!("dataloader-{index}"))
                     .spawn(move || {
-                        while let Ok(sender) = command_receiver.recv() {
-                            let mut iterator = dataloader.iter();
-                            loop {
-                                match iterator.next() {
-                                    Some(Ok(item)) => {
-                                        let progress = iterator.progress();
+                        let stream = WorkerStream::acquire();
+                        stream.0.executes(|| {
+                            while let Ok(sender) = command_receiver.recv() {
+                                let mut iterator = dataloader.iter();
+                                loop {
+                                    match iterator.next() {
+                                        Some(Ok(item)) => {
+                                            let progress = iterator.progress();
 
-                                        if sender
-                                            .send(Message::Batch(index, item, progress))
-                                            .is_err()
-                                        {
+                                            if sender
+                                                .send(Message::Batch(index, item, progress))
+                                                .is_err()
+                                            {
+                                                break;
+                                            }
+                                        }
+                                        None => {
+                                            sender
+                                                .send(Message::Done(index, iterator.progress()))
+                                                .ok();
+                                            break;
+                                        }
+                                        Some(Err(dataset_err)) => {
+                                            sender
+                                                .send(Message::Error(
+                                                    index,
+                                                    dataset_err.to_string(),
+                                                ))
+                                                .ok();
                                             break;
                                         }
                                     }
-                                    None => {
-                                        sender.send(Message::Done(index, iterator.progress())).ok();
-                                        break;
-                                    }
-                                    Some(Err(dataset_err)) => {
-                                        sender
-                                            .send(Message::Error(index, dataset_err.to_string()))
-                                            .ok();
-                                        break;
-                                    }
                                 }
                             }
-                        }
+                        });
                     })
                     .unwrap();
 
