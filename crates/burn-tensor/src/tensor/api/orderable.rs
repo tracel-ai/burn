@@ -79,7 +79,8 @@ where
     /// Sort the elements by value in ascending order along a given dimension.
     /// Also returns the indices.
     ///
-    /// This sort is unstable (i.e., may reorder equal elements).
+    /// Equal elements keep their input order, so the indices of tied values are ascending
+    /// (the order a stable sort gives).
     ///
     /// # Arguments
     ///
@@ -113,7 +114,8 @@ where
     /// Sort the elements by value in descending order along a given dimension.
     /// Also returns the indices.
     ///
-    /// This sort is unstable (i.e., may reorder equal elements).
+    /// Equal elements keep their input order, so the indices of tied values are ascending
+    /// (the order a stable sort gives).
     ///
     /// # Arguments
     ///
@@ -141,7 +143,8 @@ where
 
     /// Returns the indices that sort the elements by value in ascending order along a given dimension.
     ///
-    /// This sort is unstable (i.e., may reorder equal elements).
+    /// Equal elements keep their input order, so the indices of tied values are ascending
+    /// (the order a stable sort gives).
     ///
     /// # Arguments
     ///
@@ -166,7 +169,8 @@ where
 
     /// Returns the indices that sort the elements by value in descending order along a given dimension.
     ///
-    /// This sort is unstable (i.e., may reorder equal elements).
+    /// Equal elements keep their input order, so the indices of tied values are ascending
+    /// (the order a stable sort gives).
     ///
     /// # Arguments
     ///
