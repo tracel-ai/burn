@@ -181,9 +181,9 @@ fn argsort_typed<E: Element + Pod + Copy + Sync>(
     if shape.num_dims() == 1 {
         let mut idx_vec: Vec<usize> = (0..n).collect();
         if descending {
-            idx_vec.sort_unstable_by(|&a, &b| cmp(&src[b], &src[a]));
+            idx_vec.sort_unstable_by(|&a, &b| cmp(&src[b], &src[a]).then(a.cmp(&b)));
         } else {
-            idx_vec.sort_unstable_by(|&a, &b| cmp(&src[a], &src[b]));
+            idx_vec.sort_unstable_by(|&a, &b| cmp(&src[a], &src[b]).then(a.cmp(&b)));
         }
         for (out_i, &orig_i) in idx_vec.iter().enumerate() {
             indices[out_i] = orig_i as isize;
@@ -205,9 +205,9 @@ fn sort_1d_with_indices<E: Copy>(
     let n = values.len();
     let mut idx_vec: Vec<usize> = (0..n).collect();
     if descending {
-        idx_vec.sort_unstable_by(|&a, &b| cmp(&values[b], &values[a]));
+        idx_vec.sort_unstable_by(|&a, &b| cmp(&values[b], &values[a]).then(a.cmp(&b)));
     } else {
-        idx_vec.sort_unstable_by(|&a, &b| cmp(&values[a], &values[b]));
+        idx_vec.sort_unstable_by(|&a, &b| cmp(&values[a], &values[b]).then(a.cmp(&b)));
     }
     // Apply permutation in one pass using the sorted index order
     let old_values = values.to_vec();
@@ -305,9 +305,9 @@ fn sort_along_dim_with_indices<E: Copy + Send>(
             pairs.clear();
             pairs.extend((0..dim_size).map(|i| (i, row[i])));
             if descending {
-                pairs.sort_unstable_by(|a, b| cmp(&b.1, &a.1));
+                pairs.sort_unstable_by(|a, b| cmp(&b.1, &a.1).then(a.0.cmp(&b.0)));
             } else {
-                pairs.sort_unstable_by(|a, b| cmp(&a.1, &b.1));
+                pairs.sort_unstable_by(|a, b| cmp(&a.1, &b.1).then(a.0.cmp(&b.0)));
             }
             for (i, &(orig_idx, val)) in pairs.iter().enumerate() {
                 row[i] = val;
@@ -341,9 +341,9 @@ fn sort_along_dim_with_indices<E: Copy + Send>(
         }
 
         if descending {
-            pairs.sort_unstable_by(|a, b| cmp(&b.1, &a.1));
+            pairs.sort_unstable_by(|a, b| cmp(&b.1, &a.1).then(a.0.cmp(&b.0)));
         } else {
-            pairs.sort_unstable_by(|a, b| cmp(&a.1, &b.1));
+            pairs.sort_unstable_by(|a, b| cmp(&a.1, &b.1).then(a.0.cmp(&b.0)));
         }
 
         for (i, &(orig_idx, val)) in pairs.iter().enumerate() {
@@ -381,9 +381,9 @@ fn argsort_along_dim<E: Copy + Sync>(
             idx_buf.clear();
             idx_buf.extend(0..dim_size);
             if descending {
-                idx_buf.sort_unstable_by(|&a, &b| cmp(&row[b], &row[a]));
+                idx_buf.sort_unstable_by(|&a, &b| cmp(&row[b], &row[a]).then(a.cmp(&b)));
             } else {
-                idx_buf.sort_unstable_by(|&a, &b| cmp(&row[a], &row[b]));
+                idx_buf.sort_unstable_by(|&a, &b| cmp(&row[a], &row[b]).then(a.cmp(&b)));
             }
             for (i, &orig_idx) in idx_buf.iter().enumerate() {
                 idx_row[i] = orig_idx as isize;
@@ -415,11 +415,11 @@ fn argsort_along_dim<E: Copy + Sync>(
 
         if descending {
             idx_buf.sort_unstable_by(|&a, &b| {
-                cmp(&data[base + b * dim_stride], &data[base + a * dim_stride])
+                cmp(&data[base + b * dim_stride], &data[base + a * dim_stride]).then(a.cmp(&b))
             });
         } else {
             idx_buf.sort_unstable_by(|&a, &b| {
-                cmp(&data[base + a * dim_stride], &data[base + b * dim_stride])
+                cmp(&data[base + a * dim_stride], &data[base + b * dim_stride]).then(a.cmp(&b))
             });
         }
 
@@ -524,9 +524,13 @@ fn argsort_half<H: Element + Pod + Copy>(
     if shape.num_dims() == 1 {
         let mut idx_vec: Vec<usize> = (0..n).collect();
         if descending {
-            idx_vec.sort_unstable_by(|&a, &b| f32::total_cmp(&f32_data[b], &f32_data[a]));
+            idx_vec.sort_unstable_by(|&a, &b| {
+                f32::total_cmp(&f32_data[b], &f32_data[a]).then(a.cmp(&b))
+            });
         } else {
-            idx_vec.sort_unstable_by(|&a, &b| f32::total_cmp(&f32_data[a], &f32_data[b]));
+            idx_vec.sort_unstable_by(|&a, &b| {
+                f32::total_cmp(&f32_data[a], &f32_data[b]).then(a.cmp(&b))
+            });
         }
         for (out_i, &orig_i) in idx_vec.iter().enumerate() {
             indices[out_i] = orig_i as isize;

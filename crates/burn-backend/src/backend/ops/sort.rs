@@ -129,7 +129,7 @@ pub fn sort_data<E: ElementOrdered>(
 
 /// Sort the elements of the input `tensor` by value along a given dimension.
 ///
-/// This sort is unstable (i.e., may reorder equal elements).
+/// Equal elements keep their input order (the order a stable sort gives).
 ///
 /// # Arguments
 ///
@@ -185,11 +185,8 @@ fn sort_data_with_indices<E: ElementOrdered, I: Element>(
     if dims.len() == 1 {
         // 1D sort
         indices_data.sort_unstable_by(|&a, &b| {
-            compare(
-                &data_slice[a.elem::<i64>() as usize],
-                &data_slice[b.elem::<i64>() as usize],
-                descending,
-            )
+            let (a, b) = (a.elem::<i64>() as usize, b.elem::<i64>() as usize);
+            compare(&data_slice[a], &data_slice[b], descending).then(a.cmp(&b))
         });
 
         // Permute data in-place by the sorted indices
@@ -231,7 +228,7 @@ fn sort_data_with_indices<E: ElementOrdered, I: Element>(
 
 /// Returns the indices that sort the elements of the input `tensor` along a given dimension.
 ///
-/// This sort is unstable (i.e., may reorder equal elements).
+/// Equal elements keep their input order (the order a stable sort gives).
 ///
 /// # Arguments
 ///
@@ -279,11 +276,8 @@ fn argsort_data<E: ElementOrdered, I: Element>(
         // 1D sort
         let slice = data.as_slice::<E>().unwrap();
         indices_data.sort_unstable_by(|&a, &b| {
-            compare(
-                &slice[a.elem::<i64>() as usize],
-                &slice[b.elem::<i64>() as usize],
-                descending,
-            )
+            let (a, b) = (a.elem::<i64>() as usize, b.elem::<i64>() as usize);
+            compare(&slice[a], &slice[b], descending).then(a.cmp(&b))
         });
     } else {
         sort_slice::<E, I>(
@@ -305,7 +299,8 @@ fn argsort_data<E: ElementOrdered, I: Element>(
 /// Otherwise, the `indices` are sorted based on the value of the elements in `data`,
 /// and if `permute_both` is enabled then the data is also sorted.
 ///
-/// This sort is unstable (i.e., may reorder equal elements).
+/// Equal elements keep their input order when `indices` are provided; a value-only sort may
+/// reorder elements that compare equal.
 fn sort_slice<E: ElementOrdered, I: Element>(
     data: &mut [E],
     dims: &[usize],
@@ -365,7 +360,9 @@ fn sort_slice<E: ElementOrdered, I: Element>(
             })
             .collect::<Vec<_>>();
 
-        elements.sort_unstable_by(|&(_, _, a), &(_, _, b)| compare(&a, &b, descending));
+        elements.sort_unstable_by(|&(ia, _, a), &(ib, _, b)| {
+            compare(&a, &b, descending).then(ia.cmp(&ib))
+        });
 
         // Permute data in-place by the sorted indices
         for idx in 0..elements.len() {
