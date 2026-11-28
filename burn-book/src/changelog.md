@@ -844,6 +844,13 @@ own a random generator.
   ([#6136](https://github.com/tracel-ai/burn/pull/6136))
   [@ssoj13](https://github.com/ssoj13) [@laggui](https://github.com/laggui)
 
+#### Tensor sorting
+
+- `argsort`, `sort_with_indices` and their descending forms keep tied values in input order, so
+  the indices of equal elements are ascending on every backend, matching PyTorch's `stable=True`.
+  ([#6478](https://github.com/tracel-ai/burn/issues/6478))
+  [@SupratikB23](https://github.com/SupratikB23)
+
 #### Tensor type diagnostics
 
 - Clarify tensor type-mismatch panics with the requested type and guidance to check the rank,
