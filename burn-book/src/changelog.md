@@ -321,6 +321,10 @@ Reports also include the measured cost of a kernel launch.
   with integer exponents other than 0, ±1 and ±2 with SIMD, matching the scalar results bit for
   bit. ([#6351](https://github.com/tracel-ai/burn/pull/6351)) [@antimora](https://github.com/antimora)
 
+- Run Flex CPU F32 transcendental elementwise ops, such as `gelu`, its backward pass, `erf`, `exp`
+  and `tanh`, on several threads from 64K elements instead of 4M.
+  ([#6683](https://github.com/tracel-ai/burn/pull/6683)) [@KainanP](https://github.com/KainanP)
+
 #### Flex tensor allocation
 
 - Halve peak memory and speed up Flex CPU `zeros` and `repeat_dim` by allocating the output once.
