@@ -1041,6 +1041,12 @@ For example, update custom progress logger implementations:
 - Add `ImageFolderDataset::class_name` to look up the class name of a label.
   ([#6310](https://github.com/tracel-ai/burn/pull/6310))
 
+#### File downloads
+
+- Retry interrupted file downloads. Resume only when the server supplies a strong ETag and a valid
+  byte range. Otherwise, retry from the beginning.
+  ([#6604](https://github.com/tracel-ai/burn/pull/6604))
+
 #### LBFGS optimizer
 
 - Keep LBFGS parameter updates aligned when some parameters have no gradients, including when
