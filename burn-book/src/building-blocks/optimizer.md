@@ -182,6 +182,43 @@ the training device must support that dtype.
 
 See [Record](./record.md) for the common save, load, and in-memory byte APIs.
 
+## Exponential Moving Average (EMA)
+
+`ExponentialMovingAverage` (aliased as `Ema`) tracks a detached moving average of a module's
+floating-point parameters across optimizer steps:
+
+```text
+shadow <- effective_decay * shadow + (1 - effective_decay) * param
+```
+
+Create an EMA tracker from `EmaConfig` (`ExponentialMovingAverageConfig`), call `update` after
+each optimizer step, and retrieve a detached validation snapshot with `model()`:
+
+```rust, ignore
+use burn::ema::{EmaConfig, EmaWarmup};
+
+let mut ema = EmaConfig::new()
+    .with_decay(0.999)
+    .with_warmup(EmaWarmup::Linear { warmup: 10.0 })
+    .init(&model);
+
+// After each optimizer step:
+model = optimizer.step(learning_rate, model, grads);
+ema.update(&model);
+
+// Evaluate using the averaged weights:
+let eval_model = ema.model();
+```
+
+`EmaWarmup` supports `Linear` (default `warmup: 10.0`), `BiasCorrection` (zero-initialization bias
+correction), and `None` (constant decay). Half-precision (`F16`, `BF16`, `Flex32`) updates
+accumulate in `F32` before casting back to prevent stagnation at high decay rates.
+
+`Ema` checkpoints through `to_record` / `try_load_record`, `into_bytes` / `from_bytes`, and `save`
+/ `load` using `EmaRecord`. Because the shadow weights are stored under their module paths in a
+burnpack container, saved `.bpk` files can also be loaded directly into a standalone module with
+`Module::load_file`.
+
 ## Implementing an Optimizer
 
 Optimizer authors implement the per-tensor `Optimizer` trait. Its associated state is generic over

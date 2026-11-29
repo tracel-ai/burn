@@ -71,7 +71,7 @@ impl EmaWarmup {
                 if decay >= 1.0 {
                     return 1.0;
                 }
-                let t = (step + 1) as f64;
+                let t = step.saturating_add(1) as f64;
                 let denom = 1.0 - decay.powf(t);
                 if denom <= 0.0 {
                     decay
@@ -477,7 +477,7 @@ impl ModuleMapper for EmaMapper {
         let target_device = model_tensor.device();
         let target_dtype = model_tensor.dtype();
 
-        if matches!(target_dtype, DType::QFloat(_)) {
+        if matches!(target_dtype, DType::QFloat(_)) || self.decay == 0.0 {
             return Param::from_mapped_value(
                 resolved_id,
                 model_tensor.without_autodiff().set_require_grad(false),
@@ -490,28 +490,40 @@ impl ModuleMapper for EmaMapper {
         } else {
             shadow_tensor
         };
+        let shadow_tensor = if matches!(shadow_tensor.dtype(), DType::QFloat(_)) {
+            shadow_tensor.dequantize()
+        } else {
+            shadow_tensor
+        };
 
         let decay = self.decay;
-        let one_minus_decay = 1.0 - decay;
-
-        let updated = match target_dtype {
-            DType::F16 | DType::BF16 => {
-                let shadow_f32 = shadow_tensor.cast(FloatDType::F32);
-                let model_f32 = model_tensor.cast(FloatDType::F32);
-                shadow_f32
-                    .mul_scalar(decay)
-                    .add(model_f32.mul_scalar(one_minus_decay))
-                    .cast(target_dtype)
+        let updated = if decay == 1.0 {
+            if shadow_tensor.dtype() != target_dtype {
+                shadow_tensor.cast(target_dtype)
+            } else {
+                shadow_tensor
             }
-            _ => {
-                let shadow_cast = if shadow_tensor.dtype() != target_dtype {
-                    shadow_tensor.cast(target_dtype)
-                } else {
-                    shadow_tensor
-                };
-                shadow_cast
-                    .mul_scalar(decay)
-                    .add(model_tensor.mul_scalar(one_minus_decay))
+        } else {
+            let one_minus_decay = 1.0 - decay;
+            match target_dtype {
+                DType::F16 | DType::BF16 | DType::Flex32 => {
+                    let shadow_f32 = shadow_tensor.cast(FloatDType::F32);
+                    let model_f32 = model_tensor.cast(FloatDType::F32);
+                    shadow_f32
+                        .mul_scalar(decay)
+                        .add(model_f32.mul_scalar(one_minus_decay))
+                        .cast(target_dtype)
+                }
+                _ => {
+                    let shadow_cast = if shadow_tensor.dtype() != target_dtype {
+                        shadow_tensor.cast(target_dtype)
+                    } else {
+                        shadow_tensor
+                    };
+                    shadow_cast
+                        .mul_scalar(decay)
+                        .add(model_tensor.mul_scalar(one_minus_decay))
+                }
             }
         };
 
@@ -922,5 +934,75 @@ mod tests {
         let _ = ExponentialMovingAverageConfig::new()
             .with_warmup(EmaWarmup::Linear { warmup: 0.5 })
             .init(&model);
+    }
+
+    #[test]
+    fn decay_zero_and_one_ignore_inactive_non_finite_values() {
+        let device = Device::default();
+        let inf_model = make_linear([[f32::INFINITY; 2]; 2], [f32::INFINITY; 2], &device);
+        let finite_model = make_linear([[2.0, 4.0], [6.0, 8.0]], [1.0, -1.0], &device);
+
+        // decay == 0.0 (including BiasCorrection step 0) must overwrite shadow without 0.0 * Inf = NaN.
+        let mut ema_zero = ExponentialMovingAverageConfig::new()
+            .with_decay(0.0)
+            .with_warmup(EmaWarmup::None)
+            .init(&inf_model);
+        ema_zero.update(&finite_model);
+        ema_zero
+            .model()
+            .weight
+            .val()
+            .into_data()
+            .assert_approx_eq::<f32>(
+                &TensorData::from([[2.0_f32, 4.0], [6.0, 8.0]]),
+                Tolerance::absolute(1e-6),
+            );
+
+        // decay == 1.0 must retain shadow without 0.0 * Inf = NaN from model.
+        let mut ema_one = ExponentialMovingAverageConfig::new()
+            .with_decay(1.0)
+            .with_warmup(EmaWarmup::None)
+            .init(&finite_model);
+        ema_one.update(&inf_model);
+        ema_one
+            .model()
+            .weight
+            .val()
+            .into_data()
+            .assert_approx_eq::<f32>(
+                &TensorData::from([[2.0_f32, 4.0], [6.0, 8.0]]),
+                Tolerance::absolute(1e-6),
+            );
+    }
+
+    #[test]
+    fn quantized_shadow_transitions_to_float_model() {
+        use burn::module::Quantizer;
+        use burn::tensor::quantization::{Calibration, QuantValue};
+
+        let device = Device::default();
+        let scheme = device
+            .settings()
+            .quantization
+            .scheme
+            .with_value(QuantValue::Q8S);
+        let mut quantizer = Quantizer::new(Calibration::MinMax, scheme);
+        let q_model = make_linear([[2.0, 4.0], [6.0, 8.0]], [1.0, 2.0], &device)
+            .quantize_weights(&mut quantizer);
+
+        let mut ema = ExponentialMovingAverageConfig::new()
+            .with_decay(0.5)
+            .with_warmup(EmaWarmup::None)
+            .init(&q_model);
+
+        let f_model = make_linear([[4.0, 8.0], [12.0, 16.0]], [3.0, 4.0], &device);
+        ema.update(&f_model);
+
+        let shadow = ema.model();
+        assert_eq!(shadow.weight.val().dtype(), DType::F32);
+        shadow.weight.val().into_data().assert_approx_eq::<f32>(
+            &TensorData::from([[3.0_f32, 6.0], [9.0, 12.0]]),
+            Tolerance::absolute(0.2),
+        );
     }
 }

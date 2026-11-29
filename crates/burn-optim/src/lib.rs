@@ -4,7 +4,8 @@
 
 //! Optimizers and learning rate schedulers for Burn.
 //!
-//! Applications use these through `burn::optim`, `burn::lr_scheduler` and `burn::grad_clipping`.
+//! Applications use these through `burn::optim`, `burn::ema`, `burn::lr_scheduler` and
+//! `burn::grad_clipping`.
 //! An optimizer is built from its config and applied to a module with gradients from a backward pass:
 //!
 //! ```rust,ignore
