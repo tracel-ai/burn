@@ -47,9 +47,8 @@ mod tests {
     use burn_backend::{
         DType, TensorData,
         ops::QTensorOps,
-        quantization::{QuantScheme, QuantValue, ScaleDtype},
+        quantization::{BlockScale, QuantScheme, QuantValue, ScaleDtype},
     };
-    use burn_std::quantization::inner_level;
     use cubecl::quant::scheme::QuantStore;
     use cubek::matmul::kernels::tensor::StoredRead;
     use cubek::std::matmul_dimensions::{K, N};
@@ -81,7 +80,7 @@ mod tests {
         let stored = head.stored([K, N]);
         assert!(
             matches!(
-                stored.map(|stored| stored.read()),
+                stored.as_ref().map(|stored| stored.read()),
                 Ok(StoredRead::Blocks(_))
             ),
             "a transposed packed matrix is read packed, got {stored:?}"
@@ -135,7 +134,7 @@ mod tests {
         let stored = tiled.clone().stored([K, N]);
         assert!(
             matches!(
-                stored.map(|stored| stored.read()),
+                stored.as_ref().map(|stored| stored.read()),
                 Ok(StoredRead::Blocks(_))
             ),
             "a packed matrix in tile order is read packed, got {stored:?}"
@@ -169,7 +168,10 @@ mod tests {
     mod tile_order {
         use burn_backend::cubecl::dtype_to_storage_type;
         use burn_backend::{DType, quantization::QParamTensor};
-        use burn_std::{Metadata, Shape, quantization::QParams};
+        use burn_std::{
+            Metadata, Shape,
+            quantization::{QParams, inner_level},
+        };
         use cubecl::server::Handle;
         use cubecl::tile::kind::Field;
         use cubek::matmul::tiled::storage;
