@@ -48,14 +48,12 @@ macro_rules! bf16_via_f32 {
 
 pub(crate) fn squeeze_3d_to_1d(tensor: FlexTensor) -> FlexTensor {
     let shape = tensor.layout().shape();
-    tensor.reshape(Shape::from(alloc::vec![shape[0], shape[1], shape[4]]))
+    tensor.reshape(Shape::new([shape[0], shape[1], shape[4]]))
 }
 
 pub(crate) fn squeeze_3d_to_2d(tensor: FlexTensor) -> FlexTensor {
     let shape = tensor.layout().shape();
-    tensor.reshape(Shape::from(alloc::vec![
-        shape[0], shape[1], shape[3], shape[4]
-    ]))
+    tensor.reshape(Shape::new([shape[0], shape[1], shape[3], shape[4]]))
 }
 
 // ============================================================================

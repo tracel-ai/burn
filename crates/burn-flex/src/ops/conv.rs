@@ -120,10 +120,10 @@ fn expand_1d_to_3d(
     options: &ConvOptions<1>,
 ) -> (FlexTensor, FlexTensor, ConvOptions<3>) {
     let x_shape = x.layout().shape();
-    let x_3d = x.reshape(Shape::from(vec![x_shape[0], x_shape[1], 1, 1, x_shape[2]]));
+    let x_3d = x.reshape(Shape::new([x_shape[0], x_shape[1], 1, 1, x_shape[2]]));
 
     let w_shape = weight.layout().shape();
-    let weight_3d = weight.reshape(Shape::from(vec![w_shape[0], w_shape[1], 1, 1, w_shape[2]]));
+    let weight_3d = weight.reshape(Shape::new([w_shape[0], w_shape[1], 1, 1, w_shape[2]]));
 
     let options_3d = ConvOptions::new(
         [1, 1, options.stride[0]],
@@ -568,7 +568,7 @@ fn conv_output<
 
     FlexTensor::new(
         FlexBuf::into_bytes(output),
-        Layout::contiguous(Shape::from(shape.to_vec())),
+        Layout::contiguous(Shape::new(shape)),
         dtype,
     )
 }
@@ -975,13 +975,7 @@ fn conv3d_1x1_impl<
         add_bias(&mut output, bias_data, batch_size, channels_out, spatial);
     }
 
-    let out_shape = Shape::from(vec![
-        batch_size,
-        channels_out,
-        x_shape[2],
-        x_shape[3],
-        x_shape[4],
-    ]);
+    let out_shape = Shape::new([batch_size, channels_out, x_shape[2], x_shape[3], x_shape[4]]);
     FlexTensor::new(
         FlexBuf::into_bytes(output),
         Layout::contiguous(out_shape),

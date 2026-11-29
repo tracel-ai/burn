@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 use burn_backend::{DType, Element};
-use burn_std::{Bytes, Shape, bf16, f16};
+use burn_std::{Bytes, bf16, f16};
 
 use crate::{FlexBuf, FlexTensor, Layout};
 
@@ -44,7 +44,7 @@ fn cat_impl<E: Element + bytemuck::Pod>(tensors: Vec<FlexTensor>, dim: usize) ->
     );
 
     // Compute output shape: sum along cat dim, others must match
-    let mut out_dims = first_shape.to_vec();
+    let mut out_dims = first_shape.clone();
     out_dims[dim] = 0;
     for t in &tensors {
         assert_eq!(
@@ -69,7 +69,7 @@ fn cat_impl<E: Element + bytemuck::Pod>(tensors: Vec<FlexTensor>, dim: usize) ->
         }
     }
 
-    let out_shape = Shape::from(out_dims.clone());
+    let out_shape = out_dims.clone();
     let total_elements: usize = out_shape.num_elements();
 
     if total_elements == 0 {

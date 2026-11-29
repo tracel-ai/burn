@@ -878,7 +878,7 @@ fn reduce_dim_f32(tensor: &FlexTensor, dim: usize, op: ReduceOp) -> FlexTensor {
     let strides = tensor.layout().strides();
 
     let dim_size = shape[dim];
-    let mut out_shape: Vec<usize> = shape.to_vec();
+    let mut out_shape = shape.clone();
     out_shape[dim] = 1;
     let out_size: usize = out_shape.iter().product();
 
@@ -888,7 +888,7 @@ fn reduce_dim_f32(tensor: &FlexTensor, dim: usize, op: ReduceOp) -> FlexTensor {
     if out_size == 0 {
         return FlexTensor::new(
             FlexBuf::<f32>::with_capacity(0).into_bytes(),
-            Layout::contiguous(Shape::from(out_shape)),
+            Layout::contiguous(out_shape),
             DType::F32,
         );
     }
