@@ -24,7 +24,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d122413f284cf2d62fb1b7db97e02edb8cda96d769b16e443a4f6195e35662b0"
 dependencies = [
  "crypto-common 0.1.7",
- "generic-array",
+ "generic-array 0.14.7",
 ]
 
 [[package]]
@@ -160,7 +160,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -171,7 +171,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -826,7 +826,7 @@ version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
 dependencies = [
- "generic-array",
+ "generic-array 0.14.7",
 ]
 
 [[package]]
@@ -1212,11 +1212,13 @@ dependencies = [
  "half",
  "libm",
  "macerator",
+ "microgemm",
  "num-traits",
  "once_cell",
  "portable-atomic",
  "rayon",
  "realfft",
+ "spin 0.12.3",
 ]
 
 [[package]]
@@ -1915,7 +1917,7 @@ version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2235,7 +2237,7 @@ version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
 dependencies = [
- "generic-array",
+ "generic-array 0.14.7",
  "rand_core 0.6.4",
  "typenum",
 ]
@@ -2312,7 +2314,7 @@ dependencies = [
 [[package]]
 name = "cubecl"
 version = "0.12.0-pre.2"
-source = "git+https://github.com/tracel-ai/cubecl?rev=027e0455ec362bd49d9d02ee5998968b7db11e84#027e0455ec362bd49d9d02ee5998968b7db11e84"
+source = "git+https://github.com/skewballfox/cubecl?rev=4dbbe8cf76da6867a4468b459b5997e0a2aac4a8#4dbbe8cf76da6867a4468b459b5997e0a2aac4a8"
 dependencies = [
  "cubecl-core",
  "cubecl-cpu",
@@ -2332,7 +2334,7 @@ dependencies = [
 [[package]]
 name = "cubecl-common"
 version = "0.12.0-pre.2"
-source = "git+https://github.com/tracel-ai/cubecl?rev=027e0455ec362bd49d9d02ee5998968b7db11e84#027e0455ec362bd49d9d02ee5998968b7db11e84"
+source = "git+https://github.com/skewballfox/cubecl?rev=4dbbe8cf76da6867a4468b459b5997e0a2aac4a8#4dbbe8cf76da6867a4468b459b5997e0a2aac4a8"
 dependencies = [
  "bytemuck",
  "cfg_aliases",
@@ -2356,7 +2358,7 @@ dependencies = [
 [[package]]
 name = "cubecl-core"
 version = "0.12.0-pre.2"
-source = "git+https://github.com/tracel-ai/cubecl?rev=027e0455ec362bd49d9d02ee5998968b7db11e84#027e0455ec362bd49d9d02ee5998968b7db11e84"
+source = "git+https://github.com/skewballfox/cubecl?rev=4dbbe8cf76da6867a4468b459b5997e0a2aac4a8#4dbbe8cf76da6867a4468b459b5997e0a2aac4a8"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -2386,7 +2388,7 @@ dependencies = [
 [[package]]
 name = "cubecl-cpp"
 version = "0.12.0-pre.2"
-source = "git+https://github.com/tracel-ai/cubecl?rev=027e0455ec362bd49d9d02ee5998968b7db11e84#027e0455ec362bd49d9d02ee5998968b7db11e84"
+source = "git+https://github.com/skewballfox/cubecl?rev=4dbbe8cf76da6867a4468b459b5997e0a2aac4a8#4dbbe8cf76da6867a4468b459b5997e0a2aac4a8"
 dependencies = [
  "bytemuck",
  "cubecl-common",
@@ -2408,7 +2410,7 @@ dependencies = [
 [[package]]
 name = "cubecl-cpu"
 version = "0.12.0-pre.2"
-source = "git+https://github.com/tracel-ai/cubecl?rev=027e0455ec362bd49d9d02ee5998968b7db11e84#027e0455ec362bd49d9d02ee5998968b7db11e84"
+source = "git+https://github.com/skewballfox/cubecl?rev=4dbbe8cf76da6867a4468b459b5997e0a2aac4a8#4dbbe8cf76da6867a4468b459b5997e0a2aac4a8"
 dependencies = [
  "bytemuck",
  "crossbeam-utils",
@@ -2430,7 +2432,7 @@ dependencies = [
 [[package]]
 name = "cubecl-cuda"
 version = "0.12.0-pre.2"
-source = "git+https://github.com/tracel-ai/cubecl?rev=027e0455ec362bd49d9d02ee5998968b7db11e84#027e0455ec362bd49d9d02ee5998968b7db11e84"
+source = "git+https://github.com/skewballfox/cubecl?rev=4dbbe8cf76da6867a4468b459b5997e0a2aac4a8#4dbbe8cf76da6867a4468b459b5997e0a2aac4a8"
 dependencies = [
  "bytemuck",
  "cubecl-common",
@@ -2450,7 +2452,7 @@ dependencies = [
 [[package]]
 name = "cubecl-environment"
 version = "0.12.0-pre.2"
-source = "git+https://github.com/tracel-ai/cubecl?rev=027e0455ec362bd49d9d02ee5998968b7db11e84#027e0455ec362bd49d9d02ee5998968b7db11e84"
+source = "git+https://github.com/skewballfox/cubecl?rev=4dbbe8cf76da6867a4468b459b5997e0a2aac4a8#4dbbe8cf76da6867a4468b459b5997e0a2aac4a8"
 dependencies = [
  "async-channel",
  "backtrace",
@@ -2490,7 +2492,7 @@ dependencies = [
 [[package]]
 name = "cubecl-hip"
 version = "0.12.0-pre.2"
-source = "git+https://github.com/tracel-ai/cubecl?rev=027e0455ec362bd49d9d02ee5998968b7db11e84#027e0455ec362bd49d9d02ee5998968b7db11e84"
+source = "git+https://github.com/skewballfox/cubecl?rev=4dbbe8cf76da6867a4468b459b5997e0a2aac4a8#4dbbe8cf76da6867a4468b459b5997e0a2aac4a8"
 dependencies = [
  "bytemuck",
  "cubecl-common",
@@ -2523,7 +2525,7 @@ dependencies = [
 [[package]]
 name = "cubecl-ir"
 version = "0.12.0-pre.2"
-source = "git+https://github.com/tracel-ai/cubecl?rev=027e0455ec362bd49d9d02ee5998968b7db11e84#027e0455ec362bd49d9d02ee5998968b7db11e84"
+source = "git+https://github.com/skewballfox/cubecl?rev=4dbbe8cf76da6867a4468b459b5997e0a2aac4a8#4dbbe8cf76da6867a4468b459b5997e0a2aac4a8"
 dependencies = [
  "bumpalo",
  "cubecl-common",
@@ -2554,7 +2556,7 @@ dependencies = [
 [[package]]
 name = "cubecl-llvm"
 version = "0.12.0-pre.2"
-source = "git+https://github.com/tracel-ai/cubecl?rev=027e0455ec362bd49d9d02ee5998968b7db11e84#027e0455ec362bd49d9d02ee5998968b7db11e84"
+source = "git+https://github.com/skewballfox/cubecl?rev=4dbbe8cf76da6867a4468b459b5997e0a2aac4a8#4dbbe8cf76da6867a4468b459b5997e0a2aac4a8"
 dependencies = [
  "cc",
  "cubecl-core",
@@ -2574,7 +2576,7 @@ dependencies = [
 [[package]]
 name = "cubecl-macros"
 version = "0.12.0-pre.2"
-source = "git+https://github.com/tracel-ai/cubecl?rev=027e0455ec362bd49d9d02ee5998968b7db11e84#027e0455ec362bd49d9d02ee5998968b7db11e84"
+source = "git+https://github.com/skewballfox/cubecl?rev=4dbbe8cf76da6867a4468b459b5997e0a2aac4a8#4dbbe8cf76da6867a4468b459b5997e0a2aac4a8"
 dependencies = [
  "darling 0.24.1",
  "derive-new",
@@ -2591,7 +2593,7 @@ dependencies = [
 [[package]]
 name = "cubecl-macros-internal"
 version = "0.12.0-pre.2"
-source = "git+https://github.com/tracel-ai/cubecl?rev=027e0455ec362bd49d9d02ee5998968b7db11e84#027e0455ec362bd49d9d02ee5998968b7db11e84"
+source = "git+https://github.com/skewballfox/cubecl?rev=4dbbe8cf76da6867a4468b459b5997e0a2aac4a8#4dbbe8cf76da6867a4468b459b5997e0a2aac4a8"
 dependencies = [
  "darling 0.24.1",
  "inflections",
@@ -2603,7 +2605,7 @@ dependencies = [
 [[package]]
 name = "cubecl-metal"
 version = "0.12.0-pre.2"
-source = "git+https://github.com/tracel-ai/cubecl?rev=027e0455ec362bd49d9d02ee5998968b7db11e84#027e0455ec362bd49d9d02ee5998968b7db11e84"
+source = "git+https://github.com/skewballfox/cubecl?rev=4dbbe8cf76da6867a4468b459b5997e0a2aac4a8#4dbbe8cf76da6867a4468b459b5997e0a2aac4a8"
 dependencies = [
  "block2",
  "bytemuck",
@@ -2627,7 +2629,7 @@ dependencies = [
 [[package]]
 name = "cubecl-monitoring"
 version = "0.12.0-pre.2"
-source = "git+https://github.com/tracel-ai/cubecl?rev=027e0455ec362bd49d9d02ee5998968b7db11e84#027e0455ec362bd49d9d02ee5998968b7db11e84"
+source = "git+https://github.com/skewballfox/cubecl?rev=4dbbe8cf76da6867a4468b459b5997e0a2aac4a8#4dbbe8cf76da6867a4468b459b5997e0a2aac4a8"
 dependencies = [
  "cfg_aliases",
  "cubecl-ir",
@@ -2640,7 +2642,7 @@ dependencies = [
 [[package]]
 name = "cubecl-opt"
 version = "0.12.0-pre.2"
-source = "git+https://github.com/tracel-ai/cubecl?rev=027e0455ec362bd49d9d02ee5998968b7db11e84#027e0455ec362bd49d9d02ee5998968b7db11e84"
+source = "git+https://github.com/skewballfox/cubecl?rev=4dbbe8cf76da6867a4468b459b5997e0a2aac4a8#4dbbe8cf76da6867a4468b459b5997e0a2aac4a8"
 dependencies = [
  "cubecl-common",
  "cubecl-environment",
@@ -2661,7 +2663,7 @@ dependencies = [
 [[package]]
 name = "cubecl-runtime"
 version = "0.12.0-pre.2"
-source = "git+https://github.com/tracel-ai/cubecl?rev=027e0455ec362bd49d9d02ee5998968b7db11e84#027e0455ec362bd49d9d02ee5998968b7db11e84"
+source = "git+https://github.com/skewballfox/cubecl?rev=4dbbe8cf76da6867a4468b459b5997e0a2aac4a8#4dbbe8cf76da6867a4468b459b5997e0a2aac4a8"
 dependencies = [
  "bytemuck",
  "cfg-if",
@@ -2692,7 +2694,7 @@ dependencies = [
 [[package]]
 name = "cubecl-server"
 version = "0.12.0-pre.2"
-source = "git+https://github.com/tracel-ai/cubecl?rev=027e0455ec362bd49d9d02ee5998968b7db11e84#027e0455ec362bd49d9d02ee5998968b7db11e84"
+source = "git+https://github.com/skewballfox/cubecl?rev=4dbbe8cf76da6867a4468b459b5997e0a2aac4a8#4dbbe8cf76da6867a4468b459b5997e0a2aac4a8"
 dependencies = [
  "bytemuck",
  "cfg-if",
@@ -2720,7 +2722,7 @@ dependencies = [
 [[package]]
 name = "cubecl-spirv"
 version = "0.12.0-pre.2"
-source = "git+https://github.com/tracel-ai/cubecl?rev=027e0455ec362bd49d9d02ee5998968b7db11e84#027e0455ec362bd49d9d02ee5998968b7db11e84"
+source = "git+https://github.com/skewballfox/cubecl?rev=4dbbe8cf76da6867a4468b459b5997e0a2aac4a8#4dbbe8cf76da6867a4468b459b5997e0a2aac4a8"
 dependencies = [
  "bitflags 2.13.2",
  "cubecl-common",
@@ -2743,7 +2745,7 @@ dependencies = [
 [[package]]
 name = "cubecl-std"
 version = "0.12.0-pre.2"
-source = "git+https://github.com/tracel-ai/cubecl?rev=027e0455ec362bd49d9d02ee5998968b7db11e84#027e0455ec362bd49d9d02ee5998968b7db11e84"
+source = "git+https://github.com/skewballfox/cubecl?rev=4dbbe8cf76da6867a4468b459b5997e0a2aac4a8#4dbbe8cf76da6867a4468b459b5997e0a2aac4a8"
 dependencies = [
  "cubecl-common",
  "cubecl-core",
@@ -2760,7 +2762,7 @@ dependencies = [
 [[package]]
 name = "cubecl-tile"
 version = "0.12.0-pre.2"
-source = "git+https://github.com/tracel-ai/cubecl?rev=027e0455ec362bd49d9d02ee5998968b7db11e84#027e0455ec362bd49d9d02ee5998968b7db11e84"
+source = "git+https://github.com/skewballfox/cubecl?rev=4dbbe8cf76da6867a4468b459b5997e0a2aac4a8#4dbbe8cf76da6867a4468b459b5997e0a2aac4a8"
 dependencies = [
  "cubecl-core",
  "cubecl-ir",
@@ -2774,7 +2776,7 @@ dependencies = [
 [[package]]
 name = "cubecl-wgpu"
 version = "0.12.0-pre.2"
-source = "git+https://github.com/tracel-ai/cubecl?rev=027e0455ec362bd49d9d02ee5998968b7db11e84#027e0455ec362bd49d9d02ee5998968b7db11e84"
+source = "git+https://github.com/skewballfox/cubecl?rev=4dbbe8cf76da6867a4468b459b5997e0a2aac4a8#4dbbe8cf76da6867a4468b459b5997e0a2aac4a8"
 dependencies = [
  "ash",
  "bytemuck",
@@ -2808,7 +2810,7 @@ dependencies = [
 [[package]]
 name = "cubecl-zspace"
 version = "0.12.0-pre.2"
-source = "git+https://github.com/tracel-ai/cubecl?rev=027e0455ec362bd49d9d02ee5998968b7db11e84#027e0455ec362bd49d9d02ee5998968b7db11e84"
+source = "git+https://github.com/skewballfox/cubecl?rev=4dbbe8cf76da6867a4468b459b5997e0a2aac4a8#4dbbe8cf76da6867a4468b459b5997e0a2aac4a8"
 dependencies = [
  "serde",
  "smallvec",
@@ -3488,7 +3490,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3840,7 +3842,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4381,6 +4383,16 @@ checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
 dependencies = [
  "typenum",
  "version_check",
+]
+
+[[package]]
+name = "generic-array"
+version = "1.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "337d46834ee672ab3e48caca2cb0c78cc174fb12b3a68d0d88f99a0519a5e36e"
+dependencies = [
+ "rustversion",
+ "typenum",
 ]
 
 [[package]]
@@ -5292,7 +5304,7 @@ version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
 dependencies = [
- "generic-array",
+ "generic-array 0.14.7",
 ]
 
 [[package]]
@@ -6185,6 +6197,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "microgemm"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "74707fdf0729c6ca7ee1d49aa5294e8f3ad1c1d6986cddb1ca3490146e2ccb1d"
+dependencies = [
+ "generic-array 1.4.5",
+ "num-traits",
+]
+
+[[package]]
 name = "miette"
 version = "7.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6765,7 +6787,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8603,7 +8625,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9403,7 +9425,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9496,7 +9518,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10046,7 +10068,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10168,7 +10190,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "psm",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10437,7 +10459,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.5",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10459,7 +10481,7 @@ dependencies = [
  "parking_lot 0.12.5",
  "rustix 1.1.5",
  "signal-hook 0.3.18",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10469,7 +10491,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
 dependencies = [
  "rustix 1.1.5",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -12185,7 +12207,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -12562,7 +12584,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -12848,7 +12870,7 @@ dependencies = [
  "memchr",
  "nix 0.31.3",
  "typed-path",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

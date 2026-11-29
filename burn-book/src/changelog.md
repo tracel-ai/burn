@@ -326,6 +326,18 @@ Reports also include the measured cost of a kernel launch.
 - Halve peak memory and speed up Flex CPU `zeros` and `repeat_dim` by allocating the output once.
   ([#6384](https://github.com/tracel-ai/burn/pull/6384))
 
+- With the new `buffer-allocator` feature, Flex tensor memory comes from an allocator the
+  application registers once with `burn_flex::set_allocator`, for example an arena in a fixed
+  memory region of a microcontroller. The outputs and kernel scratch of inference and quantized
+  operations come from it, and `from_data` copies global-heap bytes into it, while shared and static
+  bytes (weights in flash) stay zero-copy. An exhausted allocator panics. Backward-only operations
+  and the packing buffers of large matrix multiplications still use the global allocator. Without
+  the feature, or without a registered allocator, nothing changes.
+
+- With the new `microgemm` feature, Flex multiplies matrices with the `microgemm` crate instead of
+  `gemm`. The scratch for one f32 product is at most 24 KiB and comes from the registered allocator,
+  where `gemm` without `std` takes up to 512 KiB from the global one. It is slower on hosts.
+
 #### Fusion
 
 - Speed up fused concatenation on CubeCL backends by selecting inputs from precomputed segment
