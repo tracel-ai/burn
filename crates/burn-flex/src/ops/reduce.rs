@@ -156,11 +156,7 @@ fn fold_all<E: Element + bytemuck::Pod + Default>(
     };
 
     let bytes = FlexBuf::from_slice(&[result]).into_bytes();
-    FlexTensor::new(
-        bytes,
-        Layout::contiguous(Shape::new([1])),
-        tensor.dtype(),
-    )
+    FlexTensor::new(bytes, Layout::contiguous(Shape::new([1])), tensor.dtype())
 }
 
 fn sum_impl<E: Element + bytemuck::Pod + Default + core::iter::Sum>(

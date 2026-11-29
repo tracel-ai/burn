@@ -31,7 +31,7 @@ const METADATA_BYTES: usize = 2 * size_of::<FlexTensor>() + 64;
 
 /// The number of outputs of [`infer`].
 const OUTPUTS: usize =
-    8 + if cfg!(feature = "fft") { 5 } else { 0 } + if cfg!(feature = "microgemm") { 3 } else { 0 };
+    9 + if cfg!(feature = "fft") { 5 } else { 0 } + if cfg!(feature = "microgemm") { 3 } else { 0 };
 
 /// Passes every allocation to [`System`], and records those above [`METADATA_BYTES`] while armed.
 ///
@@ -90,11 +90,12 @@ static GLOBAL: Recorder = Recorder {
 };
 
 /// The arena: memory from [`System`] directly, so it bypasses [`GLOBAL`], with a count of the
-/// live bytes.
+/// live bytes and the largest alignment asked of it.
 struct Arena {
     inner: FromGlobalAlloc<System>,
     live: AtomicUsize,
     allocations: AtomicUsize,
+    largest_align: AtomicUsize,
 }
 
 // SAFETY: Every call goes to `inner`, which upholds the contract.
@@ -103,6 +104,8 @@ unsafe impl BufferAllocator for Arena {
         let ptr = self.inner.allocate(layout)?;
         self.live.fetch_add(layout.size(), Ordering::Relaxed);
         self.allocations.fetch_add(1, Ordering::Relaxed);
+        self.largest_align
+            .fetch_max(layout.align(), Ordering::Relaxed);
         Ok(ptr)
     }
 
@@ -116,6 +119,7 @@ static ARENA: Arena = Arena {
     inner: FromGlobalAlloc(System),
     live: AtomicUsize::new(0),
     allocations: AtomicUsize::new(0),
+    largest_align: AtomicUsize::new(0),
 };
 
 fn ramp(shape: &[usize], scale: f32) -> TensorData {
@@ -180,6 +184,8 @@ fn infer(inputs: Inputs, outputs: &mut Vec<FlexTensor>) {
     let normed = Flex::layer_norm(scaled, gamma, None, 1e-5);
     let probs = Flex::softmax(normed.clone(), 1);
     let summed = Flex::float_sum_dim(probs.clone(), 1);
+    // Over the first dim, the SIMD kernels add rows into a cache-line-aligned accumulator.
+    let column_sums = Flex::float_sum_dim(probs.clone(), 0);
     let joined = Flex::float_cat(vec![probs.clone(), normed.clone()], 0);
     let gathered = Flex::float_gather(1, normed.clone(), indices);
     let mask = Flex::float_greater_elem(normed.clone(), 0.0.into(), BoolDType::Native);
@@ -207,7 +213,15 @@ fn infer(inputs: Inputs, outputs: &mut Vec<FlexTensor>) {
     };
 
     outputs.extend([
-        probs, summed, joined, masked, contiguous, conv, pooled, q_product,
+        probs,
+        summed,
+        column_sums,
+        joined,
+        masked,
+        contiguous,
+        conv,
+        pooled,
+        q_product,
     ]);
 
     #[cfg(feature = "microgemm")]
@@ -278,6 +292,11 @@ fn inference_memory_comes_from_the_registered_allocator() {
         "{bypassed} buffers came from the global allocator (largest: {largest} bytes)"
     );
     assert!(ARENA.allocations.load(Ordering::Relaxed) > 0);
+    #[cfg(feature = "simd")]
+    assert!(
+        ARENA.largest_align.load(Ordering::Relaxed) >= 64,
+        "the SIMD accumulators came from the arena unaligned"
+    );
 
     assert_eq!(values(outputs), expected);
     assert_eq!(ARENA.live.load(Ordering::Relaxed), 0, "arena memory leaked");

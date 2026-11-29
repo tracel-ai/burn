@@ -49,8 +49,9 @@ pub(crate) fn into_registered(bytes: Bytes) -> Bytes {
 
 /// Zeroed accumulators for SIMD kernels that add rows into them.
 ///
-/// Without a registered allocator they are 64-byte aligned, so no vector store splits a cache
-/// line; [`FlexBuf`] has the alignment of `E` only. With one, they come from it.
+/// They are 64-byte aligned, so no vector store splits a cache line. Without a registered
+/// allocator they come from the global one, which gives [`FlexBuf`] the alignment of `E` only;
+/// with one, they are a [`FlexBuf`] from it.
 #[cfg(feature = "simd")]
 pub(crate) enum Accumulator<E> {
     Aligned(crate::simd::aligned::AlignedVec<E>),
@@ -63,7 +64,7 @@ impl<E: bytemuck::Pod + Send + Sync> Accumulator<E> {
     pub(crate) fn zeroed(n: usize) -> Self {
         #[cfg(feature = "buffer-allocator")]
         if crate::allocator::allocator().is_some() {
-            return Self::Buf(FlexBuf::zeroed(n));
+            return Self::Buf(FlexBuf::zeroed_aligned(n, crate::simd::aligned::SIMD_ALIGN));
         }
         Self::Aligned(crate::simd::aligned::alloc_aligned_zeroed(n))
     }
@@ -131,10 +132,25 @@ impl<E: bytemuck::Pod + Send + Sync> FlexBuf<E> {
     /// When the allocator has no memory for `capacity` elements.
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
+        Self::with_capacity_aligned(capacity, align_of::<E>())
+    }
+
+    /// An empty buffer with memory for `capacity` elements, aligned to `align`: a power of two,
+    /// at least the alignment of `E`. Only the registered allocator gives more than 16 bytes.
+    /// Growing the buffer gives memory of the alignment of `E` only.
+    ///
+    /// # Panics
+    ///
+    /// When the allocator has no memory for `capacity` elements at `align`.
+    pub(crate) fn with_capacity_aligned(capacity: usize, align: usize) -> Self {
+        debug_assert!(
+            align.is_power_of_two() && align >= align_of::<E>(),
+            "the alignment must be a power of two, at least the element's"
+        );
         let size = capacity
             .checked_mul(size_of::<E>())
             .expect("burn-flex: buffer size overflows usize");
-        let mut bytes = alloc_bytes(size, align_of::<E>());
+        let mut bytes = alloc_bytes(size, align);
         let ptr = if size == 0 {
             NonNull::dangling()
         } else {
@@ -168,13 +184,29 @@ impl<E: bytemuck::Pod + Send + Sync> FlexBuf<E> {
     }
 
     fn filled(value: E, n: usize) -> Self {
-        let mut buf = Self::with_capacity(n);
-        buf.spare_capacity_mut()
+        Self::with_capacity(n).fill(value, n)
+    }
+
+    /// Writes `n` copies of `value` into the spare capacity of an empty buffer, which must hold
+    /// them.
+    fn fill(mut self, value: E, n: usize) -> Self {
+        self.spare_capacity_mut()[..n]
             .iter_mut()
             .for_each(|slot| *slot = MaybeUninit::new(value));
         // SAFETY: The `n` elements were written above.
-        unsafe { buf.set_len(n) };
-        buf
+        unsafe { self.set_len(n) };
+        self
+    }
+
+    /// `n` zero elements, aligned to `align`, as [`with_capacity_aligned`](Self::with_capacity_aligned)
+    /// aligns them.
+    ///
+    /// # Panics
+    ///
+    /// When the allocator has no memory for `n` elements at `align`.
+    #[cfg(all(feature = "simd", feature = "buffer-allocator"))]
+    pub(crate) fn zeroed_aligned(n: usize, align: usize) -> Self {
+        Self::with_capacity_aligned(n, align).fill(E::zeroed(), n)
     }
 
     /// `n` zero elements.
