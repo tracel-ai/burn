@@ -1,14 +1,12 @@
 use alloc::vec;
 use alloc::vec::Vec;
-use burn_std::{Shape, Slice, SmallVec};
+use burn_std::{INLINE_DIMS, Shape, Slice, SmallVec};
 
-/// The rank up to which a [`Layout`]'s strides are stored inline, as [`Shape`] stores its dims:
-/// up to it, building or cloning a layout doesn't allocate. Conv1d and conv2d run as rank-5
-/// conv3d, so it must be at least 5.
-const INLINE_RANK: usize = 5;
-
-/// Strides in elements; negative for flipped dimensions.
-type Strides = SmallVec<[isize; INLINE_RANK]>;
+/// Strides in elements; negative for flipped dimensions. Inline up to the rank [`Shape`] keeps
+/// inline, so building or cloning a layout up to it doesn't allocate. Conv1d and conv2d run as
+/// rank-5 conv3d, so that rank must be at least 5.
+type Strides = SmallVec<[isize; INLINE_DIMS]>;
+const _: () = assert!(INLINE_DIMS >= 5, "conv1d and conv2d run as rank 5");
 
 /// Layout describes how to interpret a linear buffer as an N-dimensional tensor.
 ///
