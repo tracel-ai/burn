@@ -22,6 +22,7 @@ use burn_optim::{ModuleOptimizer, SgdConfig, lr_scheduler::constant::ConstantLr}
 use burn_train::{
     ExecutionStrategy, InferenceStep, Learner, RegressionOutput, SupervisedTraining, TrainOutput,
     TrainStep, TrainingError, TrainingStrategy, logger::InMemoryMetricLogger,
+    renderer::CliMetricsRenderer,
 };
 
 #[derive(Module, Debug)]
@@ -122,6 +123,7 @@ fn train_failing_on(failing_item: usize) -> Option<Arc<TrainingError>> {
                 .with_training_strategy(TrainingStrategy::Default(strategy))
                 .with_metric_logger(InMemoryMetricLogger::new())
                 .with_application_logger(None)
+                .renderer(Box::new(CliMetricsRenderer::new()))
                 .launch(learner);
         sender.send(result.error).unwrap();
     });
