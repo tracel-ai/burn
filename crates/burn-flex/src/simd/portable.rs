@@ -19,6 +19,22 @@ use rayon::prelude::*;
 #[cfg(feature = "rayon")]
 const PARALLEL_THRESHOLD: usize = 4 * 1024 * 1024;
 
+/// Threshold for parallel execution of compute-bound lane ops (see
+/// [`LaneOp::COMPUTE_BOUND`]). They do enough work per element to pay for
+/// rayon long before the data outgrows the cache.
+#[cfg(feature = "rayon")]
+const COMPUTE_BOUND_THRESHOLD: usize = 64 * 1024;
+
+/// Length from which the lane-op drivers split the work across threads.
+#[cfg(feature = "rayon")]
+const fn lane_op_threshold(compute_bound: bool) -> usize {
+    if compute_bound {
+        COMPUTE_BOUND_THRESHOLD
+    } else {
+        PARALLEL_THRESHOLD
+    }
+}
+
 #[cfg(feature = "rayon")]
 const CHUNK_SIZE: usize = 4096;
 
@@ -219,6 +235,12 @@ const MAX_LANES: usize = 64;
 /// since the drivers also apply it to the zeroed lanes of a partial tail
 /// vector.
 pub trait LaneOp<F: Scalar>: Copy + Send + Sync {
+    /// Whether the op costs much more per element than its loads and stores,
+    /// as transcendental functions do. The drivers then go parallel on much
+    /// shorter slices than for memory-bound ops.
+    #[cfg_attr(not(feature = "rayon"), allow(dead_code))]
+    const COMPUTE_BOUND: bool = false;
+
     fn apply<S: Simd>(self, v: Vector<S, F>) -> Vector<S, F>;
 }
 
@@ -226,7 +248,7 @@ pub trait LaneOp<F: Scalar>: Copy + Send + Sync {
 #[inline]
 pub fn map_inplace<F: Scalar + Send, O: LaneOp<F>>(a: &mut [F], op: O) {
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= lane_op_threshold(O::COMPUTE_BOUND) {
         a.par_chunks_mut(CHUNK_SIZE)
             .for_each(|chunk| map_inplace_seq(chunk, op));
         return;
@@ -243,7 +265,7 @@ pub fn map_to_vec<F: Scalar + Send + Sync, O: LaneOp<F>>(src: &[F], op: O) -> Ve
     let dst = &mut out.spare_capacity_mut()[..src.len()];
 
     #[cfg(feature = "rayon")]
-    if src.len() >= PARALLEL_THRESHOLD {
+    if src.len() >= lane_op_threshold(O::COMPUTE_BOUND) {
         dst.par_chunks_mut(CHUNK_SIZE)
             .zip(src.par_chunks(CHUNK_SIZE))
             .for_each(|(d, s)| map_into_seq(s, d, op));
@@ -327,6 +349,10 @@ unsafe fn map_raw<S: Simd, F: Scalar, O: LaneOp<F>>(src: *const F, dst: *mut F, 
 /// [`zip_map_inplace`] and [`zip_map_to_vec`]. Like [`LaneOp`], each output
 /// lane must depend only on the same lane of each input.
 pub trait LaneOp2<F: Scalar>: Copy + Send + Sync {
+    /// As [`LaneOp::COMPUTE_BOUND`].
+    #[cfg_attr(not(feature = "rayon"), allow(dead_code))]
+    const COMPUTE_BOUND: bool = false;
+
     fn apply<S: Simd>(self, a: Vector<S, F>, b: Vector<S, F>) -> Vector<S, F>;
 }
 
@@ -335,6 +361,8 @@ pub trait LaneOp2<F: Scalar>: Copy + Send + Sync {
 pub struct Swap<O>(pub O);
 
 impl<F: Scalar, O: LaneOp2<F>> LaneOp2<F> for Swap<O> {
+    const COMPUTE_BOUND: bool = O::COMPUTE_BOUND;
+
     #[inline(always)]
     fn apply<S: Simd>(self, a: Vector<S, F>, b: Vector<S, F>) -> Vector<S, F> {
         self.0.apply(b, a)
@@ -346,7 +374,7 @@ impl<F: Scalar, O: LaneOp2<F>> LaneOp2<F> for Swap<O> {
 pub fn zip_map_inplace<F: Scalar + Send + Sync, O: LaneOp2<F>>(a: &mut [F], b: &[F], op: O) {
     assert_eq!(a.len(), b.len());
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= lane_op_threshold(O::COMPUTE_BOUND) {
         a.par_chunks_mut(CHUNK_SIZE)
             .zip(b.par_chunks(CHUNK_SIZE))
             .for_each(|(a, b)| zip_inplace_seq(a, b, op));
@@ -365,7 +393,7 @@ pub fn zip_map_to_vec<F: Scalar + Send + Sync, O: LaneOp2<F>>(a: &[F], b: &[F], 
     let dst = &mut out.spare_capacity_mut()[..a.len()];
 
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= lane_op_threshold(O::COMPUTE_BOUND) {
         dst.par_chunks_mut(CHUNK_SIZE)
             .zip(a.par_chunks(CHUNK_SIZE).zip(b.par_chunks(CHUNK_SIZE)))
             .for_each(|(d, (a, b))| zip_into_seq(a, b, d, op));
@@ -612,6 +640,8 @@ pub fn exp_f32<S: Simd>(x: Vector<S, f32>) -> Vector<S, f32> {
 pub struct Exp;
 
 impl LaneOp<f32> for Exp {
+    const COMPUTE_BOUND: bool = true;
+
     #[inline(always)]
     fn apply<S: Simd>(self, v: Vector<S, f32>) -> Vector<S, f32> {
         exp_f32::<S>(v)
@@ -624,6 +654,8 @@ impl LaneOp<f32> for Exp {
 pub struct Sigmoid;
 
 impl LaneOp<f32> for Sigmoid {
+    const COMPUTE_BOUND: bool = true;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let e = exp_f32::<S>(0.0f32.splat::<S>() - x.abs());
@@ -638,6 +670,8 @@ impl LaneOp<f32> for Sigmoid {
 pub struct LogSigmoid;
 
 impl LaneOp<f32> for LogSigmoid {
+    const COMPUTE_BOUND: bool = true;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let zero = 0.0f32.splat::<S>();
@@ -652,6 +686,8 @@ impl LaneOp<f32> for LogSigmoid {
 pub struct LogSigmoidGrad;
 
 impl LaneOp<f32> for LogSigmoidGrad {
+    const COMPUTE_BOUND: bool = true;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         Sigmoid.apply(0.0f32.splat::<S>() - x)
@@ -695,6 +731,8 @@ fn with_sign_of<S: Simd>(mag: Vector<S, f32>, sign: Vector<S, f32>) -> Vector<S,
 pub struct Ln;
 
 impl LaneOp<f32> for Ln {
+    const COMPUTE_BOUND: bool = true;
+
     #[allow(clippy::excessive_precision)]
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
@@ -735,6 +773,8 @@ impl LaneOp<f32> for Ln {
 pub struct Ln1p;
 
 impl LaneOp<f32> for Ln1p {
+    const COMPUTE_BOUND: bool = true;
+
     #[allow(clippy::excessive_precision)]
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
@@ -788,6 +828,8 @@ impl LaneOp<f32> for Ln1p {
 pub struct Atanh;
 
 impl LaneOp<f32> for Atanh {
+    const COMPUTE_BOUND: bool = true;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let a = x.abs();
@@ -813,6 +855,8 @@ impl LaneOp<f32> for Atanh {
 pub struct Tanh;
 
 impl LaneOp<f32> for Tanh {
+    const COMPUTE_BOUND: bool = true;
+
     #[allow(clippy::excessive_precision)]
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
@@ -978,6 +1022,8 @@ pub fn erf_f32<S: Simd>(x: Vector<S, f32>) -> Vector<S, f32> {
 pub struct Erf;
 
 impl LaneOp<f32> for Erf {
+    const COMPUTE_BOUND: bool = true;
+
     #[inline(always)]
     fn apply<S: Simd>(self, v: Vector<S, f32>) -> Vector<S, f32> {
         erf_f32::<S>(v)
@@ -989,6 +1035,8 @@ impl LaneOp<f32> for Erf {
 pub struct Gelu;
 
 impl LaneOp<f32> for Gelu {
+    const COMPUTE_BOUND: bool = true;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         x * std_normal_cdf(x)
@@ -1008,6 +1056,8 @@ fn std_normal_cdf<S: Simd>(x: Vector<S, f32>) -> Vector<S, f32> {
 pub struct GeluGrad;
 
 impl LaneOp<f32> for GeluGrad {
+    const COMPUTE_BOUND: bool = true;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         // 1 / sqrt(2 pi)
@@ -1112,6 +1162,8 @@ fn per_lane2<S: Simd>(
 pub struct Sin;
 
 impl LaneOp<f32> for Sin {
+    const COMPUTE_BOUND: bool = true;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let a = x.abs();
@@ -1132,6 +1184,8 @@ impl LaneOp<f32> for Sin {
 pub struct Cos;
 
 impl LaneOp<f32> for Cos {
+    const COMPUTE_BOUND: bool = true;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let a = x.abs();
@@ -1153,6 +1207,8 @@ impl LaneOp<f32> for Cos {
 pub struct Tan;
 
 impl LaneOp<f32> for Tan {
+    const COMPUTE_BOUND: bool = true;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let a = x.abs();
@@ -1190,6 +1246,8 @@ fn asin_poly<S: Simd>(w: Vector<S, f32>, z: Vector<S, f32>) -> Vector<S, f32> {
 pub struct Atan;
 
 impl LaneOp<f32> for Atan {
+    const COMPUTE_BOUND: bool = true;
+
     #[allow(clippy::excessive_precision)]
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
@@ -1227,6 +1285,8 @@ impl LaneOp<f32> for Atan {
 pub struct Asin;
 
 impl LaneOp<f32> for Asin {
+    const COMPUTE_BOUND: bool = true;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let a = x.abs();
@@ -1249,6 +1309,8 @@ impl LaneOp<f32> for Asin {
 pub struct Acos;
 
 impl LaneOp<f32> for Acos {
+    const COMPUTE_BOUND: bool = true;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let one = 1.0f32.splat::<S>();
@@ -1276,6 +1338,8 @@ impl LaneOp<f32> for Acos {
 pub struct Atan2;
 
 impl LaneOp2<f32> for Atan2 {
+    const COMPUTE_BOUND: bool = true;
+
     #[allow(clippy::excessive_precision)]
     #[inline(always)]
     fn apply<S: Simd>(self, y: Vector<S, f32>, x: Vector<S, f32>) -> Vector<S, f32> {
@@ -1321,6 +1385,8 @@ fn select_by_int_mask<S: Simd>(
 pub struct Hypot;
 
 impl LaneOp2<f32> for Hypot {
+    const COMPUTE_BOUND: bool = true;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>, y: Vector<S, f32>) -> Vector<S, f32> {
         let a = x.abs();
@@ -1350,6 +1416,8 @@ impl LaneOp2<f32> for Hypot {
 pub struct GeluBackward;
 
 impl LaneOp2<f32> for GeluBackward {
+    const COMPUTE_BOUND: bool = true;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>, grad: Vector<S, f32>) -> Vector<S, f32> {
         GeluGrad.apply(x) * grad
@@ -1362,6 +1430,8 @@ impl LaneOp2<f32> for GeluBackward {
 pub struct LogSigmoidBackward;
 
 impl LaneOp2<f32> for LogSigmoidBackward {
+    const COMPUTE_BOUND: bool = true;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>, grad: Vector<S, f32>) -> Vector<S, f32> {
         LogSigmoidGrad.apply(x) * grad
@@ -1380,6 +1450,8 @@ const HYPERBOLIC_MAX: u32 = 0x42b1_7217;
 pub struct Sinh;
 
 impl LaneOp<f32> for Sinh {
+    const COMPUTE_BOUND: bool = true;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let a = x.abs();
@@ -1413,6 +1485,8 @@ impl LaneOp<f32> for Sinh {
 pub struct Cosh;
 
 impl LaneOp<f32> for Cosh {
+    const COMPUTE_BOUND: bool = true;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let a = x.abs();
@@ -2946,6 +3020,28 @@ mod tests {
             rest.map(f32::to_bits),
             [0.5, 0.5, 1.0, 0.0].map(f32::to_bits)
         );
+    }
+
+    // Compute-bound ops split slices from `COMPUTE_BOUND_THRESHOLD` up across
+    // threads; every element must come out as it does from a lone call.
+    #[cfg(feature = "rayon")]
+    #[test]
+    fn compute_bound_parallel_matches_serial() {
+        let n = COMPUTE_BOUND_THRESHOLD + 77;
+        let x: Vec<f32> = (0..n).map(|i| (i as f32 - 32768.0) / 4096.0).collect();
+        let g: Vec<f32> = x.iter().map(|v| 1.0 - v).collect();
+
+        let mut inplace = x.clone();
+        map_inplace(&mut inplace, Gelu);
+        let gelu = map_to_vec(&x, Gelu);
+        let backward = zip_map_to_vec(&x, &g, GeluBackward);
+        for i in 0..n {
+            let one = map_to_vec(&x[i..=i], Gelu)[0].to_bits();
+            assert_eq!(gelu[i].to_bits(), one, "gelu at {i}");
+            assert_eq!(inplace[i].to_bits(), one, "gelu in place at {i}");
+            let one = zip_map_to_vec(&x[i..=i], &g[i..=i], GeluBackward)[0];
+            assert_eq!(backward[i].to_bits(), one.to_bits(), "gelu backward at {i}");
+        }
     }
 
     // Ties, signed zeros, values past the last fractional bit, and NaN/inf,
