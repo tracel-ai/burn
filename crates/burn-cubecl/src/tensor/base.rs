@@ -44,13 +44,13 @@ impl From<CubeTensor> for TensorHandle {
 
 impl cubecl::tune::AutotuneOutput for CubeTensor {
     #[cfg(feature = "autotune-checks")]
-    fn check_equivalence(&self, other: Self) {
+    fn check_equivalence(&self, other: Self) -> Result<(), String> {
         use crate::ops::into_data_sync;
         use burn_backend::Tolerance;
 
         let expected = into_data_sync(self.clone());
         let actual = into_data_sync(other);
-        expected.assert_approx_eq::<f32>(&actual, Tolerance::permissive());
+        expected.check_approx_eq::<f32>(&actual, Tolerance::permissive())
     }
 }
 
@@ -361,8 +361,11 @@ impl CubeTensor {
     /// Check if the tensor is safe to mutate. A storage-tiled one is not: a kernel writing in
     /// place writes rows. The elementwise kernels write its tiles in place all the same, through
     /// its buffer bound untiled at its physical shape (`kernel::memory_order`).
+    ///
+    /// Never while the client captures: whether another clone of the handle is still alive
+    /// depends on timing, and a recorded run must allocate exactly what its planning runs did.
     pub fn can_mut(&self) -> bool {
-        self.handle.can_mut() && !self.meta.is_tiled()
+        self.handle.can_mut() && !self.meta.is_tiled() && !self.client.is_capturing()
     }
 
     /// Assert that both tensors are on the same device.
