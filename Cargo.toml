@@ -171,7 +171,7 @@ uuid = { version = "1.26.1", default-features = false }
 byteorder = { version = "1.5.0", default-features = false }
 libc = "0.2.189"
 nvml-wrapper = "0.13.0"
-sysinfo = "0.39.6"
+sysinfo = "0.40.4"
 systemstat = "0.2.7"
 
 ahash = { version = "0.8.12", default-features = false }
