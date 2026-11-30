@@ -922,7 +922,7 @@ checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
 name = "burn"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-core",
  "burn-linalg",
@@ -939,7 +939,7 @@ dependencies = [
 
 [[package]]
 name = "burn-autodiff"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-backend",
  "burn-flex",
@@ -954,7 +954,7 @@ dependencies = [
 
 [[package]]
 name = "burn-backend"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-std",
  "cubecl",
@@ -973,7 +973,7 @@ dependencies = [
 
 [[package]]
 name = "burn-backend-extension"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -982,7 +982,7 @@ dependencies = [
 
 [[package]]
 name = "burn-backend-tests"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-autodiff",
  "burn-backend",
@@ -1003,7 +1003,7 @@ dependencies = [
 
 [[package]]
 name = "burn-capture"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-backend",
  "burn-ir",
@@ -1016,7 +1016,7 @@ dependencies = [
 
 [[package]]
 name = "burn-communication"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "axum",
  "burn-backend",
@@ -1037,7 +1037,7 @@ dependencies = [
 
 [[package]]
 name = "burn-core"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-backend",
  "burn-backend-extension",
@@ -1071,7 +1071,7 @@ dependencies = [
 
 [[package]]
 name = "burn-cpu"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-backend",
  "burn-cubecl",
@@ -1081,7 +1081,7 @@ dependencies = [
 
 [[package]]
 name = "burn-cubecl"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "branches",
  "burn-backend",
@@ -1103,7 +1103,7 @@ dependencies = [
 
 [[package]]
 name = "burn-cubecl-fusion"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "branches",
  "burn-backend",
@@ -1122,7 +1122,7 @@ dependencies = [
 
 [[package]]
 name = "burn-cuda"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-backend",
  "burn-cubecl",
@@ -1132,7 +1132,7 @@ dependencies = [
 
 [[package]]
 name = "burn-dataset"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "branches",
  "burn-std",
@@ -1166,7 +1166,7 @@ dependencies = [
 
 [[package]]
 name = "burn-derive"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-einsum",
  "derive-new",
@@ -1178,7 +1178,7 @@ dependencies = [
 
 [[package]]
 name = "burn-dispatch"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-autodiff",
  "burn-backend",
@@ -1197,11 +1197,11 @@ dependencies = [
 
 [[package]]
 name = "burn-einsum"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 
 [[package]]
 name = "burn-flex"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "aligned-vec",
  "burn-backend",
@@ -1221,7 +1221,7 @@ dependencies = [
 
 [[package]]
 name = "burn-fusion"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-backend",
  "burn-ir",
@@ -1235,7 +1235,7 @@ dependencies = [
 
 [[package]]
 name = "burn-instrument"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-fusion",
  "burn-instrument-macros",
@@ -1250,7 +1250,7 @@ dependencies = [
 
 [[package]]
 name = "burn-instrument-macros"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1259,7 +1259,7 @@ dependencies = [
 
 [[package]]
 name = "burn-instrument-report"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-instrument",
  "burn-tensor",
@@ -1268,7 +1268,7 @@ dependencies = [
 
 [[package]]
 name = "burn-ir"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-backend",
  "burn-std",
@@ -1278,7 +1278,7 @@ dependencies = [
 
 [[package]]
 name = "burn-linalg"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-autodiff",
  "burn-core",
@@ -1293,7 +1293,7 @@ dependencies = [
 
 [[package]]
 name = "burn-nn"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-core",
  "burn-linalg",
@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "burn-no-std-tests"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn",
  "burn-flex",
@@ -1312,7 +1312,7 @@ dependencies = [
 
 [[package]]
 name = "burn-optim"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-core",
  "burn-derive",
@@ -1327,7 +1327,7 @@ dependencies = [
 
 [[package]]
 name = "burn-pack"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-std",
  "byteorder",
@@ -1339,7 +1339,7 @@ dependencies = [
 
 [[package]]
 name = "burn-remote"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "blake3",
  "burn-backend",
@@ -1371,7 +1371,7 @@ dependencies = [
 
 [[package]]
 name = "burn-rl"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-core",
  "derive-new",
@@ -1380,7 +1380,7 @@ dependencies = [
 
 [[package]]
 name = "burn-rocm"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-backend",
  "burn-cubecl",
@@ -1390,7 +1390,7 @@ dependencies = [
 
 [[package]]
 name = "burn-router"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-backend",
  "burn-flex",
@@ -1406,7 +1406,7 @@ dependencies = [
 
 [[package]]
 name = "burn-shard"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-backend",
  "burn-flex",
@@ -1419,7 +1419,7 @@ dependencies = [
 
 [[package]]
 name = "burn-signal"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-autodiff",
  "burn-core",
@@ -1437,7 +1437,7 @@ dependencies = [
 
 [[package]]
 name = "burn-std"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1467,7 +1467,7 @@ dependencies = [
 
 [[package]]
 name = "burn-store"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-core",
  "burn-nn",
@@ -1488,7 +1488,7 @@ dependencies = [
 
 [[package]]
 name = "burn-tensor"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "branches",
  "burn-backend",
@@ -1505,7 +1505,7 @@ dependencies = [
 
 [[package]]
 name = "burn-train"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "async-channel",
  "burn-core",
@@ -1536,7 +1536,7 @@ dependencies = [
 
 [[package]]
 name = "burn-vision"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "aligned-vec",
  "bon",
@@ -1559,7 +1559,7 @@ dependencies = [
 
 [[package]]
 name = "burn-wgpu"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn-backend",
  "burn-cubecl",
@@ -3056,7 +3056,7 @@ dependencies = [
 
 [[package]]
 name = "custom-csv-dataset"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn",
  "burn-dataset",
@@ -3068,7 +3068,7 @@ dependencies = [
 
 [[package]]
 name = "custom-cubecl-kernel"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn",
  "burn-cubecl",
@@ -3078,7 +3078,7 @@ dependencies = [
 
 [[package]]
 name = "custom-image-dataset"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn",
  "flate2",
@@ -3087,7 +3087,7 @@ dependencies = [
 
 [[package]]
 name = "custom-learning-strategy"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn",
  "guide",
@@ -3096,7 +3096,7 @@ dependencies = [
 
 [[package]]
 name = "custom-renderer"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn",
  "guide",
@@ -3104,7 +3104,7 @@ dependencies = [
 
 [[package]]
 name = "custom-training-loop"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn",
  "guide",
@@ -3112,7 +3112,7 @@ dependencies = [
 
 [[package]]
 name = "custom-wgpu-kernel"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn",
  "burn-cubecl",
@@ -4652,7 +4652,7 @@ dependencies = [
 
 [[package]]
 name = "guide"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn",
  "log",
@@ -5227,7 +5227,7 @@ checksum = "6e44b0a4eaa4c82f441d50a963f2d5f05a787240aeee097597033e72accfd22f"
 
 [[package]]
 name = "import-model-weights"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn",
  "burn-store",
@@ -5780,7 +5780,7 @@ checksum = "bf36173d4167ed999940f804952e6b08197cae5ad5d572eb4db150ce8ad5d58f"
 
 [[package]]
 name = "layer-parallelism-text"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn",
  "text-classification",
@@ -6252,7 +6252,7 @@ dependencies = [
 
 [[package]]
 name = "mnist"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn",
  "log",
@@ -6261,7 +6261,7 @@ dependencies = [
 
 [[package]]
 name = "mnist-inference-web"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn",
  "console_error_panic_hook",
@@ -6279,7 +6279,7 @@ checksum = "4a0b3262dc837d2513fe2ef31ff8461352ef932dcca31ba0c0abe33547cf6b9b"
 
 [[package]]
 name = "modern-lstm"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn",
  "polars",
@@ -7196,7 +7196,7 @@ checksum = "c1b04fb49957986fdce4d6ee7a65027d55d4b6d2265e5848bbb507b58ccfdb6f"
 
 [[package]]
 name = "p2p-remote-training"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "blake3",
  "burn",
@@ -8492,7 +8492,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "pytorch-reader"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "bytemuck",
  "byteorder",
@@ -8508,7 +8508,7 @@ dependencies = [
 
 [[package]]
 name = "pytorch-tests"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn",
  "burn-store",
@@ -9121,7 +9121,7 @@ dependencies = [
 
 [[package]]
 name = "remote-inference-web"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "blake3",
  "burn",
@@ -9133,7 +9133,7 @@ dependencies = [
 
 [[package]]
 name = "remote-mnist"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn",
  "clap",
@@ -9553,7 +9553,7 @@ dependencies = [
 
 [[package]]
 name = "safetensors-tests"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn",
  "burn-autodiff",
@@ -9794,7 +9794,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn",
 ]
@@ -9991,7 +9991,7 @@ dependencies = [
 
 [[package]]
 name = "simple-regression"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn",
  "log",
@@ -10552,7 +10552,7 @@ dependencies = [
 
 [[package]]
 name = "text-classification"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn",
  "burn-instrument-report",
@@ -10564,7 +10564,7 @@ dependencies = [
 
 [[package]]
 name = "text-generation"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn",
  "derive-new",
@@ -11971,7 +11971,7 @@ dependencies = [
 
 [[package]]
 name = "wgan"
-version = "0.23.0-pre.2"
+version = "0.23.0-pre.3"
 dependencies = [
  "burn",
  "image",
