@@ -141,6 +141,14 @@ and saved on any device that reaches its storage, a remote server's included.
   **Breaking:** `CubeCapabilities` gains `hardware`. Remote clients and servers must be upgraded
   together (protocol version 17).
   ([#6667](https://github.com/tracel-ai/burn/pull/6667))
+- `ComputeEnvironment::save_used_tunes` saves only the tunes the executable's work used, as their
+  tables store them, with no kernel and no record: another environment brings them in with
+  `merge_bundle`, and the same work on the same hardware there loads their picks instead of
+  measuring them. A save where the work used none fails with `EnvironmentError::NoTunesUsed`.
+  `PruneOptions::tunes` with `TunePruning::KeepUsed` also removes the tunes the work did not use
+  (`TunePruning::KeepAll` by default).
+  ([#6667](https://github.com/tracel-ai/burn/pull/6667),
+  [CubeCL #2351](https://github.com/tracel-ai/cubecl/pull/2351))
 
 #### CubeK tile kernels
 

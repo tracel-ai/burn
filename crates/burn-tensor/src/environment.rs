@@ -1,11 +1,11 @@
 pub use burn_backend::{
     BuildStamp, EnvironmentBundle, EnvironmentError, EnvironmentSummary, PruneOptions, PruneTally,
-    Pruned, RecordPruning,
+    Pruned, RecordPruning, TunePruning,
 };
 
 use crate::Device;
 use alloc::string::String;
-use burn_backend::{Backend, EnvironmentId, EnvironmentOrigin, SaveOptions};
+use burn_backend::{Backend, EnvironmentId, EnvironmentOrigin, SaveOptions, SavedContent};
 use burn_dispatch::Dispatch;
 
 /// A compute environment: the compiled kernels and autotune answers the work
@@ -149,6 +149,21 @@ impl ComputeEnvironment {
         self.save_with(SaveOptions::new().name(name))
     }
 
+    /// [Save](Self::save) only the tunes the work of this executable used in
+    /// the environment, as their tables store them: no kernel and no record.
+    /// Another environment brings them in with
+    /// [`merge_bundle`](Self::merge_bundle), and a build of the same work on
+    /// the same hardware there loads their picks instead of measuring them.
+    /// A remote device's are the tunes its server's work used.
+    ///
+    /// # Errors
+    ///
+    /// [`NoTunesUsed`](EnvironmentError::NoTunesUsed) when the work used none
+    /// in the environment, and as [`save`](Self::save).
+    pub fn save_used_tunes(&self) -> Result<EnvironmentBundle, EnvironmentError> {
+        self.save_with(SaveOptions::new().content(SavedContent::UsedTunes))
+    }
+
     /// What the environment holds now, counted, without saving it and
     /// without waiting on the operations registered before: cheap enough to
     /// ask after every step of a build.
@@ -194,8 +209,9 @@ impl ComputeEnvironment {
     /// autotune race loaded, to measure a candidate or gather its kernels,
     /// those another executable compiled, and the build records `options` does
     /// not keep. Every kernel the work loaded stays, whatever shape it ran,
-    /// with the autotune answers, so the work runs from the environment with
-    /// the same picks and compiles nothing it ran before. A [save](Self::save)
+    /// and every tune unless `options` [keep](TunePruning::KeepUsed) only those
+    /// the work used, so the work runs from the environment with the same
+    /// picks and compiles nothing it ran before. A [save](Self::save)
     /// after it holds no space the removed entries took.
     ///
     /// Prune once the work has run with its tunes settled: a work launch made
