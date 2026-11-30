@@ -360,7 +360,7 @@ fn an_environment_is_counted_as_it_stands() {
     let summary = counted.summary().unwrap();
     previous.activate(&device).unwrap();
 
-    assert!(summary.autotune_answers > 0, "{summary:?}");
+    assert!(summary.tunes > 0, "{summary:?}");
     assert!(summary.records > 0, "{summary:?}");
     match KernelStorage::new() {
         KernelStorage::Kept => assert!(summary.kernels > 0, "{summary:?}"),
