@@ -358,7 +358,9 @@ fn quantize_two_level(
         peaks[cell] = peaks[cell].max(raw[block]);
     }
 
-    let landing = inner_level(scheme).dtype.largest_under_coarser();
+    let landing = inner_level(scheme)
+        .dtype
+        .largest_under_coarser(scheme.value);
     let coarser_scales: Vec<f32> = peaks
         .iter()
         .map(|&peak| validated_scale(peak / landing, coarser_dtype))
