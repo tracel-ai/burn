@@ -173,7 +173,7 @@ mod tests {
     use crate::{CubeBackend, CubeDevice, ops::into_data_sync};
     use burn_backend::{
         Scalar, TensorData,
-        ops::{FloatTensorOps, IntTensorOps},
+        ops::{BoolTensorOps, FloatTensorOps, IntTensorOps},
     };
     use burn_fusion::Fusion;
 
@@ -201,5 +201,54 @@ mod tests {
         let tensor = CubeBackend::float_from_data(TensorData::from([1.0f32, 2.0]), &device);
 
         Fused::int_from_backend(tensor);
+    }
+
+    #[test]
+    fn a_backend_float_tensor_is_an_operand_of_fused_operations() {
+        let device = CubeDevice::default();
+        let tensor = CubeBackend::float_from_data(TensorData::from([1.0f32, -2.5]), &device);
+
+        let added =
+            Fused::float_add_scalar(Fused::float_from_backend(tensor), Scalar::from(1.0f32));
+        let read = added
+            .client
+            .clone()
+            .resolve_tensor_float::<CubeBackend>(added)
+            .unwrap();
+
+        into_data_sync(read).assert_eq(&TensorData::from([2.0f32, -1.5]), true);
+    }
+
+    #[test]
+    #[should_panic(expected = "a float tensor holds floats")]
+    fn a_backend_int_tensor_is_no_float_tensor() {
+        let device = CubeDevice::default();
+        let tensor = CubeBackend::int_from_data(TensorData::from([1u32, 2]), &device);
+
+        Fused::float_from_backend(tensor);
+    }
+
+    #[test]
+    fn a_backend_bool_tensor_is_an_operand_of_fused_operations() {
+        let device = CubeDevice::default();
+        let tensor = CubeBackend::bool_from_data(TensorData::from([true, false]), &device);
+
+        let negated = Fused::bool_not(Fused::bool_from_backend(tensor));
+        let read = negated
+            .client
+            .clone()
+            .resolve_tensor_bool::<CubeBackend>(negated)
+            .unwrap();
+
+        into_data_sync(read).assert_eq(&TensorData::from([false, true]), true);
+    }
+
+    #[test]
+    #[should_panic(expected = "a bool tensor holds booleans")]
+    fn a_backend_int_tensor_is_no_bool_tensor() {
+        let device = CubeDevice::default();
+        let tensor = CubeBackend::int_from_data(TensorData::from([1u32, 0]), &device);
+
+        Fused::bool_from_backend(tensor);
     }
 }

@@ -41,9 +41,28 @@ impl<B: FusionBackend> Fusion<B> {
     ///
     /// # Assumptions
     ///
-    /// - `tensor` holds integers.
+    /// - `tensor` holds floats.
     /// - No clone of `tensor` outlives the call: fusion may consume the storage of a tensor it
     ///   holds alone, and a backend whose handles are ids, such as a router, shares that id.
+    ///
+    /// # Panics
+    ///
+    /// When `tensor` holds no floats, before anything is registered.
+    pub fn float_from_backend(tensor: FloatTensor<B>) -> FloatTensor<Self> {
+        let dtype = tensor.dtype();
+        assert!(
+            dtype.is_float(),
+            "a float tensor holds floats, not {dtype:?}"
+        );
+        registered::<B, _>(tensor, B::float_tensor_handle)
+    }
+
+    /// [`float_from_backend`](Self::float_from_backend) for a tensor of integers.
+    ///
+    /// # Assumptions
+    ///
+    /// - `tensor` holds integers.
+    /// - Those of [`float_from_backend`](Self::float_from_backend) on its clones.
     ///
     /// # Panics
     ///
@@ -55,6 +74,25 @@ impl<B: FusionBackend> Fusion<B> {
             "an int tensor holds integers, not {dtype:?}"
         );
         registered::<B, _>(tensor, B::int_tensor_handle)
+    }
+
+    /// [`float_from_backend`](Self::float_from_backend) for a tensor of booleans.
+    ///
+    /// # Assumptions
+    ///
+    /// - `tensor` holds booleans.
+    /// - Those of [`float_from_backend`](Self::float_from_backend) on its clones.
+    ///
+    /// # Panics
+    ///
+    /// When `tensor` holds no booleans, before anything is registered.
+    pub fn bool_from_backend(tensor: BoolTensor<B>) -> BoolTensor<Self> {
+        let dtype = tensor.dtype();
+        assert!(
+            dtype.is_bool(),
+            "a bool tensor holds booleans, not {dtype:?}"
+        );
+        registered::<B, _>(tensor, B::bool_tensor_handle)
     }
 }
 
