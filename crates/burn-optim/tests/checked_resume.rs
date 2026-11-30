@@ -1,0 +1,92 @@
+use burn_core::tensor::TensorData;
+use burn_optim::{LionConfig, OptimizerRecord, SgdConfig};
+use burn_pack::{Tensor, Writer};
+
+fn field(name: &str, id: u64, data: TensorData) -> Tensor {
+    let (bytes, shape, dtype) = data.into_parts();
+    Tensor::new(name.into(), dtype, shape, Some(id), bytes)
+}
+
+#[test]
+fn resume_rejects_incompatible_momentum_and_warm_start_keeps_compatible_parameters() {
+    let bytes = Writer::new(vec![
+        field("7.momentum.codes", 7, TensorData::from([1_i8])),
+        field("7.momentum.scales", 7, TensorData::from([0.5_f32])),
+        field("9.momentum", 9, TensorData::from([3.0_f32])),
+    ])
+    .with_scalar("7.__rank", 1_usize.into())
+    .with_scalar("9.__rank", 1_usize.into())
+    .into_bytes()
+    .unwrap();
+    let error = LionConfig::new()
+        .init()
+        .from_bytes(bytes.clone())
+        .err()
+        .expect("the configured optimizer expects a momentum tensor");
+    assert!(error.to_string().contains("7.momentum"), "{error}");
+    let optim = LionConfig::new()
+        .init()
+        .warm_start(OptimizerRecord::from_bytes(bytes).unwrap());
+    let record = burn_pack::Reader::from_bytes(optim.into_bytes().unwrap()).unwrap();
+    assert_eq!(record.tensor_names(), ["9.momentum"]);
+}
+
+#[test]
+fn present_optional_component_must_decode_all_required_fields() {
+    let bytes = Writer::new(vec![field(
+        "12.momentum.codes",
+        12,
+        TensorData::from([1_i8]),
+    )])
+    .into_bytes()
+    .unwrap();
+    let error = SgdConfig::new()
+        .init()
+        .from_bytes(bytes)
+        .err()
+        .expect("a present momentum component requires a velocity tensor");
+    assert!(error.to_string().contains("12.momentum"), "{error}");
+}
+
+#[test]
+fn checked_weight_policy_distinguishes_empty_auxiliary_from_unexpected_fields() {
+    use burn_core::tensor::FloatDType;
+    use burn_optim::{ModuleOptimizer, OptimizerPrecision};
+
+    let direct = || {
+        ModuleOptimizer::from(
+            OptimizerPrecision::new(FloatDType::F32).wrap(SgdConfig::new().build()),
+        )
+    };
+    let record = |tensors| {
+        Writer::new(tensors)
+            .with_scalar("12.__rank", 1_usize.into())
+            .with_scalar("12.__precision.master", true.into())
+            .into_bytes()
+            .unwrap()
+    };
+
+    direct().from_bytes(record(vec![])).unwrap();
+    let error = direct()
+        .from_bytes(record(vec![field(
+            "12.__precision.master.history",
+            12,
+            TensorData::from([1_i8]),
+        )]))
+        .err()
+        .expect("the direct weight policy has no auxiliary tensors");
+    assert!(
+        error.to_string().contains("12.__precision.master.history"),
+        "{error}"
+    );
+}
+
+#[test]
+fn checked_resume_requires_the_parameter_rank_for_encoded_statistics() {
+    let bytes = Writer::new(vec![field("7.momentum", 7, TensorData::from([1.0_f32]))])
+        .with_scalar("7.__precision.stored-statistics", true.into())
+        .into_bytes()
+        .unwrap();
+    let error = LionConfig::new().init().from_bytes(bytes).err().unwrap();
+    assert!(error.to_string().contains("Missing __rank"), "{error}");
+}

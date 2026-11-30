@@ -93,8 +93,16 @@ impl StateSink {
 #[derive(Default, Debug)]
 pub struct StateSource {
     precision: LoadPrecision,
+    checked: bool,
+    invalid_field: Option<String>,
     tensors: BTreeMap<String, TensorData>,
-    scalars: BTreeMap<String, Scalar>,
+    scalars: BTreeMap<String, RecordedScalar>,
+}
+
+#[derive(Debug)]
+struct RecordedScalar {
+    value: Scalar,
+    read: bool,
 }
 
 impl StateSource {
@@ -102,8 +110,13 @@ impl StateSource {
     pub fn new(scalars: BTreeMap<String, Scalar>) -> Self {
         Self {
             tensors: BTreeMap::new(),
-            scalars,
+            scalars: scalars
+                .into_iter()
+                .map(|(name, value)| (name, RecordedScalar { value, read: false }))
+                .collect(),
             precision: LoadPrecision::Compatible,
+            checked: false,
+            invalid_field: None,
         }
     }
 
@@ -120,6 +133,101 @@ impl StateSource {
     /// Take the tensor named `{prefix}.{leaf}`, if present.
     pub fn take_tensor(&mut self, prefix: &str, leaf: &str) -> Option<TensorData> {
         self.tensors.remove(&join_path(prefix, leaf))
+    }
+
+    pub(super) fn check_fields(&mut self) {
+        self.checked = true;
+    }
+
+    pub(super) fn check_auxiliary(&mut self, path: &str) {
+        if !self.checked {
+            return;
+        }
+        let prefix = join_path(path, "");
+        let range = (Included(prefix.as_str()), Unbounded);
+        let unused =
+            if self.tensors.contains_key(path) || self.scalars.get(path).is_some_and(|s| !s.read) {
+                Some(path)
+            } else {
+                self.tensors
+                    .range::<str, _>(range)
+                    .next()
+                    .filter(|(key, _)| key.starts_with(&prefix))
+                    .map(|(key, _)| key.as_str())
+                    .or_else(|| {
+                        self.scalars
+                            .range::<str, _>(range)
+                            .take_while(|(key, _)| key.starts_with(&prefix))
+                            .find(|(_, scalar)| !scalar.read)
+                            .map(|(key, _)| key.as_str())
+                    })
+            };
+        if let Some(field) = unused {
+            self.invalid_field = Some(String::from(field));
+        }
+    }
+
+    /// Read a required field and retain its path when a checked resume fails.
+    #[doc(hidden)]
+    pub fn restore_required<T>(
+        &mut self,
+        prefix: &str,
+        leaf: &str,
+        load: impl FnOnce(&mut Self) -> Option<T>,
+    ) -> Option<T> {
+        let value = load(self);
+        if self.checked && value.is_none() && self.invalid_field.is_none() {
+            self.invalid_field = Some(join_path(prefix, leaf));
+        }
+        value
+    }
+
+    /// Restore a present optional field. Checked optimizer loads report fields whose
+    /// representation exists but cannot be reconstructed by the selected policy.
+    #[doc(hidden)]
+    pub fn restore_optional<T>(
+        &mut self,
+        path: &str,
+        load: impl FnOnce(&mut Self) -> Option<T>,
+    ) -> Option<T> {
+        if !self.has_record(path) {
+            return None;
+        }
+        let value = self.restore_required("", path, load);
+        if self.checked
+            && value.is_some()
+            && let Some(scalar) = self.scalars.get_mut(path)
+            && scalar.value == Scalar::Bool(true)
+        {
+            // Empty optional records are represented by a presence marker.
+            scalar.read = true;
+        }
+        value
+    }
+
+    pub(super) fn invalid_field(&self) -> Option<&str> {
+        self.invalid_field.as_deref()
+    }
+
+    pub(super) fn unused_field(&self) -> Option<&str> {
+        if !self.checked {
+            return None;
+        }
+        // Bare optimizers may intentionally import just the statistics from precision wrappers.
+        let reserved = |name: &str| {
+            name.split_once('.')
+                .is_some_and(|(_, leaf)| leaf == "__rank" || leaf.starts_with("__precision."))
+        };
+        self.tensors
+            .keys()
+            .find(|name| !reserved(name))
+            .or_else(|| {
+                self.scalars
+                    .iter()
+                    .find(|(name, scalar)| !scalar.read && !reserved(name))
+                    .map(|(name, _)| name)
+            })
+            .map(String::as_str)
     }
 
     pub(super) fn begin_parameter(&mut self, prefix: &str) {
@@ -150,11 +258,22 @@ impl StateSource {
     ) -> Option<Tensor<D, K>> {
         let data = self.take_tensor(prefix, leaf)?;
         let dtype = data.dtype();
+        if data.rank() != D {
+            return None;
+        }
         let compatible = match K::KIND {
             Kind::Float => dtype.is_float(),
             Kind::Int => dtype.is_int() || dtype.is_uint(),
             Kind::Bool => false, // Bool storage is device-specific.
         };
+        if self.checked || matches!(self.precision, LoadPrecision::Recorded) {
+            let kind_matches = compatible
+                || (K::KIND == Kind::Bool && dtype.is_bool())
+                || (K::KIND == Kind::Float && matches!(dtype, DType::QFloat(_)));
+            if !kind_matches {
+                return None;
+            }
+        }
         Some(match self.precision {
             LoadPrecision::ImportStatistics
                 if K::KIND == Kind::Float && matches!(dtype, DType::QFloat(_)) =>
@@ -173,7 +292,10 @@ impl StateSource {
 
     /// Read the scalar named `{prefix}.{leaf}`, if present.
     pub fn take_scalar(&mut self, prefix: &str, leaf: &str) -> Option<Scalar> {
-        self.scalars.get(&join_path(prefix, leaf)).copied()
+        let path = join_path(prefix, leaf);
+        let scalar = self.scalars.get_mut(&path)?;
+        scalar.read = true;
+        Some(scalar.value)
     }
 
     /// Whether any tensor or scalar leaf was recorded under `prefix` (a key beginning with
@@ -201,6 +323,10 @@ pub trait RecordState: Sized + Send + Sync + 'static {
     fn state_flatten(&self, prefix: &str, out: &mut StateSink);
 
     /// Rebuild a value from `src`, reading leaves named under `prefix`.
+    ///
+    /// Consume each saved tensor using [`StateSource::restore_tensor`] or
+    /// [`StateSource::take_tensor`] and read each saved scalar using [`StateSource::take_scalar`].
+    /// Checked optimizer resume reports unexpected fields left by the configured record type.
     ///
     /// Returns `None` when a required leaf is absent. The derive uses [`StateSource::has_record`] to
     /// restore optional nested states in older records. An explicit presence marker preserves

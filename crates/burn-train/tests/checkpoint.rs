@@ -93,6 +93,36 @@ fn checkpoint_resume_continues_training() {
 }
 
 #[test]
+fn resume_reports_an_incompatible_optimizer_before_training() {
+    use burn_optim::{AdamConfig, LionConfig};
+    use burn_train::Learner;
+
+    let dir = tempfile::tempdir().unwrap();
+    let device = Device::flex().autodiff();
+    let training = || {
+        let (train, valid) = make_dataloaders();
+        SupervisedTraining::new(dir.path(), train, valid)
+            .with_default_checkpointers()
+            .with_checkpointing_strategy(KeepLastNCheckpoints::new(1))
+            .with_application_logger(None)
+    };
+    let adam = Learner::new(ToyModel::new(&device), AdamConfig::new().init(), 0.01);
+    assert!(training().num_epochs(1).launch(adam).error.is_none());
+
+    let lion = Learner::new(ToyModel::new(&device), LionConfig::new().init(), 0.01);
+    let result = training().checkpoint(1).num_epochs(2).launch(lion);
+    let error = result
+        .error
+        .expect("incompatible optimizer should stop training");
+    assert!(matches!(
+        error.as_ref(),
+        burn_train::TrainingError::Checkpoint(_)
+    ));
+    assert!(error.to_string().contains("parameter"), "{error}");
+    assert!(!dir.path().join("checkpoint/model-2.bpk").exists());
+}
+
+#[test]
 fn checkpoint_restores_model_weights() {
     let dir = tempfile::tempdir().expect("create temp dir");
     let dir_path = dir.path().to_path_buf();

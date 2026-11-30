@@ -5,7 +5,6 @@ use burn_core::tensor::{DType, FloatDType, Tensor};
 pub(crate) enum ComputePrecision {
     Input,
     PromoteHalf,
-    Fixed(FloatDType),
 }
 
 impl ComputePrecision {
@@ -16,7 +15,6 @@ impl ComputePrecision {
         update: impl FnOnce(Tensor<D>, Tensor<D>) -> (Tensor<D>, S),
     ) -> (Tensor<D>, S) {
         let dtype = match self {
-            Self::Fixed(dtype) => dtype,
             Self::PromoteHalf if matches!(model.dtype(), DType::F16 | DType::BF16) => {
                 FloatDType::F32
             }

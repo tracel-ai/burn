@@ -182,17 +182,21 @@ Choose how a parameter receives updates:
   that value after rounding are lost.
 - `wrap_with_master_weights(adamw)` keeps the unrounded result for the next step when the model
   and compute dtypes differ. The model receives a copy cast to its own dtype. This costs one
-  additional compute-dtype tensor per such parameter. Reset optimizer state if you replace the
-  model weights outside the optimizer.
+  additional compute-dtype tensor per such parameter.
+- `wrap_with_weight_storage(adamw, policy)` accepts a `WeightStorage` implementation. For example,
+  a policy can keep the rounded model weight and save only a correction for the next update.
+  To resume training, load the matching model and optimizer checkpoints. Call `reset_state` if
+  you replace model weights independently of their optimizer state.
 
-Both modes accept floating-point model parameters. The optimizer restores statistics to the
+These policies operate on floating-point model parameters. The optimizer restores statistics to the
 compute dtype before evaluating the equation and encodes them after calculating the new weight.
 Integer counters retain their types. Each dtype must be supported on the update device.
 
 To select precision per parameter group, pass the wrapped optimizer to `with_group`. Supply
 clipping with `ModuleOptimizer::with_grad_clipping` or the group's clipping argument.
-For `step_multi`, gradients are accumulated across devices first. Module-wide norm clipping uses the accumulated gradients. Each group then prepares its gradient
-in the compute dtype before any per-parameter clipping.
+For `step_multi`, gradients are accumulated across devices first. Module-wide norm clipping uses
+the accumulated gradients. Each group then prepares its gradient in the compute dtype before any
+per-parameter clipping.
 
 ### Choosing storage per statistic
 
@@ -215,12 +219,17 @@ To supply your own format, implement `StatisticCodec` for a type in your crate. 
 deriving `RecordState`, such as integer codes and a scale per block. Implement `decode` to recover
 the original shape in the requested compute dtype, and `to_device` to move all encoded leaves.
 Pass your codec directly to `AdamMomentStorage::new(my_codec, FloatDType::F32)`. Burn handles the
-step counter, optional maximum and checkpoint paths. Adam and AdamW use the same row-wise encoder
-in the [downstream codec example](https://github.com/tracel-ai/burn/blob/main/crates/burn-optim/tests/state_storage.rs).
+step counter, optional maximum and checkpoint paths.
 
 For other state layouts, an `OptimizerStateMapper` can select self-describing tensor formats by
 record path. Implement `OptimizerStateStorage<MyOptimizer>` to define a whole-record policy
-that delegates individual tensors to the same `StatisticCodec` implementations.
+that delegates individual tensors to the same `StatisticCodec` implementations. For example,
+an AdaGrad policy can encode `state.lr_decay.sum` using the same codec as an Adam moment and
+retain `state.lr_decay.time` as an integer. See the [downstream codec example](https://github.com/tracel-ai/burn/blob/main/crates/burn-optim/tests/state_storage.rs).
+
+Compression reduces the state retained between updates. During an update, the portable optimizer
+decodes each statistic for the equation and re-encodes the result. Include these temporary tensors
+when estimating peak memory.
 
 Resume from a matching model checkpoint with the same group definitions and storage policy.
 Checkpoints persist the stored tensors in their actual dtypes and include any master weights.
@@ -231,7 +240,19 @@ with the same tensor paths, it loads floating statistics in the load device's de
 decoding native quantized statistics as needed. This import requires that dtype to be suitable for
 the bare optimizer's update. For mixed-dtype groups, select the compute dtype explicitly.
 An ordinary custom optimizer loading its own quantized state retains the recorded scheme.
-A custom record determines its own schema compatibility.
+For a custom codec, include any scales, layout information, and format version needed to
+interpret its payload in its checkpoint record. Matching field names alone cannot distinguish
+two codecs that interpret the same bytes differently.
+
+### Choosing weight storage
+
+A `WeightStorage` policy reconstructs a parameter from the model weight and its optional saved
+record. After the equation runs, the policy receives the unrounded update and returns both the
+weight in the model dtype and the record for the next step. The optimizer handles this record
+alongside the statistics during checkpointing and device migration. Use `DirectWeights` or
+`FullMasterWeights` directly when a custom policy delegates to the built-in behavior. The
+[downstream weight policy example](https://github.com/tracel-ai/burn/blob/main/crates/burn-optim/tests/weight_storage.rs)
+shows how a narrower correction preserves updates that would otherwise round away.
 
 ## Optimizer State and Records
 
@@ -250,6 +271,12 @@ An optimizer record is keyed by `ParamId`. It contains named tensor leaves, type
 tensor rank, and the parameter path used to restore parameter-group routing. State tensors are moved
 to the corresponding parameter device on the next step, so loading does not require a device
 argument. The `Learner` handles optimizer checkpoints automatically when checkpointers are enabled.
+
+Use `ModuleOptimizer::try_load_record` to resume from an in-memory record. It returns a
+validation error identifying the parameter when its recorded state cannot be reconstructed.
+The file and byte loaders also check the record. For an intentional partial warm start,
+`ModuleOptimizer::warm_start` loads the parameters it can reconstruct. The existing
+`load_record` method retains that behavior.
 
 Optimizer checkpoints restore numeric state tensors in their saved dtype. The load device and
 the training device must support that dtype.

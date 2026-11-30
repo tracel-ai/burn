@@ -1,5 +1,5 @@
 use crate::checkpoint::{
-    AsyncCheckpointer, Checkpointer, CheckpointingAction, CheckpointingStrategy,
+    AsyncCheckpointer, Checkpointer, CheckpointerError, CheckpointingAction, CheckpointingStrategy,
 };
 use crate::metric::store::EventStoreClient;
 use crate::{
@@ -119,12 +119,10 @@ impl<M: LearnerModel> Learner<M> {
         self.model = self.model.clone().load_record(record);
     }
 
-    /// Load the state of the learner's optimizer from a [record](OptimizerRecord).
-    ///
-    /// No device is needed: the optimizer state is migrated to each parameter's device on the next
-    /// step (see [`ModuleOptimizer::load_record`](burn_optim::ModuleOptimizer::load_record)).
+    /// Warm-start the optimizer from the compatible parameter states in a record.
+    /// Supervised checkpoint resume uses [`ModuleOptimizer::try_load_record`] instead.
     pub fn load_optim(&mut self, record: OptimizerRecord) {
-        self.optim = self.optim.clone().load_record(record);
+        self.optim = self.optim.clone().warm_start(record);
     }
 
     /// Load the state of the learner's scheduler from a [record](LrSchedulerRecord).
@@ -198,25 +196,31 @@ impl<M: LearnerModel> LearningCheckpointer<M> {
     /// state is migrated to each parameter's device on the next step. The training device is fixed
     /// earlier, when the learner's model is created/forked.
     pub fn load_checkpoint(&self, mut learner: Learner<M>, epoch: usize) -> Learner<M> {
-        let record = self
-            .model
-            .restore(epoch)
-            .expect("Can load model checkpoint.");
-        learner.load_model(record);
-
-        let record = self
-            .optim
-            .restore(epoch)
-            .expect("Can load optimizer checkpoint.");
-        learner.load_optim(record);
-
-        let record = self
-            .lr_scheduler
-            .restore(epoch)
-            .expect("Can load learning rate scheduler checkpoint.");
-        learner.load_scheduler(record);
-
+        self.restore(&mut learner, epoch)
+            .expect("Cannot resume learner from checkpoint");
         learner
+    }
+
+    pub(crate) fn restore(
+        &self,
+        learner: &mut Learner<M>,
+        epoch: usize,
+    ) -> Result<(), CheckpointerError> {
+        let optim = learner
+            .optim
+            .clone()
+            .try_load_record(self.optim.restore(epoch)?)
+            .map_err(CheckpointerError::Record)?;
+        let scheduler = self.lr_scheduler.restore(epoch)?;
+
+        learner.model = learner
+            .model
+            .clone()
+            .try_load_record(self.model.restore(epoch)?)
+            .map_err(CheckpointerError::Record)?;
+        learner.optim = optim;
+        learner.load_scheduler(scheduler);
+        Ok(())
     }
 }
 

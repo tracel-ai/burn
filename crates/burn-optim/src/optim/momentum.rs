@@ -23,7 +23,8 @@ pub struct MomentumConfig {
 /// State of [momentum](Momentum).
 #[derive(RecordState, Clone, new, crate::StateMappable)]
 pub struct MomentumState<const D: usize> {
-    velocity: Tensor<D>,
+    /// Gradient velocity carried into the next momentum update.
+    pub velocity: Tensor<D>,
 }
 
 /// Momentum implementation that transforms gradients.

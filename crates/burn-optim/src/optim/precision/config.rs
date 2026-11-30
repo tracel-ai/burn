@@ -1,4 +1,4 @@
-use super::{master::MasterWeights, optimizer::PrecisionOptimizer};
+use super::{DirectWeights, FullMasterWeights, WeightStorage, optimizer::PrecisionOptimizer};
 use crate::{Optimizer, OptimizerStateStorage};
 use burn_core::tensor::FloatDType;
 use serde::{Deserialize, Serialize};
@@ -34,12 +34,14 @@ impl<S> OptimizerPrecision<S> {
     }
 
     /// Start each update from the model parameter. Round the result back to its original dtype.
+    /// Use [`ModuleOptimizer::warm_start`](crate::ModuleOptimizer::warm_start) to import matching
+    /// statistics from a policy that retains auxiliary weights and continue from the model.
     pub fn wrap<O>(self, optimizer: O) -> impl Optimizer
     where
         O: Optimizer,
         S: OptimizerStateStorage<O>,
     {
-        PrecisionOptimizer::new(optimizer, self.compute, self.storage)
+        self.wrap_with_weight_storage(optimizer, DirectWeights)
     }
 
     /// Accumulate updates in the compute dtype. When the model has a different dtype,
@@ -50,7 +52,17 @@ impl<S> OptimizerPrecision<S> {
         O: Optimizer,
         S: OptimizerStateStorage<O>,
     {
-        let dtype = self.compute;
-        MasterWeights::new(self.wrap(optimizer), dtype)
+        self.wrap_with_weight_storage(optimizer, FullMasterWeights)
+    }
+
+    /// Choose how the optimizer reconstructs a weight and stores its unrounded update.
+    /// Checked checkpoint loads require a compatible auxiliary record when one is present.
+    pub fn wrap_with_weight_storage<O, W>(self, optimizer: O, weights: W) -> impl Optimizer
+    where
+        O: Optimizer,
+        S: OptimizerStateStorage<O>,
+        W: WeightStorage,
+    {
+        PrecisionOptimizer::new(optimizer, self.compute, self.storage, weights)
     }
 }

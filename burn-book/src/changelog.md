@@ -1215,6 +1215,11 @@ For example, update custom progress logger implementations:
   compute dtype overrides Adafactor’s default FP32 promotion for F16 and BF16 parameters.
   Custom optimizer states can mix floating statistics with integer and boolean tensors, and
   ordinary checkpoints preserve their native quantized leaves.
+- Custom `WeightStorage` policies can retain a correction alongside the model weight. Built-in
+  per-parameter optimizers expose their state so external codecs can encode their accumulators.
+- Optimizer file and byte loads and learner checkpoint resume now report incompatible records.
+  Use `ModuleOptimizer::try_load_record` for checked in-memory resume or `warm_start` for a
+  partial warm start.
 
 #### Optimizer-step metrics
 

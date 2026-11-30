@@ -266,24 +266,62 @@ impl ModuleOptimizer {
         }
     }
 
-    /// Load the optimizer state from an [`OptimizerRecord`].
+    /// Load compatible parameter states and reinitialize the others on their next update.
+    /// For checked resume, use [`Self::try_load_record`].
+    pub fn load_record(self, record: OptimizerRecord) -> Self {
+        self.warm_start(record)
+    }
+
+    /// Warm-start from a partial record. Parameters whose state cannot be reconstructed
+    /// start with fresh statistics on their next update.
+    pub fn warm_start(mut self, record: OptimizerRecord) -> Self {
+        self.restore_record(record, false)
+            .expect("permissive optimizer loading skips incompatible states");
+        self
+    }
+
+    /// Resume every recorded parameter using the configured optimizer and storage policy.
+    /// The default device must support the recorded representations. States migrate to
+    /// each gradient's device on the next update.
     ///
-    /// State tensors are materialized on the default device, which must support their recorded
-    /// numeric dtypes. The next [`step`](ModuleOptimizer::step) moves each parameter's state to
-    /// its gradient's device, which must also support the saved dtypes.
-    pub fn load_record(mut self, record: OptimizerRecord) -> Self {
+    /// # Errors
+    ///
+    /// Returns a validation error when a parameter record is structurally incompatible.
+    /// Codecs with identical record layouts must agree on how to interpret their contents.
+    /// Loading into a bare optimizer intentionally imports only the statistics. This discards
+    /// auxiliary weights and can round floating statistics to the load device's default dtype.
+    pub fn try_load_record(mut self, record: OptimizerRecord) -> Result<Self, RecordError> {
+        self.restore_record(record, true)?;
+        Ok(self)
+    }
+
+    fn restore_record(
+        &mut self,
+        record: OptimizerRecord,
+        checked: bool,
+    ) -> Result<(), RecordError> {
         let device = Device::default();
-        let mut ranks: BTreeMap<u64, usize> = BTreeMap::new();
+        let mut ranks: BTreeMap<u64, Option<usize>> = BTreeMap::new();
         let mut paths: BTreeMap<u64, String> = BTreeMap::new();
 
-        // Recover each parameter's rank from its persisted `__rank` scalar (authoritative). Keys
-        // are `"{param_id}.__rank"`, so strip the dotted suffix to recover the id.
-        let suffix = alloc::format!(".{RANK_KEY}");
-        for (name, value) in record.scalars.iter() {
-            if let Some(id_str) = name.strip_suffix(&suffix)
-                && let (Ok(id), Ok(rank)) = (id_str.parse::<u64>(), usize::try_from(*value))
-            {
+        for (name, value) in &record.scalars {
+            let Some((parameter, field)) = name.split_once('.') else {
+                continue;
+            };
+            let Ok(id) = parameter.parse::<u64>() else {
+                continue;
+            };
+            if field == RANK_KEY {
+                let rank = usize::try_from(*value).ok();
+                if checked && rank.is_none() {
+                    return Err(RecordError::Validation(alloc::format!(
+                        "Invalid optimizer parameter rank {name} = {value:?}"
+                    )));
+                }
                 ranks.insert(id, rank);
+            } else if field.starts_with("__precision.") {
+                // A codec can store a matrix as flat codes. Only __rank identifies the parameter.
+                ranks.entry(id).or_insert(None);
             }
         }
 
@@ -294,6 +332,9 @@ impl ModuleOptimizer {
         }
 
         let mut source = StateSource::new(record.scalars);
+        if checked {
+            source.check_fields();
+        }
 
         for tensor in record.tensors {
             let RecordTensor {
@@ -301,22 +342,59 @@ impl ModuleOptimizer {
                 param_id,
                 data,
             } = tensor;
-            let id = param_id.expect("Optimizer record tensors should carry a parameter id.");
+            let Some(id) = param_id else {
+                if checked {
+                    return Err(RecordError::Validation(alloc::format!(
+                        "Missing parameter id for optimizer tensor {name}"
+                    )));
+                }
+                continue;
+            };
+            if checked && name.split('.').next().and_then(|id| id.parse::<u64>().ok()) != Some(id) {
+                return Err(RecordError::Validation(alloc::format!(
+                    "Optimizer tensor {name} does not belong to parameter {id}"
+                )));
+            }
             // Fall back to inferring rank from a tensor shape if no `__rank` scalar was present.
-            ranks.entry(id).or_insert(data.rank());
+            ranks.entry(id).or_insert(Some(data.rank()));
             source.insert_tensor(name, data);
+        }
+
+        if checked && let Some(id) = paths.keys().find(|id| !ranks.contains_key(id)) {
+            return Err(RecordError::Validation(alloc::format!(
+                "Missing optimizer state for parameter {id}"
+            )));
         }
 
         let mut states = HashMap::new();
         for (id, rank) in ranks {
+            let Some(rank) = rank else {
+                if checked {
+                    return Err(RecordError::Validation(alloc::format!(
+                        "Missing {RANK_KEY} for precision optimizer parameter {id}"
+                    )));
+                }
+                continue;
+            };
             let prefix = id.to_string();
             let path = paths.get(&id);
             let group_index = matching_group(&self.optimizers, id.into(), path.map(String::as_str));
             let optim = &self.optimizers[group_index].optim;
             source.begin_parameter(&prefix);
-            // Skip parameters whose state can't be reconstructed (truncated/foreign record); they
-            // are re-initialized lazily on the next step rather than aborting the load.
-            if let Some(state) = optim.state_unflatten(rank, &prefix, &mut source, &device) {
+            let state = optim.state_unflatten(rank, &prefix, &mut source, &device);
+            if checked {
+                if let Some(field) = source.invalid_field() {
+                    return Err(RecordError::Validation(alloc::format!(
+                        "Missing or incompatible optimizer field {field} for parameter {id}"
+                    )));
+                }
+                if state.is_none() {
+                    return Err(RecordError::Validation(alloc::format!(
+                        "Missing or incompatible optimizer state for parameter {id}"
+                    )));
+                }
+            }
+            if let Some(state) = state {
                 states.insert(
                     ParamId::from(id),
                     OptimizationContext {
@@ -328,8 +406,13 @@ impl ModuleOptimizer {
             }
         }
 
+        if let Some(field) = source.unused_field() {
+            return Err(RecordError::Validation(alloc::format!(
+                "Unexpected optimizer state field {field} for the configured policy"
+            )));
+        }
         self.param_context = states;
-        self
+        Ok(())
     }
 
     /// Serialize the optimizer state to an in-memory burnpack byte buffer.
@@ -339,7 +422,7 @@ impl ModuleOptimizer {
 
     /// Load the optimizer state from an in-memory burnpack byte buffer.
     pub fn from_bytes(self, bytes: Bytes) -> Result<Self, RecordError> {
-        Ok(self.load_record(OptimizerRecord::from_bytes(bytes)?))
+        self.try_load_record(OptimizerRecord::from_bytes(bytes)?)
     }
 
     /// Save the optimizer state to a burnpack file on disk.
@@ -351,7 +434,7 @@ impl ModuleOptimizer {
     /// Load the optimizer state from a burnpack file on disk.
     #[cfg(feature = "std")]
     pub fn load<P: AsRef<std::path::Path>>(self, path: P) -> Result<Self, RecordError> {
-        Ok(self.load_record(OptimizerRecord::load(path)?))
+        self.try_load_record(OptimizerRecord::load(path)?)
     }
 }
 

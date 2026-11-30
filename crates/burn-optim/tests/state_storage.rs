@@ -1,11 +1,12 @@
-//! A downstream statistic codec used with the same moment policy by Adam and AdamW.
+//! Reuse a downstream statistic codec for Adam moments and the AdaGrad accumulator.
 use burn_core::{
     module::Param,
     tensor::{DType, Device, FloatDType, Int, IntDType, Tensor},
 };
 use burn_optim::{
-    AdamConfig, AdamMomentStorage, AdamWConfig, GradientsParams, ModuleOptimizer,
-    OptimizerPrecision, RecordState, StatisticCodec,
+    AdaGrad, AdaGradConfig, AdaGradState, AdamConfig, AdamMomentStorage, AdamWConfig,
+    GradientsParams, LrDecayState, ModuleOptimizer, OptimizerPrecision, OptimizerStateStorage,
+    RecordState, StatisticCodec,
 };
 
 /// Use each row along the last dimension as a quantization block.
@@ -120,4 +121,91 @@ fn adam_and_adamw_resume_with_the_same_rowwise_first_moment_codec() {
             );
         }
     }
+}
+
+#[derive(Clone)]
+struct AdaGradStorage<C>(C);
+
+#[derive(Clone, RecordState)]
+struct StoredAdaGrad<S: RecordState> {
+    time: usize,
+    sum: S,
+}
+
+impl<C: StatisticCodec> OptimizerStateStorage<AdaGrad> for AdaGradStorage<C> {
+    type Stored<const D: usize> = StoredAdaGrad<C::Encoded<D>>;
+
+    fn store<const D: usize>(&self, state: AdaGradState<D>) -> Self::Stored<D> {
+        StoredAdaGrad {
+            time: state.lr_decay.time,
+            sum: self.0.encode(state.lr_decay.sum),
+        }
+    }
+
+    fn restore<const D: usize>(
+        &self,
+        stored: Self::Stored<D>,
+        compute: FloatDType,
+    ) -> AdaGradState<D> {
+        AdaGradState {
+            lr_decay: LrDecayState {
+                time: stored.time,
+                sum: self.0.decode(stored.sum, compute),
+            },
+        }
+    }
+
+    fn to_device<const D: usize>(stored: Self::Stored<D>, device: &Device) -> Self::Stored<D> {
+        StoredAdaGrad {
+            time: stored.time,
+            sum: C::to_device::<D>(stored.sum, device),
+        }
+    }
+}
+
+#[test]
+fn adagrad_resumes_with_a_quantized_accumulator_and_learning_rate_decay() {
+    let device = Device::default();
+    let create = || {
+        let optimizer = AdaGradConfig::new()
+            .with_lr_decay(1.)
+            .with_epsilon(0.)
+            .build();
+        ModuleOptimizer::from(
+            OptimizerPrecision::new(FloatDType::F32)
+                .with_state_storage(AdaGradStorage(RowwiseI8))
+                .wrap(optimizer),
+        )
+    };
+    let param = Param::from_tensor(Tensor::<1>::zeros([2], &device.clone().autodiff()));
+    let mut optimizer = create();
+    let mut grads = GradientsParams::new();
+    grads.register(param.id, Tensor::<1>::from_floats([1., 0.1], &device));
+    let param = optimizer.step(0., param, grads);
+
+    let bytes = optimizer.into_bytes().unwrap();
+    let tensors = burn_pack::Reader::from_bytes(bytes.clone())
+        .unwrap()
+        .into_tensors()
+        .unwrap();
+    assert_eq!(tensors.len(), 2);
+    let codes = tensors
+        .iter()
+        .find(|t| t.name.ends_with(".sum.codes"))
+        .unwrap();
+    let scales = tensors
+        .iter()
+        .find(|t| t.name.ends_with(".sum.scales"))
+        .unwrap();
+    assert_eq!(codes.dtype, DType::I8);
+    assert_eq!(scales.dtype, DType::F32);
+
+    let mut resumed = create().from_bytes(bytes).unwrap();
+    let mut grads = GradientsParams::new();
+    grads.register(param.id, Tensor::<1>::from_floats([0., 0.1], &device));
+    let param = resumed.step(1., param, grads);
+    // 0.1² was stored as code 1 at scale 1/127. Step two halves the learning rate.
+    let expected = -0.5 * 0.1 / (1.0_f32 / 127. + 0.01).sqrt();
+    let weights = param.val().try_into_vec_as::<f32>().unwrap();
+    assert!((weights[1] - expected).abs() < 1e-6);
 }

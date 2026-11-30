@@ -296,7 +296,8 @@ impl RmsPropMomentum {
 /// Running momentum buffer used by [`RmsProp`].
 #[derive(RecordState, Clone, new, crate::StateMappable)]
 pub struct RmsPropMomentumState<const D: usize> {
-    buf: Tensor<D>,
+    /// Moving sum of normalized gradients.
+    pub buf: Tensor<D>,
 }
 
 impl<const D: usize> RmsPropMomentumState<D> {

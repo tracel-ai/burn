@@ -36,7 +36,8 @@ pub struct AdaGrad {
 /// AdaGrad state.
 #[derive(RecordState, Clone, new, crate::StateMappable)]
 pub struct AdaGradState<const D: usize> {
-    lr_decay: LrDecayState<D>,
+    /// Accumulated gradient squares and the step used for learning-rate decay.
+    pub lr_decay: LrDecayState<D>,
 }
 
 impl Optimizer for AdaGrad {
@@ -105,8 +106,10 @@ impl AdaGradConfig {
 /// Learning rate decay state (also includes sum state).
 #[derive(RecordState, new, Clone, crate::StateMappable)]
 pub struct LrDecayState<const D: usize> {
-    time: usize,
-    sum: Tensor<D>,
+    /// Number of updates applied to this parameter.
+    pub time: usize,
+    /// Elementwise sum of squared gradients over these updates.
+    pub sum: Tensor<D>,
 }
 
 #[derive(Clone)]

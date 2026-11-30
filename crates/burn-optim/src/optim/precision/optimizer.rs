@@ -1,26 +1,30 @@
-use super::{ComputePrecision, state::StoredState};
+use super::{WeightStorage, state::PrecisionState};
 use crate::{LearningRate, Optimizer, OptimizerStateStorage};
 use burn_core::tensor::{Device, FloatDType, Tensor};
 
 #[derive(Clone)]
-pub(super) struct PrecisionOptimizer<O, S> {
+pub(super) struct PrecisionOptimizer<O, S, W> {
     optimizer: O,
     compute: FloatDType,
     storage: S,
+    weights: W,
 }
 
-impl<O: Optimizer, S> PrecisionOptimizer<O, S> {
-    pub(super) fn new(optimizer: O, compute: FloatDType, storage: S) -> Self {
+impl<O: Optimizer, S, W> PrecisionOptimizer<O, S, W> {
+    pub(super) fn new(optimizer: O, compute: FloatDType, storage: S, weights: W) -> Self {
         Self {
             optimizer: optimizer.without_default_precision(),
             compute,
             storage,
+            weights,
         }
     }
 }
 
-impl<O: Optimizer, S: OptimizerStateStorage<O>> Optimizer for PrecisionOptimizer<O, S> {
-    type State<const D: usize> = StoredState<S::Stored<D>>;
+impl<O: Optimizer, S: OptimizerStateStorage<O>, W: WeightStorage> Optimizer
+    for PrecisionOptimizer<O, S, W>
+{
+    type State<const D: usize> = PrecisionState<S::Stored<D>, W::Auxiliary<D>>;
 
     fn prepare_gradient<const D: usize>(&self, grad: Tensor<D>) -> Tensor<D> {
         self.optimizer.prepare_gradient(grad).cast(self.compute)
@@ -33,19 +37,29 @@ impl<O: Optimizer, S: OptimizerStateStorage<O>> Optimizer for PrecisionOptimizer
         grad: Tensor<D>,
         state: Option<Self::State<D>>,
     ) -> (Tensor<D>, Option<Self::State<D>>) {
-        let statistics = state.map(|state| self.storage.restore::<D>(state.0, self.compute));
+        let model_dtype = model.dtype().into();
+        let (stored, auxiliary) = state
+            .map(|s| (s.statistics, s.auxiliary))
+            .unwrap_or_default();
+        let model = self.weights.restore(model, auxiliary, self.compute);
+        let statistics = stored.map(|state| self.storage.restore::<D>(state, self.compute));
         let (updated, statistics) =
-            ComputePrecision::Fixed(self.compute).apply(model, grad, |model, grad| {
-                self.optimizer.step(lr, model, grad, statistics)
-            });
-        (
-            updated,
-            statistics.map(|s| StoredState(self.storage.store::<D>(s))),
-        )
+            self.optimizer
+                .step(lr, model, grad.cast(self.compute), statistics);
+        let (model, auxiliary) = self.weights.store(updated, model_dtype);
+        let statistics = statistics.map(|state| self.storage.store::<D>(state));
+        let state = (statistics.is_some() || auxiliary.is_some()).then_some(PrecisionState {
+            statistics,
+            auxiliary,
+        });
+        (model, state)
     }
 
     fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> {
-        StoredState(S::to_device::<D>(state.0, device))
+        PrecisionState {
+            statistics: state.statistics.map(|s| S::to_device::<D>(s, device)),
+            auxiliary: state.auxiliary.map(|s| W::to_device::<D>(s, device)),
+        }
     }
 }
 

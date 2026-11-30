@@ -4,15 +4,16 @@ mod config;
 mod device_mapper;
 mod mappable;
 mod mapper;
-mod master;
 mod optimizer;
 mod path;
 mod state;
 mod statistic;
 mod storage;
+mod weight;
 pub use adam::AdamMomentStorage;
 pub use statistic::StatisticCodec;
 pub use storage::*;
+pub use weight::{DirectWeights, FullMasterWeights, WeightStorage};
 
 pub(crate) use compute::ComputePrecision;
 pub use config::*;

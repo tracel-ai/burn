@@ -125,14 +125,12 @@ fn try_derive_impl(
     };
 
     let mut flatten = Vec::new();
-    let mut unflatten = Vec::new();
     let mut ctor = Vec::new();
 
     for field in fields {
         let ident = field.ident.as_ref().unwrap();
         let leaf = ident.to_string();
         let ty = &field.ty;
-        ctor.push(quote! { #ident });
 
         let (write, read) = match classify(ty)? {
             FieldKind::Tensor => (
@@ -140,7 +138,7 @@ fn try_derive_impl(
                     out.push_tensor(prefix, #leaf, self.#ident.clone().into_data());
                 },
                 quote! {
-                    let #ident = src.restore_tensor(prefix, #leaf, device)?;
+                    src.restore_required(prefix, #leaf, |src| src.restore_tensor(prefix, #leaf, device))?
                 },
             ),
             FieldKind::OptionTensor => (
@@ -150,7 +148,9 @@ fn try_derive_impl(
                     }
                 },
                 quote! {
-                    let #ident = src.restore_tensor(prefix, #leaf, device);
+                    src.restore_optional(&__optim::join_path(prefix, #leaf), |src| {
+                        src.restore_tensor(prefix, #leaf, device)
+                    })
                 },
             ),
             FieldKind::VecTensor => (
@@ -166,18 +166,19 @@ fn try_derive_impl(
                     }
                 },
                 quote! {
-                    let #ident = {
-                        let __len = <usize as ::core::convert::TryFrom<_>>::try_from(
-                            src.take_scalar(prefix, concat!(#leaf, ".len"))?,
-                        )
-                        .ok()?;
-                        let mut __items = <#ty>::with_capacity(__len);
+                    {
+                        let __len = src.restore_required(prefix, concat!(#leaf, ".len"), |src| {
+                            <usize as ::core::convert::TryFrom<_>>::try_from(
+                                src.take_scalar(prefix, concat!(#leaf, ".len"))?,
+                            ).ok()
+                        })?;
+                        let mut __items = <#ty>::new();
                         for __index in 0..__len {
                             let __leaf = __optim::join_index(#leaf, __index);
-                            __items.push(src.restore_tensor(prefix, &__leaf, device)?);
+                            __items.push(src.restore_required(prefix, &__leaf, |src| src.restore_tensor(prefix, &__leaf, device))?);
                         }
                         __items
-                    };
+                    }
                 },
             ),
             FieldKind::Scalar => (
@@ -185,10 +186,9 @@ fn try_derive_impl(
                     out.push_scalar(prefix, #leaf, ::core::convert::Into::into(self.#ident));
                 },
                 quote! {
-                    let #ident = <#ty as ::core::convert::TryFrom<_>>::try_from(
-                        src.take_scalar(prefix, #leaf)?,
-                    )
-                    .ok()?;
+                    src.restore_required(prefix, #leaf, |src| {
+                        <#ty as ::core::convert::TryFrom<_>>::try_from(src.take_scalar(prefix, #leaf)?).ok()
+                    })?
                 },
             ),
             FieldKind::OptionScalar(inner) => (
@@ -198,9 +198,9 @@ fn try_derive_impl(
                     }
                 },
                 quote! {
-                    let #ident: Option<#inner> = src.take_scalar(prefix, #leaf).and_then(|__s| {
-                        <#inner as ::core::convert::TryFrom<_>>::try_from(__s).ok()
-                    });
+                    src.restore_optional(&__optim::join_path(prefix, #leaf), |src| {
+                        <#inner as ::core::convert::TryFrom<_>>::try_from(src.take_scalar(prefix, #leaf)?).ok()
+                    })
                 },
             ),
             FieldKind::Nested => (
@@ -211,10 +211,12 @@ fn try_derive_impl(
                     }
                 },
                 quote! {
-                    let #ident = {
+                    {
                         let __path = __optim::join_path(prefix, #leaf);
-                        <#ty as __optim::RecordState>::state_unflatten(&__path, src, device)?
-                    };
+                        src.restore_required(prefix, #leaf, |src| {
+                            <#ty as __optim::RecordState>::state_unflatten(&__path, src, device)
+                        })?
+                    }
                 },
             ),
             FieldKind::OptionNested(inner) => (
@@ -225,19 +227,17 @@ fn try_derive_impl(
                     }
                 },
                 quote! {
-                    let #ident = {
+                    {
                         let __path = __optim::join_path(prefix, #leaf);
-                        if src.has_record(&__path) {
+                        src.restore_optional(&__path, |src| {
                             <#inner as __optim::RecordState>::state_unflatten(&__path, src, device)
-                        } else {
-                            None
-                        }
-                    };
+                        })
+                    }
                 },
             ),
         };
         flatten.push(write);
-        unflatten.push(read);
+        ctor.push(quote!(#ident: #read));
     }
 
     let root = optim_path(packages)?;
@@ -254,7 +254,6 @@ fn try_derive_impl(
                     src: &mut __optim::StateSource,
                     device: &__optim::Device,
                 ) -> Option<Self> {
-                    #(#unflatten)*
                     Some(Self { #(#ctor),* })
                 }
             }
