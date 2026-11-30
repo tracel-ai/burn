@@ -172,7 +172,7 @@ impl From<CubeTensor> for CubeFusionHandle {
 mod tests {
     use crate::{CubeBackend, CubeDevice, ops::into_data_sync};
     use burn_backend::{
-        BoolStore, DType, Scalar, TensorData,
+        DType, DeviceOps, Scalar, TensorData,
         ops::{BoolTensorOps, FloatTensorOps, IntTensorOps},
     };
     use burn_fusion::Fusion;
@@ -231,7 +231,8 @@ mod tests {
     #[test]
     fn a_backend_bool_tensor_is_an_operand_of_fused_operations() {
         let device = CubeDevice::default();
-        let data = TensorData::from([true, false]).convert_dtype(DType::Bool(BoolStore::U8));
+        let bools = DType::from(device.defaults().bool_dtype);
+        let data = TensorData::from([true, false]).convert_dtype(bools);
         let tensor = CubeBackend::bool_from_data(data, &device);
 
         let negated = Fused::bool_not(Fused::bool_from_backend(tensor));
@@ -241,10 +242,7 @@ mod tests {
             .resolve_tensor_bool::<CubeBackend>(negated)
             .unwrap();
 
-        into_data_sync(read).assert_eq(
-            &TensorData::from([false, true]).convert_dtype(DType::Bool(BoolStore::U8)),
-            true,
-        );
+        into_data_sync(read).assert_eq(&TensorData::from([false, true]).convert_dtype(bools), true);
     }
 
     #[test]
