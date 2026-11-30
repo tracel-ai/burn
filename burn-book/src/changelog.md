@@ -153,8 +153,8 @@ and saved on any device that reaches its storage, a remote server's included.
 #### CubeK tile kernels
 
 - Run matmul, fused matmul and attention on CubeCL backends through CubeK's tile routines, chosen
-  by CubeK's autotune or, without the `autotune` feature, by its rules. Quantized matmul inputs are
-  read packed where the routines can, and dequantized first elsewhere. Attention takes a bool mask,
+  by Burn's CubeCL backend autotuners or, without the `autotune` feature, by CubeK's rules. Quantized
+  matmul inputs are read packed where the routines can, and dequantized first elsewhere. Attention takes a bool mask,
   a custom scale and both causal alignments; an additive bias or a softcap runs the decomposed
   attention. Without `autotune`, a fused matmul runs its matmul and element-wise block as separate
   kernels. The multi-level matmul and flash attention paths are removed with the experimental
