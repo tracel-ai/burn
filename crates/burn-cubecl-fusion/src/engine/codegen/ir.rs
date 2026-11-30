@@ -125,11 +125,11 @@ impl AsMutExpand for FuseArg {
 }
 
 impl PlaceExpand for FuseArg {
-    fn create_mut_place(self, _: &Scope) -> Self {
+    fn create_mut_place(self, _context: &Scope) -> Self {
         self
     }
 
-    fn read_place(self, _: &Scope) -> Self {
+    fn read_place(self, _context: &Scope) -> Self {
         self
     }
 }
