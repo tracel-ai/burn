@@ -10,8 +10,8 @@ use syn::{Data, DeriveInput, Fields, GenericArgument, PathArguments, Type};
 enum FieldKind {
     /// A `Tensor<D>` leaf.
     Tensor,
-    /// An `Option<Tensor<D>>` leaf (carrying the inner `Tensor<D>` type).
-    OptionTensor(Type),
+    /// An `Option<Tensor<D>>` leaf.
+    OptionTensor,
     /// A `Vec<Tensor<D>>` field.
     VecTensor,
     /// A scalar leaf serialized via `burn_pack::Scalar`'s `From`/`TryFrom` conversions.
@@ -81,7 +81,7 @@ fn classify(ty: &Type) -> Result<FieldKind, syn::Error> {
         },
         Some("Option") => match single_generic_arg(ty) {
             Some(inner) => match head_ident(&inner).as_deref() {
-                Some("Tensor") => FieldKind::OptionTensor(inner),
+                Some("Tensor") => FieldKind::OptionTensor,
                 Some(ident) if is_scalar(ident) => FieldKind::OptionScalar(inner),
                 _ => FieldKind::OptionNested(inner),
             },
@@ -134,27 +134,27 @@ fn try_derive_impl(
         let ty = &field.ty;
         ctor.push(quote! { #ident });
 
-        match classify(ty)? {
-            FieldKind::Tensor => {
-                flatten.push(quote! {
+        let (write, read) = match classify(ty)? {
+            FieldKind::Tensor => (
+                quote! {
                     out.push_tensor(prefix, #leaf, self.#ident.clone().into_data());
-                });
-                unflatten.push(quote! {
-                    let #ident: #ty = src.read_tensor(prefix, #leaf, device)?;
-                });
-            }
-            FieldKind::OptionTensor(inner) => {
-                flatten.push(quote! {
+                },
+                quote! {
+                    let #ident = src.restore_tensor(prefix, #leaf, device)?;
+                },
+            ),
+            FieldKind::OptionTensor => (
+                quote! {
                     if let Some(value) = &self.#ident {
                         out.push_tensor(prefix, #leaf, value.clone().into_data());
                     }
-                });
-                unflatten.push(quote! {
-                    let #ident: Option<#inner> = src.read_tensor(prefix, #leaf, device);
-                });
-            }
-            FieldKind::VecTensor => {
-                flatten.push(quote! {
+                },
+                quote! {
+                    let #ident = src.restore_tensor(prefix, #leaf, device);
+                },
+            ),
+            FieldKind::VecTensor => (
+                quote! {
                     out.push_scalar(
                         prefix,
                         concat!(#leaf, ".len"),
@@ -164,8 +164,8 @@ fn try_derive_impl(
                         let __leaf = __optim::join_index(#leaf, __index);
                         out.push_tensor(prefix, &__leaf, __value.clone().into_data());
                     }
-                });
-                unflatten.push(quote! {
+                },
+                quote! {
                     let #ident = {
                         let __len = <usize as ::core::convert::TryFrom<_>>::try_from(
                             src.take_scalar(prefix, concat!(#leaf, ".len"))?,
@@ -174,57 +174,57 @@ fn try_derive_impl(
                         let mut __items = <#ty>::with_capacity(__len);
                         for __index in 0..__len {
                             let __leaf = __optim::join_index(#leaf, __index);
-                            __items.push(src.read_tensor(prefix, &__leaf, device)?);
+                            __items.push(src.restore_tensor(prefix, &__leaf, device)?);
                         }
                         __items
                     };
-                });
-            }
-            FieldKind::Scalar => {
-                flatten.push(quote! {
+                },
+            ),
+            FieldKind::Scalar => (
+                quote! {
                     out.push_scalar(prefix, #leaf, ::core::convert::Into::into(self.#ident));
-                });
-                unflatten.push(quote! {
+                },
+                quote! {
                     let #ident = <#ty as ::core::convert::TryFrom<_>>::try_from(
                         src.take_scalar(prefix, #leaf)?,
                     )
                     .ok()?;
-                });
-            }
-            FieldKind::OptionScalar(inner) => {
-                flatten.push(quote! {
+                },
+            ),
+            FieldKind::OptionScalar(inner) => (
+                quote! {
                     if let Some(value) = self.#ident {
                         out.push_scalar(prefix, #leaf, ::core::convert::Into::into(value));
                     }
-                });
-                unflatten.push(quote! {
+                },
+                quote! {
                     let #ident: Option<#inner> = src.take_scalar(prefix, #leaf).and_then(|__s| {
                         <#inner as ::core::convert::TryFrom<_>>::try_from(__s).ok()
                     });
-                });
-            }
-            FieldKind::Nested => {
-                flatten.push(quote! {
+                },
+            ),
+            FieldKind::Nested => (
+                quote! {
                     {
                         let __path = __optim::join_path(prefix, #leaf);
                         __optim::RecordState::state_flatten(&self.#ident, &__path, out);
                     }
-                });
-                unflatten.push(quote! {
+                },
+                quote! {
                     let #ident = {
                         let __path = __optim::join_path(prefix, #leaf);
                         <#ty as __optim::RecordState>::state_unflatten(&__path, src, device)?
                     };
-                });
-            }
-            FieldKind::OptionNested(inner) => {
-                flatten.push(quote! {
+                },
+            ),
+            FieldKind::OptionNested(inner) => (
+                quote! {
                     if let Some(value) = &self.#ident {
                         let __path = __optim::join_path(prefix, #leaf);
                         out.push_present(&__path, value);
                     }
-                });
-                unflatten.push(quote! {
+                },
+                quote! {
                     let #ident = {
                         let __path = __optim::join_path(prefix, #leaf);
                         if src.has_record(&__path) {
@@ -233,9 +233,11 @@ fn try_derive_impl(
                             None
                         }
                     };
-                });
-            }
-        }
+                },
+            ),
+        };
+        flatten.push(write);
+        unflatten.push(read);
     }
 
     let root = optim_path(packages)?;

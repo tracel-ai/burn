@@ -6,7 +6,9 @@ use burn_optim::{
     GradientsParams, ModuleOptimizer, OptimizerPrecision, OptimizerStateMapper, StatePath,
 };
 
-use burn_core::tensor::quantization::{QuantScheme, QuantStore, QuantValue, ScaleDtype};
+use burn_core::tensor::quantization::{
+    BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype,
+};
 
 #[derive(Clone)]
 struct Quantized(QuantScheme);
@@ -25,7 +27,7 @@ fn quantized_checkpoint_decodes_directly_to_compute_dtype() {
     let scheme = QuantScheme::default()
         .with_value(QuantValue::Q8S)
         .with_store(QuantStore::Native)
-        .per_tensor(ScaleDtype::F32);
+        .with_levels([BlockScale::per_tensor(ScaleDtype::F32)]);
     let create = || {
         ModuleOptimizer::from(
             OptimizerPrecision::new(FloatDType::F32)

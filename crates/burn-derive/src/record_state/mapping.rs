@@ -28,7 +28,7 @@ pub(crate) fn derive_mapping(
             FieldKind::Tensor | FieldKind::Nested => {
                 quote!(__optim::StateMappable::map_tensors_at(self.#ident, mapper, &#path))
             }
-            FieldKind::OptionTensor(_) | FieldKind::OptionNested(_) => {
+            FieldKind::OptionTensor | FieldKind::OptionNested(_) => {
                 quote!(self.#ident.map(|s| __optim::StateMappable::map_tensors_at(s, mapper, &#path)))
             }
             FieldKind::VecTensor => quote!(self.#ident.into_iter().enumerate()

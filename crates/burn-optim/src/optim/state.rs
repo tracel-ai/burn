@@ -16,18 +16,22 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use burn_core::tensor::{DType, Device, Tensor, TensorData, kind::Basic};
+use burn_core::tensor::{
+    DType, Device, Tensor, TensorData,
+    kind::{Basic, Kind},
+};
 use burn_pack::Scalar;
 use core::ops::Bound::{Included, Unbounded};
 
 // A hyphen distinguishes this metadata from fields emitted by legacy RecordState derives.
-pub(super) const QUANTIZED_STORAGE_KEY: &str = "__precision.quantized-storage";
+pub(super) const STORED_STATISTICS_KEY: &str = "__precision.stored-statistics";
+const LEGACY_QUANTIZED_KEY: &str = "__precision.quantized-storage";
 
 #[derive(Clone, Copy, Debug, Default)]
 enum LoadPrecision {
     #[default]
-    DeviceDefault,
-    DecodeQuantizedStorage,
+    Compatible,
+    ImportStatistics,
     Recorded,
 }
 
@@ -99,7 +103,7 @@ impl StateSource {
         Self {
             tensors: BTreeMap::new(),
             scalars,
-            precision: LoadPrecision::DeviceDefault,
+            precision: LoadPrecision::Compatible,
         }
     }
 
@@ -119,9 +123,12 @@ impl StateSource {
     }
 
     pub(super) fn begin_parameter(&mut self, prefix: &str) {
-        self.precision = match self.take_scalar(prefix, QUANTIZED_STORAGE_KEY) {
-            Some(Scalar::Bool(true)) => LoadPrecision::DecodeQuantizedStorage,
-            _ => LoadPrecision::DeviceDefault,
+        self.precision = match self
+            .take_scalar(prefix, STORED_STATISTICS_KEY)
+            .or_else(|| self.take_scalar(prefix, LEGACY_QUANTIZED_KEY))
+        {
+            Some(Scalar::Bool(true)) => LoadPrecision::ImportStatistics,
+            _ => LoadPrecision::Compatible,
         };
     }
 
@@ -133,9 +140,9 @@ impl StateSource {
     }
 
     /// Reconstruct a tensor leaf in its recorded representation for a storage policy,
-    /// or with the ordinary device defaults. Ordinary quantized leaves retain their
+    /// or in its compatible saved numeric dtype. Ordinary quantized leaves retain their
     /// scheme unless the checkpoint identifies them as encoded optimizer statistics.
-    pub fn read_tensor<const D: usize, K: Basic>(
+    pub fn restore_tensor<const D: usize, K: Basic>(
         &mut self,
         prefix: &str,
         leaf: &str,
@@ -143,12 +150,23 @@ impl StateSource {
     ) -> Option<Tensor<D, K>> {
         let data = self.take_tensor(prefix, leaf)?;
         let dtype = data.dtype();
+        let compatible = match K::KIND {
+            Kind::Float => dtype.is_float(),
+            Kind::Int => dtype.is_int() || dtype.is_uint(),
+            Kind::Bool => false, // Bool storage is device-specific.
+        };
         Some(match self.precision {
-            LoadPrecision::Recorded => Tensor::from_data(data, (device, dtype)),
-            LoadPrecision::DecodeQuantizedStorage if matches!(dtype, DType::QFloat(_)) => {
+            LoadPrecision::ImportStatistics
+                if K::KIND == Kind::Float && matches!(dtype, DType::QFloat(_)) =>
+            {
                 let decoded = Tensor::<D>::from_data(data, device).dequantize();
                 Tensor::from_bridge(decoded.into_bridge())
             }
+            LoadPrecision::ImportStatistics if K::KIND == Kind::Float && dtype.is_float() => {
+                Tensor::from_data(data, device)
+            }
+            LoadPrecision::Recorded => Tensor::from_data(data, (device, dtype)),
+            _ if compatible => Tensor::from_data(data, (device, dtype)),
             _ => Tensor::from_data(data, device),
         })
     }
@@ -200,7 +218,7 @@ impl<const D: usize, K: Basic + 'static> RecordState for Tensor<D, K> {
     }
 
     fn state_unflatten(prefix: &str, src: &mut StateSource, device: &Device) -> Option<Self> {
-        src.read_tensor("", prefix, device)
+        src.restore_tensor("", prefix, device)
     }
 }
 
@@ -216,8 +234,7 @@ impl RecordState for () {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::tensor::Tensor;
-    use burn_core as burn;
+    use burn_core::tensor::{FloatDType, Int};
     use burn_derive::RecordState;
 
     /// Flatten `state` then rebuild it from the produced tensors and scalars.
@@ -261,10 +278,18 @@ mod tests {
 
     #[test]
     fn all_field_kinds_round_trip() {
+        let dtype = if Device::default().supports_dtype(FloatDType::F16) {
+            FloatDType::F16
+        } else {
+            FloatDType::F32
+        };
         let state = Full::<1> {
-            t: tensor(&[1.0, 2.0]),
-            opt_tensor: Some(tensor(&[3.0])),
-            history: vec![tensor(&[4.0]), tensor(&[5.0, 6.0])],
+            t: tensor(&[1.0, 2.0]).cast(dtype),
+            opt_tensor: Some(tensor(&[3.0]).cast(dtype)),
+            history: vec![
+                tensor(&[4.0]).cast(FloatDType::F32),
+                tensor(&[5.0, 6.0]).cast(dtype),
+            ],
             count: 7,
             opt_scalar: Some(8.5),
             nested: Inner {
@@ -279,9 +304,14 @@ mod tests {
 
         let out = round_trip(&state).unwrap();
 
+        assert_eq!(out.t.dtype(), DType::from(dtype));
         assert_eq!(data(&out.t), vec![1.0, 2.0]);
-        assert_eq!(data(&out.opt_tensor.unwrap()), vec![3.0]);
+        let opt_tensor = out.opt_tensor.unwrap();
+        assert_eq!(opt_tensor.dtype(), DType::from(dtype));
+        assert_eq!(data(&opt_tensor), vec![3.0]);
         assert_eq!(out.history.len(), 2);
+        assert_eq!(out.history[0].dtype(), DType::F32);
+        assert_eq!(out.history[1].dtype(), DType::from(dtype));
         assert_eq!(data(&out.history[0]), vec![4.0]);
         assert_eq!(data(&out.history[1]), vec![5.0, 6.0]);
         assert_eq!(out.count, 7);
@@ -295,11 +325,13 @@ mod tests {
 
     #[test]
     fn ordinary_checkpoint_preserves_quantized_tensor_data() {
-        use burn::tensor::quantization::{QuantScheme, QuantStore, QuantValue, ScaleDtype};
+        use burn_core::tensor::quantization::{
+            BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype,
+        };
         let scheme = QuantScheme::default()
             .with_value(QuantValue::Q8S)
             .with_store(QuantStore::Native)
-            .per_tensor(ScaleDtype::F32);
+            .with_levels([BlockScale::per_tensor(ScaleDtype::F32)]);
         let state = Inner {
             weight: tensor(&[1e-10, -2e-10]).quantize_dynamic(&scheme),
             step: 1,
@@ -373,5 +405,21 @@ mod tests {
         // A source with nothing recorded cannot rebuild a struct that has a required tensor leaf.
         let mut source = StateSource::new(BTreeMap::new());
         assert!(Inner::<1>::state_unflatten("p", &mut source, &Device::default()).is_none());
+    }
+
+    #[test]
+    fn restore_tensor_preserves_unsigned_dtype() {
+        let device = Device::default();
+        if !device.supports_dtype(DType::U32) {
+            return;
+        }
+        let mut source = StateSource::default();
+        source.insert_tensor("p.value".into(), TensorData::from([u32::MAX]));
+
+        let value = source
+            .restore_tensor::<1, Int>("p", "value", &device)
+            .unwrap();
+        assert_eq!(value.dtype(), DType::U32);
+        assert_eq!(value.try_into_vec_as::<u32>().unwrap(), [u32::MAX]);
     }
 }

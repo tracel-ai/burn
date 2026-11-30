@@ -135,6 +135,27 @@ parameter, the last group takes precedence. Adding a group after optimization ha
 existing state of parameters matched by that group, because their state may belong to a different
 optimizer type.
 
+Set `GlobalNorm` on the module optimizer to limit the L2 norm of the whole model's gradient.
+
+```rust, ignore
+use burn::optim::grad_clipping::GradientClipping;
+
+let optimizer = optimizer.with_grad_clipping(GradientClipping::GlobalNorm(1.0));
+```
+
+Both `step` and `step_multi` compute one scale from the accumulated gradients across all groups.
+If the joint norm exceeds the limit, every gradient is multiplied once by `limit / joint_norm`
+before the optimizer update. Pass `None` for clipping in each `with_group` call when using `GlobalNorm`.
+Combining it with explicit group clipping panics during configuration in either builder order.
+
+For per-parameter clipping, `Norm` limits each gradient tensor's norm independently and `Value`
+clips its individual elements. Set these with `with_grad_clipping` for the fallback group or
+with `with_group` for a specific group.
+
+`GlobalNorm` accepts floating-point gradients, including adapter gradients when fine-tuning a
+frozen quantized model. A manually supplied quantized gradient causes the step to panic.
+For `step_multi`, each parameter's running sum must fit in F32 (F64 for F64 gradients).
+
 Learning-rate schedulers support the same grouping model, so optimizer choice and learning-rate
 policy can be assigned independently. See [Learner](./learner.md#parameter-groups).
 
@@ -170,8 +191,8 @@ Integer counters retain their types. Each dtype must be supported on the update 
 
 To select precision per parameter group, pass the wrapped optimizer to `with_group`. Supply
 clipping with `ModuleOptimizer::with_grad_clipping` or the group's clipping argument.
-For `step_multi`, gradients are accumulated across devices first. Gradient preparation and the
-cast to compute dtype precede clipping.
+For `step_multi`, gradients are accumulated across devices first. Module-wide norm clipping uses the accumulated gradients. Each group then prepares its gradient
+in the compute dtype before any per-parameter clipping.
 
 ### Choosing storage per statistic
 
@@ -206,7 +227,9 @@ Checkpoints persist the stored tensors in their actual dtypes and include any ma
 The load device must support these representations. Float and native quantized tensor mappers
 preserve the original record names, so an ordinary checkpoint can seed their statistics and
 the model can supply the initial master. When a bare optimizer imports a precision checkpoint
-with native quantized statistics, it decodes them in the load device's default float dtype.
+with the same tensor paths, it loads floating statistics in the load device's default float dtype,
+decoding native quantized statistics as needed. This import requires that dtype to be suitable for
+the bare optimizer's update. For mixed-dtype groups, select the compute dtype explicitly.
 An ordinary custom optimizer loading its own quantized state retains the recorded scheme.
 A custom record determines its own schema compatibility.
 
@@ -227,6 +250,9 @@ An optimizer record is keyed by `ParamId`. It contains named tensor leaves, type
 tensor rank, and the parameter path used to restore parameter-group routing. State tensors are moved
 to the corresponding parameter device on the next step, so loading does not require a device
 argument. The `Learner` handles optimizer checkpoints automatically when checkpointers are enabled.
+
+Optimizer checkpoints restore numeric state tensors in their saved dtype. The load device and
+the training device must support that dtype.
 
 See [Record](./record.md) for the common save, load, and in-memory byte APIs.
 

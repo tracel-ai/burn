@@ -38,6 +38,10 @@ fn checkpoint_preserves_master_and_moments_on_f16_default_device() {
 
     // Bare and wrapped AdamW read the same named statistics with different dtype policies.
     let bare = adamw.init().from_bytes(bytes).unwrap();
+    let mut grads = GradientsParams::new();
+    grads.register(param.id, Tensor::<1>::from_data([0.125], &device));
+    let updated = bare.clone().step(0.125, param.clone(), grads);
+    assert!(updated.val().into_scalar::<f32>() < 1.0);
     let bare_bytes = bare.into_bytes().unwrap();
     // The ordinary record stores the optional AMSGrad maximum as a plain tensor leaf.
     let imported = create().from_bytes(bare_bytes.clone()).unwrap();

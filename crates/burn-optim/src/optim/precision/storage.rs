@@ -7,7 +7,7 @@ use burn_core::tensor::{Device, FloatDType, Tensor};
 /// auxiliary tensors. Its record schema determines checkpoint compatibility. Use the same
 /// storage implementation to resume a checkpoint with a custom schema. Reserve the
 /// top-level record name `__precision` for optional master weights. Use [`RecordState`]'s
-/// derive or [`crate::StateSource::read_tensor`] to restore leaves in their stored dtypes.
+/// derive or [`crate::StateSource::restore_tensor`] to restore leaves in their stored dtypes.
 pub trait OptimizerStateStorage<O: Optimizer>: Clone + Send + Sync + 'static {
     /// Checkpointable representation for a parameter of rank `D`.
     type Stored<const D: usize>: Clone + RecordState;

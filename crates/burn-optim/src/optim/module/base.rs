@@ -20,7 +20,7 @@ pub trait Optimizer: Send + Sync + Clone + 'static {
     /// decomposed into named tensors and scalars for the burnpack format.
     type State<const D: usize>: Clone + RecordState;
 
-    /// Prepare a gradient before module-level clipping. The default preserves it unchanged.
+    /// Prepare a gradient after global norm clipping and before per-parameter clipping. The default preserves it unchanged.
     /// Implementations must preserve shape and device; precision wrappers select their compute dtype.
     fn prepare_gradient<const D: usize>(&self, grad: Tensor<D>) -> Tensor<D> {
         grad
@@ -143,7 +143,7 @@ macro_rules! dispatch_rank {
 /// Object-safe view over an [`Optimizer`], allowing [`ModuleOptimizer`](crate::optim::ModuleOptimizer)
 /// to stay non-generic. Rank-generic operations are dispatched on a runtime rank.
 pub trait DynOptimizer: Send + Sync {
-    /// Prepare a gradient before clipping, preserving its shape and device.
+    /// Prepare a gradient after global norm clipping and before per-parameter clipping, preserving its shape and device.
     fn prepare_gradient_dyn(&self, _rank: usize, grad: BridgeTensor) -> BridgeTensor {
         grad
     }

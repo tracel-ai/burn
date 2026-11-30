@@ -236,15 +236,14 @@ mod tests {
     }
 
     #[test]
-    fn bare_checkpoint_can_resume_in_device_default_precision() {
+    fn bare_checkpoint_resumes_in_saved_precision() {
         let config = AdamWConfig::new()
             .with_beta_1(0.5)
             .with_beta_2(0.5)
             .with_epsilon(0.5)
             .with_weight_decay(0.0);
         let mut original = config.init();
-        let param = update(&mut original, parameter(1.0, FloatDType::F16), 0.0, 1.0)
-            .map(|t| t.cast(FloatDType::F32));
+        let param = update(&mut original, parameter(1.0, FloatDType::F16), 0.0, 1.0);
         let mut restored = config.init().load_record(original.to_record());
         let record = restored.to_record();
         assert_eq!(record.len(), 2);
@@ -253,7 +252,7 @@ mod tests {
                 record
                     .tensors
                     .iter()
-                    .any(|t| t.name.ends_with(leaf) && t.data.dtype() == DType::F32)
+                    .any(|t| t.name.ends_with(leaf) && t.data.dtype() == DType::F16)
             );
         }
 
@@ -262,7 +261,7 @@ mod tests {
         let param = update(&mut restored, param, 1.0, 0.0);
         let moment = 1.0_f32 / 3.0;
         let expected = 1.0 - moment / (moment.sqrt() + 0.5);
-        assert!((param.val().into_scalar::<f32>() - expected).abs() < 1e-6);
+        assert!((param.val().into_scalar::<f32>() - expected).abs() < 1e-3);
     }
 
     #[test]

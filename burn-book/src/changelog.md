@@ -77,6 +77,12 @@ conflicts with it (E0119); delete the handwritten one.
 - Include the preceding `CompileOnly` pass's statistics in the following
   `CompileAndAutotune` pass on CubeCL backends, so deferred completions appear in its snapshot.
 
+- CubeCL autotuning orders its candidates by the time each kernel's estimate predicts on the
+  device's measured peaks, and stops a race once ten candidates were measured and twenty more in a
+  row failed to beat the fastest, so large tables such as matmul and attention measure a fraction
+  of their candidates. Saved autotuning results are tuned again once.
+  ([#6644](https://github.com/tracel-ai/burn/pull/6644))
+
 - Compile autotuning candidates in parallel, including CUDA binary assembly, to reduce startup time.
   ([#5996](https://github.com/tracel-ai/burn/pull/5996),
   [#6074](https://github.com/tracel-ai/burn/pull/6074))
@@ -130,12 +136,25 @@ and saved on any device that reaches its storage, a remote server's included.
   servers must be upgraded together (protocol version 14).
   ([#6485](https://github.com/tracel-ai/burn/pull/6485),
   [CubeCL #2144](https://github.com/tracel-ai/cubecl/pull/2144))
+- `Device::hardware_identities` names the hardware a device's tunes hold for, as its autotune tables
+  are named: every member's on a sharded compute device, and the server's on a remote one.
+  **Breaking:** `CubeCapabilities` gains `hardware`. Remote clients and servers must be upgraded
+  together (protocol version 17).
+  ([#6667](https://github.com/tracel-ai/burn/pull/6667))
+- `ComputeEnvironment::save_used_tunes` saves only the tunes the executable's work used, as their
+  tables store them, with no kernel and no record: another environment brings them in with
+  `merge_bundle`, and the same work on the same hardware there loads their picks instead of
+  measuring them. A save where the work used none fails with `EnvironmentError::NoTunesUsed`.
+  `PruneOptions::tunes` with `TunePruning::KeepUsed` also removes the tunes the work did not use
+  (`TunePruning::KeepAll` by default).
+  ([#6667](https://github.com/tracel-ai/burn/pull/6667),
+  [CubeCL #2351](https://github.com/tracel-ai/cubecl/pull/2351))
 
 #### CubeK tile kernels
 
 - Run matmul, fused matmul and attention on CubeCL backends through CubeK's tile routines, chosen
-  by CubeK's autotune or, without the `autotune` feature, by its rules. Quantized matmul inputs are
-  read packed where the routines can, and dequantized first elsewhere. Attention takes a bool mask,
+  by Burn's CubeCL backend autotuners or, without the `autotune` feature, by CubeK's rules. Quantized
+  matmul inputs are read packed where the routines can, and dequantized first elsewhere. Attention takes a bool mask,
   a custom scale and both causal alignments; an additive bias or a softcap runs the decomposed
   attention. Without `autotune`, a fused matmul runs its matmul and element-wise block as separate
   kernels. The multi-level matmul and flash attention paths are removed with the experimental
@@ -278,6 +297,19 @@ Reports also include the measured cost of a kernel launch.
   ([#6632](https://github.com/tracel-ai/burn/pull/6632))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
+- A sharded compute device is measured at its lead, its first member, on the assumption that its
+  members are one hardware: `Peaks::new` probes the lead, and `Kernel::members` and
+  `Kernel::member_launches` keep each member's part of a kernel's time and launches.
+  `#[compute(bounds = ...)]` is priced for the lead's share too, where `tensor_dims` and
+  `tensor_bytes` read the lead's shards (`pricing_lead` says which share is priced), and
+  `Tensor::shard_dims` reads every member's. A report times each component on the lead and holds it
+  to its lead's floor; one whose bounds read no shape through `tensor_dims` and never call
+  `pricing_lead` is left unscored there.
+  `tensor_bytes` counts a quantized tensor as its layout stores it, padded words and every scale
+  included. Measurement files are version 8, and one of version 7 is refused: measure it again.
+  ([#6651](https://github.com/tracel-ai/burn/pull/6651))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+
 #### Flex SIMD operations
 
 - Speed up Flex CPU F32 `exp`, `sigmoid`, and `softmax` with a SIMD `exp` within 2 ulp of libm, and
@@ -337,6 +369,11 @@ Reports also include the measured cost of a kernel launch.
   re-optimized hole: the repair now opens composed chunks and keeps only fused optimizations whole.
   ([#6570](https://github.com/tracel-ai/burn/pull/6570))
 
+- Fix operations after the first fused run of a segment executing unfused when the segment ends at
+  a sync (a read, or a collective on a sharded device): the rest of the segment is now searched for
+  fusions too.
+  ([#6646](https://github.com/tracel-ai/burn/pull/6646))
+
 - Fusion autotune copies only the handles of the tensors its queue maps, not every live tensor's, so
   a launch that is not yet tuned no longer costs a pass over every live handle.
 
@@ -367,6 +404,11 @@ Reports also include the measured cost of a kernel launch.
 
 - Flex matrix multiplication now preserves empty batch dimensions when broadcasting against a batch
   of size one.
+
+- Fix CubeCL matrix multiplication of one matrix by a batch of single columns, `[1, m, k] @
+  [b, k, 1]`, writing the batches over each other. The right-hand side's gradient of such a product
+  had the same problem. ([#6643](https://github.com/tracel-ai/burn/pull/6643),
+  [#6607](https://github.com/tracel-ai/burn/pull/6607))
 
 - Enable CUDA tensor-core acceleration on Blackwell and Blackwell Ultra GPUs, including B300.
   ([#6161](https://github.com/tracel-ai/burn/pull/6161))
@@ -641,6 +683,14 @@ whose tensors are split over `devices` (crate `burn-shard`).
   [#6062](https://github.com/tracel-ai/burn/pull/6062),
   [#6069](https://github.com/tracel-ai/burn/pull/6069))
 
+- Fix a dtype mismatch that caused `sort`, `sort_with_indices`, `argsort`, and their descending
+  variants to panic on `Flex32` tensors when using the host fallback. Sorted values retain the
+  `Flex32` dtype. ([#6624](https://github.com/tracel-ai/burn/pull/6624)) [@tandede](https://github.com/tandede)
+
+- On CubeCL backends, casting between `F32` and `Flex32` now returns the requested dtype in both
+  directions. ([#6647](https://github.com/tracel-ai/burn/pull/6647))
+  [@laggui](https://github.com/laggui)
+
 #### Grid sampling
 
 - Fix bilinear `grid_sample_2d` on CubeCL backends reading the wrong y coordinates when the grid's
@@ -686,6 +736,27 @@ whose tensors are split over `devices` (crate `burn-shard`).
 - Run quantized `argmax`, `argmin`, `gather` and `quantize_dynamic` on the backend's own
   implementations through device dispatch instead of dequantizing first.
   ([#6383](https://github.com/tracel-ai/burn/pull/6383))
+
+- Fix `quantize` on CubeCL backends reading flat scales along the wrong axes when the scheme's grid
+  of blocks has more than one axis, such as one scale per row: each row now quantizes under its own
+  scale. ([#6649](https://github.com/tracel-ai/burn/pull/6649))
+
+- A two-level scheme's coarser level may be any block, not only one scale for the whole tensor,
+  such as one `f32` scale a row over MXFP4's `ue8m0` block scales
+  (`QuantScheme::mxfp4_row_factored`). Quantizing, dequantizing, saving, loading, transposing,
+  reshaping and splitting a quantized tensor carry its grid of coarser scales.
+  **Breaking:** the second level of `QuantizationParameters` and of the parameter types behind
+  it is renamed `global` to `coarser`, and holds that grid. ([#6668](https://github.com/tracel-ai/burn/pull/6668))
+
+- **Breaking:** a `QuantScheme` states its scale levels in four slots, the innermost first
+  (`levels`), and is built with `with_levels([..])`, every level at once:
+  `.per_block(size, dtype).per_tensor(F32)` becomes
+  `.with_levels([BlockScale::per_block(size, dtype), BlockScale::per_tensor(F32)])`. `per_block`,
+  `per_tensor`, `coarser_per_block` and `finest()` are gone; `inner_level` reads the level a
+  quantized tensor's scales lie beside. `QuantMode` is gone too: a lookup scheme is an index
+  format of its value (`QuantValue::Index4`), and `QuantValue` also names `F32`, `F16` and
+  `BF16`, which no quantized tensor holds (`quantizable` refuses them). Saved schemes read back
+  unchanged. ([#6668](https://github.com/tracel-ai/burn/pull/6668))
 
 #### Random operation keys
 
@@ -1156,6 +1227,15 @@ See [optimizer-step metrics](./building-blocks/metric.md#optimizer-step-metrics)
 
 #### Optimizers
 
+- Optimizer checkpoints restore each state tensor in its saved numeric dtype, so training can
+  resume when an optimizer's accumulator precision differs from the device default.
+
+- Add `GradientClipping::GlobalNorm(max_norm)` to limit the joint L2 norm of accumulated
+  floating-point gradients across all parameter groups before optimizer updates. When using
+  `GlobalNorm`, pass `None` for clipping in each `with_group` call.
+  **Breaking:** `GradientClipping` and `GradientClippingConfig` are now non-exhaustive.
+  Add a wildcard arm to downstream matches and handle `GlobalNorm(_)` explicitly when needed.
+
 - Custom optimizer and scheduler states can now derive `burn::optim::RecordState` in crates
   that depend only on `burn` with the `optim` feature enabled.
 
@@ -1176,6 +1256,13 @@ See [optimizer-step metrics](./building-blocks/metric.md#optimizer-step-metrics)
 
 - Fix `burn-train` failing to build with systemstat 0.2.8, which new projects resolve to, and the
   `CpuTemperature` metric reading NaN after its first reading with that version.
+
+#### Terminal metrics chart
+
+- The full-history chart draws separate lines for successive validation runs, including when a
+  metric is recorded only during validation. Downsampling preserves these breaks, and training curves
+  stay connected across epochs.
+  ([#6614](https://github.com/tracel-ai/burn/pull/6614))
 
 #### Text generation metrics
 
@@ -1223,6 +1310,8 @@ let pack_tensor = tensor.into_pack();
 
 - Add `PytorchReader::from_bytes` for loading checkpoints from memory.
   ([#5755](https://github.com/tracel-ai/burn/pull/5755))
+
+- Fix loading ZIP64 checkpoints affected by ZIP archive offset detection.
 
 #### SafeTensors loading
 
