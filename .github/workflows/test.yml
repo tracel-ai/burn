@@ -151,7 +151,12 @@ jobs:
       # --------------------------------------------------------------------------------
       - name: Test downstream external backend patch
         if: matrix.ci_type == 'crates-features'
-        run: bash crates/burn-dispatch/tests/fixtures/external/test.sh
+        working-directory: .github/fixtures/external-backend
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: >-
+          cargo test
+          --config "patch.'file://${{ github.workspace }}/crates/burn-external'.burn-external.path='binding'"
       # --------------------------------------------------------------------------------
       - name: Generate lcov.info
         if: env.COLLECT_COVERAGE == 'true'

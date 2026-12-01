@@ -1,0 +1,8 @@
+[package]
+name = "burn-external"
+version = "0.23.0-pre.2"
+edition = "2024"
+publish = false
+
+[dependencies]
+burn-flex = { path = "../../../../crates/burn-flex", default-features = false, features = ["std"] }

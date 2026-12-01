@@ -1,0 +1,11 @@
+[package]
+name = "external-backend-consumer"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+exclude = ["binding"]
+
+[dev-dependencies]
+burn = { path = "../../../crates/burn", default-features = false, features = ["std", "external"] }

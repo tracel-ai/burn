@@ -115,8 +115,9 @@ supported by that provider before building (for example, `cu128` for LibTorch 2.
 
 Ship a package named `burn-external` with the same version as Burn's placeholder. The backend
 implements `burn_backend::Backend` and depends on Burn's lower-level backend crates, since
-`burn-dispatch` depends on it through the binding. For development against Burn as a local path
-dependency, put the binding directly in that checkout's `crates/burn-external`.
+`burn-dispatch` depends on it through the binding. For a local path dependency on Burn, use the
+absolute file URL of its placeholder directory as the patch header, for example
+`[patch."file:///path/to/burn/crates/burn-external"]`.
 
 ```toml
 [package]
