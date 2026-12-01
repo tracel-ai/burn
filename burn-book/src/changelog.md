@@ -136,12 +136,25 @@ and saved on any device that reaches its storage, a remote server's included.
   servers must be upgraded together (protocol version 14).
   ([#6485](https://github.com/tracel-ai/burn/pull/6485),
   [CubeCL #2144](https://github.com/tracel-ai/cubecl/pull/2144))
+- `Device::hardware_identities` names the hardware a device's tunes hold for, as its autotune tables
+  are named: every member's on a sharded compute device, and the server's on a remote one.
+  **Breaking:** `CubeCapabilities` gains `hardware`. Remote clients and servers must be upgraded
+  together (protocol version 17).
+  ([#6667](https://github.com/tracel-ai/burn/pull/6667))
+- `ComputeEnvironment::save_used_tunes` saves only the tunes the executable's work used, as their
+  tables store them, with no kernel and no record: another environment brings them in with
+  `merge_bundle`, and the same work on the same hardware there loads their picks instead of
+  measuring them. A save where the work used none fails with `EnvironmentError::NoTunesUsed`.
+  `PruneOptions::tunes` with `TunePruning::KeepUsed` also removes the tunes the work did not use
+  (`TunePruning::KeepAll` by default).
+  ([#6667](https://github.com/tracel-ai/burn/pull/6667),
+  [CubeCL #2351](https://github.com/tracel-ai/cubecl/pull/2351))
 
 #### CubeK tile kernels
 
 - Run matmul, fused matmul and attention on CubeCL backends through CubeK's tile routines, chosen
-  by CubeK's autotune or, without the `autotune` feature, by its rules. Quantized matmul inputs are
-  read packed where the routines can, and dequantized first elsewhere. Attention takes a bool mask,
+  by Burn's CubeCL backend autotuners or, without the `autotune` feature, by CubeK's rules. Quantized
+  matmul inputs are read packed where the routines can, and dequantized first elsewhere. Attention takes a bool mask,
   a custom scale and both causal alignments; an additive bias or a softcap runs the decomposed
   attention. Without `autotune`, a fused matmul runs its matmul and element-wise block as separate
   kernels. The multi-level matmul and flash attention paths are removed with the experimental
@@ -327,6 +340,12 @@ Reports also include the measured cost of a kernel launch.
   ([#6384](https://github.com/tracel-ai/burn/pull/6384))
 
 #### Fusion
+
+- `Fusion::float_from_backend`, `int_from_backend` and `bool_from_backend` wrap a tensor of the
+  backend fusion runs on as a fusion tensor, for storage a backend extension builds outside its
+  tensor operations.
+  ([#6697](https://github.com/tracel-ai/burn/pull/6697))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
 - Speed up fused concatenation on CubeCL backends by selecting inputs from precomputed segment
   boundaries and reading aligned output vectors from a single input.
@@ -727,6 +746,23 @@ whose tensors are split over `devices` (crate `burn-shard`).
 - Fix `quantize` on CubeCL backends reading flat scales along the wrong axes when the scheme's grid
   of blocks has more than one axis, such as one scale per row: each row now quantizes under its own
   scale. ([#6649](https://github.com/tracel-ai/burn/pull/6649))
+
+- A two-level scheme's coarser level may be any block, not only one scale for the whole tensor,
+  such as one `f32` scale a row over MXFP4's `ue8m0` block scales
+  (`QuantScheme::mxfp4_row_factored`). Quantizing, dequantizing, saving, loading, transposing,
+  reshaping and splitting a quantized tensor carry its grid of coarser scales.
+  **Breaking:** the second level of `QuantizationParameters` and of the parameter types behind
+  it is renamed `global` to `coarser`, and holds that grid. ([#6668](https://github.com/tracel-ai/burn/pull/6668))
+
+- **Breaking:** a `QuantScheme` states its scale levels in four slots, the innermost first
+  (`levels`), and is built with `with_levels([..])`, every level at once:
+  `.per_block(size, dtype).per_tensor(F32)` becomes
+  `.with_levels([BlockScale::per_block(size, dtype), BlockScale::per_tensor(F32)])`. `per_block`,
+  `per_tensor`, `coarser_per_block` and `finest()` are gone; `inner_level` reads the level a
+  quantized tensor's scales lie beside. `QuantMode` is gone too: a lookup scheme is an index
+  format of its value (`QuantValue::Index4`), and `QuantValue` also names `F32`, `F16` and
+  `BF16`, which no quantized tensor holds (`quantizable` refuses them). Saved schemes read back
+  unchanged. ([#6668](https://github.com/tracel-ai/burn/pull/6668))
 
 #### Random operation keys
 

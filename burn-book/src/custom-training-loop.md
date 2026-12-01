@@ -22,8 +22,10 @@ pub fn run(device: Device) {
 }
 ```
 
-As seen with the previous example, setting up the configurations and the dataloader hasn't changed.
-Now, let's move forward and write our own training loop:
+Build the training and validation dataloaders once, before the epoch loop. Like `burn-train`,
+this loop calls `.iter()` on each loader every epoch, reusing its worker threads. Both loaders
+in this example use `.shuffle(config.seed)`, so they reshuffle every epoch. The seed initializes
+the random number generator once and its state advances with each pass.
 
 ```rust,ignore
 pub fn run(device: Device) {
@@ -32,6 +34,13 @@ pub fn run(device: Device) {
 {{#include ../../examples/custom-training-loop/src/lib.rs:training_loop}}
 }
 ```
+
+On CubeCL backends such as CUDA, each worker uses its own stream by default. If your batcher
+creates tensors on the GPU, rebuilding the loader each epoch can activate additional stream
+memory pools and increase device memory use. If you need to replace loaders and want their
+batchers to share one GPU stream, allocate a `burn::tensor::StreamId` once with
+`StreamId::allocate()`, pass it to each batcher, and wrap the GPU work in `batch` with
+`stream.executes(|| ...)`.
 
 The loop uses this helper to compute classification accuracy:
 
