@@ -1,5 +1,5 @@
 use crate::{
-    Fusion, FusionBackend, FusionTensor, binary_int_cmp_ops, binary_int_ops,
+    Fusion, FusionBackend, binary_int_cmp_ops, binary_int_ops,
     client::GlobalFusionClient,
     get_client, reduce_ops, scalar_int_cmp_ops, scalar_int_ops,
     stream::{StreamId, execution::Operation},
@@ -95,15 +95,7 @@ impl<B: FusionBackend> IntTensorOps<Self> for Fusion<B> {
     }
 
     fn int_from_data(data: TensorData, device: &Device<Self>) -> IntTensor<Self> {
-        let client = get_client::<B>(device);
-        let dtype = data.dtype();
-        let tensor = B::int_from_data(data, device);
-        let shape = burn_backend::TensorMetadata::shape(&tensor);
-
-        let handle = B::int_tensor_handle(tensor);
-        let id = client.register_tensor_handle(handle);
-
-        FusionTensor::new(id, shape, dtype, client, StreamId::current())
+        Self::int_from_backend(B::int_from_data(data, device))
     }
 
     fn int_to_device(tensor: IntTensor<Self>, device_dst: &Device<Self>) -> IntTensor<Self> {
