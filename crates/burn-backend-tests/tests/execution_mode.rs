@@ -18,7 +18,9 @@ pub type IntElem = i32;
 mod backend;
 
 use backend::*;
-use burn_tensor::{Device, ProcessMode, StreamMode, Tolerance};
+use burn_tensor::module::{AttentionCache, attention, attention_fallback};
+use burn_tensor::ops::AttentionModuleOptions;
+use burn_tensor::{Device, Distribution, ProcessMode, StreamMode, TensorData, Tolerance, s};
 use serial_test::serial;
 
 /// Whether `device` applies execution modes, asserting that a cubecl device
@@ -199,4 +201,82 @@ fn a_dropped_guard_closes_its_mode() {
         .expect("no mode is left open")
         .close()
         .unwrap();
+}
+
+/// A decode over a cache after a pass that discarded its launches matches the
+/// reference: the arrival counters its device and stream keep were made under
+/// the pass, and they must start at zero once launches run, whatever the
+/// memory a freed buffer left them held.
+#[test]
+#[serial]
+fn a_decode_after_a_discarding_pass_matches_the_reference() {
+    let device = Device::default();
+    if !applies_modes(&device) {
+        return;
+    }
+    let (batch, heads, capacity, head_dim) = (3, 4, 64, 32);
+    let lengths: [usize; 3] = [17, 40, 3];
+    let depth = 40;
+    let operand = |operand_heads: usize, seq: usize| {
+        TestTensor::<4>::random(
+            [batch, operand_heads, seq, head_dim],
+            Distribution::Uniform(-1., 1.),
+            &device,
+        )
+    };
+    let (query, key, value) = (
+        operand(heads, 1),
+        operand(1, capacity),
+        operand(1, capacity),
+    );
+    let cache = || {
+        let lengths: Vec<i32> = lengths.iter().map(|&len| len as i32).collect();
+        AttentionCache::new(
+            TestTensorInt::<1>::from_data(TensorData::new(lengths, [batch]), &device),
+            depth,
+        )
+    };
+    let decode = || {
+        attention(
+            query.clone(),
+            key.clone(),
+            value.clone(),
+            None,
+            None,
+            Some(cache()),
+            AttentionModuleOptions::default(),
+        )
+    };
+    let expected = TestTensor::cat(
+        lengths
+            .iter()
+            .enumerate()
+            .map(|(b, &len)| {
+                attention_fallback(
+                    query.clone().slice(s![b..b + 1]),
+                    key.clone().slice(s![b..b + 1, .., 0..len]),
+                    value.clone().slice(s![b..b + 1, .., 0..len]),
+                    None,
+                    None,
+                    AttentionModuleOptions::default(),
+                )
+            })
+            .collect(),
+        0,
+    )
+    .into_data();
+    // Freed memory of set bits, for the pool to hand out again to the counters.
+    core::mem::drop(TestTensorInt::<1>::full([batch * heads], -1, &device).into_data());
+
+    let compile = device.mode(ProcessMode::CompileOnly).unwrap();
+    let _discarded = decode();
+    compile.close().unwrap();
+
+    // The first call races the routines; the ones after it run the winner alone.
+    for _ in 0..3 {
+        decode().into_data().assert_approx_eq::<FloatElem>(
+            &expected,
+            Tolerance::rel_abs(1e-2, 1e-3).set_half_precision_relative(1e-1),
+        );
+    }
 }

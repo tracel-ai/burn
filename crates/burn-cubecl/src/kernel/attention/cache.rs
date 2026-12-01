@@ -10,34 +10,36 @@ use cubecl::client::Client;
 /// The `u32` counters a decode's cubes count themselves in at, kept per device and stream.
 ///
 /// Every launch leaves them at zero, so one buffer serves every call on its stream, and a captured
-/// decode replays over the counters it recorded. A stream of its own keeps two decodes running at
-/// once from counting into the same buffer.
+/// decode replays over the counters it recorded. None is ever freed: a buffer replaced by a larger
+/// one stays kept, so a graph recorded over it still counts into memory no other buffer is given.
+/// A stream of its own keeps two decodes running at once from counting into the same buffer.
 ///
 /// They start at zero by a copy from the host, never by a launch: a launch made while the process
 /// discards launches — an environment build's walk, a capture's planning run — writes nothing, and
 /// counters kept from one would serve every later decode at whatever the memory held, where no
 /// box's last cube sees itself last and the output is never written.
 struct ArrivalCounters {
+    /// Every buffer of counters made, with its device and stream, never removed. Arrival Usage: a
+    /// stream's newest buffer, the last of its own, is the one its calls count in at.
     kept: Vec<(CubeDevice, StreamId, CubeTensor)>,
 }
 
 static ARRIVALS: Mutex<ArrivalCounters> = Mutex::new(ArrivalCounters { kept: Vec::new() });
 
-/// At least `count` counters at zero on `device`, for the current stream: the ones kept, unless
-/// they are too few, in which case they are replaced by `count` new ones.
+/// At least `count` counters at zero on `device`, for the current stream: the newest ones kept,
+/// unless they are too few, in which case `count` new ones are kept after them.
 pub(crate) fn kept_arrivals(client: &Client, device: &CubeDevice, count: usize) -> CubeTensor {
     let mut arrivals = ARRIVALS.lock();
     let stream = StreamId::current();
-    let kept = arrivals
+    let newest = arrivals
         .kept
         .iter()
-        .position(|(on_device, on_stream, _)| on_device == device && *on_stream == stream);
-    if let Some(index) = kept {
-        let counters = &arrivals.kept[index].2;
-        if counters.meta.shape()[0] >= count {
-            return counters.clone();
-        }
-        arrivals.kept.swap_remove(index);
+        .rev()
+        .find(|(on_device, on_stream, _)| on_device == device && *on_stream == stream);
+    if let Some((_, _, counters)) = newest
+        && counters.meta.shape()[0] >= count
+    {
+        return counters.clone();
     }
     let counters = zeroed_counters(client, device, count);
     arrivals
@@ -51,11 +53,11 @@ pub(crate) fn kept_arrivals(client: &Client, device: &CubeDevice, count: usize) 
 fn zeroed_counters(client: &Client, device: &CubeDevice, count: usize) -> CubeTensor {
     let shape = Shape::new([count]);
     let bytes = Bytes::from_elems(alloc::vec![0u32; count]);
-    let alloc = client.create_tensor(bytes, shape.clone(), DType::U32.size());
+    let allocation = client.create_tensor(bytes, shape.clone(), DType::U32.size());
     CubeTensor::new(
         client.clone(),
-        alloc.memory,
-        Metadata::new(shape, alloc.strides),
+        allocation.memory,
+        Metadata::new(shape, allocation.strides),
         device.clone(),
         DType::U32,
     )
@@ -65,23 +67,23 @@ fn zeroed_counters(client: &Client, device: &CubeDevice, count: usize) -> CubeTe
 #[cfg(any(feature = "cuda", feature = "hip", feature = "wgpu", feature = "metal"))]
 mod tests {
     use super::*;
-    use cubecl::execution::{ProcessMode, ProcessModeOverride, StatisticsCollector};
+    use cubecl::execution::{StreamMode, StreamModeOverride};
 
     /// **Counters made while launches are discarded are at zero once launches run.** An
-    /// environment build's walk makes them under a process mode that discards launches, and every
-    /// decode after it counts in at the ones kept: the ones a freed buffer left in the memory the
-    /// pool hands out again for them must not survive.
+    /// environment build's walk or a capture's planning run makes them while its launches are
+    /// discarded, and every decode after it counts in at the ones kept: the ones a freed buffer
+    /// left in the memory the pool hands out again for them must not survive.
     #[test]
     fn counters_made_while_launches_are_discarded_start_at_zero() {
-        // A thread of its own is a stream of its own: no other test's counters are kept for it.
+        // A thread of its own is a stream of its own: no other test's counters are kept for it,
+        // and discarding its launches leaves every other test's launches running.
         std::thread::spawn(|| {
             let device = CubeDevice::default();
             let client = device.client();
             let count = 48;
             drop(client.create(Bytes::from_elems(alloc::vec![u32::MAX; count])));
 
-            let collector = StatisticsCollector::new();
-            let discarding = ProcessModeOverride::new(ProcessMode::CompileOnly, &collector);
+            let discarding = StreamModeOverride::new(StreamMode::Discard, &client);
             let counters = kept_arrivals(&client, &device, count);
             drop(discarding);
 
@@ -92,6 +94,27 @@ mod tests {
             let read: alloc::vec::Vec<u32> =
                 words.iter().copied().map(u32::from_ne_bytes).collect();
             assert_eq!(read, alloc::vec![0u32; count]);
+        })
+        .join()
+        .expect("the check should run to its end");
+    }
+
+    /// **Counters replaced by more stay kept.** A graph recorded over the fewer ones replays its
+    /// counting into them, so their memory must never be handed to anything else.
+    #[test]
+    fn replaced_counters_stay_kept() {
+        // A thread of its own is a stream of its own: no other test's counters are kept for it.
+        std::thread::spawn(|| {
+            let device = CubeDevice::default();
+            let client = device.client();
+            let fewer = kept_arrivals(&client, &device, 8);
+            let more = kept_arrivals(&client, &device, 16);
+
+            assert_eq!(more.meta.shape()[0], 16);
+            assert!(
+                !fewer.handle.can_mut(),
+                "the replaced counters should still be held by the kept ones"
+            );
         })
         .join()
         .expect("the check should run to its end");
