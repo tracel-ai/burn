@@ -5,8 +5,8 @@ use crate::{
 use burn_backend::quantization;
 
 // User-facing quantization data types come from burn-std.
-use burn_dispatch::Dispatch;
 pub use burn_backend::quantization::{QuantConversion, QuantJoin};
+use burn_dispatch::Dispatch;
 pub use burn_std::quantization::*;
 
 /// The tensor quantization parameters.
