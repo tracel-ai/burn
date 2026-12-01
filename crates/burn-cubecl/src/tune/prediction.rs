@@ -95,8 +95,8 @@ pub struct Peaks {
     pub vector_ops_per_s: f64,
     /// Operations a second the family's matrix instruction sustains, where it has one.
     pub matrix_ops_per_s: Option<f64>,
-    /// Cubes of the kernel's size a second the device starts and retires, `NaN` where it was
-    /// not measured.
+    /// Cubes of one plane a second the device starts and retires, `NaN` where it was not
+    /// measured.
     pub cubes_per_s: f64,
     /// What one launch costs on top of its kernel.
     pub launch_overhead: Duration,
@@ -104,12 +104,13 @@ pub struct Peaks {
 
 impl Peaks {
     /// The peaks `client`'s device, `hw`, sustains for the kernel `estimate` describes on a
-    /// problem of `demand`, computing on `arithmetic`: its cubes' rate at their size, and its
-    /// re-reads' at the footprint a wave of its resident cubes reads
+    /// problem of `demand`, computing on `arithmetic`: the device's cube rate, and its re-reads'
+    /// at the footprint a wave of its resident cubes reads
     /// ([`reread_footprint`](Self::reread_footprint)).
     ///
-    /// The first call for a footprint, an instruction or a cube size runs cubecl's probe of
-    /// it; later calls read its cache. A peak the device cannot measure is zero, which predicts
+    /// The first call for a footprint or an instruction runs cubecl's probe of it, unless
+    /// [`measure_device_peaks`](burn_backend::cubecl::measure_device_peaks) measured it before;
+    /// later calls read its cache. A peak the device cannot measure is zero, which predicts
     /// nothing, and an unmeasured cube rate bounds nothing.
     pub fn measured(
         client: &Client,
@@ -132,7 +133,7 @@ impl Peaks {
             shared_bytes_per_s: measure_shared_read(client),
             vector_ops_per_s: rate(arithmetic.vector),
             matrix_ops_per_s: arithmetic.matrix.map(rate),
-            cubes_per_s: measure_cube_rate(client, estimate.cube.units),
+            cubes_per_s: measure_cube_rate(client),
             launch_overhead: measure_launch_overhead(client),
         }
     }

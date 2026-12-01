@@ -194,6 +194,10 @@ impl<B: Backend, C: CheckpointStrategy> Backend for Autodiff<B, C> {
         B::measure_peaks(device, keys)
     }
 
+    fn measure_device_peaks(device: &Self::Device) {
+        B::measure_device_peaks(device)
+    }
+
     fn measure_link(
         from: &Self::Device,
         to: &Self::Device,

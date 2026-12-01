@@ -195,6 +195,13 @@ pub trait Backend:
         keys.iter().map(|_| Err(PeakError::Unsupported)).collect()
     }
 
+    /// Measure every peak the backend's kernel estimates read on `device`, and keep each where
+    /// they read it, so no estimate launches a probe while kernels are gathered or tunes measured.
+    /// A peak already kept is not measured again. A backend whose estimates read no peak measures
+    /// nothing.
+    #[allow(unused_variables)]
+    fn measure_device_peaks(device: &Self::Device) {}
+
     /// The peak throughput of the link from `from` to `to` for each of `sizes`, in order, in bytes
     /// per second when one transfer moves that many bytes: the peak, or why the link has none.
     /// Every size is [unsupported](PeakError::Unsupported) by a backend that runs no link probe,

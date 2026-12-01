@@ -384,6 +384,10 @@ impl Backend for Dispatch {
         dispatch_device!(device, |device| B::measure_peaks(device, keys))
     }
 
+    fn measure_device_peaks(device: &Self::Device) {
+        dispatch_device!(device, |device| B::measure_device_peaks(device))
+    }
+
     /// Unsupported between devices of two backends: no backend moves data across that link.
     fn measure_link(
         from: &Self::Device,
