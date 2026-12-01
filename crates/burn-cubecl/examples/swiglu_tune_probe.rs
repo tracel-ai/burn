@@ -45,15 +45,6 @@ fn main() {
         hw.properties.hardware.max_units_per_cube,
         hw.properties.hardware.max_cube_count
     );
-    let rate = cubecl::std::throughput::measure_cube_rate(&client);
-    eprintln!(
-        "cube rate: one plane -> {:.1} Mcubes/s ({:.1} ns/cube)",
-        rate / 1e6,
-        1e9 / rate
-    );
-    if std::env::var("PROBE_RATES_ONLY").is_ok() {
-        return;
-    }
     println!(
         "elem,dim,rows,setting,priority,dup_of,cube_dim,cube_count,us,rank,best_ratio,autotune_ms"
     );
