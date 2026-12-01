@@ -87,6 +87,7 @@ mod tests {
     use crate::tensor::DType;
     use crate::test_device;
     use crate::test_utils::SimpleLinear;
+    use alloc::{vec, vec::Vec};
     use burn_tensor::{
         Device, Tensor, TensorData, Tolerance,
         quantization::{
