@@ -389,11 +389,18 @@ impl Device {
 
     #[cfg(feature = "external")]
     burn_dispatch::with_external_backend! {
-        /// Wraps a native device from the configured external backend.
-        ///
-        /// Available when the application enables `external` and supplies a `burn-external` binding.
-        pub fn external(device: burn_dispatch::devices::ExternalDevice) -> Self {
-            Self::new(DispatchDevice::External(device))
+        configured {
+            /// Wraps a native device from the configured external backend.
+            pub fn external(device: burn_dispatch::devices::ExternalDevice) -> Self {
+                Self::new(DispatchDevice::External(device))
+            }
+        }
+        placeholder {
+            #[doc(hidden)]
+            #[deprecated(note = "Add your backend provider's `burn-external` patch to the workspace-root Cargo.toml to use Device::external.")]
+            pub fn external(device: core::convert::Infallible) -> Self {
+                match device {}
+            }
         }
     }
 

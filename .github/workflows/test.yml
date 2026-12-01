@@ -149,6 +149,10 @@ jobs:
           LLVM_PROFILE_FILE: ${{ github.workspace }}/target/coverage/profiles/burn-%p-%m.profraw
         run: cargo xtask test --ci ${{ matrix.ci_type }}
       # --------------------------------------------------------------------------------
+      - name: Test downstream external backend patch
+        if: matrix.ci_type == 'crates-features'
+        run: bash crates/burn-dispatch/tests/fixtures/external/test.sh
+      # --------------------------------------------------------------------------------
       - name: Generate lcov.info
         if: env.COLLECT_COVERAGE == 'true'
         shell: bash

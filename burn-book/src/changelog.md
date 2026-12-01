@@ -273,7 +273,8 @@ Reports also include the measured cost of a kernel launch.
 
 - Enable `external` and patch `burn-external` in the application workspace to compile a third-party
   backend into Burn's runtime dispatch. Wrap native devices with `Device::external`. Tensors and
-  `#[backend_extension(External)]` dispatch directly to the selected backend.
+  `#[backend_extension(External)]` dispatch directly to the selected backend. Calling `Device::external`
+  without a binding points to the required Cargo patch.
 
 #### Flex SIMD operations
 

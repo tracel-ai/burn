@@ -25,14 +25,14 @@ macro_rules! backend_matrix {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! with_external_backend {
-    ($($items:tt)*) => { $($items)* };
+    (configured { $($configured:item)* } placeholder { $($placeholder:item)* }) => { $($configured)* };
 }
 
 #[cfg(all(feature = "external", not(external_backend)))]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! with_external_backend {
-    ($($items:tt)*) => {};
+    (configured { $($configured:item)* } placeholder { $($placeholder:item)* }) => { $($placeholder)* };
 }
 
 #[cfg(feature = "autodiff")]

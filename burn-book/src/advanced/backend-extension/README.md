@@ -78,27 +78,45 @@ the macro does not infer your operation's mathematical constraints.
 
 ## Using an external backend
 
-An application can compile one third-party backend into Burn's `External` dispatch slot. The
-backend crate implements `burn_backend::Backend` and uses the same Burn version and source as
-the application. The backend crate depends on the lower-level backend crates, since
-`burn-dispatch` will depend on it through the binding.
-
-Enable Burn's `external` feature and patch `burn-external` in the root application manifest.
-The feature also enables `extension`, which exposes the dispatch types and extension macro.
+An application selects one external backend at build time. For example, suppose your LibTorch
+provider is checked out in `../libtorch-provider` and supplies a `crates/burn-external` binding.
+Put both entries in the **application workspace's root** `Cargo.toml`. Use the same Burn source
+and revision as the provider. This example assumes the provider uses the revision shown below.
 
 ```toml
 [dependencies]
-burn = { version = "0.23.0-pre.2", features = ["external"] }
+burn = { git = "https://github.com/tracel-ai/burn", rev = "ba8301ad24a8a4430a46047e20265c6ab354085f", features = ["external"] }
 
-[patch.crates-io]
-burn-external = { path = "burn-external-binding" }
+[patch."https://github.com/tracel-ai/burn"]
+burn-external = { path = "../libtorch-provider/crates/burn-external" }
 ```
 
-For a Git dependency on Burn, put the patch under
-`[patch."https://github.com/tracel-ai/burn"]` instead. For a local Burn checkout used as a path
-dependency, put the binding directly in that checkout's `crates/burn-external`.
+The patch header identifies the source of Burn's placeholder package. The entry selects the
+provider's replacement. If both dependencies use a published Burn release with external backend
+support, use `[patch.crates-io]`. A provider can also distribute its binding via a Git dependency
+in the patch entry.
 
-Use the same `burn-external` version as the Burn release in the binding's manifest.
+The binding supplies the native device type. With a CUDA-enabled LibTorch installation, select
+the first GPU and use ordinary Burn tensors and models on that device:
+
+```rust,ignore
+use burn::{backend::ExternalDevice, tensor::{Device, Tensor}};
+
+let device = Device::external(ExternalDevice::Cuda(0));
+let input = Tensor::<1>::from_floats([1.0, 2.0], &device);
+let output = input + 1.0;
+assert_eq!(output.try_into_vec_as::<f32>().unwrap(), [2.0, 3.0]);
+```
+
+If the provider downloads LibTorch through `tch`, set `TORCH_CUDA_VERSION` to a CUDA build
+supported by that provider before building (for example, `cu128` for LibTorch 2.9 on Linux x86-64).
+
+### Providing a binding
+
+Ship a package named `burn-external` with the same version as Burn's placeholder. The backend
+implements `burn_backend::Backend` and depends on Burn's lower-level backend crates, since
+`burn-dispatch` depends on it through the binding. For development against Burn as a local path
+dependency, put the binding directly in that checkout's `crates/burn-external`.
 
 ```toml
 [package]
@@ -116,7 +134,9 @@ In its `src/lib.rs`, export the type.
 pub use vendor_backend::VendorBackend as External;
 ```
 
-Use the native device from the vendor crate to create a Burn device.
+### Extending the selected backend
+
+The `external` feature also enables `extension`. An application can add an operation to the selected backend:
 
 ```rust,ignore
 use burn::{
