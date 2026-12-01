@@ -88,10 +88,9 @@ mod tests {
             let bytes = client
                 .read_one(counters.handle)
                 .expect("the counters should read back");
-            let read: alloc::vec::Vec<u32> = bytes[..count * 4]
-                .chunks_exact(4)
-                .map(|word| u32::from_ne_bytes([word[0], word[1], word[2], word[3]]))
-                .collect();
+            let (words, _) = bytes[..count * 4].as_chunks::<4>();
+            let read: alloc::vec::Vec<u32> =
+                words.iter().copied().map(u32::from_ne_bytes).collect();
             assert_eq!(read, alloc::vec![0u32; count]);
         })
         .join()
