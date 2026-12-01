@@ -139,34 +139,6 @@ impl StateSource {
         self.checked = true;
     }
 
-    pub(super) fn check_auxiliary(&mut self, path: &str) {
-        if !self.checked {
-            return;
-        }
-        let prefix = join_path(path, "");
-        let range = (Included(prefix.as_str()), Unbounded);
-        let unused =
-            if self.tensors.contains_key(path) || self.scalars.get(path).is_some_and(|s| !s.read) {
-                Some(path)
-            } else {
-                self.tensors
-                    .range::<str, _>(range)
-                    .next()
-                    .filter(|(key, _)| key.starts_with(&prefix))
-                    .map(|(key, _)| key.as_str())
-                    .or_else(|| {
-                        self.scalars
-                            .range::<str, _>(range)
-                            .take_while(|(key, _)| key.starts_with(&prefix))
-                            .find(|(_, scalar)| !scalar.read)
-                            .map(|(key, _)| key.as_str())
-                    })
-            };
-        if let Some(field) = unused {
-            self.invalid_field = Some(String::from(field));
-        }
-    }
-
     /// Read a required field and retain its path when a checked resume fails.
     #[doc(hidden)]
     pub fn restore_required<T>(
@@ -213,34 +185,37 @@ impl StateSource {
         if !self.checked {
             return None;
         }
-        // Bare optimizers may intentionally import just the statistics from precision wrappers.
-        let reserved = |name: &str| {
-            name.split_once('.')
-                .is_some_and(|(_, leaf)| leaf == "__rank" || leaf.starts_with("__precision."))
-        };
         self.tensors
             .keys()
-            .find(|name| !reserved(name))
+            .next()
             .or_else(|| {
                 self.scalars
                     .iter()
-                    .find(|(name, scalar)| !scalar.read && !reserved(name))
+                    .find(|(_, scalar)| !scalar.read)
                     .map(|(name, _)| name)
             })
             .map(String::as_str)
     }
 
-    pub(super) fn begin_parameter(&mut self, prefix: &str) {
-        self.precision = match self
-            .take_scalar(prefix, STORED_STATISTICS_KEY)
+    fn take_storage_marker(&mut self, prefix: &str) -> Option<Scalar> {
+        self.take_scalar(prefix, STORED_STATISTICS_KEY)
             .or_else(|| self.take_scalar(prefix, LEGACY_QUANTIZED_KEY))
-        {
+    }
+
+    pub(super) fn begin_warm_start(&mut self, prefix: &str) {
+        self.precision = match self.take_storage_marker(prefix) {
             Some(Scalar::Bool(true)) => LoadPrecision::ImportStatistics,
             _ => LoadPrecision::Compatible,
         };
     }
 
-    pub(crate) fn with_recorded_dtypes<T>(&mut self, load: impl FnOnce(&mut Self) -> T) -> T {
+    pub(crate) fn with_recorded_dtypes<T>(
+        &mut self,
+        prefix: &str,
+        load: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        // A checked load must consume the wrapper's marker to claim its stored statistics.
+        self.take_storage_marker(prefix);
         let previous = core::mem::replace(&mut self.precision, LoadPrecision::Recorded);
         let result = load(self);
         self.precision = previous;

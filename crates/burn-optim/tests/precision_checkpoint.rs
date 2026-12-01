@@ -36,8 +36,12 @@ fn checkpoint_preserves_master_and_moments_on_f16_default_device() {
     let bytes = original.into_bytes().unwrap();
     let mut restored = create().from_bytes(bytes.clone()).unwrap();
 
-    // Bare and wrapped AdamW read the same named statistics with different dtype policies.
-    let bare = adamw.init().from_bytes(bytes).unwrap();
+    // A checked resume must retain the master. Importing into bare AdamW discards it.
+    let error = adamw.init().from_bytes(bytes.clone()).err().unwrap();
+    assert!(error.to_string().contains("__precision.master"), "{error}");
+    let bare = adamw
+        .init()
+        .warm_start(burn_optim::OptimizerRecord::from_bytes(bytes).unwrap());
     let mut grads = GradientsParams::new();
     grads.register(param.id, Tensor::<1>::from_data([0.125], &device));
     let updated = bare.clone().step(0.125, param.clone(), grads);

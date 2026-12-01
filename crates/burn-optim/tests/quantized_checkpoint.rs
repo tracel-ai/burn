@@ -2,22 +2,11 @@ use burn_core::{
     module::Param,
     tensor::{DType, Device, FloatDType, Tensor},
 };
-use burn_optim::{
-    GradientsParams, ModuleOptimizer, OptimizerPrecision, OptimizerStateMapper, StatePath,
-};
+use burn_optim::{GradientsParams, ModuleOptimizer, OptimizerPrecision};
 
 use burn_core::tensor::quantization::{
     BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype,
 };
-
-#[derive(Clone)]
-struct Quantized(QuantScheme);
-
-impl OptimizerStateMapper for Quantized {
-    fn map<const D: usize>(&self, tensor: Tensor<D>, _: &StatePath<'_>) -> Tensor<D> {
-        tensor.quantize_dynamic(&self.0)
-    }
-}
 
 #[test]
 fn quantized_checkpoint_decodes_directly_to_compute_dtype() {
@@ -31,8 +20,8 @@ fn quantized_checkpoint_decodes_directly_to_compute_dtype() {
     let create = || {
         ModuleOptimizer::from(
             OptimizerPrecision::new(FloatDType::F32)
-                .with_state_storage(Quantized(scheme))
-                .wrap_with_master_weights(
+                .with_state_storage(scheme)
+                .wrap(
                     burn_optim::LionConfig::new()
                         .with_beta_1(0.5)
                         .with_beta_2(0.5)
@@ -49,10 +38,14 @@ fn quantized_checkpoint_decodes_directly_to_compute_dtype() {
     );
     let param = optimizer.step(0.125, param, grads);
     let bytes = optimizer.into_bytes().unwrap();
-    let bare = burn_optim::LionConfig::new()
-        .init()
-        .from_bytes(bytes.clone())
-        .unwrap();
+    // Even without auxiliary weights, decoding quantized statistics in F16 is a lossy import.
+    let bare = burn_optim::LionConfig::new().init();
+    let error = bare.clone().from_bytes(bytes.clone()).err().unwrap();
+    assert!(
+        error.to_string().contains("__precision.stored-statistics"),
+        "{error}"
+    );
+    let bare = bare.warm_start(burn_optim::OptimizerRecord::from_bytes(bytes.clone()).unwrap());
     let tensors = burn_pack::Reader::from_bytes(bare.into_bytes().unwrap())
         .unwrap()
         .into_tensors()

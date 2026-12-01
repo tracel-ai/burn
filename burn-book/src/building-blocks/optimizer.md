@@ -195,24 +195,35 @@ Integer counters retain their types. Each dtype must be supported on the update 
 To select precision per parameter group, pass the wrapped optimizer to `with_group`. Supply
 clipping with `ModuleOptimizer::with_grad_clipping` or the group's clipping argument.
 For `step_multi`, gradients are accumulated across devices first. Module-wide norm clipping uses
-the accumulated gradients. Each group then prepares its gradient in the compute dtype before any
-per-parameter clipping.
+one coefficient for all accumulated gradients and rounds the scaled result directly to each
+group's selected gradient dtype. With per-parameter clipping, the group casts to that dtype
+before applying the limit.
 
 ### Choosing storage per statistic
 
 Adam and AdamW share `AdamMomentStorage`. Give it the codecs for the first and second moments.
 The AMSGrad maximum uses the second codec by default. Use `with_maximum` when it needs its own
-representation. This policy rounds only the first moment to BF16.
+representation. This example quantizes the first moment in blocks of 32 and keeps the second in F32.
 
 ```rust,ignore
 use burn::optim::{AdamConfig, AdamMomentStorage, AdamWConfig, OptimizerPrecision};
-use burn::tensor::FloatDType;
+use burn::tensor::{
+    FloatDType,
+    quantization::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype},
+};
 
-let moments = AdamMomentStorage::new(FloatDType::BF16, FloatDType::F32);
+let scheme = QuantScheme::new(QuantValue::Q8S, QuantStore::Native)
+    .with_levels([BlockScale::per_block([32], ScaleDtype::F32)]);
+let moments = AdamMomentStorage::new(scheme, FloatDType::F32);
 let precision = OptimizerPrecision::new(FloatDType::F32).with_state_storage(moments);
 let adam = precision.wrap(AdamConfig::new().build());
 let adamw = precision.wrap_with_master_weights(AdamWConfig::new().build());
 ```
+
+Pass `scheme` directly to `with_state_storage` to apply it to all floating statistics.
+Choose a scheme supported by the device and the shapes in the parameter group. For example,
+the block above requires the trailing dimension to be divisible by 32. Empty statistics stay
+in the compute dtype.
 
 To supply your own format, implement `StatisticCodec` for a type in your crate. Its
 `encode` method takes one floating-point tensor. Its `Encoded<D>` can be a tensor or a struct
@@ -221,8 +232,8 @@ the original shape in the requested compute dtype, and `to_device` to move all e
 Pass your codec directly to `AdamMomentStorage::new(my_codec, FloatDType::F32)`. Burn handles the
 step counter, optional maximum and checkpoint paths.
 
-For other state layouts, an `OptimizerStateMapper` can select self-describing tensor formats by
-record path. Implement `OptimizerStateStorage<MyOptimizer>` to define a whole-record policy
+Use `MappedStorage(mapper)` to select a tensor format by field path when a cast back to the
+compute dtype decodes each stored leaf. Implement `OptimizerStateStorage<MyOptimizer>` to define a whole-record policy
 that delegates individual tensors to the same `StatisticCodec` implementations. For example,
 an AdaGrad policy can encode `state.lr_decay.sum` using the same codec as an Adam moment and
 retain `state.lr_decay.time` as an integer. See the [downstream codec example](https://github.com/tracel-ai/burn/blob/main/crates/burn-optim/tests/state_storage.rs).
@@ -235,10 +246,11 @@ Resume from a matching model checkpoint with the same group definitions and stor
 Checkpoints persist the stored tensors in their actual dtypes and include any master weights.
 The load device must support these representations. Float and native quantized tensor mappers
 preserve the original record names, so an ordinary checkpoint can seed their statistics and
-the model can supply the initial master. When a bare optimizer imports a precision checkpoint
-with the same tensor paths, it loads floating statistics in the load device's default float dtype,
-decoding native quantized statistics as needed. This import requires that dtype to be suitable for
-the bare optimizer's update. For mixed-dtype groups, select the compute dtype explicitly.
+the model can supply the initial master. To import compatible statistics from a precision
+checkpoint into a bare optimizer, use `warm_start`. This discards auxiliary weights and converts
+floating statistics to the load device's default float dtype, decoding quantized tensors as needed.
+Choose a load dtype suitable for the bare optimizer's update. For mixed-dtype groups, select the
+compute dtype explicitly.
 An ordinary custom optimizer loading its own quantized state retains the recorded scheme.
 For a custom codec, include any scales, layout information, and format version needed to
 interpret its payload in its checkpoint record. Matching field names alone cannot distinguish
@@ -330,7 +342,9 @@ pub struct MomentumState<const D: usize> {
 ```
 
 The `step` method receives the previous state, if any, and returns the updated tensor and optional
-new state. `to_device` moves every tensor held by the state to the requested device.
+new state. A custom optimizer can keep its own encoded tensors in `State<D>` and supply
+its own update, including a backend extension that operates on those tensors directly.
+`to_device` moves every tensor held by the state to the requested device.
 
 To use uniform or per-tensor storage in a custom optimizer, derive `RecordState` and `StateMappable`
 on its state, including nested structs. Dtype storage casts the floating-point statistics and

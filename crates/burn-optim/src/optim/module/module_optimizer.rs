@@ -273,7 +273,8 @@ impl ModuleOptimizer {
     }
 
     /// Warm-start from a partial record. Parameters whose state cannot be reconstructed
-    /// start with fresh statistics on their next update.
+    /// start with fresh statistics on their next update. A bare optimizer imports compatible
+    /// statistics from a precision wrapper in the default float dtype and drops auxiliary weights.
     pub fn warm_start(mut self, record: OptimizerRecord) -> Self {
         self.restore_record(record, false)
             .expect("permissive optimizer loading skips incompatible states");
@@ -288,8 +289,8 @@ impl ModuleOptimizer {
     ///
     /// Returns a validation error when a parameter record is structurally incompatible.
     /// Codecs with identical record layouts must agree on how to interpret their contents.
-    /// Loading into a bare optimizer intentionally imports only the statistics. This discards
-    /// auxiliary weights and can round floating statistics to the load device's default dtype.
+    /// A bare optimizer cannot resume a precision wrapper's record. Use [`Self::warm_start`]
+    /// to import compatible statistics and continue from the visible model weights.
     pub fn try_load_record(mut self, record: OptimizerRecord) -> Result<Self, RecordError> {
         self.restore_record(record, true)?;
         Ok(self)
@@ -380,7 +381,11 @@ impl ModuleOptimizer {
             let path = paths.get(&id);
             let group_index = matching_group(&self.optimizers, id.into(), path.map(String::as_str));
             let optim = &self.optimizers[group_index].optim;
-            source.begin_parameter(&prefix);
+            if checked {
+                source.take_scalar(&prefix, RANK_KEY);
+            } else {
+                source.begin_warm_start(&prefix);
+            }
             let state = optim.state_unflatten(rank, &prefix, &mut source, &device);
             if checked {
                 if let Some(field) = source.invalid_field() {
@@ -519,12 +524,11 @@ impl ModuleMapper for ModuleOptimizerMapper<'_> {
                 device,
                 "The gradient is on the provided device"
             );
-            let grad = if let Some(norm) = &self.global_norm {
-                norm.clip(id, grad, &device)
-            } else {
-                grad
+            let grad = match (&self.global_norm, optim.gradient_dtype_dyn()) {
+                (Some(norm), dtype) => norm.clip(id, grad, &device, dtype),
+                (None, Some(dtype)) => grad.cast(dtype),
+                (None, None) => grad,
             };
-            let grad = Tensor::<D>::from_bridge(optim.prepare_gradient_dyn(D, grad.into_bridge()));
             let clipped_grad = match &group.grad_clipping {
                 Some(GradientClipping::GlobalNorm(_)) | None => grad,
                 Some(clipping) => clipping.clip_gradient(grad),
@@ -569,11 +573,11 @@ impl ModuleMapper for ModuleOptimizerMapper<'_> {
 mod tests {
     use super::*;
     use crate::{
-        AdamConfig, GradientsParams, SgdConfig,
+        AdamConfig, GradientsParams, OptimizerPrecision, SgdConfig,
         lr_scheduler::module_lr_scheduler::ModuleLearningRate,
     };
     use burn::module::ParamGroup;
-    use burn::tensor::{DType, Distribution, Tensor, Tolerance};
+    use burn::tensor::{DType, Distribution, FloatDType, Tensor, Tolerance};
     use burn_derive::Module;
     use burn_nn::{Linear, LinearConfig};
 
@@ -813,17 +817,41 @@ mod tests {
     }
 
     #[test]
-    fn global_norm_spans_parameter_groups() {
-        let model = scalar_params(DType::F32);
+    fn global_norm_scales_jointly_and_rounds_to_each_groups_gradient_dtype() {
+        let model = scalar_params(DType::F16);
+        let limit = 5.0 * 2.0_f32.powi(-30);
         let mut optim = sgd()
-            .with_grad_clipping(GradientClipping::GlobalNorm(4.5))
+            .with_grad_clipping(GradientClipping::GlobalNorm(limit))
             .with_group(
                 ParamGroup::from_ids(vec![model[1].id]),
-                SgdConfig::new().build(),
+                OptimizerPrecision::new(FloatDType::F32).wrap(SgdConfig::new().build()),
                 None,
             );
         let grads = scalar_grads(&model, [3.0, 4.0]);
-        assert_params(&optim.step(1.0, model, grads), [-2.7, -3.6]);
+        let [bare, wrapped] = optim.step(32768.0, model, grads);
+        // Both scaled gradients round to zero in F16. Only the F32 group retains
+        // its 4 * 2^-30 gradient until the learning rate makes the update representable.
+        assert_eq!(bare.val().into_scalar::<f32>(), 0.0);
+        assert_eq!(wrapped.val().into_scalar::<f32>(), -1.0 / 8192.0);
+    }
+
+    #[test]
+    fn global_norm_preserves_small_products_for_f64_updates() {
+        let model = scalar_params(DType::F64);
+        let small = 2.0_f32.powi(-80);
+        let mut grads = GradientsParams::new();
+        for (param, grad) in model.iter().zip([small, 1.0]) {
+            grads.register(
+                param.id,
+                Tensor::<1>::from_floats([grad], &Device::default()),
+            );
+        }
+        let mut optim = ModuleOptimizer::from(
+            OptimizerPrecision::new(FloatDType::F64).wrap(SgdConfig::new().build()),
+        )
+        .with_grad_clipping(GradientClipping::GlobalNorm(small));
+        let [small_param, _] = optim.step(1.0, model, grads);
+        assert_eq!(small_param.val().into_scalar::<f64>(), -2.0_f64.powi(-160));
     }
 
     #[test]

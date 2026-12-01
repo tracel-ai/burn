@@ -6,7 +6,7 @@ use burn_core as burn;
 use burn_core::tensor::kind::BridgeTensor;
 
 use crate::LearningRate;
-use burn::tensor::{Device, Tensor};
+use burn::tensor::{Device, FloatDType, Tensor};
 
 /// An opinionated trait to simplify the process of implementing an optimizer.
 ///
@@ -20,10 +20,11 @@ pub trait Optimizer: Send + Sync + Clone + 'static {
     /// decomposed into named tensors and scalars for the burnpack format.
     type State<const D: usize>: Clone + RecordState;
 
-    /// Prepare a gradient after global norm clipping and before per-parameter clipping. The default preserves it unchanged.
-    /// Implementations must preserve shape and device; precision wrappers select their compute dtype.
-    fn prepare_gradient<const D: usize>(&self, grad: Tensor<D>) -> Tensor<D> {
-        grad
+    /// Select the gradient dtype for the update and per-parameter clipping.
+    /// Global norm clipping scales the accumulated gradient before rounding to this dtype.
+    /// The default preserves the input gradient dtype.
+    fn gradient_dtype(&self) -> Option<FloatDType> {
+        None
     }
 
     /// The optimizer step is performed for one tensor at a time with its gradient and state.
@@ -146,9 +147,9 @@ macro_rules! dispatch_rank {
 /// Object-safe view over an [`Optimizer`], allowing [`ModuleOptimizer`](crate::optim::ModuleOptimizer)
 /// to stay non-generic. Rank-generic operations are dispatched on a runtime rank.
 pub trait DynOptimizer: Send + Sync {
-    /// Prepare a gradient after global norm clipping and before per-parameter clipping, preserving its shape and device.
-    fn prepare_gradient_dyn(&self, _rank: usize, grad: BridgeTensor) -> BridgeTensor {
-        grad
+    /// Gradient dtype used for the update, as in [`Optimizer::gradient_dtype`].
+    fn gradient_dtype_dyn(&self) -> Option<FloatDType> {
+        None
     }
 
     /// Perform an optimizer step for a single parameter of the given `rank`.
@@ -181,8 +182,8 @@ pub trait DynOptimizer: Send + Sync {
 }
 
 impl<O: Optimizer> DynOptimizer for O {
-    fn prepare_gradient_dyn(&self, rank: usize, grad: BridgeTensor) -> BridgeTensor {
-        dispatch_rank!(rank, D => { self.prepare_gradient(Tensor::<D>::from_bridge(grad)).into_bridge() })
+    fn gradient_dtype_dyn(&self) -> Option<FloatDType> {
+        self.gradient_dtype()
     }
 
     fn step_dyn(

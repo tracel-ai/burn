@@ -26,8 +26,8 @@ impl<O: Optimizer, S: OptimizerStateStorage<O>, W: WeightStorage> Optimizer
 {
     type State<const D: usize> = PrecisionState<S::Stored<D>, W::Auxiliary<D>>;
 
-    fn prepare_gradient<const D: usize>(&self, grad: Tensor<D>) -> Tensor<D> {
-        self.optimizer.prepare_gradient(grad).cast(self.compute)
+    fn gradient_dtype(&self) -> Option<FloatDType> {
+        Some(self.compute)
     }
 
     fn step<const D: usize>(
@@ -215,7 +215,7 @@ mod tests {
     fn component_storage_can_keep_second_moments_in_compute_precision() {
         let mut optimizer = ModuleOptimizer::from(
             DIRECT
-                .with_state_storage(MomentStorageMapper)
+                .with_state_storage(crate::MappedStorage(MomentStorageMapper))
                 .wrap(AdamConfig::new().build()),
         );
         let _ = update(
@@ -291,9 +291,6 @@ mod tests {
     #[derive(Clone)]
     struct StatelessOptimizer;
     impl Optimizer for StatelessOptimizer {
-        fn prepare_gradient<const D: usize>(&self, grad: Tensor<D>) -> Tensor<D> {
-            grad.mul_scalar(2.)
-        }
         type State<const D: usize> = ();
         fn step<const D: usize>(
             &self,
@@ -317,15 +314,15 @@ mod tests {
         let param = update(
             &mut optimizer,
             parameter(1.0, FloatDType::F16),
-            1.0 / 16384.0,
+            1.0 / 8192.0,
             1.0,
         );
         let mut restored =
             ModuleOptimizer::from(DIRECT.wrap_with_master_weights(StatelessOptimizer))
                 .from_bytes(optimizer.into_bytes().unwrap())
                 .unwrap();
-        let param = update(&mut restored, param, 1.0 / 16384.0, 1.0);
-        let param = update(&mut restored, param, 1.0 / 16384.0, 1.0);
+        let param = update(&mut restored, param, 1.0 / 8192.0, 1.0);
+        let param = update(&mut restored, param, 1.0 / 8192.0, 1.0);
         assert_eq!(param.val().into_scalar::<f32>(), 1.0 - 1.0 / 2048.0);
     }
 }

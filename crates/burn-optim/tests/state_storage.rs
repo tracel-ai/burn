@@ -123,6 +123,75 @@ fn adam_and_adamw_resume_with_the_same_rowwise_first_moment_codec() {
     }
 }
 
+#[test]
+fn adamw_resumes_with_a_native_block_quantized_first_moment() {
+    use burn_core::tensor::quantization::{
+        BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype,
+    };
+
+    let device = Device::default();
+    let scheme = QuantScheme::new(QuantValue::Q8S, QuantStore::Native)
+        .with_levels([BlockScale::per_block([4], ScaleDtype::F32)]);
+    let small = 1.0_f32 / 512.0;
+    let create = || {
+        let moments = AdamMomentStorage::new(scheme, FloatDType::F32);
+        let adamw = AdamWConfig::new()
+            .with_beta_1(0.5)
+            .with_beta_2(0.5)
+            .with_weight_decay(0.)
+            .with_epsilon(small)
+            .build();
+        ModuleOptimizer::from(
+            OptimizerPrecision::new(FloatDType::F32)
+                .with_state_storage(moments)
+                .wrap(adamw),
+        )
+    };
+    let param = Param::from_tensor(Tensor::<2>::zeros([2, 4], &device.clone().autodiff()));
+    let mut grads = GradientsParams::new();
+    grads.register(
+        param.id,
+        Tensor::<2>::from_data([[1., small, 0., 0.], [small, small, 0., 0.]], &device),
+    );
+    let mut optimizer = create();
+    let param = optimizer.step(0., param, grads);
+    let bytes = optimizer.into_bytes().unwrap();
+    let record = burn_pack::Reader::from_bytes(bytes.clone())
+        .unwrap()
+        .into_tensors()
+        .unwrap();
+    for (field, dtype) in [
+        ("moment_1", DType::QFloat(scheme)),
+        ("moment_2", DType::F32),
+    ] {
+        let leaf = record.iter().find(|t| t.name.ends_with(field)).unwrap();
+        assert_eq!(leaf.dtype, dtype);
+    }
+    let mut resumed = create().from_bytes(bytes).unwrap();
+    let mut grads = GradientsParams::new();
+    grads.register(param.id, Tensor::<2>::zeros([2, 4], &device));
+    let weights = resumed
+        .step(1., param, grads)
+        .val()
+        .try_into_vec_as::<f32>()
+        .unwrap();
+    // The same small gradient rounds to zero beside 1, but survives at the next block's scale.
+    // After a zero gradient, its bias-corrected moments are g/3 and g²/3.
+    assert_eq!(weights[1], 0.);
+    let expected = -(small / 3.) / ((small * small / 3.).sqrt() + small);
+    assert!((weights[5] - expected).abs() < 1e-6, "{weights:?}");
+}
+
+#[test]
+fn native_scheme_preserves_empty_statistics_without_calibration() {
+    use burn_core::tensor::quantization::QuantScheme;
+
+    let statistic = Tensor::<2>::zeros([3, 0], (&Device::default(), DType::F32));
+    let stored = QuantScheme::default().encode(statistic);
+    assert_eq!(stored.dtype(), DType::F32);
+    assert_eq!(stored.dims(), [3, 0]);
+}
+
 #[derive(Clone)]
 struct AdaGradStorage<C>(C);
 

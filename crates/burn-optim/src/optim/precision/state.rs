@@ -31,18 +31,16 @@ impl<S: RecordState, A: RecordState> RecordState for PrecisionState<S, A> {
 
     fn state_unflatten(prefix: &str, src: &mut StateSource, device: &Device) -> Option<Self> {
         let path = join_path(prefix, MASTER_KEY);
-        src.with_recorded_dtypes(|src| {
+        src.with_recorded_dtypes(prefix, |src| {
             let expected = match src.take_scalar(prefix, HAS_AUXILIARY_KEY) {
                 Some(Scalar::Bool(true)) => true,
                 None => false,
                 Some(_) => return None,
             };
             let auxiliary = if expected || src.has_record(&path) {
-                let value = src.restore_required(prefix, MASTER_KEY, |src| {
+                Some(src.restore_required(prefix, MASTER_KEY, |src| {
                     src.restore_optional(&path, |src| A::state_unflatten(&path, src, device))
-                })?;
-                src.check_auxiliary(&path);
-                Some(value)
+                })?)
             } else {
                 None
             };
