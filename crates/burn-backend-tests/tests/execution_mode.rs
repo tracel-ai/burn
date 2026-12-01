@@ -205,8 +205,12 @@ fn a_dropped_guard_closes_its_mode() {
 
 /// A decode over a cache after a pass that discarded its launches matches the
 /// reference: the arrival counters its device and stream keep were made under
-/// the pass, and they must start at zero once launches run, whatever the
-/// memory a freed buffer left them held.
+/// the pass, and they must start at zero once launches run.
+///
+/// A smoke test: it fails on counters left at whatever the memory held only
+/// when the autotune elects the routine that merges on the last arrival, and
+/// the pool hands the counters memory a freed buffer left set. The guard
+/// against that regression is the attention cache's own test in burn-cubecl.
 #[test]
 #[serial]
 fn a_decode_after_a_discarding_pass_matches_the_reference() {

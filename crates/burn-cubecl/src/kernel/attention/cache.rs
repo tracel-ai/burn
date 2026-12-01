@@ -17,10 +17,13 @@ use cubecl::client::Client;
 /// They start at zero by a copy from the host, never by a launch: a launch made while the process
 /// discards launches — an environment build's walk, a capture's planning run — writes nothing, and
 /// counters kept from one would serve every later decode at whatever the memory held, where no
-/// box's last cube sees itself last and the output is never written.
+/// box's last cube sees itself last and the output is never written. Counters for a decode's shape
+/// are first made in a capture's planning run, never inside its capture window, where a write from
+/// the host is not allowed.
 struct ArrivalCounters {
-    /// Every buffer of counters made, with its device and stream, never removed. Arrival Usage: a
-    /// stream's newest buffer, the last of its own, is the one its calls count in at.
+    /// Every buffer of counters made, with its device and stream, never removed. Keyed Usage: looked
+    /// up by device and stream. Arrival Usage: of a device and stream's buffers, the newest, the
+    /// last of them, is the one its calls count in at.
     kept: Vec<(CubeDevice, StreamId, CubeTensor)>,
 }
 
@@ -90,7 +93,7 @@ mod tests {
             let bytes = client
                 .read_one(counters.handle)
                 .expect("the counters should read back");
-            let (words, _) = bytes[..count * 4].as_chunks::<4>();
+            let (words, _) = bytes[..count * size_of::<u32>()].as_chunks::<4>();
             let read: alloc::vec::Vec<u32> =
                 words.iter().copied().map(u32::from_ne_bytes).collect();
             assert_eq!(read, alloc::vec![0u32; count]);
@@ -107,14 +110,18 @@ mod tests {
         std::thread::spawn(|| {
             let device = CubeDevice::default();
             let client = device.client();
-            let fewer = kept_arrivals(&client, &device, 8);
-            let more = kept_arrivals(&client, &device, 16);
+            kept_arrivals(&client, &device, 8);
+            kept_arrivals(&client, &device, 16);
 
-            assert_eq!(more.meta.shape()[0], 16);
-            assert!(
-                !fewer.handle.can_mut(),
-                "the replaced counters should still be held by the kept ones"
-            );
+            let stream = StreamId::current();
+            let kept: Vec<usize> = ARRIVALS
+                .lock()
+                .kept
+                .iter()
+                .filter(|(on_device, on_stream, _)| *on_device == device && *on_stream == stream)
+                .map(|(_, _, counters)| counters.meta.shape()[0])
+                .collect();
+            assert_eq!(kept, alloc::vec![8, 16]);
         })
         .join()
         .expect("the check should run to its end");
