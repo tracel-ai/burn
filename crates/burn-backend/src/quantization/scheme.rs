@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use burn_std::quantization::inner_level;
 pub use burn_std::{BlockLayout, QPARAM_ALIGN, params_shape};
 use burn_std::{
-    FloatDType, QuantScheme, Shape,
+    FloatDType, QuantScheme, QuantValue, Shape,
     quantization::{BlockExtent, BlockScale, BlockSize},
 };
 
@@ -112,7 +112,7 @@ pub fn compute_q_params<B: Backend>(
         None => (scales, None),
         Some(coarser) => {
             let (scales, coarser) =
-                normalize_scales::<B>(scales, scheme, &inner_level(scheme), &coarser);
+                normalize_scales::<B>(scales, &inner_level(scheme), &coarser, scheme.value);
             (scales, Some(coarser))
         }
     };
@@ -122,7 +122,7 @@ pub fn compute_q_params<B: Backend>(
 
 /// Splits the finest scales into the coarser level's scales and finest scales relative to them,
 /// returned as `(scales, coarser)`. Each coarser scale is the largest finest scale of its block
-/// over where the finest dtype puts it
+/// over where the finest dtype puts it for values of format `value`
 /// ([`largest_under_coarser`](burn_std::ScaleDtype::largest_under_coarser)). `coarser` is `f32`:
 /// at the block scales' precision it would land among the subnormals, keeping a number of bits
 /// that depends on the weights' magnitude.
@@ -131,9 +131,9 @@ pub fn compute_q_params<B: Backend>(
 /// `coarser` comes out as its own level's grid, one element for one scale for the whole tensor.
 fn normalize_scales<B: Backend>(
     scales: B::FloatTensorPrimitive,
-    scheme: &QuantScheme,
     finest: &BlockScale,
     coarser: &BlockScale,
+    value: QuantValue,
 ) -> (B::FloatTensorPrimitive, B::FloatTensorPrimitive) {
     let dtype = scales.dtype().into();
     let scales_f32 = B::float_cast(scales, FloatDType::F32);
@@ -141,7 +141,7 @@ fn normalize_scales<B: Backend>(
     let block = coarser_block_in_grid(finest, coarser, &grid);
 
     let largest = reduce_blocks::<B>(scales_f32.clone(), &block, B::float_max_dim);
-    let landing = finest.dtype.largest_under_coarser(scheme.value);
+    let landing = finest.dtype.largest_under_coarser(value);
     // Guards `0 / 0` for an all-zero block, and an underflow to zero for a very small one.
     let coarser_scales = B::float_clamp_min(
         B::float_div_scalar(largest, landing.into()),
