@@ -484,6 +484,10 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
 
     /// Dynamically convert the tensor to a lower precision data type based on the quantization scheme.
     ///
+    /// A tensor already quantized moves to `scheme` as it is under the same scheme, exactly where
+    /// `scheme` adds a coarser level over the same power-of-two block scales, and otherwise is
+    /// decoded and quantized again.
+    ///
     /// # Arguments
     ///
     /// * `scheme` - The quantization scheme.
@@ -1365,7 +1369,12 @@ fn quantize_impl(
 }
 
 fn quantize_dynamic_impl(p: BridgeTensor, scheme: &QuantScheme) -> BridgeTensor {
-    BridgeTensor::qfloat(Dispatch::quantize_dynamic(p.into_float(), scheme))
+    match p.kind() {
+        BridgeKind::QFloat => {
+            BridgeTensor::qfloat(Dispatch::q_quantize_dynamic(p.into_parts().1, scheme))
+        }
+        _ => BridgeTensor::qfloat(Dispatch::quantize_dynamic(p.into_float(), scheme)),
+    }
 }
 
 fn dequantize_impl(p: BridgeTensor) -> BridgeTensor {
