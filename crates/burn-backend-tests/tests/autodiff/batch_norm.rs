@@ -124,3 +124,49 @@ fn test_batch_norm_train_f16_input_gradient_with_large_reductions() {
             .assert_approx_eq::<f32>(&expected, Tolerance::absolute(1e-3));
     }
 }
+
+/// A channels-last input with a channels-first gradient, as a convolution and the elementwise
+/// backward after it hand them over, has the gradients of the same values laid out the usual way.
+#[test]
+fn test_batch_norm_train_gradients_do_not_depend_on_the_layout() {
+    use burn_tensor::TensorData;
+
+    let device = AutodiffDevice::new();
+    let tolerance = Tolerance::relative(1e-4).set_half_precision_relative(1e-2);
+    let [batch, channels, height, width] = [2, 5, 3, 4];
+    let wave = |count: usize, phase: f32| -> Vec<f32> {
+        (0..count)
+            .map(|i| (i as f32 * 0.37 + phase).sin() * (1.0 + (i % 7) as f32 * 0.25))
+            .collect()
+    };
+    let count = batch * channels * height * width;
+    let channels_last = TensorData::new(wave(count, 0.0), [batch, height, width, channels]);
+    let weights = TestTensor::<4>::from_data(
+        TensorData::new(wave(count, 1.3), [batch, channels, height, width]),
+        &device,
+    );
+    let gamma_data = TensorData::new(wave(channels, 2.1), [channels]);
+    let beta_data = TensorData::new(wave(channels, 0.4), [channels]);
+
+    let gradients = |x: TestTensor<4>| {
+        let x = x.require_grad();
+        let gamma = TestTensor::<1>::from_data(gamma_data.clone(), &device).require_grad();
+        let beta = TestTensor::<1>::from_data(beta_data.clone(), &device).require_grad();
+        let result = batch_norm_train(x.clone(), gamma.clone(), beta.clone(), 1e-5);
+        let grads = result.output.mul(weights.clone()).sum().backward();
+        [
+            x.grad(&grads).unwrap().into_data(),
+            gamma.grad(&grads).unwrap().into_data(),
+            beta.grad(&grads).unwrap().into_data(),
+        ]
+    };
+
+    let permuted = TestTensor::<4>::from_data(channels_last, &device).permute([0, 3, 1, 2]);
+    let contiguous = TestTensor::<4>::from_data(permuted.clone().into_data(), &device);
+    let [x, gamma, beta] = gradients(permuted);
+    let [x_ref, gamma_ref, beta_ref] = gradients(contiguous);
+
+    x.assert_approx_eq::<FloatElem>(&x_ref, tolerance);
+    gamma.assert_approx_eq::<FloatElem>(&gamma_ref, tolerance);
+    beta.assert_approx_eq::<FloatElem>(&beta_ref, tolerance);
+}
