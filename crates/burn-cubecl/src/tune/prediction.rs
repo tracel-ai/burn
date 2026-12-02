@@ -32,7 +32,7 @@ use cubecl::std::throughput::{
 };
 use cubecl::throughput::{CmmaDims, MemoryAccess, ResourceBound, ThroughputKey};
 use cubecl::tune::Work;
-use cubek::std::microkernel::{ArithmeticInstruction, GlobalStream, KernelEstimate};
+use cubek::std::microkernel::{ArithmeticInstruction, GlobalStream, KernelEstimate, UnitWork};
 use cubek::std::{Hardware, Instructions, manual_mma};
 
 /// The instructions a family's kernels compute on: what their arithmetic is measured against.
@@ -258,7 +258,12 @@ impl Peaks {
             shared,
             launch_overhead: self.launch_overhead,
             streams: residency.streams(staging.stages_in_flight),
-            overlap: staging.overlap(),
+            // A unit holding more registers than it addresses spills them, and each reload
+            // waits on every load issued before it: the walk's loads hide nothing.
+            overlap: match estimate.work.is_some_and(|work| work.spills()) {
+                true => 0.0,
+                false => staging.overlap(),
+            },
             bandwidth_share,
             lanes_filled,
             worker_cubes: residency.worker_cubes,
@@ -359,7 +364,10 @@ impl Residency {
                 device_lanes: None,
             });
         };
-        let registers = estimate.work.map_or(0, |work| u64::from(work.registers));
+        // What a unit holds past the registers it addresses spills to memory, not the file.
+        let registers = estimate.work.map_or(0, |work| {
+            u64::from(work.registers.min(UnitWork::ADDRESSED_REGISTERS))
+        });
         let shared = estimate.cube.shared_memory as u64;
         let worker_cubes = [
             u64::from(limits.units_count) / units,
