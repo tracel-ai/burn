@@ -33,6 +33,13 @@ pub const BACKENDS: &[BackendSpec] = &[
         unidirectional_transfer: false,
     },
     BackendSpec {
+        name: "External",
+        cfg: "feature = \"external\"",
+        distributed: false,
+        router: true,
+        unidirectional_transfer: false,
+    },
+    BackendSpec {
         name: "Remote",
         cfg: "feature = \"remote\"",
         distributed: true,

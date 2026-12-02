@@ -357,6 +357,14 @@ pub trait RouterClient: Clone + Send + Sync + Sized {
     /// concrete bindings.
     fn execute_graph(&self, graph_id: GraphId, bindings: GraphBindings);
 
+    /// Reserve a shared input for an operation whose submission can race another use.
+    ///
+    /// A client executing concurrently can return an independent handle to be consumed by the
+    /// operation. Clients that order submissions and handle lifetimes themselves share the ID.
+    fn reserve_shared_input(&self, _id: TensorId) -> Option<TensorId> {
+        None
+    }
+
     /// Register `new_id` as an alias of `src_id` — a second handle over the same backing buffer.
     ///
     /// Used by the fusion layer's cross-stream sharing (see
@@ -388,12 +396,12 @@ pub(crate) struct RouterClientLocator {
 
 /// Get the client currently associated with `device`.
 ///
-/// An existing scoped or unscoped registration is returned as-is. On a cache miss, the channel's
+/// By default, an existing scoped or unscoped registration is returned as-is. On a cache miss, the channel's
 /// [`RouterChannel::init_client`] implementation creates an unscoped client that remains cached in
 /// the global locator. Use [`register_scoped_client`] when the caller, rather than the locator,
 /// must control the client's lifetime.
 pub fn get_client<R: RouterChannel>(device: &R::Device) -> Client<R> {
-    CLIENTS.client::<R>(device)
+    R::client(device)
 }
 
 /// Guard owning a router client's registration in the global locator.

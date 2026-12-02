@@ -60,7 +60,7 @@ compose existing differentiable operations, as above. To optimize the forward or
 override that body on the concrete backend or `Autodiff<B, C>` respectively. These are alternative
 implementations; do not add overlapping implementations of the same trait.
 
-Execution backend selectors include `Cube`, `Flex`, and `Remote`, plus the
+Execution backend selectors include `Cube`, `Flex`, `External`, and `Remote`, plus the
 `Autodiff` routing option. `Cube` covers the CubeCL runtimes; `Wgpu` and `Cuda` are backend aliases,
 not accepted selectors. A selector may have a condition such as
 `Cube: cfg(feature = "wgpu")`. Conditions refer to features of the crate containing the macro;
@@ -114,6 +114,48 @@ registration, and a handwritten backward pass. The [WGPU tutorial](./custom-wgpu
 demonstrates a WGSL source kernel. The
 [macro reference source](https://github.com/tracel-ai/burn/blob/main/crates/burn-backend-extension/src/lib.rs)
 describes supported signatures, metadata validation, operation IDs, and scalar encodings.
+
+## Plug in an external backend
+
+Enable Burn's `external` feature and add the provider crate to your application's dependencies.
+Pass its backend type and native device to `Device::external`. For example, an application can
+select Flex through its own dependency on `burn-flex`:
+
+```rust,ignore
+use burn::tensor::{Device, Tensor};
+use burn_flex::{Flex, FlexDevice};
+
+let device = Device::external::<Flex>(FlexDevice)?;
+let x = Tensor::<1>::from_floats([1.0, 2.0], &device);
+let squares = x.clone() * x;
+```
+
+Construct the device once and clone it to share it. Each constructor creates a distinct logical
+device with its own tensors and handlers, even if two native devices have the same index. Use
+`to_device` to move values between them. With `autodiff` enabled, `device.autodiff()` supports
+gradient tracking.
+
+A provider implements Burn's `Backend` trait and the handle conversions in `burn_ir::IrBackend`.
+If its native tensor primitives carry their full shape, `#[derive(burn_ir::IrBackend)]` implements
+the conversions using `HandleKind<Self>`. Backends that reconstruct a tensor from a resource
+handle and a separate shape can implement the trait directly.
+
+For custom operations, enable `extension` and `fusion` and list `Fusion, External` in
+`#[backend_extension(...)]`. Implement the extension trait for your concrete backend. The macro
+uses the same output metadata and argument encoding described below for remote operations.
+Register its generated handlers when creating the device:
+
+```rust,ignore
+use burn::tensor::{CustomOpRegistry, Device};
+
+let mut handlers = CustomOpRegistry::<Flex>::new();
+SquareHandlers::register(&mut handlers);
+let device = Device::external_with_ops::<Flex>(FlexDevice, handlers)?;
+```
+
+The external backend interprets operations locally as they are submitted. Enabling the
+`fusion` feature makes the extension metadata machinery available. The external router itself
+executes eagerly.
 
 ## Remote
 

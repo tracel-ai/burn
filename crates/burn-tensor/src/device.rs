@@ -31,6 +31,9 @@ use burn_std::{BoolDType, FloatDType, IntDType, TensorData};
 
 use crate::{ExecutionMode, ExecutionModeGuard};
 
+#[cfg(feature = "external")]
+pub use burn_dispatch::backends::external::{CustomOpRegistry, ExternalDeviceError, IrBackend};
+
 #[cfg(feature = "capture")]
 pub use burn_dispatch::backends::capture::{
     CaptureError, CaptureScope, CaptureTensor, CapturedGraph, CompletedCaptureScope,
@@ -95,7 +98,7 @@ use alloc::vec::Vec;
 /// `Device::cpu`, `Device::cuda` / `Device::rocm`
 /// (take an integer index or a [`DeviceIndex`]), `Device::metal`, `Device::wgpu` /
 /// `Device::vulkan` / `Device::wgpu_msl` / `Device::webgpu` (take a
-/// [`DeviceKind`]), `Device::flex`, `Device::capture`.
+/// [`DeviceKind`]), `Device::flex`, `Device::capture`, and `Device::external`.
 ///
 /// # Autodiff
 ///
@@ -143,9 +146,7 @@ impl core::fmt::Debug for Device {
 // Manually implement both `eq` and `ne` to add documentation on equality.
 #[allow(clippy::partialeq_ne_impl)]
 impl PartialEq for Device {
-    /// Compares devices based on hardware identity.
-    ///
-    /// Returns `true` if both devices represent the same compute resource.
+    /// Compares external devices by interpreter identity and other devices by hardware identity.
     /// Note that this comparison ignores autodiff and checkpointing settings. Inspect
     /// [`Device::is_autodiff`] and `Device::gradient_checkpointing_strategy()` when execution
     /// context also matters.
@@ -153,10 +154,7 @@ impl PartialEq for Device {
         self.as_dispatch() == other.as_dispatch()
     }
 
-    /// Compares devices based on hardware identity.
-    ///
-    /// Returns `false` if both devices represent the same compute resource,
-    /// even if one has autodiff enabled and the other does not.
+    /// The inverse of device equality, including for autodiff devices.
     fn ne(&self, other: &Self) -> bool {
         !self.eq(other)
     }
@@ -384,6 +382,30 @@ impl Device {
     #[cfg(feature = "flex")]
     pub fn flex() -> Self {
         Self::new(burn_dispatch::devices::FlexDevice)
+    }
+
+    /// Create a process-local device that executes operations on the supplied backend.
+    /// Clone the returned device to share its interpreter and tensors.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if no more external device IDs are available.
+    #[cfg(feature = "external")]
+    pub fn external<B: IrBackend>(device: B::Device) -> Result<Self, ExternalDeviceError> {
+        Self::external_with_ops::<B>(device, CustomOpRegistry::new())
+    }
+
+    /// Create an external device with handlers for backend extension operations.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if no more external device IDs are available.
+    #[cfg(feature = "external")]
+    pub fn external_with_ops<B: IrBackend>(
+        device: B::Device,
+        custom_ops: CustomOpRegistry<B>,
+    ) -> Result<Self, ExternalDeviceError> {
+        burn_dispatch::devices::ExternalDevice::new::<B>(device, custom_ops).map(Self::new)
     }
 
     /// WGPU device, selected via [`DeviceKind`].

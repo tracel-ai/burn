@@ -76,18 +76,25 @@ impl<C: RouterClient> RouterTensor<C> {
         let mut shape_out = Shape::from(Vec::<usize>::new());
         core::mem::swap(&mut self.shape, &mut shape_out);
 
-        if let TensorStatus::ReadWrite = status {
+        let (id, status) = if let TensorStatus::ReadWrite = status {
             // Avoids an unwanted drop on the same thread.
             //
             // Since `drop` is called after `into_ir`, we must not register a drop if the tensor
             // was consumed with a `ReadWrite` status.
             self.count.fetch_add(1, Ordering::Relaxed);
-        }
+            (self.id, status)
+        } else if let Some(alias) = self.client.reserve_shared_input(self.id) {
+            // The operation owns its alias until it runs, even when another thread drops or
+            // consumes every reference to the original handle before this operation is submitted.
+            (alias, TensorStatus::ReadWrite)
+        } else {
+            (self.id, status)
+        };
 
         TensorIr {
             status,
             shape: shape_out,
-            id: self.id,
+            id,
             dtype: self.dtype,
         }
     }

@@ -3915,6 +3915,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "external-backend"
+version = "0.23.0-pre.3"
+dependencies = [
+ "burn",
+ "burn-flex",
+]
+
+[[package]]
 name = "fake"
 version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

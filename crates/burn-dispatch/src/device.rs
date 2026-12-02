@@ -49,6 +49,10 @@ pub enum DispatchDevice {
     #[cfg(feature = "flex")]
     Flex(FlexDevice),
 
+    /// A configured in-process external interpreter.
+    #[cfg(feature = "external")]
+    External(ExternalDevice),
+
     /// The [remote backend](crate::backends::Remote) device, identified by a network address.
     #[cfg(feature = "remote")]
     Remote(RemoteDevice),
@@ -184,6 +188,8 @@ impl core::fmt::Debug for DispatchDevice {
             Self::Cube(device) => f.debug_tuple("Cube").field(device).finish(),
             #[cfg(feature = "flex")]
             Self::Flex(device) => f.debug_tuple("Flex").field(device).finish(),
+            #[cfg(feature = "external")]
+            Self::External(device) => f.debug_tuple("External").field(device).finish(),
             #[cfg(feature = "remote")]
             Self::Remote(device) => f.debug_tuple("Remote").field(device).finish(),
             #[cfg(feature = "shard")]
@@ -204,7 +210,7 @@ impl core::fmt::Debug for DispatchDevice {
 impl Default for DispatchDevice {
     /// Select an enabled backend in this order: CUDA, Metal, ROCm, Vulkan, WebGPU,
     /// wgpu, CPU, Flex, Remote. `BURN_DEVICE` overrides this in
-    /// std builds. Capture devices must be constructed explicitly.
+    /// std builds. External and capture devices must be constructed explicitly.
     ///
     /// The `metal`, `vulkan`, and `webgpu` overrides require their matching Cargo features
     /// and pin the graphics API. Explicit Metal selection requires native MSL support.
@@ -336,6 +342,9 @@ impl Default for DispatchDevice {
         #[cfg(feature = "remote")]
         return Self::Remote(RemoteDevice::default());
 
+        #[cfg(feature = "external")]
+        panic!("External devices must be constructed with Device::external::<B>(device).");
+
         panic!(
             "No execution backend is enabled. Enable a Burn backend feature such as `flex`, \
              `wgpu`, or `cuda`. To record a graph without executing it, enable `capture` \
@@ -345,9 +354,7 @@ impl Default for DispatchDevice {
 }
 
 impl PartialEq for DispatchDevice {
-    /// Compares devices based on hardware identity.
-    ///
-    /// Returns `true` if both devices represent the same compute resource.
+    /// Compares external devices by interpreter identity and other devices by hardware identity.
     /// Note that this comparison ignores autodiff and checkpointing settings.
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -365,6 +372,8 @@ impl PartialEq for DispatchDevice {
             (Self::Cube(a), Self::Cube(b)) => a == b,
             #[cfg(feature = "flex")]
             (Self::Flex(a), Self::Flex(b)) => a == b,
+            #[cfg(feature = "external")]
+            (Self::External(a), Self::External(b)) => a == b,
             #[cfg(feature = "remote")]
             (Self::Remote(a), Self::Remote(b)) => a == b,
             #[cfg(feature = "shard")]
@@ -584,6 +593,8 @@ impl DispatchDevice {
             Self::Cube(_) => DispatchDeviceId::Cube,
             #[cfg(feature = "flex")]
             Self::Flex(_) => DispatchDeviceId::Flex,
+            #[cfg(feature = "external")]
+            Self::External(_) => DispatchDeviceId::External,
             #[cfg(feature = "remote")]
             Self::Remote(_) => DispatchDeviceId::Remote,
             #[cfg(feature = "shard")]
@@ -627,6 +638,7 @@ pub enum DispatchDeviceId {
     Remote = 10,
     Capture = 11,
     ShardedCompute = 12,
+    External = 13,
 }
 
 impl From<DispatchDeviceId> for u16 {
@@ -644,6 +656,8 @@ impl TryFrom<u16> for DispatchDeviceId {
             0 => Ok(Self::Cube),
             #[cfg(feature = "flex")]
             4 => Ok(Self::Flex),
+            #[cfg(feature = "external")]
+            13 => Ok(Self::External),
             #[cfg(feature = "remote")]
             10 => Ok(Self::Remote),
             #[cfg(feature = "shard")]
@@ -664,6 +678,8 @@ impl DeviceOps for DispatchDevice {
             Self::Cube(device) => device.defaults(),
             #[cfg(feature = "flex")]
             Self::Flex(device) => device.defaults(),
+            #[cfg(feature = "external")]
+            Self::External(device) => device.defaults(),
             #[cfg(feature = "remote")]
             Self::Remote(device) => device.defaults(),
             #[cfg(feature = "shard")]
@@ -687,6 +703,8 @@ impl burn_backend::Device for DispatchDevice {
             DispatchDeviceId::Cube => Self::Cube(burn_backend::Device::from_id(device_id)),
             #[cfg(feature = "flex")]
             DispatchDeviceId::Flex => Self::Flex(FlexDevice::from_id(device_id)),
+            #[cfg(feature = "external")]
+            DispatchDeviceId::External => Self::External(ExternalDevice::from_id(device_id)),
             #[cfg(feature = "remote")]
             DispatchDeviceId::Remote => Self::Remote(RemoteDevice::from_id(device_id)),
             #[cfg(feature = "shard")]
@@ -707,6 +725,8 @@ impl burn_backend::Device for DispatchDevice {
             Self::Cube(device) => device.to_id(),
             #[cfg(feature = "flex")]
             Self::Flex(device) => device.to_id(),
+            #[cfg(feature = "external")]
+            Self::External(device) => device.to_id(),
             #[cfg(feature = "remote")]
             Self::Remote(device) => device.to_id(),
             #[cfg(feature = "shard")]
@@ -776,6 +796,13 @@ impl From<WgpuDevice> for DispatchDevice {
 impl From<FlexDevice> for DispatchDevice {
     fn from(device: FlexDevice) -> Self {
         DispatchDevice::Flex(device)
+    }
+}
+
+#[cfg(feature = "external")]
+impl From<ExternalDevice> for DispatchDevice {
+    fn from(device: ExternalDevice) -> Self {
+        Self::External(device)
     }
 }
 

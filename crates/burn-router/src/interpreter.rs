@@ -2374,7 +2374,7 @@ impl<B: IrBackend> TensorInterpreter<B> {
                 None => {
                     let error = TensorError::new(ExecutionError::with_context(format!(
                         "No custom-op handler registered for `{}`. Register one in the \
-                         `CustomOpRegistry` the server or sharded compute device is made with.",
+                         `CustomOpRegistry` used to create the interpreter.",
                         desc.id
                     )));
                     handles.free_inputs(op);

@@ -478,6 +478,15 @@ fn handle_crate_tests(
             "std with graph capture",
         )?;
     } else {
+        // Resolve the consumer independently so workspace features cannot enable Flex dispatch.
+        build_helpers::custom_crates_tests(
+            vec!["external-backend"],
+            handle_test_args(&["--features", "custom-ops"], args.release),
+            None,
+            None,
+            "external backend consumer",
+        )?;
+
         // The relocated websocket FFT test requires explicit server features.
         #[cfg(target_os = "linux")]
         if !args.exclude.iter().any(|name| name == "burn-signal") {
