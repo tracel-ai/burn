@@ -1,7 +1,10 @@
 //! Probe of the prediction on matmul: per shape, every float routine's every setting, its
-//! predicted time beside its time measured on device.
+//! predicted time beside its time measured on device. `PROBE_NVFP4` sweeps instead every packed
+//! setting against an NVFP4 weight, read as stored.
+use burn_backend::TensorData;
+use burn_backend::ops::{FloatTensorOps, QTensorOps};
 use burn_cubecl::{
-    CubeDevice, cubecl,
+    CubeBackend, CubeDevice, cubecl,
     tune::{Arithmetic, Peaks, cold_read_bytes, touch},
 };
 use core::fmt::Display;
@@ -9,16 +12,19 @@ use cubecl::CubeTuneId;
 use cubecl::client::Client;
 use cubecl::ir::{ElemType, FloatKind};
 use cubecl::throughput::{CmmaDims, ThroughputKey};
+use cubecl::tune::Work;
 use cubek::matmul::kernels::plan::{MatmulCall, MatmulCallInput};
+use cubek::matmul::kernels::select::packed::nvfp4_scheme;
 use cubek::matmul::kernels::tensor::PlainTensor;
 use cubek::matmul::kernels::{
     CubeShuffleMatmulRoutine, CubeStagedAsyncCopyMatmulRoutine, CubeStagedMatmulRoutine,
     CubeStagedTmaFillerMatmulRoutine, CubeStagedTmaMatmulRoutine, CubeStagedTmaStoredMatmulRoutine,
-    HypercubeLastArrivalMatmulRoutine, MatmulBlueprint, MatmulRoutine, MatmulRoutineCandidate,
-    MatmulRoutineProblem, PlaneShuffleMatmulRoutine, UnitRegistersMatmulRoutine,
-    UnitWholeKMatmulRoutine,
+    HypercubeLastArrivalMatmulRoutine, MatmulBlueprint, MatmulPackedCandidate, MatmulRoutine,
+    MatmulRoutineCandidate, MatmulRoutineProblem, PlaneShuffleMatmulRoutine,
+    UnitRegistersMatmulRoutine, UnitWholeKMatmulRoutine,
 };
 use cubek::microkernel::matmul::MatmulMicrokernel;
+use cubek::std::matmul_dimensions::{K, N};
 use cubek::std::microkernel::KernelEstimate;
 use cubek::std::routine::{EstimatedProblem, Routine};
 use cubek::std::{Hardware, Instructions};
@@ -32,6 +38,8 @@ struct Probe {
     arithmetic: Arithmetic,
     shape: (usize, usize, usize),
     call: MatmulCall,
+    /// Whether the rhs is an NVFP4 weight, read as stored.
+    packed: bool,
 }
 
 impl Probe {
@@ -66,45 +74,99 @@ impl Probe {
             };
             let mut estimate = KernelEstimate::from(&grid);
             R::estimate(&problem, &blueprint, &grid, &mut estimate);
-            let peaks = Peaks::measured(&self.client, &self.hw, &estimate, demand, self.arithmetic);
-            if i == 0 {
-                eprintln!("peaks {name}: {peaks:?}");
-            }
-            let prio = peaks.priority_of(&estimate, demand, &self.hw).get();
-            let us =
-                |t: Option<core::time::Duration>| t.map_or(f64::NAN, |t| t.as_secs_f64() * 1e6);
-            let pred = us(peaks.time_of(&estimate, demand, &self.hw));
-            let floor = us(peaks.floor_of(demand));
-            let Some(measured) = self.measure(|| candidate.launch(self.call.clone()).is_ok())
-            else {
-                continue;
-            };
-            let (m, n, k) = self.shape;
-            let parts = peaks.prediction_of(&estimate, demand, &self.hw);
-            let part =
-                |f: fn(&burn_cubecl::tune::Prediction) -> f64| parts.as_ref().map_or(f64::NAN, f);
-            let staging = estimate.staging.as_ref();
-            println!(
-                "{m},{n},{k},{name},\"{}\",{prio},{pred:.2},{floor:.2},{measured:.2},{},{},{:.2},{:.2},{:.2},{:.2},{:.3},{:.3},{},{},{:.2},{:?},{:.3e},{},{},{}",
+            let measured = self.measure(|| candidate.launch(self.call.clone()).is_ok());
+            self.record(
+                name,
                 candidate.settings(),
-                estimate.cubes.unwrap_or(0),
-                estimate.cube.units,
-                part(|p| p.memory.as_secs_f64() * 1e6),
-                part(|p| p.cache.as_secs_f64() * 1e6),
-                part(|p| p.shared.as_secs_f64() * 1e6),
-                part(|p| p.compute.as_secs_f64() * 1e6),
-                part(|p| p.bandwidth_share),
-                part(|p| p.lanes_filled),
-                parts.map_or(0, |p| p.worker_cubes),
-                parts.map_or(0, |p| p.streams),
-                part(|p| p.overlap),
-                estimate.work.map(|w| w.instruction),
-                staging.map_or(f64::NAN, |s| s.operations),
-                staging.map_or(0, |s| s.stages),
-                staging.map_or(0, |s| s.stages_in_flight),
-                estimate.work.map_or(0, |w| w.registers),
+                &estimate,
+                demand,
+                i == 0,
+                measured,
             );
         }
+    }
+
+    /// Every one of `settings` of `routine` against the call's packed inputs, read as stored, as
+    /// the packed autotunes race them: each estimated on the packed problem the call's key states.
+    fn sweep_packed<R, M, SM>(&self, name: &str, routine: R, settings: Vec<R::Settings>)
+    where
+        M: MatmulMicrokernel,
+        R: MatmulRoutine<M, SM> + Routine<Problem = MatmulRoutineProblem> + Copy + Sync,
+        R::Settings: Display + Sync,
+    {
+        let key = self.call.key();
+        let Some(problem) = key.packed_problem(&self.hw) else {
+            eprintln!("{name}: the key states no packed problem");
+            return;
+        };
+        let demand = problem.demand();
+        for (i, candidate) in MatmulPackedCandidate::of(routine, settings, &self.hw)
+            .iter()
+            .enumerate()
+        {
+            let Some(estimate) = candidate.estimate(&key) else {
+                continue;
+            };
+            let measured = self.measure(|| candidate.launch(self.call.clone()).is_ok());
+            self.record(
+                name,
+                candidate.settings(),
+                &estimate,
+                demand,
+                i == 0,
+                measured,
+            );
+        }
+    }
+
+    /// One CSV row: a candidate's estimate timed at the device's peaks beside its measured time,
+    /// nothing where it did not launch.
+    fn record(
+        &self,
+        name: &str,
+        settings: &impl Display,
+        estimate: &KernelEstimate,
+        demand: Work,
+        first: bool,
+        measured: Option<f64>,
+    ) {
+        let Some(measured) = measured else { return };
+        let peaks = Peaks::measured(&self.client, &self.hw, estimate, demand, self.arithmetic);
+        if first {
+            eprintln!("peaks {name}: {peaks:?}");
+        }
+        let prio = peaks.priority_of(estimate, demand, &self.hw).get();
+        let us = |t: Option<core::time::Duration>| t.map_or(f64::NAN, |t| t.as_secs_f64() * 1e6);
+        let pred = us(peaks.time_of(estimate, demand, &self.hw));
+        let floor = us(peaks.floor_of(demand));
+        let (m, n, k) = self.shape;
+        let parts = peaks.prediction_of(estimate, demand, &self.hw);
+        let part =
+            |f: fn(&burn_cubecl::tune::Prediction) -> f64| parts.as_ref().map_or(f64::NAN, f);
+        let staging = estimate.staging.as_ref();
+        println!(
+            "{m},{n},{k},{name},\"{settings}\",{prio},{pred:.2},{floor:.2},{measured:.2},{},{},{:.2},{:.2},{:.2},{:.2},{:.3},{:.3},{},{},{:.2},{:?},{:.3e},{},{},{},{:?},{:?},{:?},{}",
+            estimate.cubes.unwrap_or(0),
+            estimate.cube.units,
+            part(|p| p.memory.as_secs_f64() * 1e6),
+            part(|p| p.cache.as_secs_f64() * 1e6),
+            part(|p| p.shared.as_secs_f64() * 1e6),
+            part(|p| p.compute.as_secs_f64() * 1e6),
+            part(|p| p.bandwidth_share),
+            part(|p| p.lanes_filled),
+            parts.map_or(0, |p| p.worker_cubes),
+            parts.map_or(0, |p| p.streams),
+            part(|p| p.overlap),
+            estimate.work.map(|w| w.instruction),
+            staging.map_or(f64::NAN, |s| s.operations),
+            staging.map_or(0, |s| s.stages),
+            staging.map_or(0, |s| s.stages_in_flight),
+            estimate.work.map_or(0, |w| w.registers),
+            staging.map(|s| s.delivery),
+            staging.map(|s| s.prefetch),
+            staging.map(|s| s.fill),
+            self.packed,
+        );
     }
 
     /// The fastest of a few timed launches, each after a read past the last-level cache as the
@@ -181,18 +243,23 @@ fn main() {
             (2048, 4096, 4096),
         ]);
     println!(
-        "m,n,k,routine,setting,priority,pred_us,floor_us,us,cubes,units,mem_us,cache_us,shared_us,comp_us,bw_share,lanes,worker_cubes,streams,overlap,instr,ops_per_cube,stages,in_flight,registers"
+        "m,n,k,routine,setting,priority,pred_us,floor_us,us,cubes,units,mem_us,cache_us,shared_us,comp_us,bw_share,lanes,worker_cubes,streams,overlap,instr,ops_per_cube,stages,in_flight,registers,delivery,prefetch,fill,packed"
     );
     for (m, n, k) in shapes {
         eprintln!("=== {m}x{n}x{k} ===");
         let lhs = PlainTensor::zeros(&client, &[m, k], [k, 1], F16);
-        let rhs = PlainTensor::zeros(&client, &[k, n], [n, 1], F16);
+        // `PROBE_NVFP4` makes the rhs an NVFP4 weight as burn quantizes one, read as stored.
+        let packed = std::env::var_os("PROBE_NVFP4").is_some();
+        let rhs = match packed {
+            true => nvfp4_weight(&device, (k, n)),
+            false => MatmulCallInput::plain(PlainTensor::zeros(&client, &[k, n], [n, 1], F16)),
+        };
         let call = MatmulCall {
             hw: hw.clone(),
             client: client.clone(),
             tune_id: CubeTuneId::new(&client, &device),
             lhs: MatmulCallInput::plain(lhs),
-            rhs: MatmulCallInput::plain(rhs),
+            rhs,
             out: F16,
             destination: None,
         }
@@ -203,7 +270,41 @@ fn main() {
             arithmetic,
             shape: (m, n, k),
             call,
+            packed,
         };
+        if packed {
+            probe.sweep_packed(
+                "plane_shuffle",
+                PlaneShuffleMatmulRoutine,
+                PlaneShuffleMatmulRoutine::packed_settings(),
+            );
+            probe.sweep_packed(
+                "cube_shuffle",
+                CubeShuffleMatmulRoutine,
+                CubeShuffleMatmulRoutine::packed_settings(&hw),
+            );
+            probe.sweep_packed(
+                "cube_staged_one_step",
+                CubeStagedMatmulRoutine,
+                CubeStagedMatmulRoutine.packed_one_step_settings(),
+            );
+            probe.sweep_packed(
+                "cube_staged",
+                CubeStagedMatmulRoutine,
+                CubeStagedMatmulRoutine.packed_settings(&hw),
+            );
+            probe.sweep_packed(
+                "cube_staged_async",
+                CubeStagedAsyncCopyMatmulRoutine,
+                CubeStagedAsyncCopyMatmulRoutine.packed_settings(&hw),
+            );
+            probe.sweep_packed(
+                "hypercube_last_arrival",
+                HypercubeLastArrivalMatmulRoutine,
+                HypercubeLastArrivalMatmulRoutine.packed_settings(&hw),
+            );
+            continue;
+        }
         probe.sweep("plane_shuffle", PlaneShuffleMatmulRoutine);
         probe.sweep("cube_shuffle", CubeShuffleMatmulRoutine);
         probe.sweep("unit_whole_k", UnitWholeKMatmulRoutine);
@@ -214,5 +315,24 @@ fn main() {
         probe.sweep("cube_staged_tma_stored", CubeStagedTmaStoredMatmulRoutine);
         probe.sweep("hypercube_last_arrival", HypercubeLastArrivalMatmulRoutine);
         probe.sweep("unit_registers", UnitRegistersMatmulRoutine);
+    }
+}
+
+/// A `[k, n]` weight of varied values quantized to NVFP4 by burn as a model's is, `[n, k]` with
+/// its blocks along `k` and then transposed, bound as the plan reads it: as stored.
+fn nvfp4_weight(device: &CubeDevice, (k, n): (usize, usize)) -> MatmulCallInput {
+    let values: Vec<f32> = (0..n * k)
+        .map(|i| ((i % 97) as f32 - 48.0) / 16.0)
+        .collect();
+    let float = CubeBackend::float_from_data(TensorData::new(values, [n, k]), device);
+    let quantized = CubeBackend::quantize_dynamic(float, &nvfp4_scheme());
+    let weight = CubeBackend::q_swap_dims(quantized, 0, 1);
+    let meta = (*weight.meta).clone();
+    MatmulCallInput {
+        tensor: weight
+            .stored([K, N])
+            .expect("an NVFP4 weight is read as stored"),
+        meta,
+        framework_dequantize: None,
     }
 }
