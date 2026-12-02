@@ -1,3 +1,5 @@
+use burn_std::DType;
+
 use crate::{
     ConvPass, OpSharding,
     Sharding::{self, PartialSum, Replicated, Split},
@@ -17,22 +19,30 @@ pub struct ConvRule {
 }
 
 impl ConvRule {
-    pub fn new(pass: ConvPass, inputs: &[Sharding], groups: usize, transposed: bool) -> Self {
+    pub fn new(
+        pass: ConvPass,
+        inputs: &[Sharding],
+        groups: usize,
+        transposed: bool,
+        dtype: DType,
+    ) -> Self {
         let weight_channels = if transposed { [1, 0] } else { [0, 1] };
         let tensors = &ConvTensor::inputs_of(pass)[..inputs.len()];
-        let mut by_priority: Vec<_> = tensors
+        // Each member stores its partial sum in the output dtype before the reduction.
+        let can_sum = !matches!(dtype, DType::F16 | DType::BF16);
+        let split = tensors
             .iter()
-            .copied()
-            .zip(inputs.iter().copied())
-            .collect();
-        by_priority.sort_by_key(|(tensor, _)| *tensor);
-        let split = by_priority.into_iter().find_map(|(tensor, sharding)| {
-            let dim = tensor.dim(sharding.split_dim()?, weight_channels)?;
-            let fits = (groups == 1 || dim == ConvDim::Batch)
-                && !(dim == ConvDim::InputChannels && tensors.contains(&ConvTensor::Bias))
-                && (ConvDim::summed_by(pass) != dim || matches!(sharding, Split { .. }));
-            fits.then_some((dim, sharding))
-        });
+            .zip(inputs)
+            .filter_map(|(&tensor, &sharding)| {
+                let dim = tensor.dim(sharding.split_dim()?, weight_channels)?;
+                let fits = (groups == 1 || dim == ConvDim::Batch)
+                    && !(dim == ConvDim::InputChannels && tensors.contains(&ConvTensor::Bias))
+                    && (ConvDim::summed_by(pass) != dim
+                        || (can_sum && matches!(sharding, Split { .. })));
+                fits.then_some((tensor, (dim, sharding)))
+            })
+            .min_by_key(|(tensor, _)| *tensor)
+            .map(|(_, split)| split);
         Self {
             pass,
             split,
@@ -137,12 +147,19 @@ impl ConvTensor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use DType::F32;
     use Sharding::ReplicatedSplit;
 
     #[test]
     fn a_split_batch_leaves_the_weight_whole() {
-        let sharding =
-            ConvRule::new(ConvPass::Forward, &[Split { dim: 0 }, Replicated], 1, false).sharding(2);
+        let sharding = ConvRule::new(
+            ConvPass::Forward,
+            &[Split { dim: 0 }, Replicated],
+            1,
+            false,
+            F32,
+        )
+        .sharding(2);
 
         assert_eq!(sharding.inputs[..], [Split { dim: 0 }, Replicated]);
         assert_eq!(sharding.output, Split { dim: 0 });
@@ -156,6 +173,7 @@ mod tests {
             &[Split { dim: 0 }, weight, Replicated],
             1,
             false,
+            F32,
         );
 
         assert_eq!(rule.sharding(3).inputs[..], [Replicated, weight, weight]);
@@ -163,15 +181,30 @@ mod tests {
     }
 
     #[test]
+    fn a_low_precision_convolution_keeps_the_batch_split_when_the_weight_splits_input_channels() {
+        let batch = Split { dim: 0 };
+        let weight = Split { dim: 1 };
+        let rule = ConvRule::new(ConvPass::Forward, &[batch, weight], 1, false, DType::F16);
+
+        assert_eq!(rule.sharding(2).output, batch);
+    }
+
+    #[test]
     fn a_transposed_weight_holds_its_output_channels_second() {
         let weight = Split { dim: 1 };
-        let rule = ConvRule::new(ConvPass::Forward, &[Replicated, weight], 1, true);
+        let rule = ConvRule::new(ConvPass::Forward, &[Replicated, weight], 1, true, F32);
 
         assert_eq!(rule.sharding(2).output, Split { dim: 1 });
         assert_eq!(
-            ConvRule::new(ConvPass::Forward, &[Replicated, Split { dim: 0 }], 1, true)
-                .sharding(2)
-                .output,
+            ConvRule::new(
+                ConvPass::Forward,
+                &[Replicated, Split { dim: 0 }],
+                1,
+                true,
+                F32
+            )
+            .sharding(2)
+            .output,
             PartialSum
         );
     }
@@ -179,12 +212,13 @@ mod tests {
     #[test]
     fn split_input_channels_give_a_partial_sum_without_a_bias() {
         let input = Split { dim: 1 };
-        let unbiased = ConvRule::new(ConvPass::Forward, &[input, Replicated], 1, false);
+        let unbiased = ConvRule::new(ConvPass::Forward, &[input, Replicated], 1, false, F32);
         let biased = ConvRule::new(
             ConvPass::Forward,
             &[input, Replicated, Replicated],
             1,
             false,
+            F32,
         );
 
         assert_eq!(unbiased.sharding(2).inputs[..], [input; 2]);
@@ -198,19 +232,19 @@ mod tests {
         let output_channels = [Replicated, Split { dim: 0 }, Split { dim: 1 }];
 
         assert_eq!(
-            ConvRule::new(ConvPass::InputGrad, &output_channels, 1, false)
+            ConvRule::new(ConvPass::InputGrad, &output_channels, 1, false, F32)
                 .sharding(3)
                 .output,
             PartialSum
         );
         assert_eq!(
-            ConvRule::new(ConvPass::WeightGrad, &batch, 1, false)
+            ConvRule::new(ConvPass::WeightGrad, &batch, 1, false, F32)
                 .sharding(3)
                 .output,
             PartialSum
         );
         assert_eq!(
-            ConvRule::new(ConvPass::BiasGrad, &output_channels, 1, false)
+            ConvRule::new(ConvPass::BiasGrad, &output_channels, 1, false, F32)
                 .sharding(3)
                 .output,
             Split { dim: 0 }
@@ -220,7 +254,13 @@ mod tests {
     #[test]
     fn a_sum_over_a_split_in_groups_of_members_gathers() {
         let batch = ReplicatedSplit { dim: 0, groups: 2 };
-        let rule = ConvRule::new(ConvPass::WeightGrad, &[batch, Replicated, batch], 1, false);
+        let rule = ConvRule::new(
+            ConvPass::WeightGrad,
+            &[batch, Replicated, batch],
+            1,
+            false,
+            F32,
+        );
 
         assert_eq!(rule.sharding(3).output, Replicated);
     }
@@ -232,6 +272,7 @@ mod tests {
             &[Split { dim: 1 }, Split { dim: 0 }],
             2,
             false,
+            F32,
         );
 
         assert_eq!(rule.sharding(2).output, Replicated);

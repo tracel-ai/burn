@@ -1,5 +1,6 @@
 use burn_backend::{
-    Backend, BoolDType, FloatDType, IntDType, Scalar, Shape, Slice, TensorData, TensorMetadata,
+    Backend, BoolDType, DType, FloatDType, IntDType, Scalar, Shape, Slice, TensorData,
+    TensorMetadata,
     ops::{
         ActivationOps, AttentionModuleOptions, ConvOptions, ConvTransposeOptions,
         CoordinateTransformMode, DimSplit, FloatTensorOps, GridSampleOptions, IntTensorOps,
@@ -387,6 +388,38 @@ fn convolutions_match_one_device_for_every_sharding() {
             let grad = B::conv_transpose2d(x.clone(), w.clone(), None, transposed.clone());
             B::conv_transpose2d_weight_backward(x, w, grad, transposed)
         });
+    }
+}
+
+#[test]
+fn low_precision_convolution_keeps_the_full_channel_sum() {
+    let device = sharded_compute(2);
+    let options = ConvOptions::new([1; 2], [0; 2], [1; 2], 1);
+    for (dtype, channels, weight) in [
+        (DType::BF16, vec![256., 1., -256., 0.], 1.0f32),
+        (
+            DType::F16,
+            vec![100., 100., 100., 100., -100., -100., -100., -100.],
+            200.,
+        ),
+    ] {
+        let len = channels.len();
+        let values = channels.into_iter().flat_map(|v: f32| [v, v]).collect();
+        let x = TensorData::new(values, [1, len, 1, 2]).convert_dtype(dtype);
+        let w = TensorData::new(vec![weight; len * 2], [2, len, 1, 1]).convert_dtype(dtype);
+        let actual = Shard::conv2d(
+            float_on_members(&x, &device, Split { dim: 1 }),
+            float_on_members(&w, &device, Replicated),
+            None,
+            options.clone(),
+        );
+        let expected = Flex::conv2d(
+            Flex::float_from_data(x, &FlexDevice),
+            Flex::float_from_data(w, &FlexDevice),
+            None,
+            options.clone(),
+        );
+        assert_eq!(read::<Shard>(actual), read::<Flex>(expected), "{dtype:?}");
     }
 }
 

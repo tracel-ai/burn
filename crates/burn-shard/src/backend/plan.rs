@@ -352,7 +352,7 @@ impl TensorShardings<'_> {
             ) => {
                 let shardings: OpInputs<_> =
                     inputs.iter().map(|input| self.sharding(input)).collect();
-                let rule = ConvRule::new(pass, &shardings, groups, transposed);
+                let rule = ConvRule::new(pass, &shardings, groups, transposed, out.dtype);
                 OpPlan::from_rule(
                     inputs,
                     out,
