@@ -75,10 +75,14 @@ conflicts with it (E0119); delete the handwritten one.
 - A sharded compute device logs at debug level each op that sends part of an input between
   members. `ShardOptions::with_strict_gathers` fails an op that would gather a split input, so a
   test or benchmark catches an op that lost its split.
+  ([#6612](https://github.com/tracel-ai/burn/pull/6612))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
 - **Breaking (experimental):** `ShardedComputeDevice::with_member_settings` and
   `DispatchDevice::shard` take a `SplitGathers`: pass `SplitGathers::Allowed` to gather as before.
   `ShardingError` has a new `SplitGathered` variant.
+  ([#6612](https://github.com/tracel-ai/burn/pull/6612))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
 #### Compilation and autotuning
 
@@ -321,6 +325,8 @@ Reports also include the measured cost of a kernel launch.
   the bytes.
   **Breaking:** Add `reshardings: Vec::new()` to existing `Breakdown` struct literals. Rerun
   measurements saved with version 8 or earlier to read them with the version 9 reader.
+  ([#6612](https://github.com/tracel-ai/burn/pull/6612))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
 #### Flex SIMD operations
 
