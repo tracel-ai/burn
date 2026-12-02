@@ -233,4 +233,36 @@ mod cube {
             tx_data.assert_approx_eq::<FloatElem>(&expected, Tolerance::default());
         }
     }
+
+    /// A long row can select a last-arrival reduction. Exercise both a standalone sum and a
+    /// sum with a producer that the fusion backend can fold into it.
+    #[test]
+    #[serial]
+    fn captured_reduction_matches_eager() {
+        let device = Device::default();
+        for with_producer in [false, true] {
+            let input = std::cell::RefCell::new(TestTensor::<2>::ones([3, 70_001], &device));
+            let reduce = || {
+                let values = input.borrow().clone();
+                let values = if with_producer {
+                    values.mul_scalar(2.0)
+                } else {
+                    values
+                };
+                values.sum_dim(1)
+            };
+            let mut graph = burn_tensor::capture(&device, reduce);
+            assert!(graph.is_hardware(), "{:?}", graph.capture_error());
+
+            for _ in 0..3 {
+                // Refresh the input so a stale output from the previous replay cannot pass.
+                input.borrow_mut().inplace(|values| values.add_scalar(1.0));
+                let expected = reduce().into_data();
+                // Safety: the input outlives the graph. Refreshes, replays and reads are ordered
+                // on the capture stream.
+                let actual = unsafe { graph.replay() }.clone().into_data();
+                actual.assert_approx_eq::<FloatElem>(&expected, Tolerance::default());
+            }
+        }
+    }
 }

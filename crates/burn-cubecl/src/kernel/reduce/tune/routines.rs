@@ -6,11 +6,13 @@ use crate::tune::{
     Arithmetic, Autotune, CandidateIdentity, CandidatePriority, Ceiling, GroupPriority, Identity,
     Predictor, Roofline, TuneCandidate,
 };
+use cubecl::CubeTuneId;
+#[cfg(feature = "fusion")]
+use cubecl::Device;
 use cubecl::client::Client;
 use cubecl::ir::{ElemType, FloatKind};
 use cubecl::throughput::MemoryAccess;
 use cubecl::tune::{LocalTuner, TunableSet, local_tuner};
-use cubecl::{CubeTuneId, Device};
 use cubek::reduce::{
     Reduce, ReduceCandidate, ReduceKernel, ReduceKey, ReducePrepared, ReduceStrategy, ReduceTensors,
 };
@@ -57,11 +59,11 @@ impl ReduceTuneInputs {
     }
 }
 
-/// `inputs` reduced by the routine the autotune finds fastest for them on `device`. It never
+/// `inputs` reduced by the routine the autotune finds fastest on their device. It never
 /// refuses: the floor serves every problem.
-pub(crate) fn launch_tuned(inputs: ReduceTuneInputs, device: &Device) {
+pub(crate) fn launch_tuned(inputs: ReduceTuneInputs) {
     let client = inputs.tensors.client().clone();
-    let id = CubeTuneId::new(&client, device);
+    let id = CubeTuneId::new(&client, &inputs.scratch.device);
     let tunables = tunables(&id, &client);
     TUNER.execute(&id, &client, tunables, inputs);
 }
@@ -135,10 +137,10 @@ impl TuneCandidate for ReduceTuneCandidate {
 /// Every routine's candidates on `hw`, identified by their routine and setting, over the unit
 /// routine as the floor, which serves every problem on every device.
 fn candidates(predictor: Predictor) -> TunableSet<ReduceKey, ReduceTuneInputs, (), ReduceIdentity> {
-    // Named, so a winner timed without the zeroing it needs is not read back from a warm cache.
+    // Invalidate winners timed with a separate counter-zeroing launch per reduction.
     let mut autotune = ReduceAutotune::measured_on(
         ReduceTuneInputs::key,
-        "zeroing-its-own-scratch",
+        "reusing-arrival-counters",
         |_key: &ReduceKey, inputs: &ReduceTuneInputs| inputs.clone(),
     );
     let tile = autotune.group("tile", GroupPriority::DEFAULT);
@@ -276,7 +278,8 @@ mod tests {
     ) {
         const VALUE_COUNT: usize = 70_001;
         const LARGEST_AT: usize = 40_000;
-        let client = cubecl::test_device().client();
+        let device = cubecl::test_device();
+        let client = device.client();
         let mut values: Vec<f32> = (0..VALUE_COUNT).map(|i| (i % 7) as f32).collect();
         values[LARGEST_AT] = 9.0;
         let shape = [1, VALUE_COUNT];
@@ -312,6 +315,7 @@ mod tests {
                 )
                 .expect("the row is in the reduction's domain"),
                 scratch: ReduceScratch {
+                    device: device.clone(),
                     shape: shape.to_vec(),
                     axis: 1,
                     operation,

@@ -1100,6 +1100,10 @@ own a random generator.
 
 #### Tensor reductions
 
+- Fused and unfused CubeCL reductions that split rows across cubes reuse arrival counters on
+  each device stream, avoiding a separate zeroing kernel on repeated launches. Saved reduction
+  autotuning results are measured again once. ([#6716](https://github.com/tracel-ai/burn/pull/6716))
+
 - Integer `argmax`, `argmin`, `argtopk`, `max_dim_with_indices`, `min_dim_with_indices`, and
   `topk_with_indices` return indices in the device's configured integer dtype. Paired values keep
   the input dtype. Index-returning reductions panic if the configured dtype cannot represent every

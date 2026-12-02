@@ -15,14 +15,12 @@ use crate::{
     },
     optim::{FusedOperation, elemwise::ElemwiseRunner},
 };
-use burn_backend::DType;
-use burn_backend::cubecl::{dtype_to_elem_type, dtype_to_storage_type};
+use burn_backend::cubecl::{ArrivalCounterReserver, dtype_to_storage_type};
 use burn_fusion::stream::Context;
 use burn_ir::ReduceDimOpIr;
 use cubecl::{
     client::Client,
     prelude::TensorBinding,
-    std::tensor::TensorHandle,
     tile::{Geometry, launch::Decline},
 };
 use cubek::reduce::{
@@ -413,6 +411,7 @@ impl TraceRunner for FusedReduceLaunch<'_> {
         let tensors = match candidate.takes_workspace() {
             true => tensors.with_workspace(reduce_workspace(
                 client,
+                self.device,
                 &shape,
                 self.reduce.axis,
                 operation,
@@ -439,6 +438,7 @@ impl TraceRunner for FusedReduceLaunch<'_> {
 /// sized for whichever kernel the autotune elected, its arrival counters zero.
 fn reduce_workspace(
     client: &Client,
+    device: &cubecl::Device,
     shape: &[usize],
     axis: usize,
     operation: ReduceOperation,
@@ -454,11 +454,13 @@ fn reduce_workspace(
     );
     // A runtime may refuse an empty allocation: every buffer holds at least one counter.
     let at_least_one = |bytes: u64| (bytes as usize).max(size_of::<u32>());
-    let counters = at_least_one(bytes.arrivals_bytes) / size_of::<u32>();
+    let partials = client.empty(at_least_one(bytes.partials_bytes));
+    let counters = bytes.arrivals_bytes.div_ceil(size_of::<u32>() as u64) as usize;
+    let arrivals = ArrivalCounterReserver::reserve(client, device, &partials, counters, true);
     ReduceWorkspace {
-        partials: client.empty(at_least_one(bytes.partials_bytes)),
+        partials,
         partial_indices: client.empty(at_least_one(bytes.partial_indices_bytes)),
-        arrivals: TensorHandle::zeros(client, [counters], dtype_to_elem_type(DType::U32)).handle,
+        arrivals,
     }
 }
 
