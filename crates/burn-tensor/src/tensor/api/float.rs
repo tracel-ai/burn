@@ -903,7 +903,9 @@ impl<const D: usize> Tensor<D> {
 
     /// Mark the tensor as distributed.
     ///
-    /// This function does nothing when autodiff or distributed is not enabled.
+    /// # Panics
+    ///
+    /// Requires a first-order autodiff tensor on a backend that supports distributed gradients.
     pub fn set_distributed(self, param_id: DistributedParamId) -> Self {
         Self::new(set_distributed_impl(self.primitive, param_id))
     }

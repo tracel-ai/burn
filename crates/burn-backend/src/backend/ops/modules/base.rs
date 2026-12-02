@@ -1097,8 +1097,7 @@ pub trait ModuleOps<B: Backend> {
         options: AttentionModuleOptions,
     ) -> FloatTensor<B>;
 
-    /// Returns `true` if an explicit [attention_backward](ModuleOps::attention_backward) is
-    /// available: this backend's native kernel or the default composition.
+    /// Static preference for using [attention_backward](ModuleOps::attention_backward).
     ///
     /// Autodiff queries this flag, for an attention with no mask and no additive bias, to decide
     /// between two paths:
@@ -1108,11 +1107,14 @@ pub trait ModuleOps<B: Backend> {
     /// - `false`: autodiff differentiates the decomposed
     ///   [attention_fallback](attention::attention_fallback).
     ///
-    /// Backends that override `attention_backward` return `true`. A decorator that cannot know
-    /// statically which backend answers, such as Dispatch or Router, also returns `true`: its
-    /// `attention_backward` forwards to that backend's kernel or to the default composition.
+    /// Backends with a native `attention_backward` return `true`.
     fn has_attention_backward() -> bool {
         false
+    }
+
+    /// Whether autodiff should use the explicit backward for this input.
+    fn has_attention_backward_for(_query: &FloatTensor<B>) -> bool {
+        Self::has_attention_backward()
     }
 
     /// [attention](ModuleOps::attention) with no mask and no additive bias, and each query's
@@ -1135,7 +1137,7 @@ pub trait ModuleOps<B: Backend> {
     /// gradients against the query, the key and the value, from `out_grad`, the loss's gradient
     /// against the output, and the forward's `out` and `logsumexp`.
     ///
-    /// Autodiff only calls it when [has_attention_backward](ModuleOps::has_attention_backward)
+    /// Autodiff only calls it when [has_attention_backward_for](ModuleOps::has_attention_backward_for)
     /// returns `true`. The default composes the gradients from tensor operations
     /// ([attention::attention_backward_default]).
     fn attention_backward(
@@ -1225,8 +1227,7 @@ pub trait ModuleOps<B: Backend> {
         ctc::ctc_loss_default::<B>(log_probs, targets, input_lengths, target_lengths, blank)
     }
 
-    /// Returns `true` if an explicit [ctc_loss_backward](ModuleOps::ctc_loss_backward) is
-    /// available: this backend's native kernel or the default composition.
+    /// Static preference for using [ctc_loss_backward](ModuleOps::ctc_loss_backward).
     ///
     /// Autodiff queries this flag to decide between two paths:
     /// - `true`: use the backend's [ctc_loss](ModuleOps::ctc_loss) and
@@ -1234,16 +1235,19 @@ pub trait ModuleOps<B: Backend> {
     /// - `false`: call [ctc::ctc_loss_default] for the forward pass; autodiff
     ///   then differentiates through the decomposed tensor ops.
     ///
-    /// Backends that override `ctc_loss_backward` return `true`. A decorator that cannot know
-    /// statically which backend answers, such as Dispatch or Router, also returns `true`: its
-    /// `ctc_loss_backward` forwards to that backend's kernel or to the default composition.
+    /// Backends with a native `ctc_loss_backward` return `true`.
     fn has_ctc_loss_backward() -> bool {
         false
     }
 
+    /// Whether autodiff should use the explicit backward for this input.
+    fn has_ctc_loss_backward_for(_log_probs: &FloatTensor<B>) -> bool {
+        Self::has_ctc_loss_backward()
+    }
+
     /// Backward pass for [ctc_loss](ModuleOps::ctc_loss): gradient w.r.t. `log_probs`.
     ///
-    /// Autodiff only calls it when [has_ctc_loss_backward](ModuleOps::has_ctc_loss_backward)
+    /// Autodiff only calls it when [has_ctc_loss_backward_for](ModuleOps::has_ctc_loss_backward_for)
     /// returns `true`. Backends without a native implementation can leave
     /// both methods at their defaults; the default below still gives a valid
     /// gradient, though such backends normally return `false` so autodiff

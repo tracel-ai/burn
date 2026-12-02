@@ -1039,6 +1039,50 @@ fn lone_backward_beside_a_ddp_group(index: usize, mark: Option<ParamId>) -> Tens
 
 #[test]
 #[serial]
+fn ddp_member_and_outside_gradients_do_not_mix() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let host = serve(&rt, BackendServer::<Flex>::new(vec![Default::default(); 2]));
+    let device = |index| {
+        Device::remote_options(&host)
+            .device_index(index)
+            .init()
+            .unwrap()
+            .autodiff()
+    };
+    let (member, outsider) = (device(0), device(1));
+    let _context = DistributedContext::init(
+        vec![member.clone()],
+        DistributedConfig {
+            all_reduce_op: ReduceOperation::Sum,
+        },
+    );
+    with_deadlock_watchdog(HANG_LIMIT, move || {
+        let param = ParamId::new();
+        // Use the same parameter ID in the following member round to expose stale submissions.
+        for (source, loss_device, value) in [
+            (&outsider, &member, 2.0),
+            (&member, &outsider, 3.0),
+            (&member, &member, 5.0),
+        ] {
+            let x = Tensor::<1>::from_floats([value], source)
+                .require_grad()
+                .set_distributed(param);
+            let moved = x.clone().to_device(loss_device);
+            let grads = (moved.clone() * moved).backward();
+            x.grad(&grads)
+                .unwrap()
+                .into_data()
+                .assert_eq(&TensorData::from([2.0f32 * value]), false);
+        }
+    });
+    rt.shutdown_background();
+}
+
+#[test]
+#[serial]
 fn a_backward_outside_the_ddp_group_is_left_unsynced() {
     let gradient = lone_backward_beside_a_ddp_group(2, Some(ParamId::new()));
 

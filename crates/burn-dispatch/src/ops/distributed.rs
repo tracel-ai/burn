@@ -1,10 +1,14 @@
+#[cfg(any(cube_backend, feature = "remote"))]
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use burn_backend::{
-    distributed::{DistributedConfig, DistributedOps, DistributedParams, TensorRef},
+    distributed::{DistributedConfig, DistributedOps, DistributedParams, GradientCallback},
     tensor::FloatTensor,
 };
 
+#[cfg(any(cube_backend, feature = "remote"))]
+use crate::DispatchTensor;
 use crate::{Dispatch, DispatchDevice};
 
 macro_rules! dispatch_distributed_devices_arms {
@@ -99,19 +103,39 @@ macro_rules! dispatch_distributed_devices_arms {
 
 /// Submits a gradient for synchronization on the backend that owns it.
 macro_rules! submit_gradient_sync_arms {
-    ($tensor:expr, $params:expr; $([$Backend:ident, $cfg:meta]),*) => {
-        match &mut $tensor.kind {
+    ($device:expr, $tensor:expr, $params:expr, $complete:expr; $([$Backend:ident, $cfg:meta]),*) => {
+        match $tensor.kind {
+            #[cfg(feature = "autodiff")]
+            $crate::DispatchTensorKind::Autodiff(_) => panic!("Distributed backward does not support nested autodiff"),
             $(
                 #[cfg($cfg)]
                 $crate::DispatchTensorKind::$Backend($crate::BackendTensor::Float(tensor)) => {
-                    $crate::backends::$Backend::submit_gradient_sync(
-                        TensorRef(tensor),
-                        $params,
-                    )
+                    #[allow(irrefutable_let_patterns)]
+                    let DispatchDevice::$Backend(loss_device) = $device else { panic!("Gradient and loss require the same backend") };
+                    $crate::backends::$Backend::submit_gradient_sync(loss_device, tensor, $params, Box::new(move |reduced| {
+                        $complete(DispatchTensor {
+                            kind: $crate::DispatchTensorKind::$Backend($crate::BackendTensor::Float(reduced)), autodiff: $tensor.autodiff
+                        })
+                    }))
                 }
             )*
             #[allow(unreachable_patterns)]
             other => panic!("Distributed gradient sync is not supported for tensor kind {other:?}"),
+        }
+    };
+}
+
+macro_rules! sync_backend_arms {
+    ($tensor:expr; $([$backend:ident, $cfg:meta]),*) => {
+        match &$tensor.kind {
+            #[cfg(feature = "autodiff")]
+            crate::DispatchTensorKind::Autodiff(_) => panic!("Distributed backward does not support nested autodiff"),
+            $(
+                #[cfg($cfg)]
+                crate::DispatchTensorKind::$backend(_) => core::any::TypeId::of::<crate::backends::$backend>(),
+            )*
+            #[allow(unreachable_patterns)]
+            other => panic!("Cannot identify gradient backend for {other:?}"),
         }
     };
 }
@@ -161,20 +185,22 @@ impl DistributedOps<Self> for Dispatch {
         dispatch_device!(@distributed device, |device| B::submit_sync_collective(device))
     }
 
-    fn submit_gradient_sync(tensor: TensorRef<Self>, distributed_params: DistributedParams) {
-        // Safety: `on_register` passes a pointer into the autodiff gradient container, which keeps
-        // the gradient alive until the backward pass ends (see
-        // `DistributedSyncServer::register_tensor`). It is reborrowed mutably only to select the
-        // owning backend, which receives the same pointer.
-        let tensor = unsafe { &mut *tensor.0 };
-        distributed_backend_list!(submit_gradient_sync_arms, tensor, distributed_params)
+    fn gradient_sync_backend(tensor: &FloatTensor<Self>) -> core::any::TypeId {
+        backend_list!(sync_backend_arms, tensor)
     }
 
-    unsafe fn comm_device(_tensor: &TensorRef<Self>) -> DispatchDevice {
-        unimplemented!()
-    }
-
-    unsafe fn float_from_ref(_tensor: &TensorRef<Self>) -> FloatTensor<Self> {
-        unimplemented!()
+    fn submit_gradient_sync(
+        loss_device: &DispatchDevice,
+        tensor: FloatTensor<Self>,
+        params: DistributedParams,
+        complete: GradientCallback<Self>,
+    ) {
+        distributed_backend_list!(
+            submit_gradient_sync_arms,
+            loss_device,
+            tensor,
+            params,
+            complete
+        )
     }
 }

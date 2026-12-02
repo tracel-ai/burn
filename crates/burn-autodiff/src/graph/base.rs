@@ -3,6 +3,25 @@ use alloc::boxed::Box;
 
 use burn_backend::distributed::DistributedParams;
 
+#[cfg(feature = "std")]
+#[derive(Debug, PartialEq, Eq, Copy, Clone)]
+pub struct DistributedBackend {
+    primitive: core::any::TypeId,
+    server: core::any::TypeId,
+}
+
+#[cfg(feature = "std")]
+impl DistributedBackend {
+    pub fn for_tensor<B: burn_backend::Backend>(
+        tensor: &burn_backend::tensor::FloatTensor<B>,
+    ) -> Self {
+        Self {
+            primitive: core::any::TypeId::of::<B>(),
+            server: B::gradient_sync_backend(tensor),
+        }
+    }
+}
+
 /// Backward step for reverse mode autodiff.
 pub trait Step: Send + core::fmt::Debug {
     /// Executes the step and consumes it.
@@ -25,7 +44,7 @@ pub trait Step: Send + core::fmt::Debug {
 
     /// Backend owning this step's distributed parameter, when present.
     #[cfg(feature = "std")]
-    fn distributed_backend(&self) -> Option<core::any::TypeId> {
+    fn distributed_backend(&self) -> Option<DistributedBackend> {
         None
     }
 }

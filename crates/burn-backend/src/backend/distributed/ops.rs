@@ -1,9 +1,9 @@
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 
 use crate::{
-    Backend, TensorMetadata,
+    Backend,
     distributed::{DistributedConfig, DistributedParams},
-    tensor::{Device, FloatTensor},
+    tensor::FloatTensor,
 };
 
 #[cfg(feature = "std")]
@@ -11,11 +11,8 @@ use crate::distributed::{
     close_distributed_sync_server, get_distributed_sync_client, start_distributed_sync_server,
 };
 
-/// Mutable reference to a float tensor.
-#[derive(Clone)]
-pub struct TensorRef<B: Backend>(pub *mut FloatTensor<B>);
-unsafe impl<B> Sync for TensorRef<B> where B: Backend {}
-unsafe impl<B> Send for TensorRef<B> where B: Backend {}
+/// Receives the reduced gradient, or the submitted value when no reduction is scheduled.
+pub type GradientCallback<B> = Box<dyn FnOnce(FloatTensor<B>) + Send>;
 
 // TODO : The following functions should be moved in the `burn-autodiff` crate. The difficulty is in not discriminating between
 // the dispatch backend and its inner dispatched backend when calling the communication server API. This implementation makes
@@ -84,55 +81,32 @@ pub trait DistributedOps<B: Backend> {
         let _ = device;
     }
 
-    /// Submit a gradient tensor for synchronization across all devices.
+    /// Identifies the concrete backend that owns the tensor's gradient synchronization server.
     ///
-    /// The gradient is sent to the gradient sync server, which will launch the all-reduce
-    /// operation once all devices have submitted their gradient for this parameter.
+    /// # Panics
     ///
-    /// # Arguments
-    ///
-    /// * `tensor` - The tensor to synchronize.
-    /// * `distributed_params` - The [`DistributedParams`] for the parameter.
-    fn submit_gradient_sync(tensor: TensorRef<B>, distributed_params: DistributedParams) {
+    /// Nested autodiff gradients cannot participate in distributed backward.
+    fn gradient_sync_backend(_tensor: &FloatTensor<B>) -> core::any::TypeId {
+        core::any::TypeId::of::<B>()
+    }
+
+    /// Queues an owned gradient and delivers its replacement before the collective completes.
+    /// With no active server, or when either the loss or gradient device is outside the group,
+    /// the callback receives the input.
+    /// A callback must return without waiting for the collective.
+    fn submit_gradient_sync(
+        loss_device: &B::Device,
+        tensor: FloatTensor<B>,
+        distributed_params: DistributedParams,
+        complete: GradientCallback<B>,
+    ) {
         #[cfg(feature = "std")]
-        if let Some(sync_client) = get_distributed_sync_client::<B>() {
-            sync_client.submit_gradient_sync(tensor, distributed_params);
-        };
+        if let Some(client) = get_distributed_sync_client::<B>() {
+            client.submit_gradient_sync(loss_device.clone(), tensor, distributed_params, complete);
+            return;
+        }
         #[cfg(not(feature = "std"))]
-        let _ = (tensor, distributed_params);
-    }
-
-    /// Get the device of the tensor reference.
-    ///
-    /// # Arguments
-    ///
-    /// * `tensor` - The tensor reference.
-    ///
-    /// # Returns
-    ///
-    /// The device of the tensor.
-    ///
-    /// # Safety
-    ///
-    /// Ensure that the tensors are not accessed/modified when calling.
-    unsafe fn comm_device(tensor: &TensorRef<B>) -> Device<B> {
-        unsafe { &(*tensor.0) }.device()
-    }
-
-    /// Returns a clone of the float tensor from the tensor reference.
-    ///
-    /// # Arguments
-    ///
-    /// * `tensor` - The tensor.
-    ///
-    /// # Returns
-    ///
-    /// A float tensor containing a copy of the data of the given tensor.
-    ///
-    /// # Safety
-    ///
-    /// Ensure that the tensors are not accessed/modified when calling.
-    unsafe fn float_from_ref(tensor: &TensorRef<B>) -> FloatTensor<B> {
-        unsafe { (*tensor.0).clone() }
+        let _ = (loss_device, distributed_params);
+        complete(tensor)
     }
 }

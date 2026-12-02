@@ -101,8 +101,8 @@ impl<const D: usize> Tensor<D> {
     ///
     /// # Panics
     ///
-    /// Panics if this tensor isn't associated with autodiff, if `grad` has an autodiff association,
-    /// or if the tensors use incompatible backends.
+    /// Panics if this tensor isn't associated with autodiff or `grad` does not belong to its inner
+    /// backend, including its autodiff level and checkpointing strategy.
     pub fn grad_replace(&self, grads: &mut Gradients, grad: Tensor<D>) {
         grad_replace_impl(&self.primitive, grads, grad.primitive)
     }

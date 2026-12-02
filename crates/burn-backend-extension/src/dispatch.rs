@@ -182,7 +182,7 @@ fn expand_backend_match(
         source.map(|_| syn::Ident::new("__burn_selected", proc_macro2::Span::call_site()));
 
     let autodiff_guard = can_have_float.then(|| {
-        let route = routing::autodiff_route(operation, &paths);
+        let route = routing::autodiff_route(operation, &paths, false);
         quote! {
             #[cfg(feature = "autodiff")]
             if __has_autodiff_float_input {
@@ -281,6 +281,8 @@ fn expand_creation(
             crate::DispatchDevice::Autodiff(__device) => {
                 let __strategy = __device.checkpointing;
                 let #device = &*__device.inner;
+                #[cfg(feature = "capture")]
+                assert!(!matches!(#device, crate::DispatchDevice::Capture(_)), "Capture does not support autodiff");
                 #autodiff_arm
             },
             #[allow(unreachable_patterns)]

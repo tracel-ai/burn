@@ -350,10 +350,10 @@ impl TensorMetadata for DispatchTensor {
     }
 }
 
-#[cfg(feature = "shard")]
 impl DispatchTensorKind {
-    /// Borrows the kind without any autodiff level.
-    pub(crate) fn concrete(&self) -> &Self {
+    /// Borrows the concrete kind for extension backend selection.
+    #[doc(hidden)]
+    pub fn concrete(&self) -> &Self {
         match self {
             #[cfg(feature = "autodiff")]
             Self::Autodiff(tensor) => tensor.primitive().kind.concrete(),
@@ -364,6 +364,17 @@ impl DispatchTensorKind {
 
 #[cfg(feature = "autodiff")]
 impl DispatchTensor {
+    /// Checks whether a replacement gradient belongs to the same inner backend.
+    pub(crate) fn same_backend(&self, other: &Self) -> bool {
+        self.autodiff == other.autodiff
+            && match (&self.kind, &other.kind) {
+                (DispatchTensorKind::Autodiff(lhs), DispatchTensorKind::Autodiff(rhs)) => {
+                    lhs.primitive().same_backend(rhs.primitive())
+                }
+                (lhs, rhs) => core::mem::discriminant(lhs) == core::mem::discriminant(rhs),
+            }
+    }
+
     /// Converts an extension field into the backend tensor of its autodiff level.
     ///
     /// A tracked float is unwrapped, a concrete float starts a new leaf on `AD`, and int, bool and
@@ -430,8 +441,22 @@ impl DispatchTensor {
 
 #[cfg(feature = "autodiff")]
 impl DispatchTensorKind {
+    #[cfg(feature = "capture")]
+    pub(crate) fn assert_autodiff_supported(&self) {
+        assert!(
+            !matches!(self, Self::Capture(_)),
+            "Capture does not support autodiff"
+        );
+    }
+
     /// Wraps a tracked tensor as a dispatch kind.
+    ///
+    /// # Panics
+    ///
+    /// Capture tensors do not support autodiff.
     pub fn autodiff(tensor: FloatTensor<Autodiff<Dispatch>>) -> Self {
+        #[cfg(feature = "capture")]
+        tensor.primitive().kind.assert_autodiff_supported();
         Self::Autodiff(Box::new(tensor))
     }
 }
@@ -559,12 +584,16 @@ impl<C: CheckpointStrategy + IntoGradientCheckpointingStrategy>
     fn from_backend(tensor: BackendTensor<Autodiff<Dispatch, C>>) -> DispatchTensor {
         let DispatchTensor { kind, .. } = match tensor {
             BackendTensor::Float(tensor) => DispatchTensor {
-                kind: DispatchTensorKind::Autodiff(Box::new(tensor)),
+                kind: DispatchTensorKind::autodiff(tensor),
                 autodiff: DispatchAutodiffContext::Disabled,
             },
             BackendTensor::Int(tensor)
             | BackendTensor::Bool(tensor)
-            | BackendTensor::Quantized(tensor) => tensor,
+            | BackendTensor::Quantized(tensor) => {
+                #[cfg(feature = "capture")]
+                tensor.kind.assert_autodiff_supported();
+                tensor
+            }
         };
         DispatchTensor {
             kind,

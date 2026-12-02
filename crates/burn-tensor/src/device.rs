@@ -1446,6 +1446,28 @@ mod capture_tests {
         });
     }
 
+    #[cfg(feature = "autodiff")]
+    #[test]
+    #[should_panic(expected = "Capture does not support autodiff")]
+    fn rejects_creation_on_an_autodiff_capture_device() {
+        let device = Device::capture();
+        let _ = device.capture_scope(|scope| {
+            let _ = crate::Tensor::<1>::from_floats([1.0], &device.clone().autodiff());
+            scope.complete([], [])
+        });
+    }
+
+    #[cfg(feature = "autodiff")]
+    #[test]
+    #[should_panic(expected = "Capture does not support autodiff")]
+    fn rejects_attaching_autodiff_to_a_captured_tensor() {
+        let device = Device::capture();
+        let _ = device.capture_scope(|scope| {
+            let _ = crate::Tensor::<1>::from_floats([1.0], &device).autodiff();
+            scope.complete([], [])
+        });
+    }
+
     #[test]
     fn user_facing_capture_device_supports_repeated_scopes() {
         let device = Device::capture();

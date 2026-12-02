@@ -547,13 +547,16 @@ fn gen_tensor_input_dispatch_body(ir: &Extension, op: &Operation) -> TokenStream
     );
 
     let autodiff_guard = has_ad.then(|| {
-        let route = routing::autodiff_route(op, &paths);
+        let route = routing::autodiff_route(op, &paths, true);
         quote! {
             #ad_cfg_attr
             {
                 if __has_autodiff_float_input {
                     let burn::backend::DispatchAutodiffContext::Enabled(__strategy) = __ad_ctx else {
                         panic!("an autodiff float primitive must have an enabled autodiff context")
+                    };
+                    let __check_backend = |tensor: &burn::backend::DispatchTensor| {
+                        assert_eq!(__backend_tag_for(tensor), __burn_backend_tag, "backend extension input is on the wrong backend");
                     };
                     return #route;
                 }
@@ -571,6 +574,13 @@ fn gen_tensor_input_dispatch_body(ir: &Extension, op: &Operation) -> TokenStream
     quote! {
         // Compute the autodiff context and backend tag in a scoped block so the routing tensor's
         // borrow of the inputs ends before the dispatch arms below move them.
+        let __backend_tag_for = |tensor: &burn::backend::DispatchTensor| -> usize {
+            match tensor.kind.concrete() {
+                #( #concrete_tag_arms )*
+                #[allow(unreachable_patterns)]
+                _ => unimplemented!("Backend not supported for custom op `{}`", stringify!(#name)),
+            }
+        };
         let (__burn_backend_tag, __ad_ctx, __has_autodiff_float_input): (
             usize,
             burn::backend::DispatchAutodiffContext,
@@ -578,11 +588,7 @@ fn gen_tensor_input_dispatch_body(ir: &Extension, op: &Operation) -> TokenStream
         ) = {
             #routing_tensor_init
             #autodiff_routing
-            let __backend_tag = match &__routing_tensor.kind {
-                #( #concrete_tag_arms )*
-                #[allow(unreachable_patterns)]
-                _ => usize::MAX,
-            };
+            let __backend_tag = __backend_tag_for(__routing_tensor);
             (
                 __backend_tag,
                 __ad_ctx,

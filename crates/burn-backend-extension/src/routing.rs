@@ -22,8 +22,8 @@ use crate::ir::{
 pub enum Target<'a> {
     /// A concrete backend.
     Concrete(&'a syn::Ident),
-    /// The `Autodiff<Dispatch>` level, which needs no concrete backend.
-    Autodiff,
+    /// A recursive autodiff level; extensions validate their concrete backend allowlist.
+    Autodiff { check_backend: bool },
 }
 
 /// How a generated operation's output tensor is represented at the dispatch boundary.
@@ -593,7 +593,11 @@ fn extract_tensor(
     extraction: &Extraction<'_>,
 ) -> TokenStream {
     match extraction.target {
-        Target::Autodiff => extract_tensor_autodiff(name, kind, borrowed, extraction.paths),
+        Target::Autodiff { check_backend } => {
+            let check = check_backend.then(|| quote!(__check_backend(&#name);));
+            let extract = extract_tensor_autodiff(name, kind, borrowed, extraction.paths);
+            quote!(#check #extract)
+        }
         Target::Concrete(backend) => {
             extract_tensor_concrete(name, kind, borrowed, backend, extraction)
         }
@@ -773,13 +777,14 @@ fn extract_extension(
     let dispatch_kind = quote!(#dispatch_root::DispatchTensorKind);
     let extension_trait = &paths.extension_trait;
     match target {
-        Target::Autodiff => {
+        Target::Autodiff { check_backend } => {
+            let check = check_backend.then(|| quote!(__check_backend(&__tensor);));
             let backend_alias = &paths.backend_alias;
             let target_ty = ir::with_backend(ty, quote!(#backend_alias));
             quote! {
                 let #name = <#target_ty as #extension_trait<#backend_alias>>::map_from_dispatch(
                     #name,
-                    |__tensor| __tensor.into_autodiff_backend::<#backend_alias>(),
+                    |__tensor| { #check __tensor.into_autodiff_backend::<#backend_alias>() },
                 );
             }
         }
@@ -921,10 +926,20 @@ fn route_fragments(
 ///
 /// It is independent of the selected concrete backend: the autodiff level is part of the tensor
 /// data, so every level uses the same monomorphization.
-pub fn autodiff_route(operation: &Operation, paths: &RoutingPaths) -> TokenStream {
+pub fn autodiff_route(
+    operation: &Operation,
+    paths: &RoutingPaths,
+    check_backend: bool,
+) -> TokenStream {
     let dispatch_root = &paths.dispatch_root;
     let backend_alias = &paths.backend_alias;
-    let inputs = extract_inputs(operation, paths, Target::Autodiff, None, None);
+    let inputs = extract_inputs(
+        operation,
+        paths,
+        Target::Autodiff { check_backend },
+        None,
+        None,
+    );
     let invoke = invoke(operation, paths);
     let output = wrap_output(
         &operation.output,

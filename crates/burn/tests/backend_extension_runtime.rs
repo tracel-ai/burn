@@ -198,6 +198,23 @@ mod checkpoint_strategy_routing {
         }
     }
 
+    #[cfg(feature = "cpu")]
+    #[test]
+    #[should_panic(expected = "Backend not supported for custom op")]
+    fn rejects_unlisted_backend_for_tracked_input() {
+        let x = Tensor::<1>::from_floats([1.0], &Device::cpu().autodiff());
+        let _ = <Dispatch as StrategyBackend>::identity(x.into_dispatch());
+    }
+
+    #[cfg(feature = "cpu")]
+    #[test]
+    #[should_panic(expected = "Backend not supported for custom op")]
+    fn rejects_unlisted_backend_for_second_tracked_input() {
+        let lhs = Tensor::<1>::from_floats([1.0], &Device::flex().autodiff());
+        let rhs = Tensor::<1>::from_floats([1.0], &Device::cpu().autodiff());
+        let _ = <Dispatch as StrategyBackend>::add(lhs.into_dispatch(), rhs.into_dispatch());
+    }
+
     #[test]
     fn executes_the_strategy_carried_by_dispatch_metadata() {
         for (strategy, expected) in [
@@ -404,6 +421,18 @@ mod extension_context_contract {
             output.device().gradient_checkpointing_strategy(),
             Some(GradientCheckpointingStrategy::Balanced)
         );
+    }
+
+    #[cfg(feature = "cpu")]
+    #[test]
+    #[should_panic(expected = "Backend not supported for custom op")]
+    fn rejects_unlisted_backend_in_an_extension_field() {
+        let device = Device::flex().autodiff();
+        let _ = <Dispatch as ContextBackend>::mixed_route(MixedRouteInputs {
+            first: Tensor::<1>::from_floats([1.0], &device).into_dispatch(),
+            second: Tensor::<1>::from_floats([2.0], &device).into_dispatch(),
+            indices: Tensor::<1, Int>::from_ints([0], &Device::cpu()).into_dispatch(),
+        });
     }
 
     #[test]

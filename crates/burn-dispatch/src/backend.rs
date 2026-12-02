@@ -108,7 +108,7 @@ macro_rules! is_tracked_arms {
     };
 }
 
-#[cfg(feature = "autodiff")]
+#[cfg(all(test, feature = "autodiff", feature = "flex"))]
 use alloc::boxed::Box;
 #[cfg(feature = "autodiff")]
 use burn_autodiff::grads::Gradients;
@@ -427,7 +427,9 @@ fn enable_autodiff_context(context: DispatchAutodiffContext) -> DispatchAutodiff
 /// Panics unless the tensor's concrete backend supports distributed gradients.
 fn require_distributed_kind(kind: &DispatchTensorKind) {
     match kind {
-        DispatchTensorKind::Autodiff(tensor) => require_distributed_kind(&tensor.primitive().kind),
+        DispatchTensorKind::Autodiff(_) => {
+            panic!("Distributed backward does not support nested autodiff")
+        }
         #[cfg(cube_backend)]
         DispatchTensorKind::Cube(_) => {}
         #[cfg(feature = "remote")]
@@ -469,7 +471,13 @@ impl AutodiffBackend for Dispatch {
 
     fn grad_replace(tensor: &DispatchTensor, grads: &mut Self::Gradients, grad: DispatchTensor) {
         match &tensor.kind {
-            DispatchTensorKind::Autodiff(tensor) => tensor.grad_replace(grads, grad),
+            DispatchTensorKind::Autodiff(tensor) => {
+                assert!(
+                    tensor.primitive().same_backend(&grad),
+                    "Gradient must use the tensor's inner backend"
+                );
+                tensor.grad_replace(grads, grad)
+            }
             _ => panic!("Requires autodiff tensor."),
         }
     }
@@ -503,11 +511,9 @@ impl AutodiffBackend for Dispatch {
 
     fn from_inner(tensor: DispatchTensor) -> DispatchTensor {
         DispatchTensor {
-            kind: DispatchTensorKind::Autodiff(Box::new(<crate::backends::Autodiff<
-                crate::Dispatch,
-            > as AutodiffBackend>::from_inner(
-                tensor
-            ))),
+            kind: DispatchTensorKind::autodiff(
+                <crate::backends::Autodiff<Dispatch> as AutodiffBackend>::from_inner(tensor),
+            ),
             autodiff: DispatchAutodiffContext::Enabled(
                 crate::GradientCheckpointingStrategy::Disabled,
             ),
@@ -515,16 +521,22 @@ impl AutodiffBackend for Dispatch {
     }
 
     fn int_from_inner(mut tensor: DispatchTensor) -> DispatchTensor {
+        #[cfg(feature = "capture")]
+        tensor.kind.assert_autodiff_supported();
         tensor.autodiff = enable_autodiff_context(tensor.autodiff);
         tensor
     }
 
     fn bool_from_inner(mut tensor: DispatchTensor) -> DispatchTensor {
+        #[cfg(feature = "capture")]
+        tensor.kind.assert_autodiff_supported();
         tensor.autodiff = enable_autodiff_context(tensor.autodiff);
         tensor
     }
 
     fn q_from_inner(mut tensor: DispatchTensor) -> DispatchTensor {
+        #[cfg(feature = "capture")]
+        tensor.kind.assert_autodiff_supported();
         tensor.autodiff = enable_autodiff_context(tensor.autodiff);
         tensor
     }
@@ -546,7 +558,7 @@ impl AutodiffBackend for Dispatch {
             <AD as AutodiffBackend>::set_distributed_params(*tensor, param_id)
         });
         DispatchTensor {
-            kind: DispatchTensorKind::Autodiff(Box::new(tensor)),
+            kind: DispatchTensorKind::autodiff(tensor),
             autodiff,
         }
     }
@@ -891,11 +903,33 @@ mod autodiff_context_tests {
             TensorPrimitive::QFloat(disabled),
             TensorPrimitive::QFloat(enabled),
         );
-        let output = match output {
-            TensorPrimitive::QFloat(output) | TensorPrimitive::Float(output) => output,
+        let TensorPrimitive::Float(output) = output else {
+            panic!("Flex returns a float matmul output")
         };
+        assert_enabled_float(&output, strategy);
+        assert_eq!(
+            Dispatch::inner(output).autodiff,
+            DispatchAutodiffContext::Disabled
+        );
+    }
 
-        assert_eq!(output.autodiff, DispatchAutodiffContext::Enabled(strategy));
+    #[test]
+    fn mixed_quantized_matmul_preserves_one_autodiff_level() {
+        let strategy = GradientCheckpointingStrategy::Balanced;
+        let float = float_2d([[1.0, 2.0], [3.0, 4.0]], &device(strategy));
+        let quantized = Dispatch::quantize_dynamic(float.clone(), &QuantScheme::default());
+        let float = TensorPrimitive::Float(float);
+        let quantized = TensorPrimitive::QFloat(quantized);
+        for (lhs, rhs) in [(float.clone(), quantized.clone()), (quantized, float)] {
+            let TensorPrimitive::Float(result) = Dispatch::q_matmul(lhs, rhs) else {
+                panic!("expected float matmul output")
+            };
+            assert_enabled_float(&result, strategy);
+            assert_eq!(
+                Dispatch::inner(result).autodiff,
+                DispatchAutodiffContext::Disabled
+            );
+        }
     }
 
     #[test]
@@ -1094,7 +1128,7 @@ mod autodiff_representation {
 
     fn wrap(tensor: FloatTensor<Ad>) -> DispatchTensor {
         DispatchTensor {
-            kind: DispatchTensorKind::Autodiff(Box::new(tensor)),
+            kind: DispatchTensorKind::autodiff(tensor),
             autodiff: DispatchAutodiffContext::Enabled(GradientCheckpointingStrategy::Disabled),
         }
     }
@@ -1202,6 +1236,27 @@ mod autodiff_representation {
         };
 
         Dispatch::float_add(tracked, malformed);
+    }
+
+    #[test]
+    #[should_panic(expected = "Distributed backward does not support nested autodiff")]
+    fn nested_parameter_rejects_distributed_registration() {
+        let x = Dispatch::float_from_data(TensorData::from([2.0f32]), &flex_device());
+        let outer = <Ad as AutodiffBackend>::from_inner(x).require_grad();
+        let _ = outer.grad_distributed(DistributedParamId::new());
+    }
+
+    #[test]
+    fn recursive_dispatch_differentiates_a_cubic_twice() {
+        let x = Dispatch::float_from_data(TensorData::from([2.0f32, 3.0]), &flex_device());
+        let x = Dispatch::float_set_require_grad(x, true);
+        let outer = wrap(<Ad as AutodiffBackend>::from_inner(x.clone()).require_grad());
+        let square = Dispatch::float_mul(outer.clone(), outer.clone());
+        let grads = Dispatch::backward(Dispatch::float_mul(square, outer.clone()));
+        let first = Dispatch::grad(&outer, &grads).unwrap();
+        assert_eq!(values(first.clone()), [12.0, 27.0]);
+        let second = Dispatch::grad(&x, &Dispatch::backward(first)).unwrap();
+        assert_eq!(values(second), [12.0, 18.0]);
     }
 
     /// Every autodiff level is stripped when reading a stacked tensor's value.

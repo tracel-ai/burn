@@ -317,7 +317,7 @@ macro_rules! float_to_device_arms {
                     AD::float_to_device(*kind, &*device.inner)
                 });
                 $crate::DispatchTensor {
-                    kind: $crate::DispatchTensorKind::Autodiff(alloc::boxed::Box::new(__output)),
+                    kind: $crate::DispatchTensorKind::autodiff(__output),
                     autodiff: $crate::DispatchAutodiffContext::Enabled(__strategy),
                 }
             }

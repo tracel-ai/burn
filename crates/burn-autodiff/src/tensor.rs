@@ -5,13 +5,9 @@ use crate::{
     ops::NodeGuard,
     runtime::{AutodiffClient, AutodiffClientImpl},
 };
-#[cfg(feature = "std")]
-use crate::{distributed::DistributedGradientRegistration, grads::GradSyncContext};
 use alloc::{boxed::Box, vec};
 use burn_backend::{Backend, BackendTypes, TensorMetadata};
 use burn_std::sync::Arc;
-#[cfg(feature = "std")]
-use {alloc::rc::Rc, core::cell::Cell};
 
 use burn_backend::distributed::{DistributedParamId, DistributedParams};
 
@@ -115,7 +111,7 @@ impl Step for RootStep {
 #[derive(Debug)]
 struct DistributedRootStep {
     root: RootStep,
-    backend: core::any::TypeId,
+    backend: crate::graph::DistributedBackend,
 }
 
 #[cfg(feature = "std")]
@@ -136,7 +132,7 @@ impl Step for DistributedRootStep {
         self.root.distributed_params()
     }
 
-    fn distributed_backend(&self) -> Option<core::any::TypeId> {
+    fn distributed_backend(&self) -> Option<crate::graph::DistributedBackend> {
         Some(self.backend)
     }
 }
@@ -148,7 +144,7 @@ impl<B: Backend> AutodiffTensor<B> {
         if self.node.distributed_params.is_some() {
             let step = DistributedRootStep {
                 root,
-                backend: core::any::TypeId::of::<B>(),
+                backend: crate::graph::DistributedBackend::for_tensor::<B>(&self.primitive),
             };
             return self.register_step(step, CheckpointerBuilder::default());
         }
@@ -269,6 +265,10 @@ impl<B: Backend> AutodiffTensor<B> {
     /// # Arguments
     ///
     /// * `param_id` - The module tensor's [`DistributedParamId`].
+    ///
+    /// # Panics
+    ///
+    /// Nested autodiff gradients cannot be synchronized across ranks.
     pub fn grad_distributed(mut self, param_id: DistributedParamId) -> Self {
         self.node = Node::new(
             vec![],
@@ -287,29 +287,9 @@ impl<B: Backend> AutodiffTensor<B> {
 #[cfg(feature = "std")]
 impl<B: Backend> AutodiffTensor<B> {
     pub fn backward(self) -> Gradients {
-        let device = self.primitive.device();
-        let device_cloned = device.clone();
         let client = self.node.client.clone();
-        let registered = Rc::new(Cell::new(false));
-
-        let mode = BackwardMode::Distributed(Box::new({
-            let registered = registered.clone();
-            move |ctx: GradSyncContext| {
-                registered.set(!ctx.distributed_params.is_empty());
-                let registration = DistributedGradientRegistration::<B>::new(
-                    ctx.n_required_map,
-                    ctx.distributed_params,
-                    device_cloned,
-                );
-                Box::new(registration)
-            }
-        }));
-
-        let grads = AutodiffClient::backward::<B>(&client, self, mode);
-        // A backward that registered nothing has no gradient to wait for.
-        if registered.get() {
-            B::submit_sync_collective(&device);
-        }
+        let mut grads = AutodiffClient::backward::<B>(&client, self, BackwardMode::Distributed);
+        grads.finish_distributed();
         grads
     }
 }

@@ -4,7 +4,7 @@ use crate::Backend;
 use crate::tensor::Device;
 
 use crate::distributed::{
-    DistributedConfig, DistributedParams, TensorRef, server::DistributedSyncServer,
+    DistributedConfig, DistributedParams, GradientCallback, server::DistributedSyncServer,
 };
 
 pub(crate) enum ActionMessage<B: Backend> {
@@ -14,7 +14,14 @@ pub(crate) enum ActionMessage<B: Backend> {
 
 pub(crate) enum DistributedSyncMessage<B: Backend> {
     RegisterSyncParameters((Device<B>, Vec<DistributedParams>)),
-    TensorSync((TensorRef<B>, DistributedParams)),
+    TensorSync(
+        (
+            Device<B>,
+            crate::tensor::FloatTensor<B>,
+            DistributedParams,
+            GradientCallback<B>,
+        ),
+    ),
     CollectiveSync((Device<B>, oneshot::Sender<()>)),
 }
 
@@ -50,10 +57,16 @@ impl<B: Backend> DistributedSyncClient<B> {
             .unwrap();
     }
 
-    pub fn submit_gradient_sync(&self, tensor: TensorRef<B>, params: DistributedParams) {
+    pub fn submit_gradient_sync(
+        &self,
+        loss_device: Device<B>,
+        tensor: crate::tensor::FloatTensor<B>,
+        params: DistributedParams,
+        complete: GradientCallback<B>,
+    ) {
         self.sender
             .send(ActionMessage::Message(DistributedSyncMessage::TensorSync(
-                (tensor, params),
+                (loss_device, tensor, params, complete),
             )))
             .unwrap();
     }

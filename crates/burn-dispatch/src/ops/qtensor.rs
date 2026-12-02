@@ -19,10 +19,26 @@ macro_rules! wrap_q_matmul_concrete {
                 kind: DispatchTensorKind::$Backend(BackendTensor::Quantized(output)),
                 autodiff: $autodiff,
             }),
-            TensorPrimitive::Float(output) => TensorPrimitive::Float(DispatchTensor {
-                kind: DispatchTensorKind::$Backend(BackendTensor::Float(output)),
-                autodiff: $autodiff,
-            }),
+            TensorPrimitive::Float(output) => {
+                let tensor = DispatchTensor {
+                    kind: DispatchTensorKind::$Backend(BackendTensor::Float(output)),
+                    autodiff: DispatchAutodiffContext::Disabled,
+                };
+                #[cfg(feature = "autodiff")]
+                let tensor = match $autodiff {
+                    DispatchAutodiffContext::Enabled(strategy) => {
+                        with_autodiff_backend!(strategy, |AD| {
+                            <DispatchTensor as crate::DispatchKindConversion<AD>>::from_backend(
+                                BackendTensor::Float(
+                                    <AD as burn_backend::AutodiffBackend>::from_inner(tensor),
+                                ),
+                            )
+                        })
+                    }
+                    DispatchAutodiffContext::Disabled => tensor,
+                };
+                TensorPrimitive::Float(tensor)
+            }
         }
     }};
 }
@@ -37,7 +53,7 @@ macro_rules! wrap_q_matmul_autodiff {
                 autodiff: DispatchAutodiffContext::Enabled($strategy),
             }),
             TensorPrimitive::Float(output) => TensorPrimitive::Float(DispatchTensor {
-                kind: DispatchTensorKind::Autodiff(alloc::boxed::Box::new(output)),
+                kind: DispatchTensorKind::autodiff(output),
                 autodiff: DispatchAutodiffContext::Enabled($strategy),
             }),
         }
@@ -102,21 +118,6 @@ macro_rules! q_matmul_qf_arms {
             _ => panic!("q_matmul inputs are on different backends"),
         }
     }};
-}
-
-#[cfg(feature = "autodiff")]
-/// Panics when a float tensor's kind and autodiff context disagree.
-fn validate_float_tensor(tensor: &DispatchTensor) {
-    match (&tensor.kind, tensor.autodiff) {
-        (DispatchTensorKind::Autodiff(_), DispatchAutodiffContext::Enabled(_)) => {}
-        (DispatchTensorKind::Autodiff(_), DispatchAutodiffContext::Disabled) => {
-            panic!("an autodiff float primitive must have an enabled autodiff context")
-        }
-        (_, DispatchAutodiffContext::Enabled(_)) => {
-            panic!("an enabled float tensor must use an autodiff primitive")
-        }
-        _ => {}
-    }
 }
 
 #[backend_dispatch]
@@ -231,12 +232,9 @@ impl QTensorOps<Self> for Dispatch {
                     }
                     #[cfg(feature = "autodiff")]
                     DispatchAutodiffContext::Enabled(strategy) => {
-                        validate_float_tensor(&lhs);
                         with_autodiff_backend!(strategy, |AD| {
-                            let lhs = match lhs.kind {
-                                DispatchTensorKind::Autodiff(tensor) => *tensor,
-                                _ => <AD as burn_backend::AutodiffBackend>::from_inner(lhs),
-                            };
+                            let lhs = lhs.into_autodiff_backend::<AD>().float();
+                            let rhs = rhs.into_autodiff_backend::<AD>().quantized();
                             let output = AD::q_matmul(
                                 TensorPrimitive::Float(lhs),
                                 TensorPrimitive::QFloat(rhs),
@@ -257,12 +255,9 @@ impl QTensorOps<Self> for Dispatch {
                     }
                     #[cfg(feature = "autodiff")]
                     DispatchAutodiffContext::Enabled(strategy) => {
-                        validate_float_tensor(&rhs);
                         with_autodiff_backend!(strategy, |AD| {
-                            let rhs = match rhs.kind {
-                                DispatchTensorKind::Autodiff(tensor) => *tensor,
-                                _ => <AD as burn_backend::AutodiffBackend>::from_inner(rhs),
-                            };
+                            let rhs = rhs.into_autodiff_backend::<AD>().float();
+                            let lhs = lhs.into_autodiff_backend::<AD>().quantized();
                             let output = AD::q_matmul(
                                 TensorPrimitive::QFloat(lhs),
                                 TensorPrimitive::Float(rhs),
