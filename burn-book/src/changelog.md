@@ -1256,6 +1256,12 @@ See [optimizer-step metrics](./building-blocks/metric.md#optimizer-step-metrics)
 
 #### Optimizers
 
+- **Breaking:** Configure gradient clipping on `ModuleOptimizer` after `init()`. Replace
+  `with_grad_clipping(Some(GradientClippingConfig::Norm(limit))).init()` with
+  `init().with_grad_clipping(GradientClipping::Norm(limit))`. SGD's old setter was
+  `with_gradient_clipping`. For saved configs, move `grad_clipping` (`gradient_clipping` for SGD)
+  out of the optimizer config and apply it at initialization. Old nested JSON fields are ignored.
+
 - Optimizer checkpoints restore each state tensor in its saved numeric dtype, so training can
   resume when an optimizer's accumulator precision differs from the device default.
 

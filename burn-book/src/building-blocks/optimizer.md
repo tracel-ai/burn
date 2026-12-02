@@ -14,17 +14,23 @@ let optimizer = AdamConfig::new().init();
 let learner = Learner::new(model, optimizer, learning_rate);
 ```
 
-Configuration builders expose optimizer-specific options such as momentum, weight decay, AMSGrad,
-and gradient clipping. For example:
+Set weight decay and other algorithm options on the optimizer config. Set gradient clipping
+on the resulting `ModuleOptimizer`.
 
 ```rust, ignore
-use burn::optim::{AdamWConfig, grad_clipping::GradientClippingConfig};
+use burn::optim::{AdamWConfig, grad_clipping::GradientClipping};
 
 let optimizer = AdamWConfig::new()
     .with_weight_decay(5e-5)
-    .with_grad_clipping(Some(GradientClippingConfig::Norm(1.0)))
-    .init();
+    .init()
+    .with_grad_clipping(GradientClipping::Norm(1.0));
 ```
+
+To save clipping settings, store an `Option<GradientClippingConfig>` on your training config.
+Pass `clipping.init()` to `ModuleOptimizer::with_grad_clipping` when it is `Some`.
+When migrating saved JSON, move the old optimizer’s `grad_clipping` field
+(`gradient_clipping` for SGD) to this training config field. Old fields left inside the optimizer
+config are ignored, so training would continue without that clipping limit.
 
 Adafactor saves memory by storing row and column second moments for matrices and higher-rank
 parameters. By default, the learning rate passed to `step` caps the relative step size at
@@ -42,7 +48,6 @@ defaults are:
 | `relative_step` | `true` |
 | `scale_parameter` | `true` |
 | `weight_decay` | `0.0` |
-| `grad_clipping` | `None` |
 
 For an absolute learning rate controlled by an external scheduler, disable both options:
 
