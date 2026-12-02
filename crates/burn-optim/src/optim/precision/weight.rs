@@ -1,5 +1,6 @@
 use crate::StateMappable;
 use burn_core::tensor::{FloatDType, Tensor};
+use serde::{Deserialize, Serialize};
 
 /// Controls how an unrounded optimizer update is represented between steps.
 ///
@@ -31,7 +32,7 @@ pub trait WeightStorage: Clone + Send + Sync + 'static {
 }
 
 /// Start each step from the model weight and round the result back to its dtype.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirectWeights;
 
 impl WeightStorage for DirectWeights {
@@ -56,7 +57,7 @@ impl WeightStorage for DirectWeights {
 }
 
 /// Retain a full compute-dtype weight when the model uses a different dtype.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FullMasterWeights;
 
 impl WeightStorage for FullMasterWeights {

@@ -2,7 +2,7 @@ use burn_core::{
     module::Param,
     tensor::{DType, Device, FloatDType, Tensor},
 };
-use burn_optim::{GradientsParams, ModuleOptimizer, OptimizerPrecision};
+use burn_optim::{GradientsParams, ModuleOptimizer, Optimizer, OptimizerPrecision};
 
 use burn_core::tensor::quantization::{
     BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype,
@@ -19,13 +19,12 @@ fn quantized_checkpoint_decodes_directly_to_compute_dtype() {
         .with_levels([BlockScale::per_tensor(ScaleDtype::F32)]);
     let create = || {
         ModuleOptimizer::from(
-            OptimizerPrecision::new(FloatDType::F32)
-                .with_state_storage(scheme)
-                .wrap(
-                    burn_optim::LionConfig::new()
-                        .with_beta_1(0.5)
-                        .with_beta_2(0.5)
-                        .build(),
+            burn_optim::LionConfig::new()
+                .with_beta_1(0.5)
+                .with_beta_2(0.5)
+                .build()
+                .with_precision(
+                    OptimizerPrecision::new(FloatDType::F32).with_state_storage(scheme),
                 ),
         )
     };

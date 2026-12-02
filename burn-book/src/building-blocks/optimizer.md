@@ -167,32 +167,29 @@ same dtype by default. For example, this group evaluates AdamW in F32 and retain
 in BF16 between updates.
 
 ```rust,ignore
-use burn::optim::{AdamWConfig, ModuleOptimizer, OptimizerPrecision};
+use burn::optim::{AdamWConfig, ModuleOptimizer, Optimizer, OptimizerPrecision};
 use burn::tensor::FloatDType;
 
 let precision = OptimizerPrecision::new(FloatDType::F32)
-    .with_state_storage(FloatDType::BF16);
+    .with_state_storage(FloatDType::BF16)
+    .with_master_weights();
 let adamw = AdamWConfig::new().with_epsilon(1e-8).build();
-let mut optimizer = ModuleOptimizer::from(precision.wrap_with_master_weights(adamw));
+let mut optimizer = ModuleOptimizer::from(adamw.with_precision(precision));
 ```
 
-Choose how a parameter receives updates:
+By default, AdamW reads the F16 weight from the model on every step, so an update that rounds
+back to the same F16 value is lost. With `with_master_weights()`, AdamW keeps an F32 copy for
+the next step and writes the result back to the model in F16. This lets small updates accumulate.
 
-- `wrap(adamw)` starts each step from the model's current value. Updates too small to change
-  that value after rounding are lost.
-- `wrap_with_master_weights(adamw)` keeps the unrounded result for the next step when the model
-  and compute dtypes differ. The model receives a copy cast to its own dtype. This costs one
-  additional compute-dtype tensor per such parameter.
-- `wrap_with_weight_storage(adamw, policy)` accepts a `WeightStorage` implementation. For example,
-  a policy can keep the rounded model weight and save only a correction for the next update.
-  To resume training, load the matching model and optimizer checkpoints. Call `reset_state` if
-  you replace model weights independently of their optimizer state.
+Use `with_weight_storage(policy)` for a custom `WeightStorage` implementation. For example, a
+policy can save just the rounding error alongside each model weight. Resume with matching model
+and optimizer checkpoints. Call `reset_state` if you replace model weights independently.
 
 These policies operate on floating-point model parameters. The optimizer restores statistics to the
 compute dtype before evaluating the equation and encodes them after calculating the new weight.
 Integer counters retain their types. Each dtype must be supported on the update device.
 
-To select precision per parameter group, pass the wrapped optimizer to `with_group`. Supply
+To select precision per parameter group, pass the configured optimizer to `with_group`. Supply
 clipping with `ModuleOptimizer::with_grad_clipping` or the group's clipping argument.
 For `step_multi`, gradients are accumulated across devices first. Module-wide norm clipping uses
 one coefficient for all accumulated gradients and rounds the scaled result directly to each
@@ -206,7 +203,7 @@ The AMSGrad maximum uses the second codec by default. Use `with_maximum` when it
 representation. This example quantizes the first moment in blocks of 32 and keeps the second in F32.
 
 ```rust,ignore
-use burn::optim::{AdamConfig, AdamMomentStorage, AdamWConfig, OptimizerPrecision};
+use burn::optim::{AdamConfig, AdamMomentStorage, AdamWConfig, Optimizer, OptimizerPrecision};
 use burn::tensor::{
     FloatDType,
     quantization::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype},
@@ -216,8 +213,8 @@ let scheme = QuantScheme::new(QuantValue::Q8S, QuantStore::Native)
     .with_levels([BlockScale::per_block([32], ScaleDtype::F32)]);
 let moments = AdamMomentStorage::new(scheme, FloatDType::F32);
 let precision = OptimizerPrecision::new(FloatDType::F32).with_state_storage(moments);
-let adam = precision.wrap(AdamConfig::new().build());
-let adamw = precision.wrap_with_master_weights(AdamWConfig::new().build());
+let adam = AdamConfig::new().build().with_precision(precision);
+let adamw = AdamWConfig::new().build().with_precision(precision.with_master_weights());
 ```
 
 Pass `scheme` directly to `with_state_storage` to apply it to all floating statistics.

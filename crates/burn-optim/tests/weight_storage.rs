@@ -4,8 +4,8 @@ use burn_core::{
     tensor::{DType, Device, FloatDType, Int, IntDType, Tensor},
 };
 use burn_optim::{
-    GradientsParams, LionConfig, ModuleOptimizer, OptimizerPrecision, RecordState, SgdConfig,
-    StateMappable, WeightStorage,
+    GradientsParams, LionConfig, ModuleOptimizer, Optimizer, OptimizerPrecision, RecordState,
+    SgdConfig, StateMappable, WeightStorage,
 };
 
 #[derive(Clone)]
@@ -53,8 +53,9 @@ impl WeightStorage for SplitWeights {
 }
 
 fn optimizer() -> ModuleOptimizer {
-    OptimizerPrecision::new(FloatDType::F32)
-        .wrap_with_weight_storage(SgdConfig::new().build(), SplitWeights)
+    SgdConfig::new()
+        .build()
+        .with_precision(OptimizerPrecision::new(FloatDType::F32).with_weight_storage(SplitWeights))
         .into()
 }
 
@@ -97,8 +98,9 @@ fn direct_warm_start_keeps_momentum_and_uses_the_visible_weight() {
     let param = Param::from_tensor(Tensor::<1>::ones([1], (&device, DType::BF16)));
     let cfg = LionConfig::new().with_beta_1(0.5).with_beta_2(0.5);
     let precision = OptimizerPrecision::new(FloatDType::F32);
-    let direct = || ModuleOptimizer::from(precision.wrap(cfg.build()));
-    let mut master = ModuleOptimizer::from(precision.wrap_with_master_weights(cfg.build()));
+    let direct = || ModuleOptimizer::from(cfg.build().with_precision(precision));
+    let mut master =
+        ModuleOptimizer::from(cfg.build().with_precision(precision.with_master_weights()));
     let param = step(&mut master, param);
 
     assert!(direct().try_load_record(master.to_record()).is_err());
@@ -121,8 +123,9 @@ fn checked_resume_detects_a_missing_full_master_despite_intact_statistics() {
     let param = Param::from_tensor(Tensor::<1>::ones([1], (&device, DType::BF16)));
     let create = || {
         ModuleOptimizer::from(
-            OptimizerPrecision::new(FloatDType::F32)
-                .wrap_with_master_weights(LionConfig::new().build()),
+            LionConfig::new()
+                .build()
+                .with_precision(OptimizerPrecision::new(FloatDType::F32).with_master_weights()),
         )
     };
     let mut original = create();

@@ -825,7 +825,9 @@ mod tests {
             .with_grad_clipping(GradientClipping::GlobalNorm(limit))
             .with_group(
                 ParamGroup::from_ids(vec![model[1].id]),
-                OptimizerPrecision::new(FloatDType::F32).wrap(SgdConfig::new().build()),
+                SgdConfig::new()
+                    .build()
+                    .with_precision(OptimizerPrecision::new(FloatDType::F32)),
                 None,
             );
         let grads = scalar_grads(&model, [3.0, 4.0]);
@@ -848,7 +850,9 @@ mod tests {
             );
         }
         let mut optim = ModuleOptimizer::from(
-            OptimizerPrecision::new(FloatDType::F64).wrap(SgdConfig::new().build()),
+            SgdConfig::new()
+                .build()
+                .with_precision(OptimizerPrecision::new(FloatDType::F64)),
         )
         .with_grad_clipping(GradientClipping::GlobalNorm(small));
         let [small_param, _] = optim.step(1.0, model, grads);

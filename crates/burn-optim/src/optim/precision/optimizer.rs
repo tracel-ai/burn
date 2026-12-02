@@ -113,7 +113,7 @@ mod tests {
     #[test]
     fn adam_small_f16_gradients_follow_bias_corrected_updates() {
         let adam = AdamConfig::new().with_epsilon(1e-8).build();
-        check_small_gradients(DIRECT.wrap(adam).into(), [0.9375, 0.9604492]);
+        check_small_gradients(adam.with_precision(DIRECT).into(), [0.9375, 0.9604492]);
     }
 
     #[test]
@@ -122,15 +122,15 @@ mod tests {
             .with_epsilon(1e-8)
             .with_weight_decay(0.25)
             .build();
-        check_small_gradients(DIRECT.wrap(adamw).into(), [0.921875, 0.9301758]);
+        check_small_gradients(adamw.with_precision(DIRECT).into(), [0.921875, 0.9301758]);
     }
 
     #[test]
     fn only_master_group_accumulates_sub_rounding_steps() {
         let sgd = SgdConfig::new().build();
-        let mut optim = ModuleOptimizer::from(DIRECT.wrap(sgd.clone())).with_group(
+        let mut optim = ModuleOptimizer::from(sgd.clone().with_precision(DIRECT)).with_group(
             ParamGroup::from_path("1"),
-            DIRECT.wrap_with_master_weights(sgd),
+            sgd.with_precision(DIRECT.with_master_weights()),
             Some(GradientClipping::Value(0.5)),
         );
         let mut params: [_; 2] = core::array::from_fn(|_| parameter(1.0, FloatDType::F16));
@@ -154,7 +154,7 @@ mod tests {
     fn next_update_uses_rounded_statistics_with_f32_parameters() {
         let lion = LionConfig::new().with_beta_1(0.5).with_beta_2(0.5).build();
         let policy = DIRECT.with_state_storage(FloatDType::BF16);
-        let mut optim = ModuleOptimizer::from(policy.wrap(lion));
+        let mut optim = ModuleOptimizer::from(lion.with_precision(policy));
         let param = update(&mut optim, parameter(0.0, FloatDType::F32), 1.0, 1.003);
         let record = optim.to_record();
         assert_eq!(record.len(), 1);
@@ -169,7 +169,7 @@ mod tests {
     fn explicit_compute_overrides_adafactor_half_promotion() {
         let policy = OptimizerPrecision::new(FloatDType::F16).with_state_storage(FloatDType::F32);
         let mut optimizer =
-            ModuleOptimizer::from(policy.wrap(crate::AdafactorConfig::new().build()));
+            ModuleOptimizer::from(crate::AdafactorConfig::new().build().with_precision(policy));
         let _ = update(
             &mut optimizer,
             parameter(1.0, FloatDType::F32),
@@ -194,8 +194,9 @@ mod tests {
         )
         .map(|tensor| tensor.cast(FloatDType::F16));
 
-        let mut optimizer = ModuleOptimizer::from(DIRECT.wrap_with_master_weights(config.build()))
-            .load_record(ordinary.to_record());
+        let mut optimizer =
+            ModuleOptimizer::from(config.build().with_precision(DIRECT.with_master_weights()))
+                .load_record(ordinary.to_record());
         let param = update(&mut optimizer, param, 0.0625, -1.0 / 2048.0);
         assert_eq!(param.val().into_scalar::<f32>(), 0.9604492);
     }
@@ -213,11 +214,10 @@ mod tests {
 
     #[test]
     fn component_storage_can_keep_second_moments_in_compute_precision() {
-        let mut optimizer = ModuleOptimizer::from(
-            DIRECT
-                .with_state_storage(crate::MappedStorage(MomentStorageMapper))
-                .wrap(AdamConfig::new().build()),
-        );
+        let mut optimizer =
+            ModuleOptimizer::from(AdamConfig::new().build().with_precision(
+                DIRECT.with_state_storage(crate::MappedStorage(MomentStorageMapper)),
+            ));
         let _ = update(
             &mut optimizer,
             parameter(1.0, FloatDType::F16),
@@ -242,9 +242,12 @@ mod tests {
 
     #[test]
     fn promotion_precedes_clipping() {
-        let mut optimizer =
-            ModuleOptimizer::from(DIRECT.wrap_with_master_weights(SgdConfig::new().build()))
-                .with_grad_clipping(GradientClipping::Value(1e-8));
+        let mut optimizer = ModuleOptimizer::from(
+            SgdConfig::new()
+                .build()
+                .with_precision(DIRECT.with_master_weights()),
+        )
+        .with_grad_clipping(GradientClipping::Value(1e-8));
         let param = update(&mut optimizer, parameter(1.0, FloatDType::F16), 1e7, 1.0);
         assert_eq!(param.val().into_scalar::<f32>(), 0.89990234);
     }
@@ -280,8 +283,11 @@ mod tests {
 
     #[test]
     fn reset_discards_master_after_model_replacement() {
-        let mut optimizer =
-            ModuleOptimizer::from(DIRECT.wrap_with_master_weights(SgdConfig::new().build()));
+        let mut optimizer = ModuleOptimizer::from(
+            SgdConfig::new()
+                .build()
+                .with_precision(DIRECT.with_master_weights()),
+        );
         let param = update(&mut optimizer, parameter(1.0, FloatDType::F16), 0.01, 1.0);
         let param = param.map(|t| t.ones_like().mul_scalar(2.0));
         optimizer.reset_state();
@@ -310,7 +316,7 @@ mod tests {
     #[test]
     fn master_only_checkpoint_accumulates_unrounded_updates() {
         let mut optimizer =
-            ModuleOptimizer::from(DIRECT.wrap_with_master_weights(StatelessOptimizer));
+            ModuleOptimizer::from(StatelessOptimizer.with_precision(DIRECT.with_master_weights()));
         let param = update(
             &mut optimizer,
             parameter(1.0, FloatDType::F16),
@@ -318,7 +324,7 @@ mod tests {
             1.0,
         );
         let mut restored =
-            ModuleOptimizer::from(DIRECT.wrap_with_master_weights(StatelessOptimizer))
+            ModuleOptimizer::from(StatelessOptimizer.with_precision(DIRECT.with_master_weights()))
                 .from_bytes(optimizer.into_bytes().unwrap())
                 .unwrap();
         let param = update(&mut restored, param, 1.0 / 8192.0, 1.0);

@@ -1209,7 +1209,7 @@ For example, update custom progress logger implementations:
 
 #### Optimizer precision
 
-- Use `OptimizerPrecision` to evaluate updates in a chosen dtype, optionally retain master weights,
+- Use `optimizer.with_precision(precision)` to evaluate updates in a chosen dtype, optionally retain master weights,
   and choose checkpointable storage per statistic or parameter group. Pass a native `QuantScheme`
   to compress floating statistics, or use `AdamMomentStorage` to select a scheme, float dtype, or
   custom `StatisticCodec` for each Adam or AdamW moment. Use `AccumulatorStorage::new(codec)`

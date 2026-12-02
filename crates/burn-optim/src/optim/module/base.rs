@@ -1,7 +1,9 @@
 use alloc::sync::Arc;
 use core::any::Any;
 
-use crate::{RecordState, StateSink, StateSource};
+use crate::{
+    OptimizerPrecision, OptimizerStateStorage, RecordState, StateSink, StateSource, WeightStorage,
+};
 use burn_core as burn;
 use burn_core::tensor::kind::BridgeTensor;
 
@@ -19,6 +21,17 @@ pub trait Optimizer: Send + Sync + Clone + 'static {
     /// It implements [`RecordState`] (which itself requires `Send + Sync + 'static`) so it can be
     /// decomposed into named tensors and scalars for the burnpack format.
     type State<const D: usize>: Clone + RecordState;
+
+    /// Apply a precision policy to this optimizer's parameter updates.
+    /// Pass the result to [`ModuleOptimizer::from`](crate::ModuleOptimizer) or
+    /// [`ModuleOptimizer::with_group`](crate::ModuleOptimizer::with_group).
+    fn with_precision<S, W>(self, precision: OptimizerPrecision<S, W>) -> impl Optimizer
+    where
+        S: OptimizerStateStorage<Self>,
+        W: WeightStorage,
+    {
+        precision.apply_to(self)
+    }
 
     /// Select the gradient dtype for the update and per-parameter clipping.
     /// Global norm clipping scales the accumulated gradient before rounding to this dtype.

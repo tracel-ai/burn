@@ -51,11 +51,13 @@ fn present_optional_component_must_decode_all_required_fields() {
 #[test]
 fn checked_weight_policy_distinguishes_empty_auxiliary_from_unexpected_fields() {
     use burn_core::tensor::FloatDType;
-    use burn_optim::{ModuleOptimizer, OptimizerPrecision};
+    use burn_optim::{ModuleOptimizer, Optimizer, OptimizerPrecision};
 
     let direct = || {
         ModuleOptimizer::from(
-            OptimizerPrecision::new(FloatDType::F32).wrap(SgdConfig::new().build()),
+            SgdConfig::new()
+                .build()
+                .with_precision(OptimizerPrecision::new(FloatDType::F32)),
         )
     };
     let record = |tensors| {

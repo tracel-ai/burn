@@ -5,7 +5,7 @@ use burn_core::{
 };
 use burn_optim::{
     AccumulatorStorage, AdaGradConfig, AdamConfig, AdamMomentStorage, AdamWConfig, GradientsParams,
-    ModuleOptimizer, OptimizerPrecision, RecordState, StateMappable, StatisticCodec,
+    ModuleOptimizer, Optimizer, OptimizerPrecision, RecordState, StateMappable, StatisticCodec,
 };
 
 /// Use each row along the last dimension as a quantization block.
@@ -47,25 +47,23 @@ fn adam_and_adamw_resume_with_the_same_rowwise_first_moment_codec() {
         let create = || {
             if amsgrad {
                 ModuleOptimizer::from(
-                    precision.wrap(
-                        AdamWConfig::new()
-                            .with_amsgrad(true)
-                            .with_weight_decay(0.)
-                            .with_beta_1(0.5)
-                            .with_beta_2(0.5)
-                            .with_epsilon(1e-8)
-                            .build(),
-                    ),
+                    AdamWConfig::new()
+                        .with_amsgrad(true)
+                        .with_weight_decay(0.)
+                        .with_beta_1(0.5)
+                        .with_beta_2(0.5)
+                        .with_epsilon(1e-8)
+                        .build()
+                        .with_precision(precision),
                 )
             } else {
                 ModuleOptimizer::from(
-                    precision.wrap(
-                        AdamConfig::new()
-                            .with_beta_1(0.5)
-                            .with_beta_2(0.5)
-                            .with_epsilon(1e-8)
-                            .build(),
-                    ),
+                    AdamConfig::new()
+                        .with_beta_1(0.5)
+                        .with_beta_2(0.5)
+                        .with_epsilon(1e-8)
+                        .build()
+                        .with_precision(precision),
                 )
             }
         };
@@ -125,20 +123,19 @@ fn adamw_resumes_with_a_native_block_quantized_first_moment() {
     let scheme = QuantScheme::new(QuantValue::Q8S, QuantStore::Native)
         .with_levels([BlockScale::per_block([4], ScaleDtype::F32)]);
     let small = 1.0_f32 / 512.0;
-    let create = || {
-        let moments = AdamMomentStorage::new(scheme, FloatDType::F32);
-        let adamw = AdamWConfig::new()
-            .with_beta_1(0.5)
-            .with_beta_2(0.5)
-            .with_weight_decay(0.)
-            .with_epsilon(small)
-            .build();
-        ModuleOptimizer::from(
-            OptimizerPrecision::new(FloatDType::F32)
-                .with_state_storage(moments)
-                .wrap(adamw),
-        )
-    };
+    let create =
+        || {
+            let moments = AdamMomentStorage::new(scheme, FloatDType::F32);
+            let adamw = AdamWConfig::new()
+                .with_beta_1(0.5)
+                .with_beta_2(0.5)
+                .with_weight_decay(0.)
+                .with_epsilon(small)
+                .build();
+            ModuleOptimizer::from(adamw.with_precision(
+                OptimizerPrecision::new(FloatDType::F32).with_state_storage(moments),
+            ))
+        };
     let param = Param::from_tensor(Tensor::<2>::zeros([2, 4], &device.clone().autodiff()));
     let mut grads = GradientsParams::new();
     grads.register(
@@ -193,9 +190,10 @@ fn adagrad_resumes_with_a_quantized_accumulator_and_learning_rate_decay() {
             .with_epsilon(0.)
             .build();
         ModuleOptimizer::from(
-            OptimizerPrecision::new(FloatDType::F32)
-                .with_state_storage(AccumulatorStorage::new(RowwiseI8))
-                .wrap(optimizer),
+            optimizer.with_precision(
+                OptimizerPrecision::new(FloatDType::F32)
+                    .with_state_storage(AccumulatorStorage::new(RowwiseI8)),
+            ),
         )
     };
     let param = Param::from_tensor(Tensor::<1>::zeros([2], &device.clone().autodiff()));
