@@ -34,8 +34,8 @@ struct TapeResult {
 pub struct AutodiffServer {
     steps: HashMap<NodeId, StepBoxed>,
     actions_builder: HashMap<NodeId, CheckpointerBuilder>,
-    /// Keyed Usage, by the node of the operation recorded in the scope: only the operations the
-    /// installed scoper captured a scope for have one.
+    /// The scope each operation was recorded in, looked up by the operation's node. An operation
+    /// recorded while nothing was observing has none.
     scopes: HashMap<NodeId, StepScope>,
     memory_management: GraphMemoryManagement,
 }
