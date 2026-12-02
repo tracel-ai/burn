@@ -82,11 +82,10 @@ impl ReshardingRecorder {
 
 /// The size of the whole tensor as stored: a quantized tensor's packed values and its scales.
 fn stored_bytes(tensor: &TensorIr) -> u64 {
-    let bytes = match tensor.dtype {
-        DType::QFloat(scheme) => quantized_data_len(&scheme, &tensor.shape),
-        dtype => tensor.shape.num_elements() * dtype.size(),
-    };
-    bytes as u64
+    match tensor.dtype {
+        DType::QFloat(scheme) => quantized_data_len(&scheme, &tensor.shape) as u64,
+        dtype => tensor.shape.iter().map(|dim| *dim as u64).product::<u64>() * dtype.size() as u64,
+    }
 }
 
 #[cfg(test)]
