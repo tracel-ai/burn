@@ -6,7 +6,7 @@ use burn::tensor::Device;
 use burn::tensor::Tensor;
 
 use super::{Optimizer, module_optimizer::ModuleOptimizer};
-use crate::{LearningRate, grad_clipping::GradientClippingConfig};
+use crate::LearningRate;
 
 #[cfg(not(feature = "std"))]
 #[allow(unused_imports)]
@@ -36,8 +36,6 @@ pub struct AdanConfig {
     /// Disable proximal weight decay and use the decoupled update instead.
     #[config(default = false)]
     no_prox: bool,
-    /// [Gradient Clipping](GradientClippingConfig) config.
-    grad_clipping: Option<GradientClippingConfig>,
 }
 
 /// Adan optimizer.
@@ -101,10 +99,8 @@ impl Optimizer for Adan {
 impl AdanConfig {
     /// Build an [`Adan`] from the config.
     ///
-    /// The bare optimizer, which
-    /// [`ModuleOptimizer::with_group`](crate::ModuleOptimizer::with_group) takes to
-    /// optimize one parameter group. [`init`](Self::init) is the whole-module
-    /// counterpart, and the only one that applies the configured gradient clipping.
+    /// Pass this optimizer to [`ModuleOptimizer::with_group`] to update one parameter group.
+    /// Use [`Self::init`] to update the whole module.
     pub fn build(&self) -> Adan {
         Adan {
             momentum: AdaptiveNesterovMomentum {
@@ -124,11 +120,7 @@ impl AdanConfig {
     ///
     /// Returns an optimizer that can be used to optimize a module.
     pub fn init(&self) -> ModuleOptimizer {
-        let mut optim = ModuleOptimizer::from(self.build());
-        if let Some(config) = &self.grad_clipping {
-            optim = optim.with_grad_clipping(config.init());
-        }
-        optim
+        ModuleOptimizer::from(self.build())
     }
 }
 

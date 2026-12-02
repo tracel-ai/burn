@@ -459,6 +459,12 @@ impl Backend for CubeBackend {
             .collect()
     }
 
+    /// Runs cubecl's probe of every peak its estimates read, each kept in cubecl's throughput
+    /// cache.
+    fn measure_device_peaks(device: &Self::Device) {
+        burn_backend::cubecl::measure_device_peaks(&device.client());
+    }
+
     /// Runs cubecl's link probe over the route a transfer between the two takes.
     fn measure_link(
         from: &Self::Device,

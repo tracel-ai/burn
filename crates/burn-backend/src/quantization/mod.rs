@@ -1,6 +1,8 @@
+mod conversion;
 mod parameters;
 mod scheme;
 
+pub use conversion::*;
 pub use parameters::*;
 pub use scheme::*;
 

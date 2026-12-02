@@ -61,7 +61,7 @@ conflicts with it (E0119); delete the handwritten one.
   not read whole, instead of gathering their inputs. `gather` and `scatter` keep a split of any
   input along a dim they do not index, where every input has the same length, and `select_assign`
   one of its tensor or values. `gather_nd` and `scatter_nd` keep a split of a dim the index tuples
-  do not address. Module ops other than attention still gather.
+  do not address.
   ([#6576](https://github.com/tracel-ai/burn/pull/6576))
 
 - On a sharded compute device, a quantized tensor whose scales are all per block stays split
@@ -71,6 +71,32 @@ conflicts with it (E0119); delete the handwritten one.
   member quantizing its own blocks. Those ops still land a tensor with a per-tensor or global
   scale whole, as do other ops with a quantized output.
   ([#6577](https://github.com/tracel-ai/burn/pull/6577))
+
+- A sharded compute device logs at debug level each op that sends part of an input between
+  members. `ShardOptions::with_strict_gathers` fails an op that would gather a split input, so a
+  test or benchmark catches an op that lost its split.
+  ([#6612](https://github.com/tracel-ai/burn/pull/6612))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+
+- **Breaking (experimental):** `ShardedComputeDevice::with_member_settings` and
+  `DispatchDevice::shard` take a `SplitGathers`: pass `SplitGathers::Allowed` to gather as before.
+  `ShardingError` has a new `SplitGathered` variant.
+  ([#6612](https://github.com/tracel-ai/burn/pull/6612))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+
+- On a sharded compute device, pools, `interpolate`, convolutions and their gradients keep a split
+  of the batch or the channels instead of gathering their inputs, and `unfold4d` one of the batch.
+  `batch_norm` keeps any split of its input, and `layer_norm` one of any dim it does not normalize.
+  A convolution can split its output channels. Without a bias it can also sum over split input
+  channels.
+  FP16 and BF16 convolutions and their gradients keep the dimension they sum over whole.
+  Grouped convolutions split only along the batch.
+  `embedding` and its gradient keep a split of the indices or of the table's columns. An FP16 or
+  BF16 gradient gathers a split of the indices. Splits of spatial dims still gather, as do
+  deformable convolutions and CTC loss.
+  Exhaustive matches on `burn_shard::OpKind` must handle `Spatial`, `PerChannel`, `Embedding`,
+  `EmbeddingBackward` and `Conv`.
+  ([#6601](https://github.com/tracel-ai/burn/pull/6601))
 
 #### Compilation and autotuning
 
@@ -283,8 +309,7 @@ Reports also include the measured cost of a kernel launch.
 - `PerMember::collectives` counts the collectives a sharded compute device ran, by operation, path
   and size, with each member's part time and exposed time (`CollectiveTime`). Kernels are placed on
   the member whose device ran them, so a sharded compute device whose members do not fuse is timed
-  per member too; `DispatchDevice::member_ids` names the members' devices. Measurement files
-  are version 6.
+  per member too; `DispatchDevice::member_ids` names the members' devices.
   ([#6527](https://github.com/tracel-ai/burn/pull/6527))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
@@ -292,8 +317,7 @@ Reports also include the measured cost of a kernel launch.
   by layers, with each device a member of `Breakdown::per_member`. `PerMember::schedule` says
   whether members worked at once or in turn, and the report sums members in turn.
   `DispatchDevice::shard_member_ids` is replaced by `member_ids`, which also yields a cubecl
-  device's own id. Measurement files are version 7, and one of version 6 is refused: measure it
-  again.
+  device's own id.
   ([#6632](https://github.com/tracel-ai/burn/pull/6632))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
@@ -306,8 +330,16 @@ Reports also include the measured cost of a kernel launch.
   to its lead's floor; one whose bounds read no shape through `tensor_dims` and never call
   `pricing_lead` is left unscored there.
   `tensor_bytes` counts a quantized tensor as its layout stores it, padded words and every scale
-  included. Measurement files are version 8, and one of version 7 is refused: measure it again.
+  included.
   ([#6651](https://github.com/tracel-ai/burn/pull/6651))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+
+- `Breakdown::reshardings` names the ops behind a run's collectives on a sharded compute device:
+  each op that asked for an input in another sharding, with the two shardings, how many times and
+  the bytes.
+  **Breaking:** Add `reshardings: Vec::new()` to existing `Breakdown` struct literals. Rerun
+  measurements saved with version 8 or earlier to read them with the version 9 reader.
+  ([#6612](https://github.com/tracel-ai/burn/pull/6612))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
 #### Flex SIMD operations
@@ -340,6 +372,12 @@ Reports also include the measured cost of a kernel launch.
   ([#6384](https://github.com/tracel-ai/burn/pull/6384))
 
 #### Fusion
+
+- `Fusion::float_from_backend`, `int_from_backend` and `bool_from_backend` wrap a tensor of the
+  backend fusion runs on as a fusion tensor, for storage a backend extension builds outside its
+  tensor operations.
+  ([#6697](https://github.com/tracel-ai/burn/pull/6697))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
 - Speed up fused concatenation on CubeCL backends by selecting inputs from precomputed segment
   boundaries and reading aligned output vectors from a single input.
@@ -1238,6 +1276,12 @@ Use `OnOptimizerStep::with(...)` to register standard metrics for optimizer upda
 See [optimizer-step metrics](./building-blocks/metric.md#optimizer-step-metrics).
 
 #### Optimizers
+
+- **Breaking:** Configure gradient clipping on `ModuleOptimizer` after `init()`. Replace
+  `with_grad_clipping(Some(GradientClippingConfig::Norm(limit))).init()` with
+  `init().with_grad_clipping(GradientClipping::Norm(limit))`. SGD's old setter was
+  `with_gradient_clipping`. For saved configs, move `grad_clipping` (`gradient_clipping` for SGD)
+  out of the optimizer config and apply it at initialization. Old nested JSON fields are ignored.
 
 - Optimizer checkpoints restore each state tensor in its saved numeric dtype, so training can
   resume when an optimizer's accumulator precision differs from the device default.

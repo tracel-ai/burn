@@ -11,7 +11,7 @@ use super::{
     decay::{WeightDecay, WeightDecayConfig},
     module_optimizer::ModuleOptimizer,
 };
-use crate::{LearningRate, grad_clipping::GradientClippingConfig};
+use crate::LearningRate;
 
 /// AdaGrad configuration.
 #[derive(Config, Debug)]
@@ -22,8 +22,6 @@ pub struct AdaGradConfig {
     epsilon: f32,
     /// [Weight decay](WeightDecayConfig) config.
     weight_decay: Option<WeightDecayConfig>,
-    /// [Gradient Clipping](GradientClippingConfig) config.
-    grad_clipping: Option<GradientClippingConfig>,
 }
 
 /// AdaGrad optimizer
@@ -78,10 +76,8 @@ impl Optimizer for AdaGrad {
 impl AdaGradConfig {
     /// Build an [`AdaGrad`] from the config.
     ///
-    /// The bare optimizer, which
-    /// [`ModuleOptimizer::with_group`](crate::ModuleOptimizer::with_group) takes to
-    /// optimize one parameter group. [`init`](Self::init) is the whole-module
-    /// counterpart, and the only one that applies the configured gradient clipping.
+    /// Pass this optimizer to [`ModuleOptimizer::with_group`] to update one parameter group.
+    /// Use [`Self::init`] to update the whole module.
     pub fn build(&self) -> AdaGrad {
         AdaGrad {
             lr_decay: LrDecay {
@@ -98,11 +94,7 @@ impl AdaGradConfig {
     ///
     /// Returns an optimizer that can be used to optimize a module.
     pub fn init(&self) -> ModuleOptimizer {
-        let mut optim = ModuleOptimizer::from(self.build());
-        if let Some(config) = &self.grad_clipping {
-            optim = optim.with_grad_clipping(config.init());
-        }
-        optim
+        ModuleOptimizer::from(self.build())
     }
 }
 

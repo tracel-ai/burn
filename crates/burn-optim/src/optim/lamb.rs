@@ -1,6 +1,6 @@
 use burn_core as burn;
 
-use crate::{LearningRate, RecordState, grad_clipping::GradientClippingConfig};
+use crate::{LearningRate, RecordState};
 use burn::{
     config::Config,
     tensor::{Device, FloatDType, Tensor},
@@ -30,8 +30,6 @@ pub struct LambConfig {
     /// Whether to scale each parameter update by its layer-wise trust ratio.
     #[config(default = true)]
     use_trust_ratio: bool,
-    /// Optional gradient clipping configuration.
-    grad_clipping: Option<GradientClippingConfig>,
 }
 
 /// Layer-wise Adaptive Moments (LAMB) optimizer.
@@ -143,8 +141,7 @@ impl Optimizer for Lamb {
 impl LambConfig {
     /// Build the per-parameter LAMB optimizer.
     ///
-    /// Use [`Self::init`] to construct a whole-module optimizer with the configured gradient
-    /// clipping behavior.
+    /// Use [`Self::init`] to construct a whole-module optimizer.
     pub fn build(&self) -> Lamb {
         Lamb {
             beta_1: self.beta_1,
@@ -157,11 +154,7 @@ impl LambConfig {
 
     /// Initialize a whole-module LAMB optimizer.
     pub fn init(&self) -> ModuleOptimizer {
-        let mut optimizer = ModuleOptimizer::from(self.build());
-        if let Some(config) = &self.grad_clipping {
-            optimizer = optimizer.with_grad_clipping(config.init());
-        }
-        optimizer
+        ModuleOptimizer::from(self.build())
     }
 }
 

@@ -5,9 +5,7 @@ use burn::{
     tensor::{Device, Tensor},
 };
 
-use crate::{
-    LearningRate, RecordState, StateSink, StateSource, grad_clipping::GradientClippingConfig,
-};
+use crate::{LearningRate, RecordState, StateSink, StateSource};
 
 use super::{ModuleOptimizer, Optimizer, precision::ComputePrecision};
 
@@ -46,8 +44,6 @@ pub struct AdafactorConfig {
     /// Decoupled weight decay coefficient, multiplied by the supplied learning rate.
     #[config(default = 0.0)]
     weight_decay: f32,
-    /// Optional gradient clipping applied before the Adafactor update.
-    grad_clipping: Option<GradientClippingConfig>,
 }
 
 /// Adafactor optimizer with factored second moments and update clipping.
@@ -118,8 +114,7 @@ impl<const D: usize> RecordState for AdafactorState<D> {
 impl AdafactorConfig {
     /// Build the per-parameter Adafactor optimizer.
     ///
-    /// Use [`Self::init`] to construct a whole-module optimizer with the configured gradient
-    /// clipping, or pass this optimizer to [`ModuleOptimizer::with_group`].
+    /// Use [`Self::init`] to construct a whole-module optimizer or pass this optimizer to [`ModuleOptimizer::with_group`].
     ///
     /// # Panics
     ///
@@ -162,11 +157,7 @@ impl AdafactorConfig {
 
     /// Initialize a whole-module Adafactor optimizer.
     pub fn init(&self) -> ModuleOptimizer {
-        let mut optimizer = ModuleOptimizer::from(self.build());
-        if let Some(config) = &self.grad_clipping {
-            optimizer = optimizer.with_grad_clipping(config.init());
-        }
-        optimizer
+        ModuleOptimizer::from(self.build())
     }
 }
 

@@ -1,14 +1,18 @@
 use super::ReadFuture;
 use alloc::vec::Vec;
 use burn_std::{
-    BoolDType, FloatDType, IntDType, Shape, Slice,
-    quantization::{QuantPropagation, QuantScheme},
+    BoolDType, DType, FloatDType, IntDType, Shape, Slice,
+    quantization::{QuantPropagation, QuantScheme, QuantizedBytes},
+    reader::try_read_sync,
 };
 
 use crate::{Backend, TensorData, TensorMetadata, TensorPrimitive, get_or_init_device_settings};
 use crate::{
     Scalar,
-    quantization::{Calibration, QuantizationParametersPrimitive, compute_q_params, compute_range},
+    quantization::{
+        Calibration, QuantConversion, QuantJoin, QuantizationParametersPrimitive, compute_q_params,
+        compute_range, join, relevel,
+    },
     tensor::{BoolTensor, Device, FloatTensor, IntTensor, QuantizedTensor},
 };
 
@@ -145,6 +149,24 @@ pub trait QTensorOps<B: Backend> {
         let (min, max) = compute_range::<B>(scheme, tensor.clone(), &Calibration::MinMax);
         let qparams = compute_q_params(scheme, min, max);
         Self::quantize(tensor, scheme, qparams)
+    }
+
+    /// Moves a tensor that is already quantized to `scheme`, as [`QuantConversion::between`] its
+    /// scheme and `scheme` says: as it is under the same scheme, exactly from its block scales'
+    /// exponents where a coarser level is added over power-of-two scales, and otherwise decoded
+    /// and quantized again (as also where the host cannot read the tensor back synchronously).
+    fn q_quantize_dynamic(tensor: QuantizedTensor<B>, scheme: &QuantScheme) -> QuantizedTensor<B> {
+        match QuantConversion::between(&tensor.scheme(), scheme) {
+            QuantConversion::Copy => tensor,
+            QuantConversion::Relevel => {
+                let device = tensor.device();
+                match host_bytes::<B>(tensor.clone()) {
+                    Some(bytes) => from_host_bytes::<B>(relevel(bytes, *scheme), &device),
+                    None => requantize::<B>(tensor, scheme),
+                }
+            }
+            QuantConversion::Requantize => requantize::<B>(tensor, scheme),
+        }
     }
 
     /// Convert the tensor back to a higher precision data type.
@@ -918,20 +940,17 @@ pub trait QTensorOps<B: Backend> {
     /// # Returns
     ///
     /// A tensor with the concatenated tensors along `dim`.
+    ///
+    /// Under one scheme, with every part a whole number of each level's blocks along `dim`
+    /// ([`QuantJoin::Exact`]), the codes and scales join as they are; otherwise the parts are
+    /// decoded, joined and quantized again under the first part's scheme.
     fn q_cat(tensors: Vec<QuantizedTensor<B>>, dim: usize) -> QuantizedTensor<B> {
-        // Heuristic: prioritize first tensor scheme
-        let first = tensors.first().unwrap();
-        let scheme = first.scheme();
-        let dtype = get_or_init_device_settings::<B>(&first.device()).float_dtype;
-
-        let tensor_f = tensors
-            .into_iter()
-            .map(|tensor| Self::dequantize(tensor, dtype))
-            .collect();
-
-        let out_f = B::float_cat(tensor_f, dim);
-
-        Self::quantize_dynamic(out_f, &scheme)
+        let schemes: Vec<QuantScheme> = tensors.iter().map(|tensor| tensor.scheme()).collect();
+        let shapes: Vec<Shape> = tensors.iter().map(|tensor| tensor.shape()).collect();
+        match QuantJoin::of(&schemes, &shapes, dim) {
+            QuantJoin::Exact => cat_exact::<B>(tensors, dim),
+            QuantJoin::Requantize => cat_requantized::<B>(tensors, dim),
+        }
     }
 
     /// Gets the indices of the maximum elements of a tensor along an axis.
@@ -1321,4 +1340,54 @@ pub trait QTensorOps<B: Backend> {
         let tensor_f = Self::dequantize(tensor, dtype);
         B::float_argsort(tensor_f, dim, descending, out_dtype)
     }
+}
+
+/// The bytes of `tensor`, read back on the host, `None` where the host cannot read it back
+/// synchronously.
+fn host_bytes<B: Backend>(tensor: QuantizedTensor<B>) -> Option<QuantizedBytes> {
+    let scheme = tensor.scheme();
+    let data = try_read_sync(B::q_into_data(tensor))?
+        .expect("a quantized tensor should read back to the host");
+    let shape = data.shape().clone();
+    Some(QuantizedBytes {
+        bytes: data.into_bytes(),
+        scheme,
+        shape,
+    })
+}
+
+/// `bytes` as a quantized tensor on `device`.
+fn from_host_bytes<B: Backend>(bytes: QuantizedBytes, device: &Device<B>) -> QuantizedTensor<B> {
+    let data = TensorData::from_bytes(bytes.bytes, bytes.shape, DType::QFloat(bytes.scheme));
+    B::q_from_data(data, device)
+}
+
+/// `tensor` decoded at the device's float precision, then quantized under `scheme`.
+fn requantize<B: Backend>(tensor: QuantizedTensor<B>, scheme: &QuantScheme) -> QuantizedTensor<B> {
+    let dtype = get_or_init_device_settings::<B>(&tensor.device()).float_dtype;
+    B::quantize_dynamic(B::dequantize(tensor, dtype), scheme)
+}
+
+/// [`QTensorOps::q_cat`] of parts [`QuantJoin::of`] names [`Exact`](QuantJoin::Exact): their
+/// codes and scales joined on the host, or decoded and quantized again where the host cannot read
+/// them back synchronously.
+fn cat_exact<B: Backend>(tensors: Vec<QuantizedTensor<B>>, dim: usize) -> QuantizedTensor<B> {
+    let device = tensors[0].device();
+    let parts: Option<Vec<QuantizedBytes>> = tensors.iter().cloned().map(host_bytes::<B>).collect();
+    match parts {
+        Some(parts) => from_host_bytes::<B>(join(parts, dim), &device),
+        None => cat_requantized::<B>(tensors, dim),
+    }
+}
+
+/// [`QTensorOps::q_cat`] decoded at the device's float precision, joined, and quantized again
+/// under the first part's scheme.
+fn cat_requantized<B: Backend>(tensors: Vec<QuantizedTensor<B>>, dim: usize) -> QuantizedTensor<B> {
+    let scheme = tensors[0].scheme();
+    let dtype = get_or_init_device_settings::<B>(&tensors[0].device()).float_dtype;
+    let tensor_f = tensors
+        .into_iter()
+        .map(|tensor| B::dequantize(tensor, dtype))
+        .collect();
+    B::quantize_dynamic(B::float_cat(tensor_f, dim), &scheme)
 }
