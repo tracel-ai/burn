@@ -11,6 +11,7 @@ use syn::{
 
 use crate::{
     BACKENDS,
+    catalog::ExtensionSupport,
     ir::{Backend, InputKind, Invocation, Operation, OperationInput, OperationOutput, TensorKind},
     parse::strip_argument_attributes,
     routing::{self, OutputRoute},
@@ -25,7 +26,10 @@ pub fn expand(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStream
 
 fn validate_backend(ident: &Ident) -> syn::Result<()> {
     let name = ident.to_string();
-    if BACKENDS.iter().any(|backend| backend.name == name) {
+    if BACKENDS
+        .iter()
+        .any(|backend| backend.name == name && backend.extension != ExtensionSupport::Unsupported)
+    {
         Ok(())
     } else {
         Err(syn::Error::new_spanned(
@@ -270,8 +274,10 @@ fn lower_extension(attr: Backends, item: &ItemTrait) -> syn::Result<Extension> {
 fn expand_extension(mut ir: Extension, mut original_trait: ItemTrait) -> TokenStream2 {
     let trait_name = &ir.trait_name;
     let fusion_cfg = ir.backends.fusion.1.as_ref().map(|c| quote!(#[#c]));
-    // Fusion metadata supplies one client implementation for all selected router channels
-    // and the matching handlers for each interpreter's concrete backend.
+    // With Fusion listed, the router backends, `Remote` and `ShardedCompute`, are generated from
+    // the same metadata: one client for every router channel, which the generated `Fusion<B>`
+    // implementation wraps into the remote backend, and the handlers a server or a sharded
+    // compute device's members run. Without it, their implementations stay handwritten.
     let router_gate = match ir.backends.fusion.0 {
         true => router_gate(&mut ir.backends.concrete, fusion_cfg.as_ref()),
         false => Ok(None),
@@ -326,9 +332,9 @@ fn router_gate(
     let mut routers: Vec<&mut Backend> = backends
         .iter_mut()
         .filter(|backend| {
-            BACKENDS
-                .iter()
-                .any(|spec| spec.router && backend.ident == spec.name)
+            BACKENDS.iter().any(|spec| {
+                spec.extension == ExtensionSupport::Router && backend.ident == spec.name
+            })
         })
         .collect();
     if routers.is_empty() {

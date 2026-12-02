@@ -101,17 +101,17 @@ pub mod backends {
     #[cfg(feature = "external")]
     pub type External = burn_router::BackendRouter<burn_router::external::ExternalChannel>;
 
-    /// Types for attaching an external backend and its custom operations.
+    /// Types for attaching an external backend.
     #[cfg(feature = "external")]
     pub mod external {
         pub use burn_ir::IrBackend;
-        pub use burn_router::{CustomOpRegistry, external::ExternalDeviceError};
+        pub use burn_router::external::ExternalDeviceError;
     }
 
     #[cfg(feature = "remote")]
     pub use burn_remote::RemoteBackend as Remote;
     /// Router types used by the clients that `#[backend_extension]` generates.
-    #[cfg(any(feature = "external", feature = "remote", feature = "shard"))]
+    #[cfg(any(feature = "remote", feature = "shard"))]
     #[doc(hidden)]
     pub mod router_extension {
         pub use burn_router::{

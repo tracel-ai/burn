@@ -4,9 +4,6 @@ edition.workspace = true
 version.workspace = true
 publish = false
 
-[features]
-custom-ops = ["burn/extension", "burn/fusion"]
-
 [dependencies]
 burn = { workspace = true, features = ["std", "external"] }
 # Use Flex as an ordinary backend dependency, selected by Device::external.

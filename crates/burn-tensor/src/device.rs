@@ -32,7 +32,7 @@ use burn_std::{BoolDType, FloatDType, IntDType, TensorData};
 use crate::{ExecutionMode, ExecutionModeGuard};
 
 #[cfg(feature = "external")]
-pub use burn_dispatch::backends::external::{CustomOpRegistry, ExternalDeviceError, IrBackend};
+pub use burn_dispatch::backends::external::{ExternalDeviceError, IrBackend};
 
 #[cfg(feature = "capture")]
 pub use burn_dispatch::backends::capture::{
@@ -392,20 +392,7 @@ impl Device {
     /// Returns an error if no more external device IDs are available.
     #[cfg(feature = "external")]
     pub fn external<B: IrBackend>(device: B::Device) -> Result<Self, ExternalDeviceError> {
-        Self::external_with_ops::<B>(device, CustomOpRegistry::new())
-    }
-
-    /// Create an external device with handlers for backend extension operations.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if no more external device IDs are available.
-    #[cfg(feature = "external")]
-    pub fn external_with_ops<B: IrBackend>(
-        device: B::Device,
-        custom_ops: CustomOpRegistry<B>,
-    ) -> Result<Self, ExternalDeviceError> {
-        burn_dispatch::devices::ExternalDevice::new::<B>(device, custom_ops).map(Self::new)
+        burn_dispatch::devices::ExternalDevice::new::<B>(device).map(Self::new)
     }
 
     /// WGPU device, selected via [`DeviceKind`].

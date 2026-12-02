@@ -46,8 +46,9 @@ pub fn expand(model: &LazyTrait<'_>, gate: &TokenStream) -> TokenStream {
     let vis = model.vis;
     let handlers = format_ident!("{trait_name}Handlers");
     let doc = format!(
-        "Handlers for running [`{trait_name}`] operations on a backend through Burn IR. \
-         Register them with the custom operation registry supplied to the interpreter."
+        "What runs [`{trait_name}`] on a remote server or a sharded compute device's members: \
+         one custom operation handler per method.\n\nRegister them, once, with the registry \
+         given to the server or the sharded compute device for the backend it runs."
     );
     quote! {
         #gate
@@ -516,6 +517,18 @@ mod tests {
         crate::extension::expand(backends, item)
             .unwrap()
             .to_string()
+    }
+
+    #[test]
+    fn external_is_not_an_extension_selector() {
+        let err = crate::extension::expand(
+            quote!(Fusion, Remote, External),
+            quote!(
+                pub trait Ext: Backend {}
+            ),
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "Unsupported backend `External`");
     }
 
     #[test]

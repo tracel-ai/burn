@@ -21,9 +21,7 @@ use burn_std::{future::DynFut, sync::Mutex};
 use executor::{Executor, LocalExecutor};
 use portable_atomic::{AtomicU32, AtomicU64, Ordering};
 
-use crate::{
-    CustomOpRegistry, Graph, MultiBackendBridge, RouterChannel, RouterClient, RouterTensor,
-};
+use crate::{Graph, MultiBackendBridge, RouterChannel, RouterClient, RouterTensor};
 
 /// The identity space for external devices in this process is exhausted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,7 +53,7 @@ impl Drop for Registration {
     }
 }
 
-/// A registration of one native device with its own interpreter and extension handlers.
+/// A registration of one native device with its own interpreter.
 ///
 /// Clones and tensors created on this device keep its registration alive. Two registrations
 /// have independent tensor handles, including when they use the same underlying hardware.
@@ -63,15 +61,12 @@ impl Drop for Registration {
 pub struct ExternalDevice(Arc<Registration>);
 
 impl ExternalDevice {
-    /// Run `B` on `device` with the given custom operation handlers.
+    /// Run `B` on `device`.
     ///
     /// # Errors
     ///
     /// Returns [`ExternalDeviceError`] when the process has used every external device ID.
-    pub fn new<B: IrBackend>(
-        device: B::Device,
-        custom_ops: CustomOpRegistry<B>,
-    ) -> Result<Self, ExternalDeviceError> {
+    pub fn new<B: IrBackend>(device: B::Device) -> Result<Self, ExternalDeviceError> {
         let index = NEXT_DEVICE
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
                 u16::try_from(next).ok().map(|_| next + 1)
@@ -81,7 +76,7 @@ impl ExternalDevice {
             index,
             name: B::name(&device),
             settings: burn_backend::get_device_settings::<B>(&device),
-            executor: Box::new(LocalExecutor::<B>::new(device, custom_ops)),
+            executor: Box::new(LocalExecutor::<B>::new(device)),
             next_tensor: AtomicU64::new(0),
             graphs: Mutex::default(),
         });
@@ -231,7 +226,7 @@ mod tests {
     type External = crate::BackendRouter<ExternalChannel>;
 
     fn device() -> ExternalDevice {
-        ExternalDevice::new::<Flex>(Default::default(), CustomOpRegistry::new()).unwrap()
+        ExternalDevice::new::<Flex>(Default::default()).unwrap()
     }
 
     #[test]

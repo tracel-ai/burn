@@ -80,12 +80,9 @@ pub(super) struct LocalExecutor<B: IrBackend> {
 }
 
 impl<B: IrBackend> LocalExecutor<B> {
-    pub(super) fn new(device: B::Device, custom_ops: CustomOpRegistry<B>) -> Self {
+    pub(super) fn new(device: B::Device) -> Self {
         Self {
-            interpreter: Mutex::new(TensorInterpreter::with_custom_ops(
-                device.clone(),
-                custom_ops,
-            )),
+            interpreter: Mutex::new(TensorInterpreter::new(device.clone())),
             device,
         }
     }

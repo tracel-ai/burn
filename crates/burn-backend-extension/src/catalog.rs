@@ -5,12 +5,19 @@ use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::{Ident, Token};
 
+/// How a concrete backend participates in `#[backend_extension]`.
+#[derive(PartialEq, Eq)]
+pub enum ExtensionSupport {
+    Native,
+    Router,
+    Unsupported,
+}
+
 pub struct BackendSpec {
     pub name: &'static str,
     pub cfg: &'static str,
     distributed: bool,
-    /// A `BackendRouter`, which runs an extension from its IR alone.
-    pub router: bool,
+    pub extension: ExtensionSupport,
     unidirectional_transfer: bool,
 }
 
@@ -22,42 +29,42 @@ pub const BACKENDS: &[BackendSpec] = &[
         cfg: "cube_backend",
         // A runtime without a transport between its devices emulates its collectives.
         distributed: true,
-        router: false,
+        extension: ExtensionSupport::Native,
         unidirectional_transfer: false,
     },
     BackendSpec {
         name: "Flex",
         cfg: "feature = \"flex\"",
         distributed: false,
-        router: false,
+        extension: ExtensionSupport::Native,
         unidirectional_transfer: false,
     },
     BackendSpec {
         name: "External",
         cfg: "feature = \"external\"",
         distributed: false,
-        router: true,
+        extension: ExtensionSupport::Unsupported,
         unidirectional_transfer: false,
     },
     BackendSpec {
         name: "Remote",
         cfg: "feature = \"remote\"",
         distributed: true,
-        router: true,
+        extension: ExtensionSupport::Router,
         unidirectional_transfer: false,
     },
     BackendSpec {
         name: "ShardedCompute",
         cfg: "feature = \"shard\"",
         distributed: false,
-        router: true,
+        extension: ExtensionSupport::Router,
         unidirectional_transfer: false,
     },
     BackendSpec {
         name: "Capture",
         cfg: "feature = \"capture\"",
         distributed: false,
-        router: false,
+        extension: ExtensionSupport::Native,
         // Capture is one-way and is handled by dedicated transfer arms.
         unidirectional_transfer: true,
     },

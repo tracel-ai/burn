@@ -481,7 +481,7 @@ fn handle_crate_tests(
         // Resolve the consumer independently so workspace features cannot enable Flex dispatch.
         build_helpers::custom_crates_tests(
             vec!["external-backend"],
-            handle_test_args(&["--features", "custom-ops"], args.release),
+            handle_test_args(&[], args.release),
             None,
             None,
             "external backend consumer",

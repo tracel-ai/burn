@@ -79,7 +79,7 @@ pub fn backend_dispatch(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// # Backend selection
 ///
-/// Execution backend selectors include `Cube`, `Flex`, `External`, `Remote`, and `ShardedCompute`.
+/// Execution backend selectors include `Cube`, `Flex`, `Remote`, and `ShardedCompute`.
 /// `Cube` covers the CubeCL runtimes, including WGPU, CUDA, ROCm, and CPU; `Wgpu` and `Cuda`
 /// are not selectors. Gate a selector with, for example, `Cube: cfg(feature = "wgpu")`;
 /// this condition refers to the consuming crate's features. Enable Burn's `extension` feature
@@ -267,13 +267,6 @@ pub fn backend_dispatch(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// cannot be read as the signature (fewer inputs or scalars than it reads, an unknown enum variant
 /// index, or a scalar that does not decode) panics in the handler instead. Client and server must
 /// therefore be built from the same trait definition.
-///
-/// # External devices
-///
-/// Listing `External` with `Fusion` generates a router client and a typed handler set from the
-/// same metadata as `Remote`. Implement the extension trait on the native backend, register its
-/// handlers in a `burn::tensor::CustomOpRegistry<B>`, and pass that registry to
-/// `Device::external_with_ops::<B>` when attaching the device.
 ///
 /// # Sharded compute devices
 ///

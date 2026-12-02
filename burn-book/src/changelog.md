@@ -313,8 +313,7 @@ Reports also include the measured cost of a kernel launch.
 #### External backends
 
 Enable `external` to run a backend from an ordinary Cargo dependency. Construct a device with
-`Device::external::<B>(device)?`, or pass backend-specific operation handlers to
-`Device::external_with_ops`. Multiple external devices can coexist in one process.
+`Device::external::<B>(device)?`. Multiple external devices can coexist in one process.
 
 Backend authors can derive `burn_ir::IrBackend` when their native primitives retain their shape.
 The existing `BackendIr` trait is now named `IrBackend`. Its old name remains available for
