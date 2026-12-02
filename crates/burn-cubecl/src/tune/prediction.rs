@@ -258,12 +258,10 @@ impl Peaks {
             shared,
             launch_overhead: self.launch_overhead,
             streams: residency.streams(staging.stages_in_flight),
-            // A unit holding more registers than it addresses spills them, and each reload
-            // waits on every load issued before it: the walk's loads hide nothing.
-            overlap: match estimate.work.is_some_and(|work| work.spills()) {
-                true => 0.0,
-                false => staging.overlap(),
-            },
+            // A kernel whose registers spill is not ranked down here: the estimate cannot tell
+            // one that spills from one just under the register file, the fastest often being
+            // the latter, so the race refuses the kernels the compiler reports spilling.
+            overlap: staging.overlap(),
             bandwidth_share,
             lanes_filled,
             worker_cubes: residency.worker_cubes,
