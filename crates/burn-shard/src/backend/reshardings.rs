@@ -13,16 +13,8 @@ pub struct ReshardingRecorder {
     /// Arrival and Position: read in the order each tally was first recorded, and bumped at the
     /// position `positions` keeps. Never shrinks, so a tally keeps its position.
     tallies: Vec<ReshardingTally>,
-    /// Keyed: where the tally of each operation and pair of shardings sits in `tallies`.
-    positions: HashMap<TallyKey, usize>,
-}
-
-/// What a tally counts reshardings under.
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct TallyKey {
-    operation: String,
-    from: Sharding,
-    to: Sharding,
+    /// Keyed: by operation name, where its tallies sit in `tallies`, one per pair of shardings.
+    positions: HashMap<String, Vec<usize>>,
 }
 
 /// All resharded inputs of one operation share its name.
@@ -48,28 +40,13 @@ impl ReshardingRecorder {
     /// `op` moved `tensor` from `from` to `to`.
     pub fn record(&mut self, op: &OpName<'_>, tensor: &TensorIr, from: Sharding, to: Sharding) {
         let bytes = stored_bytes(tensor);
-        let key = TallyKey {
-            operation: op.to_str().to_owned(),
-            from,
-            to,
-        };
+        let operation = op.to_str();
         log::debug!(
-            "`{}` reshards an input of shape {:?} from {from:?} to {to:?}, {bytes} bytes",
-            key.operation,
+            "`{operation}` reshards an input of shape {:?} from {from:?} to {to:?}, {bytes} bytes",
             tensor.shape,
         );
-        let tallies = &mut self.tallies;
-        let position = *self.positions.entry(key).or_insert_with_key(|key| {
-            tallies.push(ReshardingTally {
-                operation: key.operation.clone(),
-                from,
-                to,
-                count: 0,
-                bytes: 0,
-            });
-            tallies.len() - 1
-        });
-        let tally = &mut tallies[position];
+        let position = self.position(operation, from, to);
+        let tally = &mut self.tallies[position];
         tally.count += 1;
         tally.bytes += bytes;
     }
@@ -77,6 +54,35 @@ impl ReshardingRecorder {
     /// Every tally, in the order each was first recorded.
     pub fn tallies(&self) -> &[ReshardingTally] {
         &self.tallies
+    }
+}
+
+impl ReshardingRecorder {
+    /// Where the tally of `operation` from `from` to `to` sits, starting an empty one first.
+    fn position(&mut self, operation: &str, from: Sharding, to: Sharding) -> usize {
+        let tallies = &self.tallies;
+        let found = self.positions.get(operation).and_then(|positions| {
+            positions
+                .iter()
+                .copied()
+                .find(|&position| tallies[position].from == from && tallies[position].to == to)
+        });
+        if let Some(position) = found {
+            return position;
+        }
+        self.tallies.push(ReshardingTally {
+            operation: operation.to_owned(),
+            from,
+            to,
+            count: 0,
+            bytes: 0,
+        });
+        let position = self.tallies.len() - 1;
+        self.positions
+            .entry(operation.to_owned())
+            .or_default()
+            .push(position);
+        position
     }
 }
 

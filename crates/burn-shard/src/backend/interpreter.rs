@@ -45,8 +45,8 @@ pub trait DynShardInterpreter: Send {
     /// How many members the tensors are split over.
     fn num_members(&self) -> usize;
 
-    /// Every resharding that sent part of an input between members, tallied by operation and
-    /// shardings, in the order each tally was first recorded.
+    /// Every resharding an op asked for that sends part of an input between members, tallied by
+    /// operation and shardings, in the order each tally was first recorded.
     fn reshardings(&self) -> &[ReshardingTally];
 
     /// A new tensor holding `data`, uploaded whole to every member.

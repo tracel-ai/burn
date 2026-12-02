@@ -93,8 +93,8 @@ impl ShardClient {
         self.interpreter.lock().num_members()
     }
 
-    /// Every resharding that sent part of an input between members, tallied by operation and
-    /// shardings.
+    /// Every resharding an op asked for that sends part of an input between members, tallied by
+    /// operation and shardings.
     pub fn reshardings(&self) -> Vec<ReshardingTally> {
         self.interpreter.lock().reshardings().to_vec()
     }

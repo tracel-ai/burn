@@ -468,9 +468,9 @@ impl DispatchDevice {
         }
     }
 
-    /// Every resharding that has sent part of an op's input between the members of this sharded
-    /// compute device, as [`ShardedComputeDevice::reshardings`] tallies them, or `None` when it is
-    /// not one.
+    /// Every resharding an op asked for that sends part of its input between the members of this
+    /// sharded compute device, as [`ShardedComputeDevice::reshardings`] tallies them, or `None`
+    /// when it is not one.
     #[cfg(feature = "shard")]
     pub fn shard_reshardings(&self) -> Option<Vec<burn_shard::ReshardingTally>> {
         match self {
