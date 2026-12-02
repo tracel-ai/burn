@@ -90,3 +90,46 @@ fn checked_resume_requires_the_parameter_rank_for_encoded_statistics() {
     let error = LionConfig::new().init().from_bytes(bytes).err().unwrap();
     assert!(error.to_string().contains("Missing __rank"), "{error}");
 }
+
+#[test]
+fn warm_start_skips_custom_integer_codes_in_optional_statistics() {
+    // A custom fixed-point codec stores 0.5 as the integer 50. A bare optimizer
+    // cannot recover the statistic without the codec's scale.
+    let bytes = Writer::new(vec![
+        field("7.momentum.velocity", 7, TensorData::from([50_i32])),
+        field("9.momentum.velocity", 9, TensorData::from([0.5_f32])),
+    ])
+    .with_scalar("7.__rank", 1_usize.into())
+    .with_scalar("7.__precision.stored-statistics", true.into())
+    .with_scalar("9.__rank", 1_usize.into())
+    .into_bytes()
+    .unwrap();
+    let optim = SgdConfig::new()
+        .init()
+        .warm_start(OptimizerRecord::from_bytes(bytes).unwrap());
+    let record = burn_pack::Reader::from_bytes(optim.into_bytes().unwrap()).unwrap();
+    assert_eq!(record.tensor_names(), ["9.momentum.velocity"]);
+    assert!(!record.scalars().contains_key("7.__rank"));
+}
+
+#[test]
+fn adafactor_resume_requires_column_moment_for_a_matrix() {
+    let bytes = Writer::new(vec![field(
+        "7.second_moment",
+        7,
+        TensorData::from([[1.0_f32], [2.0]]),
+    )])
+    .with_scalar("7.time", 1_usize.into())
+    .with_scalar("7.__rank", 2_usize.into())
+    .into_bytes()
+    .unwrap();
+    let error = burn_optim::AdafactorConfig::new()
+        .init()
+        .from_bytes(bytes)
+        .err()
+        .unwrap();
+    assert!(
+        error.to_string().contains("7.column_second_moment"),
+        "{error}"
+    );
+}

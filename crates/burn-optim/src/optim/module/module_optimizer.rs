@@ -399,7 +399,8 @@ impl ModuleOptimizer {
                     )));
                 }
             }
-            if let Some(state) = state {
+            // A present optional component may have failed inside an otherwise valid record.
+            if let Some(state) = state.filter(|_| source.invalid_field().is_none()) {
                 states.insert(
                     ParamId::from(id),
                     OptimizationContext {

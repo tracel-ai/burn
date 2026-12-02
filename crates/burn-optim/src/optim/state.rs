@@ -148,7 +148,7 @@ impl StateSource {
         load: impl FnOnce(&mut Self) -> Option<T>,
     ) -> Option<T> {
         let value = load(self);
-        if self.checked && value.is_none() && self.invalid_field.is_none() {
+        if value.is_none() && self.invalid_field.is_none() {
             self.invalid_field = Some(join_path(prefix, leaf));
         }
         value
@@ -203,6 +203,7 @@ impl StateSource {
     }
 
     pub(super) fn begin_warm_start(&mut self, prefix: &str) {
+        self.invalid_field = None;
         self.precision = match self.take_storage_marker(prefix) {
             Some(Scalar::Bool(true)) => LoadPrecision::ImportStatistics,
             _ => LoadPrecision::Compatible,
@@ -241,7 +242,7 @@ impl StateSource {
             Kind::Int => dtype.is_int() || dtype.is_uint(),
             Kind::Bool => false, // Bool storage is device-specific.
         };
-        if self.checked || matches!(self.precision, LoadPrecision::Recorded) {
+        if self.checked || !matches!(self.precision, LoadPrecision::Compatible) {
             let kind_matches = compatible
                 || (K::KIND == Kind::Bool && dtype.is_bool())
                 || (K::KIND == Kind::Float && matches!(dtype, DType::QFloat(_)));

@@ -5,7 +5,9 @@ use burn::{
     tensor::{Device, Tensor},
 };
 
-use crate::{LearningRate, RecordState, grad_clipping::GradientClippingConfig};
+use crate::{
+    LearningRate, RecordState, StateSink, StateSource, grad_clipping::GradientClippingConfig,
+};
 
 use super::{ModuleOptimizer, Optimizer, precision::ComputePrecision};
 
@@ -69,7 +71,7 @@ pub struct Adafactor {
 }
 
 /// Adafactor state for a single parameter tensor.
-#[derive(RecordState, Clone, crate::StateMappable)]
+#[derive(Clone, crate::StateMappable)]
 pub struct AdafactorState<const D: usize> {
     /// Number of updates applied to this parameter.
     pub time: usize,
@@ -79,6 +81,38 @@ pub struct AdafactorState<const D: usize> {
     /// Column second moment for matrices and higher-rank tensors (shape `[..., 1, columns]`).
     /// Absent for vectors.
     pub column_second_moment: Option<Tensor<D>>,
+}
+
+impl<const D: usize> RecordState for AdafactorState<D> {
+    fn state_flatten(&self, prefix: &str, out: &mut StateSink) {
+        out.push_scalar(prefix, "time", self.time.into());
+        out.push_tensor(prefix, "second_moment", self.second_moment.to_data());
+        if let Some(column) = &self.column_second_moment {
+            out.push_tensor(prefix, "column_second_moment", column.to_data());
+        }
+    }
+
+    fn state_unflatten(prefix: &str, src: &mut StateSource, device: &Device) -> Option<Self> {
+        let time = src.restore_required(prefix, "time", |src| {
+            usize::try_from(src.take_scalar(prefix, "time")?).ok()
+        })?;
+        let second_moment = src.restore_required(prefix, "second_moment", |src| {
+            src.restore_tensor(prefix, "second_moment", device)
+        })?;
+        // A matrix or higher-rank parameter always has both factored moments.
+        let column_second_moment = if D >= 2 {
+            Some(src.restore_required(prefix, "column_second_moment", |src| {
+                src.restore_tensor(prefix, "column_second_moment", device)
+            })?)
+        } else {
+            None
+        };
+        Some(Self {
+            time,
+            second_moment,
+            column_second_moment,
+        })
+    }
 }
 
 impl AdafactorConfig {
