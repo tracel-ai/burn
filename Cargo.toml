@@ -224,11 +224,11 @@ burn-wgpu = { path = "crates/burn-wgpu", version = "0.23.0-pre.3", default-featu
 pytorch-reader = { path = "crates/pytorch-reader", version = "0.23.0-pre.3" }
 
 ### For the main burn branch. ###
-cubecl = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "4764c0e26729402d5b8f694c4ea91d5d599082a4" }
-cubecl-common = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "4764c0e26729402d5b8f694c4ea91d5d599082a4" }
-cubecl-environment = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "4764c0e26729402d5b8f694c4ea91d5d599082a4" }
-cubecl-zspace = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "4764c0e26729402d5b8f694c4ea91d5d599082a4" }
-cubek = { git = "https://github.com/tracel-ai/cubek", default-features = false, rev = "e30bd4b3bdb11e653368497df8830473dad2f0f9" }
+cubecl = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "b1781a144236945e0b0e3633e76b8f3d39a16f5b" }
+cubecl-common = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "b1781a144236945e0b0e3633e76b8f3d39a16f5b" }
+cubecl-environment = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "b1781a144236945e0b0e3633e76b8f3d39a16f5b" }
+cubecl-zspace = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "b1781a144236945e0b0e3633e76b8f3d39a16f5b" }
+cubek = { git = "https://github.com/tracel-ai/cubek", default-features = false, rev = "17705385bf35af34ae1dc0602bb4d47031531640" }
 ### For local development. ###
 # cubecl = { path = "../cubecl/crates/cubecl", default-features = false }
 # cubecl-common = { path = "../cubecl/crates/cubecl-common", default-features = false }
