@@ -21,7 +21,6 @@ use burn_backend::tensor::FloatTensor;
 #[cfg(feature = "std")]
 use crate::grads::GradSyncContext;
 
-/// A step, with the scope its operation was recorded in.
 type ScopedStep = (StepBoxed, Option<StepScope>);
 
 struct TapeResult {
@@ -35,8 +34,8 @@ struct TapeResult {
 pub struct AutodiffServer {
     steps: HashMap<NodeId, StepBoxed>,
     actions_builder: HashMap<NodeId, CheckpointerBuilder>,
-    /// The scope each operation was recorded in, by its node: kept only for those the installed
-    /// scoper captured one for.
+    /// Keyed Usage, by the node of the operation recorded in the scope: only the operations the
+    /// installed scoper captured a scope for have one.
     scopes: HashMap<NodeId, StepScope>,
     memory_management: GraphMemoryManagement,
 }
@@ -219,7 +218,6 @@ impl AutodiffServer {
         mut grads: Gradients,
         mut checkpointer: Checkpointer,
     ) -> Gradients {
-        // Left when dropped, once every step has run.
         let mut scoping = installed_scoper().map(|scoper| scoper.scoping());
         tape.into_iter().rev().flatten().for_each(|(step, scope)| {
             if let Some(scoping) = scoping.as_mut() {
