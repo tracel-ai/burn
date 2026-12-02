@@ -93,7 +93,7 @@ fn signed_byte_residual_restores_sub_rounding_updates() {
 }
 
 #[test]
-fn direct_warm_start_keeps_momentum_and_uses_the_visible_weight() {
+fn direct_load_record_keeps_momentum_and_uses_the_visible_weight() {
     let device = Device::default().autodiff();
     let param = Param::from_tensor(Tensor::<1>::ones([1], (&device, DType::BF16)));
     let cfg = LionConfig::new().with_beta_1(0.5).with_beta_2(0.5);
@@ -104,7 +104,7 @@ fn direct_warm_start_keeps_momentum_and_uses_the_visible_weight() {
     let param = step(&mut master, param);
 
     assert!(direct().try_load_record(master.to_record()).is_err());
-    let mut imported = direct().warm_start(master.to_record());
+    let mut imported = direct().load_record(master.to_record());
     let mut grads = GradientsParams::new();
     grads.register(
         param.id,

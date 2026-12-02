@@ -1223,8 +1223,8 @@ For example, update custom progress logger implementations:
   When updating an implementation from an earlier PR revision, derive `StateMappable` on
   encoded statistics and auxiliary weights and remove the policy’s `to_device` method.
 - Optimizer file and byte loads and learner checkpoint resume now report incompatible records.
-  Use `ModuleOptimizer::try_load_record` for checked in-memory resume or `warm_start` for a
-  partial warm start. Bare optimizers discard master weights and skip parameters whose floating
+  Use `ModuleOptimizer::try_load_record` for checked in-memory resume or `load_record` to reuse
+  compatible state. Bare optimizers discard master weights and skip parameters whose floating
   statistics require a custom integer decoder. Checked Adafactor resume requires both factored
   moments for matrices and higher-rank parameters.
 

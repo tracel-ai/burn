@@ -119,10 +119,10 @@ impl<M: LearnerModel> Learner<M> {
         self.model = self.model.clone().load_record(record);
     }
 
-    /// Warm-start the optimizer from the compatible parameter states in a record.
+    /// Load compatible per-parameter optimizer state from a record.
     /// Supervised checkpoint resume uses [`ModuleOptimizer::try_load_record`] instead.
     pub fn load_optim(&mut self, record: OptimizerRecord) {
-        self.optim = self.optim.clone().warm_start(record);
+        self.optim = self.optim.clone().load_record(record);
     }
 
     /// Load the state of the learner's scheduler from a [record](LrSchedulerRecord).

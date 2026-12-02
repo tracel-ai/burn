@@ -249,7 +249,7 @@ Checkpoints persist the stored tensors in their actual dtypes and include any ma
 The load device must support these representations. Float and native quantized tensor mappers
 preserve the original record names, so an ordinary checkpoint can seed their statistics and
 the model can supply the initial master. To import compatible statistics from a precision
-checkpoint into a bare optimizer, use `warm_start`. This discards auxiliary weights and converts
+checkpoint into a bare optimizer, use `load_record`. This discards auxiliary weights and converts
 floating statistics to the load device's default float dtype, decoding native quantized tensors
 as needed. A parameter whose floating statistic is stored as custom integer codes starts fresh
 when the receiving optimizer lacks its decoder.
@@ -293,9 +293,9 @@ Use `ModuleOptimizer::try_load_record` to resume from an in-memory record. It re
 validation error identifying the parameter when its recorded state cannot be reconstructed.
 New records mark a saved AMSGrad maximum so a missing maximum is detected during resume.
 In older records, its presence can only be inferred from the saved leaves.
-The file and byte loaders also check the record. For an intentional partial warm start,
-`ModuleOptimizer::warm_start` loads the parameters it can reconstruct. The existing
-`load_record` method retains that behavior.
+The file and byte loaders also check the record. To reuse compatible state from a partial
+record, use `ModuleOptimizer::load_record`. Parameters whose state cannot be restored start
+with fresh statistics on their next update.
 
 Optimizer checkpoints restore numeric state tensors in their saved dtype. The load device and
 the training device must support that dtype.

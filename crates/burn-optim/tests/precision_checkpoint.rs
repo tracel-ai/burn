@@ -42,7 +42,7 @@ fn checkpoint_preserves_master_and_moments_on_f16_default_device() {
     assert!(error.to_string().contains("__precision.master"), "{error}");
     let bare = adamw
         .init()
-        .warm_start(burn_optim::OptimizerRecord::from_bytes(bytes).unwrap());
+        .load_record(burn_optim::OptimizerRecord::from_bytes(bytes).unwrap());
     let mut grads = GradientsParams::new();
     grads.register(param.id, Tensor::<1>::from_data([0.125], &device));
     let updated = bare.clone().step(0.125, param.clone(), grads);

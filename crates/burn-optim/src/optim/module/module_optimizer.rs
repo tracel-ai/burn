@@ -266,16 +266,11 @@ impl ModuleOptimizer {
         }
     }
 
-    /// Load compatible parameter states and reinitialize the others on their next update.
-    /// For checked resume, use [`Self::try_load_record`].
-    pub fn load_record(self, record: OptimizerRecord) -> Self {
-        self.warm_start(record)
-    }
-
-    /// Warm-start from a partial record. Parameters whose state cannot be reconstructed
+    /// Load compatible parameter states. Parameters whose state cannot be reconstructed
     /// start with fresh statistics on their next update. A bare optimizer imports compatible
-    /// statistics from a precision wrapper in the default float dtype and drops auxiliary weights.
-    pub fn warm_start(mut self, record: OptimizerRecord) -> Self {
+    /// statistics in the default float dtype and discards auxiliary weights.
+    /// For checked resume, use [`Self::try_load_record`].
+    pub fn load_record(mut self, record: OptimizerRecord) -> Self {
         self.restore_record(record, false)
             .expect("permissive optimizer loading skips incompatible states");
         self
@@ -289,7 +284,7 @@ impl ModuleOptimizer {
     ///
     /// Returns a validation error when a parameter record is structurally incompatible.
     /// Codecs with identical record layouts must agree on how to interpret their contents.
-    /// A bare optimizer cannot resume a precision wrapper's record. Use [`Self::warm_start`]
+    /// A bare optimizer cannot resume a precision wrapper's record. Use [`Self::load_record`]
     /// to import compatible statistics and continue from the visible model weights.
     pub fn try_load_record(mut self, record: OptimizerRecord) -> Result<Self, RecordError> {
         self.restore_record(record, true)?;
@@ -384,7 +379,7 @@ impl ModuleOptimizer {
             if checked {
                 source.take_scalar(&prefix, RANK_KEY);
             } else {
-                source.begin_warm_start(&prefix);
+                source.begin_partial_load(&prefix);
             }
             let state = optim.state_unflatten(rank, &prefix, &mut source, &device);
             if checked {

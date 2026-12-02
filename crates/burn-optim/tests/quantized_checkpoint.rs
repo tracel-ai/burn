@@ -44,7 +44,7 @@ fn quantized_checkpoint_decodes_directly_to_compute_dtype() {
         error.to_string().contains("__precision.stored-statistics"),
         "{error}"
     );
-    let bare = bare.warm_start(burn_optim::OptimizerRecord::from_bytes(bytes.clone()).unwrap());
+    let bare = bare.load_record(burn_optim::OptimizerRecord::from_bytes(bytes.clone()).unwrap());
     let tensors = burn_pack::Reader::from_bytes(bare.into_bytes().unwrap())
         .unwrap()
         .into_tensors()

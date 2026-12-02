@@ -206,7 +206,7 @@ impl StateSource {
             .or_else(|| self.take_scalar(prefix, LEGACY_QUANTIZED_KEY))
     }
 
-    pub(super) fn begin_warm_start(&mut self, prefix: &str) {
+    pub(super) fn begin_partial_load(&mut self, prefix: &str) {
         self.invalid_field = None;
         self.precision = match self.take_storage_marker(prefix) {
             Some(Scalar::Bool(true)) => LoadPrecision::ImportStatistics,

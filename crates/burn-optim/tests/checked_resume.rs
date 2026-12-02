@@ -8,7 +8,7 @@ fn field(name: &str, id: u64, data: TensorData) -> Tensor {
 }
 
 #[test]
-fn resume_rejects_incompatible_momentum_and_warm_start_keeps_compatible_parameters() {
+fn resume_rejects_incompatible_momentum_and_load_record_keeps_compatible_parameters() {
     let bytes = Writer::new(vec![
         field("7.momentum.codes", 7, TensorData::from([1_i8])),
         field("7.momentum.scales", 7, TensorData::from([0.5_f32])),
@@ -26,7 +26,7 @@ fn resume_rejects_incompatible_momentum_and_warm_start_keeps_compatible_paramete
     assert!(error.to_string().contains("7.momentum"), "{error}");
     let optim = LionConfig::new()
         .init()
-        .warm_start(OptimizerRecord::from_bytes(bytes).unwrap());
+        .load_record(OptimizerRecord::from_bytes(bytes).unwrap());
     let record = burn_pack::Reader::from_bytes(optim.into_bytes().unwrap()).unwrap();
     assert_eq!(record.tensor_names(), ["9.momentum"]);
 }
@@ -94,7 +94,7 @@ fn checked_resume_requires_the_parameter_rank_for_encoded_statistics() {
 }
 
 #[test]
-fn warm_start_skips_custom_integer_codes_in_optional_statistics() {
+fn load_record_skips_custom_integer_codes_in_optional_statistics() {
     // A custom fixed-point codec stores 0.5 as the integer 50. A bare optimizer
     // cannot recover the statistic without the codec's scale.
     let bytes = Writer::new(vec![
@@ -108,7 +108,7 @@ fn warm_start_skips_custom_integer_codes_in_optional_statistics() {
     .unwrap();
     let optim = SgdConfig::new()
         .init()
-        .warm_start(OptimizerRecord::from_bytes(bytes).unwrap());
+        .load_record(OptimizerRecord::from_bytes(bytes).unwrap());
     let record = burn_pack::Reader::from_bytes(optim.into_bytes().unwrap()).unwrap();
     assert_eq!(record.tensor_names(), ["9.momentum.velocity"]);
     assert!(!record.scalars().contains_key("7.__rank"));
