@@ -423,6 +423,32 @@ fn low_precision_convolution_keeps_the_full_channel_sum() {
     }
 }
 
+#[test]
+fn low_precision_embedding_gradient_keeps_the_full_row_sum() {
+    let device = sharded_compute(2);
+    let indices = TensorData::new(vec![0i64; 4], [2, 2]);
+    for (dtype, rows) in [
+        (DType::BF16, vec![256., -256., 1., 0.]),
+        (DType::F16, vec![40000., -40000., 40000., -40000.]),
+    ] {
+        let rows = TensorData::new(rows, [2, 2, 1]).convert_dtype(dtype);
+        let table = TensorData::new(vec![0f32], [1, 1]).convert_dtype(dtype);
+        let actual = Shard::embedding_backward(
+            float_on_members(&table, &device, Replicated),
+            float_on_members(&rows, &device, Split { dim: 1 }),
+            made_on_members(&indices, &device, Split { dim: 1 }, |data| {
+                HandleKind::Int(Flex::int_from_data(data, &FlexDevice))
+            }),
+        );
+        let expected = Flex::embedding_backward(
+            Flex::float_from_data(table, &FlexDevice),
+            Flex::float_from_data(rows, &FlexDevice),
+            Flex::int_from_data(indices.clone(), &FlexDevice),
+        );
+        assert_eq!(read::<Shard>(actual), read::<Flex>(expected), "{dtype:?}");
+    }
+}
+
 /// Each slice takes dim 0 whole and cuts dim 1, so a split on dim 0 stays and one on dim 1
 /// gathers.
 #[test]

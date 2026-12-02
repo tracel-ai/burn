@@ -8,6 +8,7 @@ mod index;
 mod index_nd;
 mod layout;
 mod matmul;
+mod partial_sum;
 mod per_channel;
 mod reduce;
 mod reshape;

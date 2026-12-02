@@ -1,8 +1,10 @@
+use burn_std::DType;
 use smallvec::smallvec;
 
 use crate::{
     OpSharding,
     Sharding::{self, PartialSum, Replicated, Split},
+    rules::partial_sum::can_hold_partial_sum,
 };
 
 /// An embedding's table, its indices, and its rows, which are its output or, for its table's
@@ -34,15 +36,17 @@ impl EmbeddingRule {
         }
     }
 
-    /// The rule of a table's gradient, from the table, the rows' gradient and the indices. A split
-    /// along the indices' dims sums each member's rows into a whole table, so it must cut each row
-    /// to one member.
+    /// The rule of a table's gradient of `dtype`, from the table, the rows' gradient and the
+    /// indices. A split along the indices' dims sums each member's rows into a whole table, so it
+    /// must cut each row to one member, and a dtype that cannot hold a partial sum gathers it.
     pub fn backward(
         table: Sharding,
         rows: Sharding,
         indices: Sharding,
         num_index_dims: usize,
+        dtype: DType,
     ) -> Self {
+        let can_sum = can_hold_partial_sum(dtype);
         match (table.split_dim(), rows.split_dim(), rows, indices) {
             (Some(1), ..) => Self::new(table, Replicated, num_index_dims),
             (_, Some(dim), ..) if dim == num_index_dims => Self {
@@ -50,12 +54,12 @@ impl EmbeddingRule {
                 indices: Replicated,
                 rows,
             },
-            (_, Some(_), Split { .. }, _) => Self {
+            (_, Some(_), Split { .. }, _) if can_sum => Self {
                 table: Replicated,
                 indices: rows,
                 rows,
             },
-            (_, _, _, Split { .. }) => Self::new(Replicated, indices, num_index_dims),
+            (_, _, _, Split { .. }) if can_sum => Self::new(Replicated, indices, num_index_dims),
             _ => Self::gathered(),
         }
     }
@@ -93,6 +97,7 @@ impl EmbeddingRule {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use DType::{F16, F32};
     use Sharding::ReplicatedSplit;
 
     #[test]
@@ -114,19 +119,19 @@ mod tests {
     #[test]
     fn a_gradient_split_by_columns_stays_split_and_one_split_by_index_is_a_partial_sum() {
         assert_eq!(
-            EmbeddingRule::backward(Replicated, Split { dim: 2 }, Replicated, 2)
+            EmbeddingRule::backward(Replicated, Split { dim: 2 }, Replicated, 2, F32)
                 .grad_sharding()
                 .output,
             Split { dim: 1 }
         );
         assert_eq!(
-            EmbeddingRule::backward(Replicated, Split { dim: 0 }, Replicated, 2)
+            EmbeddingRule::backward(Replicated, Split { dim: 0 }, Replicated, 2, F32)
                 .grad_sharding()
                 .inputs[..],
             [Replicated, Split { dim: 0 }, Split { dim: 0 }]
         );
         assert_eq!(
-            EmbeddingRule::backward(Replicated, Split { dim: 0 }, Replicated, 2)
+            EmbeddingRule::backward(Replicated, Split { dim: 0 }, Replicated, 2, F32)
                 .grad_sharding()
                 .output,
             PartialSum
@@ -135,8 +140,8 @@ mod tests {
 
     #[test]
     fn a_whole_gradient_follows_the_split_of_the_table_or_of_the_indices() {
-        let by_columns = EmbeddingRule::backward(Split { dim: 1 }, Replicated, Replicated, 2);
-        let by_index = EmbeddingRule::backward(Replicated, Replicated, Split { dim: 1 }, 2);
+        let by_columns = EmbeddingRule::backward(Split { dim: 1 }, Replicated, Replicated, 2, F32);
+        let by_index = EmbeddingRule::backward(Replicated, Replicated, Split { dim: 1 }, 2, F32);
 
         assert_eq!(by_columns.grad_sharding().inputs[1], Split { dim: 2 });
         assert_eq!(by_columns.grad_sharding().output, Split { dim: 1 });
@@ -145,11 +150,20 @@ mod tests {
     }
 
     #[test]
+    fn a_low_precision_gradient_split_by_index_gathers_and_one_split_by_columns_stays() {
+        let by_index = EmbeddingRule::backward(Replicated, Split { dim: 0 }, Replicated, 2, F16);
+        let by_columns = EmbeddingRule::backward(Replicated, Split { dim: 2 }, Replicated, 2, F16);
+
+        assert_eq!(by_index.grad_sharding().output, Replicated);
+        assert_eq!(by_columns.grad_sharding().output, Split { dim: 1 });
+    }
+
+    #[test]
     fn a_gradient_split_by_index_in_groups_gathers() {
         let rows = ReplicatedSplit { dim: 0, groups: 2 };
 
         assert_eq!(
-            EmbeddingRule::backward(Replicated, rows, Replicated, 2)
+            EmbeddingRule::backward(Replicated, rows, Replicated, 2, F32)
                 .grad_sharding()
                 .output,
             Replicated

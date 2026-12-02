@@ -3,6 +3,7 @@ use burn_std::DType;
 use crate::{
     ConvPass, OpSharding,
     Sharding::{self, PartialSum, Replicated, Split},
+    rules::partial_sum::can_hold_partial_sum,
 };
 
 /// A convolution, or one of its gradients, split along the batch, its output channels or its
@@ -28,8 +29,7 @@ impl ConvRule {
     ) -> Self {
         let weight_channels = if transposed { [1, 0] } else { [0, 1] };
         let tensors = &ConvTensor::inputs_of(pass)[..inputs.len()];
-        // Each member stores its partial sum in the output dtype before the reduction.
-        let can_sum = !matches!(dtype, DType::F16 | DType::BF16);
+        let can_sum = can_hold_partial_sum(dtype);
         let split = tensors
             .iter()
             .zip(inputs)

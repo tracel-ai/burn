@@ -90,8 +90,9 @@ conflicts with it (E0119); delete the handwritten one.
   can split its output channels. Without a bias it can also sum over split input channels.
   FP16 and BF16 convolutions and their gradients keep the dimension they sum over whole.
   Grouped convolutions split only along the batch.
-  `embedding` and its gradient keep a split of the indices or of the table's columns. Splits of
-  spatial dims still gather, as do deformable convolutions and CTC loss.
+  `embedding` and its gradient keep a split of the indices or of the table's columns. An FP16 or
+  BF16 gradient gathers a split of the indices. Splits of spatial dims still gather, as do
+  deformable convolutions and CTC loss.
   Exhaustive matches on `burn_shard::OpKind` must handle `Spatial`, `PerChannel`, `Embedding`,
   `EmbeddingBackward` and `Conv`.
   ([#6601](https://github.com/tracel-ai/burn/pull/6601))

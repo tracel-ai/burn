@@ -331,6 +331,7 @@ impl TensorShardings<'_> {
                     self.sharding(rows),
                     self.sharding(indices),
                     indices.shape.num_dims(),
+                    out.dtype,
                 );
                 OpPlan::from_rule(inputs, out, rule.grad_sharding(), Execution::EveryMember)
             }
