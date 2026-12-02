@@ -3,7 +3,7 @@ use crate::tune::{Autotune, CandidateIdentity, GroupPriority, Predictor};
 use cubecl::CubeTuneId;
 use cubecl::client::Client;
 use cubecl::std::tensor::TensorHandle;
-use cubecl::tune::{AutotuneOutput, LocalTuner, TunableSet, local_tuner};
+use cubecl::tune::{AutotuneOutput, LocalTuner, Tunable, TunableSet, local_tuner};
 use cubek::matmul::kernels::plan::{MatmulCall, MatmulPlan};
 use cubek::matmul::kernels::select::MatmulAutotune;
 use cubek::matmul::kernels::{MatmulRoutineSettings, MatmulTuneKey};
@@ -50,6 +50,9 @@ pub(super) type RoutineIdentity = CandidateIdentity<MatmulRoutineSettings>;
 /// Any autotune's candidates.
 pub(super) type MatmulTunables =
     TunableSet<MatmulTuneKey, MatmulCall, MatmulProduct, RoutineIdentity>;
+
+/// One candidate of any autotune.
+pub(super) type MatmulTunable = Tunable<MatmulTuneKey, MatmulCall, MatmulProduct, RoutineIdentity>;
 
 /// An autotune being built.
 pub(super) type CandidateList = Autotune<MatmulTuneKey, MatmulCall, MatmulProduct, RoutineIdentity>;
