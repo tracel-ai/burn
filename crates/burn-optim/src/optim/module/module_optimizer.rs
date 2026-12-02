@@ -778,11 +778,7 @@ mod tests {
     #[test]
     fn global_norm_uses_accumulated_gradients_in_step_multi() {
         let model = scalar_params(DType::F32);
-        let mut optim = SgdConfig::new()
-            .with_gradient_clipping(Some(
-                crate::grad_clipping::GradientClippingConfig::GlobalNorm(4.5),
-            ))
-            .init();
+        let mut optim = sgd().with_grad_clipping(GradientClipping::GlobalNorm(4.5));
         let contributions = MultiGradientsParams {
             grads: [[8.0, 1.0], [-5.0, 3.0]]
                 .map(|values| (scalar_grads(&model, values), Device::default()))
