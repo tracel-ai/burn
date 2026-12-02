@@ -42,6 +42,19 @@ fn silu_keeps_a_split() {
 }
 
 #[test]
+fn strict_gathers_report_the_refused_cumsum_on_read() {
+    let device = Device::shard_options(&[Device::flex(), Device::flex()])
+        .with_strict_gathers()
+        .init()
+        .unwrap();
+    let x = sharded::<2>(values([4, 6], 1), &device, Split { dim: 0 });
+
+    let error = x.cumsum(0).try_into_data().unwrap_err().to_string();
+    assert!(error.contains("NumericFloat::CumSum"), "{error}");
+    assert!(error.contains("strict gathers"), "{error}");
+}
+
+#[test]
 fn strict_gathers_still_reduce_a_partial_sum() {
     let members = [Device::flex(), Device::flex()];
     let device = Device::shard_options(&members)
