@@ -11,6 +11,7 @@ use crate::{
         NodeRef, StepBoxed,
         traversal::{GraphTraversal, TraversalItem},
     },
+    scope::{StepScope, installed_scoper},
     tensor::NodeRefCount,
 };
 use alloc::vec::Vec;
@@ -20,8 +21,11 @@ use burn_backend::tensor::FloatTensor;
 #[cfg(feature = "std")]
 use crate::grads::GradSyncContext;
 
+/// A step, with the scope its operation was recorded in.
+type ScopedStep = (StepBoxed, Option<StepScope>);
+
 struct TapeResult {
-    tape: Vec<Vec<StepBoxed>>,
+    tape: Vec<Vec<ScopedStep>>,
     checkpointer: Checkpointer,
     #[cfg(feature = "std")]
     distributed: Option<GradSyncContext>,
@@ -31,6 +35,9 @@ struct TapeResult {
 pub struct AutodiffServer {
     steps: HashMap<NodeId, StepBoxed>,
     actions_builder: HashMap<NodeId, CheckpointerBuilder>,
+    /// The scope each operation was recorded in, by its node: kept only for those the installed
+    /// scoper captured one for.
+    scopes: HashMap<NodeId, StepScope>,
     memory_management: GraphMemoryManagement,
 }
 
@@ -46,6 +53,7 @@ impl AutodiffServer {
     pub fn extend(&mut self, other: AutodiffServer) {
         self.steps.extend(other.steps);
         self.actions_builder.extend(other.actions_builder);
+        self.scopes.extend(other.scopes);
         self.memory_management.extend(other.memory_management);
     }
 
@@ -57,6 +65,9 @@ impl AutodiffServer {
 
         self.steps.insert(node_id, step);
         self.actions_builder.insert(node_id, actions);
+        if let Some(scope) = installed_scoper().and_then(|scoper| scoper.capture()) {
+            self.scopes.insert(node_id, scope);
+        }
     }
 
     pub fn backward<NC: NodeCleaner, B: Backend>(
@@ -107,6 +118,7 @@ impl AutodiffServer {
             .free_unavailable_nodes(|node_id: &NodeId| {
                 self.steps.remove(node_id);
                 self.actions_builder.remove(node_id);
+                self.scopes.remove(node_id);
                 NC::clean(&mut cleaner, node_id);
             });
         for node_id in consumed {
@@ -118,6 +130,7 @@ impl AutodiffServer {
         self.memory_management.free_unused_roots(|node_id| {
             self.steps.remove(node_id);
             self.actions_builder.remove(node_id);
+            self.scopes.remove(node_id);
             on_free_graph(node_id);
         });
     }
@@ -148,6 +161,7 @@ impl AutodiffServer {
                 .remove(&id)
                 .expect("Validated steps must remain registered until tape construction");
             self.memory_management.consume_node(id);
+            let scope = self.scopes.remove(&id);
 
             let depth = step.depth();
 
@@ -177,7 +191,7 @@ impl AutodiffServer {
                     })
                     .filter(|s| *s != id);
                 tree.insert(id, parents.collect());
-                steps.push(step);
+                steps.push((step, scope));
             }
 
             if let Some(node_builder) = self.actions_builder.remove(&id) {
@@ -201,15 +215,19 @@ impl AutodiffServer {
     }
 
     fn execute_steps(
-        tape: Vec<Vec<StepBoxed>>,
+        tape: Vec<Vec<ScopedStep>>,
         mut grads: Gradients,
         mut checkpointer: Checkpointer,
     ) -> Gradients {
-        tape.into_iter().rev().for_each(|steps| {
-            steps
-                .into_iter()
-                .for_each(|step| step.step(&mut grads, &mut checkpointer))
+        // Left when dropped, once every step has run.
+        let mut scoping = installed_scoper().map(|scoper| scoper.scoping());
+        tape.into_iter().rev().flatten().for_each(|(step, scope)| {
+            if let Some(scoping) = scoping.as_mut() {
+                scoping.enter(scope.as_ref());
+            }
+            step.step(&mut grads, &mut checkpointer)
         });
+        drop(scoping);
 
         // For checkpointing tests
         #[cfg(feature = "export_tests")]

@@ -84,6 +84,8 @@
 
 extern crate alloc;
 
+#[cfg(feature = "instrument")]
+mod backward;
 mod bounds;
 mod label;
 mod observer;

@@ -96,6 +96,43 @@ std::thread_local! {
     static LEAD_ASKED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     /// Whether the bounds of the entry about to be made passed [`LeadPricing::priced`].
     static LEAD_FLOOR: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    /// The innermost component open on this thread, which holds the ones around it.
+    static OPEN: core::cell::RefCell<Option<std::sync::Arc<OpenComponent>>> =
+        const { core::cell::RefCell::new(None) };
+}
+
+/// A component open on a thread, as its entry declared it, with the one it was entered inside.
+///
+/// What an operation recorded inside it keeps, so its backward can be entered at the same path.
+#[cfg(feature = "instrument")]
+#[derive(Debug)]
+pub(crate) struct OpenComponent {
+    pub label: alloc::string::String,
+    pub variant: Option<alloc::string::String>,
+    pub site: &'static str,
+    pub bounds: Option<Bounds>,
+    pub parent: Option<std::sync::Arc<OpenComponent>>,
+}
+
+#[cfg(feature = "instrument")]
+impl OpenComponent {
+    /// The components from the outermost down to this one.
+    pub fn path(self: &std::sync::Arc<Self>) -> alloc::vec::Vec<std::sync::Arc<Self>> {
+        let mut path = alloc::vec::Vec::new();
+        let mut at = Some(self.clone());
+        while let Some(component) = at {
+            at = component.parent.clone();
+            path.push(component);
+        }
+        path.reverse();
+        path
+    }
+}
+
+/// The innermost component open on this thread, or `None` outside every one.
+#[cfg(feature = "instrument")]
+pub(crate) fn innermost_open() -> Option<std::sync::Arc<OpenComponent>> {
+    OPEN.with(|open| open.borrow().clone())
 }
 
 /// Whether the bounds being evaluated price the lead's share: the work of the first member of a
@@ -216,6 +253,7 @@ impl ComponentObservation {
     /// observer then sees the components again: each guard puts back what it replaced, so guards
     /// drop in the reverse order they were made, as scopes drop them.
     pub fn new(observer: Box<dyn ComponentObserver>) -> Self {
+        crate::backward::install();
         Self::replace(Some(observer))
     }
 
@@ -258,6 +296,17 @@ impl Observing {
         Self::with_observer(|observer| {
             let lead_floor = take_lead_floor();
             let bounds = (declared.bounds).filter(|_| lead_floor || !observer.prices_lead());
+            #[cfg(feature = "instrument")]
+            OPEN.with(|open| {
+                let parent = open.borrow_mut().take();
+                *open.borrow_mut() = Some(std::sync::Arc::new(OpenComponent {
+                    label: declared.label.into(),
+                    variant: declared.variant.map(Into::into),
+                    site: declared.site,
+                    bounds,
+                    parent,
+                }));
+            });
             observer.enter(Declaration { bounds, ..declared })
         });
         Tag {
@@ -333,7 +382,14 @@ pub struct Tag {
 
 impl Drop for Tag {
     fn drop(&mut self) {
-        Observing::with_observer(|observer| observer.exit());
+        Observing::with_observer(|observer| {
+            #[cfg(feature = "instrument")]
+            OPEN.with(|open| {
+                let closed = open.borrow_mut().take();
+                *open.borrow_mut() = closed.and_then(|component| component.parent.clone());
+            });
+            observer.exit()
+        });
     }
 }
 

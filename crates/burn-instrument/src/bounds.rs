@@ -63,6 +63,21 @@ impl Bounds {
     pub fn moves_within(self, ceiling: Bounds) -> bool {
         self.read <= ceiling.read && self.write <= ceiling.write
     }
+    /// The floor of this component's backward, where it reads its inputs and writes its outputs
+    /// as these bounds say and every input it reads needs a gradient.
+    ///
+    /// The backward reads what the forward read and the gradient of what it wrote, writes a
+    /// gradient as large as each input, and does the forward's arithmetic once per operand: twice,
+    /// for the products a matmul or a convolution forms of an input and a weight. An input that
+    /// needs no gradient, such as a frozen weight, is charged all the same, so the floor of a
+    /// component that has one sits above what its backward has to do.
+    pub fn backward(self) -> Bounds {
+        Bounds {
+            read: self.read + self.write,
+            write: self.read,
+            flops: 2 * self.flops,
+        }
+    }
 }
 
 impl core::ops::Add for Bounds {
