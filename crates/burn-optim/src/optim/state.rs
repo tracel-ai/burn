@@ -66,11 +66,15 @@ pub struct StateSink {
 }
 
 impl StateSink {
-    /// Record a present optional component, marking its presence if it emits no leaves.
+    /// Record a present optional component. Its scalar at `path`, or a presence marker
+    /// there, distinguishes a missing payload from an intentionally absent component.
     pub fn push_present<T: RecordState>(&mut self, path: &str, value: &T) {
-        let leaves = self.tensors.len() + self.scalars.len();
+        let first_scalar = self.scalars.len();
         value.state_flatten(path, self);
-        if self.tensors.len() + self.scalars.len() == leaves {
+        if !self.scalars[first_scalar..]
+            .iter()
+            .any(|(name, _)| name == path)
+        {
             self.push_scalar("", path, true.into());
         }
     }
@@ -171,7 +175,7 @@ impl StateSource {
             && let Some(scalar) = self.scalars.get_mut(path)
             && scalar.value == Scalar::Bool(true)
         {
-            // Empty optional records are represented by a presence marker.
+            // A present component may carry a marker alongside its tensor leaves.
             scalar.read = true;
         }
         value
@@ -306,7 +310,7 @@ pub trait RecordState: Sized + Send + Sync + 'static {
     ///
     /// Returns `None` when a required leaf is absent. The derive uses [`StateSource::has_record`] to
     /// restore optional nested states in older records. An explicit presence marker preserves
-    /// present nested states whose leaves are all absent.
+    /// present nested states even when they have no leaves.
     ///
     /// A scalar leaf that is present but holds an incompatible [`Scalar`] variant (e.g. a
     /// hand-edited or forward-version file) is treated the same as absent.

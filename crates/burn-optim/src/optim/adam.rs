@@ -282,6 +282,27 @@ mod tests {
     }
 
     #[test]
+    fn checked_resume_detects_a_lost_amsgrad_maximum() {
+        let device = Device::default().autodiff();
+        let param = Param::from_tensor(Tensor::<1>::ones([1], &device));
+        let mut grads = GradientsParams::new();
+        grads.register(param.id, Tensor::<1>::ones([1], &device.inner()));
+        let config = AdamConfig::new().with_amsgrad(true);
+        let mut optimizer = config.init();
+        optimizer.step(LEARNING_RATE, param, grads);
+
+        let mut record = optimizer.to_record();
+        record
+            .tensors
+            .retain(|tensor| !tensor.name.ends_with(".max_moment_2"));
+        let error = config.init().try_load_record(record).err().unwrap();
+        assert!(
+            error.to_string().contains(".momentum.max_moment_2"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn test_adam_optimizer_with_amsgrad_50_steps() {
         let device = Device::default().autodiff();
         let mut linear = given_linear_layer(

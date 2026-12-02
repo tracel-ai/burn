@@ -294,6 +294,8 @@ argument. The `Learner` handles optimizer checkpoints automatically when checkpo
 
 Use `ModuleOptimizer::try_load_record` to resume from an in-memory record. It returns a
 validation error identifying the parameter when its recorded state cannot be reconstructed.
+New records mark a saved AMSGrad maximum so a missing maximum is detected during resume.
+In older records, its presence can only be inferred from the saved leaves.
 The file and byte loaders also check the record. For an intentional partial warm start,
 `ModuleOptimizer::warm_start` loads the parameters it can reconstruct. The existing
 `load_record` method retains that behavior.
