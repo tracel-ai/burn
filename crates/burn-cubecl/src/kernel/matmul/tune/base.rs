@@ -1,4 +1,4 @@
-use super::{block_scaled, few_rows, many_rows};
+use super::{block_scaled, few_rows, few_rows_block_scaled, many_rows};
 use crate::tune::{Autotune, CandidateIdentity, GroupPriority, Predictor};
 use cubecl::CubeTuneId;
 use cubecl::client::Client;
@@ -12,7 +12,8 @@ use std::sync::Arc;
 
 /// The priority each autotune's routines ship at: a caller's to set, since which group a device
 /// measures first is a deployment's call, and fixed for the process once an autotune is first
-/// built. The block-scaled autotune races one kernel's settings in a group of its own.
+/// built. The block-scaled autotune races one kernel's settings in a group of its own; the few-rows
+/// block-scaled one races at the few-rows priority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MatmulAutotuneGroups {
     /// The few-rows autotune's.
@@ -73,6 +74,8 @@ impl AutotuneOutput for MatmulProduct {
 static FEW_ROWS_TUNER: LocalTuner<MatmulTuneKey, CubeTuneId> = local_tuner!("few-rows");
 static MANY_ROWS_TUNER: LocalTuner<MatmulTuneKey, CubeTuneId> = local_tuner!("many-rows");
 static BLOCK_SCALED_TUNER: LocalTuner<MatmulTuneKey, CubeTuneId> = local_tuner!("block-scaled");
+static FEW_ROWS_BLOCK_SCALED_TUNER: LocalTuner<MatmulTuneKey, CubeTuneId> =
+    local_tuner!("few-rows-block-scaled");
 
 /// `call` through `autotune`'s fastest candidate, its groups at `groups`, measuring first where no
 /// winner is settled for its key: into the call's destination, allocated once before the race
@@ -128,6 +131,10 @@ fn tunables(
             MatmulAutotune::FewRows => (&FEW_ROWS_TUNER, few_rows::candidates),
             MatmulAutotune::ManyRows => (&MANY_ROWS_TUNER, many_rows::candidates),
             MatmulAutotune::BlockScaled => (&BLOCK_SCALED_TUNER, block_scaled::candidates),
+            MatmulAutotune::FewRowsBlockScaled => (
+                &FEW_ROWS_BLOCK_SCALED_TUNER,
+                few_rows_block_scaled::candidates,
+            ),
         };
     let tunables = tuner.init(&call.tune_id, move || candidates(predictor.clone(), groups));
     (tuner, tunables)

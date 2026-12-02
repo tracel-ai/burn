@@ -1,10 +1,13 @@
-use super::base::{MatmulAutotuneGroups, MatmulTunables, RoutineIdentity, candidate_list};
+use super::base::{
+    CandidateList, MatmulAutotuneGroups, MatmulTunables, RoutineIdentity, candidate_list,
+};
 use super::candidate::MatmulTuneCandidate;
 use super::packed_candidate::MatmulPackedTuneCandidate;
 use super::{floor, roofline};
 use crate::tune::Predictor;
+use cubecl::tune::TuneGroup;
 use cubek::matmul::kernels::{
-    CubeShuffleMatmulRoutine, CubeStagedMatmulRoutine, PlaneShuffleMatmulRoutine,
+    CubeShuffleMatmulRoutine, CubeStagedMatmulRoutine, MatmulTuneKey, PlaneShuffleMatmulRoutine,
     UnitWholeKMatmulRoutine,
 };
 
@@ -21,44 +24,61 @@ pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> 
     let hw = predictor.hardware().clone();
     let mut autotune = candidate_list();
     let microkernel = autotune.group("microkernel", groups.few_rows);
+    listed(
+        autotune.bounded(roofline::few_rows),
+        &microkernel,
+        &predictor,
+    )
+    .floor(floor::decoded(&hw))
+    .finish()
+}
+
+/// `autotune` with the few-rows candidates on the predictor's device added to `group`, in the
+/// order a round tries them: what the few-rows autotune races, and what the few-rows block-scaled
+/// autotune races beside the block-scaled kernel's settings.
+pub(super) fn listed(
+    autotune: CandidateList,
+    group: &TuneGroup<MatmulTuneKey>,
+    predictor: &Predictor,
+) -> CandidateList {
+    let hw = predictor.hardware();
     autotune
-        .bounded(roofline::few_rows)
         .identified(
-            &microkernel,
-            MatmulTuneCandidate::list(PlaneShuffleMatmulRoutine, &predictor),
+            group,
+            MatmulTuneCandidate::list(PlaneShuffleMatmulRoutine, predictor),
             RoutineIdentity::new,
             MatmulTuneCandidate::launch,
         )
         .identified(
-            &microkernel,
-            MatmulTuneCandidate::list(CubeShuffleMatmulRoutine, &predictor),
+            group,
+            MatmulTuneCandidate::list(CubeShuffleMatmulRoutine, predictor),
             RoutineIdentity::new,
             MatmulTuneCandidate::launch,
         )
         .identified(
-            &microkernel,
-            MatmulTuneCandidate::list(UnitWholeKMatmulRoutine, &predictor),
+            group,
+            MatmulTuneCandidate::list(UnitWholeKMatmulRoutine, predictor),
             RoutineIdentity::new,
             MatmulTuneCandidate::launch,
         )
         // Against a packed input, read as stored, in rows or in its tile order. The plane routine
         // leads, so a tie resolves to what a pin runs.
         .identified(
-            &microkernel,
+            group,
             MatmulPackedTuneCandidate::of(
                 PlaneShuffleMatmulRoutine,
                 PlaneShuffleMatmulRoutine::packed_settings(),
-                &predictor,
+                predictor,
             ),
             RoutineIdentity::new,
             MatmulPackedTuneCandidate::launch,
         )
         .identified(
-            &microkernel,
+            group,
             MatmulPackedTuneCandidate::of(
                 CubeShuffleMatmulRoutine,
-                CubeShuffleMatmulRoutine::packed_settings(&hw),
-                &predictor,
+                CubeShuffleMatmulRoutine::packed_settings(hw),
+                predictor,
             ),
             RoutineIdentity::new,
             MatmulPackedTuneCandidate::launch,
@@ -67,46 +87,44 @@ pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> 
         // stages and contracted on the tensor cores, which the shuffles' software sums cannot keep
         // up with past a few rows.
         .identified(
-            &microkernel,
+            group,
             MatmulPackedTuneCandidate::of(
                 CubeStagedMatmulRoutine,
                 CubeStagedMatmulRoutine.packed_one_step_settings(),
-                &predictor,
+                predictor,
             ),
             RoutineIdentity::new,
             MatmulPackedTuneCandidate::launch,
         )
         // The same, against a packed activation decoded first.
         .identified(
-            &microkernel,
+            group,
             MatmulPackedTuneCandidate::of(
                 PlaneShuffleMatmulRoutine,
                 PlaneShuffleMatmulRoutine::packed_settings(),
-                &predictor,
+                predictor,
             ),
             MatmulPackedTuneCandidate::activation_decoded_identity,
             MatmulPackedTuneCandidate::launch_activation_decoded,
         )
         .identified(
-            &microkernel,
+            group,
             MatmulPackedTuneCandidate::of(
                 CubeShuffleMatmulRoutine,
-                CubeShuffleMatmulRoutine::packed_settings(&hw),
-                &predictor,
+                CubeShuffleMatmulRoutine::packed_settings(hw),
+                predictor,
             ),
             MatmulPackedTuneCandidate::activation_decoded_identity,
             MatmulPackedTuneCandidate::launch_activation_decoded,
         )
         .identified(
-            &microkernel,
+            group,
             MatmulPackedTuneCandidate::of(
                 CubeStagedMatmulRoutine,
                 CubeStagedMatmulRoutine.packed_one_step_settings(),
-                &predictor,
+                predictor,
             ),
             MatmulPackedTuneCandidate::activation_decoded_identity,
             MatmulPackedTuneCandidate::launch_activation_decoded,
         )
-        .floor(floor::decoded(&hw))
-        .finish()
 }

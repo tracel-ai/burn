@@ -1,11 +1,12 @@
 use super::base::{
-    MatmulAutotuneGroups, MatmulProduct, MatmulTunables, RoutineIdentity, candidate_list,
+    CandidateList, MatmulAutotuneGroups, MatmulProduct, MatmulTunables, RoutineIdentity,
+    candidate_list,
 };
 use super::floor;
 use crate::tune::Predictor;
 use crate::tune::{CandidateIdentity, GroupPriority};
 use cubecl::tile::StageStorage;
-use cubecl::tune::Tunable;
+use cubecl::tune::{Tunable, TuneGroup};
 use cubek::matmul::kernels::plan::MatmulCall;
 use cubek::matmul::kernels::tensor::PlainTensor;
 use cubek::matmul::kernels::{
@@ -32,38 +33,49 @@ pub(super) fn candidates(predictor: Predictor, _groups: MatmulAutotuneGroups) ->
     let hw = predictor.hardware().clone();
     let mut autotune = candidate_list();
     let group = autotune.group("block-scaled", GroupPriority::DEFAULT);
-    let tma = CubeStagedTmaMatmulRoutine.block_scaled_settings(&hw);
-    let tma_stored = CubeStagedTmaStoredMatmulRoutine.block_scaled_settings(&hw);
-    let async_copy = CubeStagedAsyncCopyMatmulRoutine.block_scaled_settings(&hw);
+    listed(autotune, &group, &hw)
+        .floor(floor::decoded(&hw))
+        .finish()
+}
+
+/// `autotune` with the block-scaled kernel's candidates on `hw` added to `group`: its settings on
+/// the TMA engine, its store and the copy engine, then the units' default. What the block-scaled
+/// autotune races, and what the few-rows block-scaled autotune races beside the few-rows
+/// candidates.
+pub(super) fn listed(
+    autotune: CandidateList,
+    group: &TuneGroup<MatmulTuneKey>,
+    hw: &Hardware,
+) -> CandidateList {
+    let tma = CubeStagedTmaMatmulRoutine.block_scaled_settings(hw);
+    let tma_stored = CubeStagedTmaStoredMatmulRoutine.block_scaled_settings(hw);
+    let async_copy = CubeStagedAsyncCopyMatmulRoutine.block_scaled_settings(hw);
     let autotune = tma.into_iter().fold(autotune, |autotune, settings| {
         autotune.candidate(
-            &group,
+            group,
             candidate(hw.clone(), CubeStagedTmaMatmulRoutine, settings),
         )
     });
     let autotune = tma_stored.into_iter().fold(autotune, |autotune, settings| {
         autotune.candidate(
-            &group,
+            group,
             candidate(hw.clone(), CubeStagedTmaStoredMatmulRoutine, settings),
         )
     });
     let autotune = async_copy.into_iter().fold(autotune, |autotune, settings| {
         autotune.candidate(
-            &group,
+            group,
             candidate(hw.clone(), CubeStagedAsyncCopyMatmulRoutine, settings),
         )
     });
-    autotune
-        .candidate(
-            &group,
-            candidate(
-                hw.clone(),
-                CubeStagedMatmulRoutine,
-                CubeStagedMatmulRoutineSettings::DEFAULT,
-            ),
-        )
-        .floor(floor::decoded(&hw))
-        .finish()
+    autotune.candidate(
+        group,
+        candidate(
+            hw.clone(),
+            CubeStagedMatmulRoutine,
+            CubeStagedMatmulRoutineSettings::DEFAULT,
+        ),
+    )
 }
 
 /// `routine` at `settings` as a candidate of the block-scaled autotune: both inputs contracted as
