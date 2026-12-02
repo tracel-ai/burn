@@ -1,7 +1,4 @@
-//! The backward of every component, entered at the path its forward was.
-//!
-//! Each operation recorded while a component is open keeps that component, and its step is run
-//! with the same path entered again.
+//! The backward of every component, entered at the same path as its forward.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -13,7 +10,7 @@ use burn_autodiff::scope::{StepScope, StepScoper, StepScoping};
 use crate::observer::{OpenComponent, innermost_open};
 use crate::{Bounds, Declaration, Tag, observing};
 
-/// Has autodiff run each backward step under the components its operation was recorded in.
+/// Make autodiff run each backward step under the components its operation was recorded in.
 pub(crate) fn install() {
     BackwardPlacer.install();
 }
@@ -40,14 +37,12 @@ impl StepScoper for BackwardPlacer {
 
 /// The forward components one backward has entered again.
 struct Reentry {
-    /// The components open when the backward began, outermost first: the steps' components are
-    /// entered below them, and a recorded path that starts with some of them skips those. Position
-    /// Usage.
+    /// The components open when the backward began, outermost first.
     around: Vec<Arc<OpenComponent>>,
     /// The forward components entered again, outermost first, each with the tag that holds its
-    /// backward open. Arrival Usage, from the innermost end.
+    /// backward open.
     entered: Vec<(Arc<OpenComponent>, Tag)>,
-    /// The forward components whose backward has been declared with its floor. Membership Usage.
+    /// The forward components whose backward has been declared with its floor.
     declared: HashSet<Recorded>,
 }
 
@@ -69,9 +64,8 @@ impl StepScoping for Reentry {
             return;
         };
         for component in &below[self.entered.len()..] {
-            // The floor goes on the first entry only, so a backward its steps enter several
-            // times is charged it once, and the timed run, which declares none, enters the same
-            // components in the same order.
+            // A component's backward is entered again each time its steps resume after another
+            // component's. Only the first entry declares the bounds, so they count once.
             let bounds = component
                 .bounds
                 .filter(|_| self.declared.insert(Recorded(component.clone())))
@@ -135,12 +129,10 @@ mod tests {
     use crate::observed::entered;
     use crate::{Bounds, compute};
 
-    /// What the expansion names, as a crate depending on `burn` sees it.
     mod burn {
         pub use crate as instrument;
     }
 
-    /// A layer with a floor, doubling what it is given.
     struct Doubler;
 
     impl Doubler {
