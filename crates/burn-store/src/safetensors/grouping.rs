@@ -36,8 +36,8 @@ pub struct QuantizedGroup {
     /// The entry holding the block scales, one per block in row-major block order, encoded at
     /// `scheme`'s scale dtype.
     pub scales: String,
-    /// The entry holding the per-tensor scale, for a two-level `scheme`.
-    pub tensor_scale: Option<String>,
+    /// The entry holding the coarser scales of a two-level `scheme`, row-major over their grid.
+    pub coarser_scales: Option<String>,
     /// The scheme the codes and scales are read under.
     pub scheme: QuantScheme,
     /// The tensor's shape, which a packed store's codes entry does not state.

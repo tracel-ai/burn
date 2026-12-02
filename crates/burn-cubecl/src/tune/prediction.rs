@@ -17,17 +17,18 @@
 //! - the operations, and the plane-wide drain atomics, run at the rate of the instruction the
 //!   work names, as far as the resident units fill the device's lanes;
 //! - traffic and arithmetic overlap where a worker holds more than one cube or a cube more than
-//!   one stage, and add up where neither does;
-//! - the cubes take no less than the device needs to start and retire as many cubes of their
-//!   size, however little each moves or computes.
+//!   one stage, and add up where neither does.
+//!
+//! Each peak is the one cubecl measures for the key the estimate names: memory at its
+//! direction's plateau, re-reads at the cache level that serves them, a matrix instruction at
+//! the tile its type is measured at.
 
 use super::{CandidatePriority, WorkerLimits};
 use core::time::Duration;
 use cubecl::client::Client;
 use cubecl::ir::{ElemType, FloatKind};
 use cubecl::std::throughput::{
-    compute_bound, measure_cache_read, measure_cube_rate, measure_launch_overhead,
-    measure_shared_read, memory_bound,
+    compute_bound, measure_cache_read, measure_launch_overhead, measure_shared_read, memory_bound,
 };
 use cubecl::throughput::{CmmaDims, MemoryAccess, ResourceBound, ThroughputKey};
 use cubecl::tune::Work;
@@ -56,6 +57,9 @@ impl Arithmetic {
     /// in `f32`, and the largest matrix instruction the device offers for it, where it offers
     /// one — a cooperative one or one a plane issues by hand ([`manual_mma`]), both of which a
     /// routine states as matrix work.
+    ///
+    /// The instruction says whether the family has a matrix rate; cubecl reads that rate at the
+    /// instruction it measures the element's matrix unit at, whatever tile this one names.
     pub fn product(hw: &Hardware, element: ElemType) -> Self {
         let accumulate = ElemType::Float(FloatKind::F32);
         let matrix = hw
@@ -95,22 +99,19 @@ pub struct Peaks {
     pub vector_ops_per_s: f64,
     /// Operations a second the family's matrix instruction sustains, where it has one.
     pub matrix_ops_per_s: Option<f64>,
-    /// Cubes of the kernel's size a second the device starts and retires, `NaN` where it was
-    /// not measured.
-    pub cubes_per_s: f64,
     /// What one launch costs on top of its kernel.
     pub launch_overhead: Duration,
 }
 
 impl Peaks {
     /// The peaks `client`'s device, `hw`, sustains for the kernel `estimate` describes on a
-    /// problem of `demand`, computing on `arithmetic`: its cubes' rate at their size, and its
-    /// re-reads' at the footprint a wave of its resident cubes reads
-    /// ([`reread_footprint`](Self::reread_footprint)).
+    /// problem of `demand`, computing on `arithmetic`: its re-reads' at the footprint a wave of
+    /// its resident cubes reads ([`reread_footprint`](Self::reread_footprint)).
     ///
-    /// The first call for a footprint, an instruction or a cube size runs cubecl's probe of
-    /// it; later calls read its cache. A peak the device cannot measure is zero, which predicts
-    /// nothing, and an unmeasured cube rate bounds nothing.
+    /// The first call for a footprint or an instruction runs cubecl's probe of it, unless
+    /// [`measure_device_peaks`](burn_backend::cubecl::measure_device_peaks) measured it before;
+    /// later calls read its cache. A peak the device cannot measure is zero, which predicts
+    /// nothing.
     pub fn measured(
         client: &Client,
         hw: &Hardware,
@@ -132,7 +133,6 @@ impl Peaks {
             shared_bytes_per_s: measure_shared_read(client),
             vector_ops_per_s: rate(arithmetic.vector),
             matrix_ops_per_s: arithmetic.matrix.map(rate),
-            cubes_per_s: measure_cube_rate(client, estimate.cube.units),
             launch_overhead: measure_launch_overhead(client),
         }
     }
@@ -256,7 +256,6 @@ impl Peaks {
             cache,
             compute,
             shared,
-            started: time_at(cubes as f64, self.cubes_per_s).unwrap_or_default(),
             launch_overhead: self.launch_overhead,
             overlapped: residency.overlaps(staging.stages_in_flight),
             bandwidth_share,
@@ -289,8 +288,6 @@ pub struct Prediction {
     /// What its cubes stage, through shared memory, as far as they fill the device, over every
     /// wave.
     pub shared: Duration,
-    /// What running its cubes takes at the device's cube rate, however little each does.
-    pub started: Duration,
     /// What its launch costs on top.
     pub launch_overhead: Duration,
     /// Whether its traffic and its arithmetic overlap.
@@ -306,7 +303,7 @@ pub struct Prediction {
 }
 
 impl Prediction {
-    /// The predicted time, no less than running the cubes takes, and the launch.
+    /// The predicted time: what the cubes keep the device busy for, and the launch.
     ///
     /// What a worker does itself — reading again what its cache holds, reading and writing
     /// what it staged, computing — issues from its own instructions one after another; what it
@@ -318,7 +315,7 @@ impl Prediction {
             true => self.memory.max(on_chip),
             false => self.memory + on_chip,
         };
-        busy.max(self.started) + self.launch_overhead
+        busy + self.launch_overhead
     }
 }
 
@@ -461,7 +458,6 @@ mod tests {
         shared_bytes_per_s: 8e9,
         vector_ops_per_s: 1e9,
         matrix_ops_per_s: None,
-        cubes_per_s: f64::NAN,
         launch_overhead: Duration::ZERO,
     };
 
@@ -686,22 +682,6 @@ mod tests {
         assert_close(time(&atomics), time(&plain));
     }
 
-    /// Cubes that each move little take as long as the device needs to start them all.
-    #[test]
-    fn many_small_cubes_take_as_long_as_starting_them() {
-        let hw = devices::strix_halo();
-        let started = Peaks {
-            // A cube a microsecond.
-            cubes_per_s: 1e6,
-            ..PEAKS
-        };
-        let cubes = 8 * 40 * 4;
-        let predicted = started
-            .predict(&computing(cubes, 0.0), ANY_DEMAND, &hw, Some(LIMITS))
-            .map(|p| p.time());
-        assert_close(predicted.unwrap(), Duration::from_micros(cubes));
-    }
-
     /// What cubes request past the problem's own bytes is read again from the cache, at its
     /// bandwidth: a quarter of the requests from memory, the rest four times as fast.
     #[test]
@@ -762,7 +742,6 @@ mod tests {
             shared_bytes_per_s: 0.0,
             vector_ops_per_s: 0.0,
             matrix_ops_per_s: None,
-            cubes_per_s: f64::NAN,
             launch_overhead: Duration::ZERO,
         };
         let demand = Work {

@@ -65,8 +65,8 @@ pub(super) struct MatmulProduct {
 
 impl AutotuneOutput for MatmulProduct {
     #[cfg(feature = "autotune-checks")]
-    fn check_equivalence(&self, other: Self) {
-        crate::tune::assert_equivalent(&self.client, self.handle.clone(), other.handle);
+    fn check_equivalence(&self, other: Self) -> Result<(), String> {
+        crate::tune::check_equivalent(&self.client, self.handle.clone(), other.handle)
     }
 }
 
@@ -106,7 +106,7 @@ pub fn fastest_routine(
     let (tuner, tunables) = tunables(autotune, call, groups);
     let key = tunables.generate_key(call);
     tuner
-        .fastest_identity(&call.tune_id, &tunables, &key)?
+        .winner_identity(&call.tune_id, &tunables, &key)?
         .routine()
 }
 

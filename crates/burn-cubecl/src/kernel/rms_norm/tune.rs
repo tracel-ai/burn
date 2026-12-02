@@ -13,7 +13,7 @@ use cubecl::std::tensor::TensorHandle;
 use cubecl::tile::launch::Decline;
 use cubecl::tune::{AutotuneOutput, LocalTuner, TunableSet, local_tuner};
 use cubecl::{CubeTuneId, Device};
-use cubek::matmul::kernels::tensor::{LhsOutput, PlainTensor};
+use cubek::matmul::kernels::tensor::{PlainTensor, StoredTensor};
 use cubek::rms_norm::kernels::{
     CubeGroupsRmsNormRoutine, CubeRmsNormRoutine, PlaneRmsNormRoutine, RmsNormBlueprint,
     RmsNormCall, RmsNormCandidate, RmsNormKey, RmsNormRoutine, RmsNormRoutineCandidate,
@@ -43,8 +43,8 @@ struct RmsNormOutput {
 
 impl AutotuneOutput for RmsNormOutput {
     #[cfg(feature = "autotune-checks")]
-    fn check_equivalence(&self, other: Self) {
-        crate::tune::assert_equivalent(&self.client, self.handle.clone(), other.handle);
+    fn check_equivalence(&self, other: Self) -> Result<(), String> {
+        crate::tune::check_equivalent(&self.client, self.handle.clone(), other.handle)
     }
 }
 
@@ -104,7 +104,7 @@ pub fn launch_into_tuned(
     call: &RmsNormCall,
     device: &Device,
     tile: GroupPriority,
-    out: LhsOutput,
+    out: StoredTensor,
 ) -> Result<(), Decline> {
     if let Some(elected) = fastest_rms_norm_routine(&call.client, device, &call.input, tile)
         && elected.launch_into(call, out.clone()).is_ok()
@@ -131,7 +131,7 @@ pub fn fastest_rms_norm_routine(
     let id = CubeTuneId::new(client, device);
     let tunables = tunables(&id, client, tile);
     let key = RmsNormKey::from(input);
-    TUNER.fastest_identity(&id, &tunables, &key)?.routine()
+    TUNER.winner_identity(&id, &tunables, &key)?.routine()
 }
 
 /// The autotune for the device `id` names, built on first touch, its candidates grouped at

@@ -1144,7 +1144,7 @@ where
         let parts = [Some(&group.codes), Some(&group.scales)];
         for entry in parts
             .into_iter()
-            .chain([group.tensor_scale.as_ref()])
+            .chain([group.coarser_scales.as_ref()])
             .flatten()
         {
             if !claimed.insert(entry.clone()) {
@@ -1153,12 +1153,12 @@ where
                 )));
             }
         }
-        let global = group.tensor_scale.as_deref().map(range).transpose()?;
+        let coarser = group.coarser_scales.as_deref().map(range).transpose()?;
         loaded.push(quantized_group(
             source.clone(),
             group.clone(),
             [range(&group.codes)?, range(&group.scales)?],
-            global,
+            coarser,
         )?);
     }
 
@@ -1205,7 +1205,7 @@ where
 }
 
 /// The quantized tensor `group` forms of the entries at `ranges` (codes, then block scales) and
-/// `global` in `source`, read only when its data is asked for.
+/// `coarser` in `source`, read only when its data is asked for.
 ///
 /// Its byte length is checked here against its shape and scheme, so a grouping that pairs the
 /// wrong entries fails while the file is opened, naming the tensor, rather than when its data
@@ -1214,7 +1214,7 @@ fn quantized_group<S>(
     source: Arc<S>,
     group: QuantizedGroup,
     ranges: [core::ops::Range<usize>; 2],
-    global: Option<core::ops::Range<usize>>,
+    coarser: Option<core::ops::Range<usize>>,
 ) -> Result<PackTensor, SafetensorsStoreError>
 where
     S: Deref<Target = [u8]> + Send + Sync + 'static,
@@ -1225,7 +1225,7 @@ where
         &shape,
         &group.scheme,
         [codes.len(), scales.len()],
-        global.as_ref().map(ExactSizeIterator::len),
+        coarser.as_ref().map(ExactSizeIterator::len),
     )
     .map_err(|err| SafetensorsStoreError::Other(format!("tensor `{}`: {err}", group.name)))?;
 
@@ -1239,7 +1239,7 @@ where
             TensorData::from_quantized_parts(
                 burn_core::tensor::Bytes::from_bytes_vec(source[codes.clone()].to_vec()),
                 &source[scales.clone()],
-                global.clone().map(|global| &source[global]),
+                coarser.clone().map(|coarser| &source[coarser]),
                 tensor_shape.clone(),
                 scheme,
             )

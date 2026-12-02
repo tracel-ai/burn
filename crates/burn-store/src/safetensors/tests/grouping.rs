@@ -5,7 +5,9 @@ use burn_core as burn;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use burn_core::module::{Module, Param};
-use burn_core::tensor::quantization::{QuantScheme, QuantStore, QuantValue, ScaleDtype};
+use burn_core::tensor::quantization::{
+    BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype,
+};
 use burn_core::tensor::{DType, Device, Tensor, TensorData};
 use safetensors::tensor::TensorView;
 
@@ -39,7 +41,7 @@ impl TensorGrouping for WeightWithScale {
         let scheme = QuantScheme::default()
             .with_value(QuantValue::E4M3)
             .with_store(QuantStore::Native)
-            .per_block([32, 32], ScaleDtype::UE8M0);
+            .with_levels([BlockScale::per_block([32, 32], ScaleDtype::UE8M0)]);
         Ok(entries
             .iter()
             .filter(|entry| entry.dtype == SafetensorsDtype::F8_E4M3)
@@ -49,7 +51,7 @@ impl TensorGrouping for WeightWithScale {
                     name: entry.name.clone(),
                     codes: entry.name.clone(),
                     scales: alloc::format!("{prefix}.scale"),
-                    tensor_scale: None,
+                    coarser_scales: None,
                     scheme,
                     shape: entry.shape.clone(),
                 })
@@ -158,7 +160,9 @@ fn a_group_with_the_wrong_scales_fails_naming_the_tensor() {
         ) -> Result<Vec<QuantizedGroup>, SafetensorsStoreError> {
             let mut groups = WeightWithScale.group(entries)?;
             for group in &mut groups {
-                group.scheme = group.scheme.per_block([32, 16], ScaleDtype::UE8M0);
+                group.scheme = group
+                    .scheme
+                    .with_levels([BlockScale::per_block([32, 16], ScaleDtype::UE8M0)]);
             }
             Ok(groups)
         }

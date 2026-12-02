@@ -436,7 +436,7 @@ weight as two entries linked only by their names: `layer.weight` (`F8_E4M3`) bes
 that keeps the file's exact bytes:
 
 ```rust, ignore
-use burn::tensor::quantization::{QuantScheme, QuantStore, QuantValue, ScaleDtype};
+use burn::tensor::quantization::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype};
 use burn_store::{
     QuantizedGroup, SafetensorsDtype, SafetensorsEntry, SafetensorsStore, SafetensorsStoreError,
     TensorGrouping,
@@ -453,7 +453,7 @@ impl TensorGrouping for WeightWithScale {
         let scheme = QuantScheme::default()
             .with_value(QuantValue::E4M3)
             .with_store(QuantStore::Native)
-            .per_block([32, 32], ScaleDtype::UE8M0);
+            .with_levels([BlockScale::per_block([32, 32], ScaleDtype::UE8M0)]);
         Ok(entries
             .iter()
             .filter(|entry| entry.dtype == SafetensorsDtype::F8_E4M3)
@@ -463,7 +463,7 @@ impl TensorGrouping for WeightWithScale {
                     name: entry.name.clone(),
                     codes: entry.name.clone(),
                     scales: format!("{prefix}.scale"),
-                    tensor_scale: None,
+                    coarser_scales: None,
                     scheme,
                     shape: entry.shape.clone(),
                 })
