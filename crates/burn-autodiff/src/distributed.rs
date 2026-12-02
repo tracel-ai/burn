@@ -77,7 +77,6 @@ impl<B: Backend> DistributedRegistration for DistributedGradientRegistration<B> 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use burn_backend::{TensorData, distributed::DistributedParamId, ops::FloatTensorOps};
     use burn_flex::{Flex, FlexDevice};
 
