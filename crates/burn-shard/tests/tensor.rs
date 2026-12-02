@@ -42,6 +42,31 @@ fn silu_keeps_a_split() {
 }
 
 #[test]
+fn strict_gathers_still_reduce_a_partial_sum() {
+    let members = [Device::flex(), Device::flex()];
+    let device = Device::shard_options(&members)
+        .with_strict_gathers()
+        .init()
+        .unwrap();
+    let partial = Tensor::<1>::from_shards(
+        Shards {
+            shards: vec![
+                Tensor::from_data([-3.0f32], &members[0]),
+                Tensor::from_data([1.0f32], &members[1]),
+            ],
+            sharding: PartialSum,
+        },
+        &device,
+    )
+    .unwrap();
+
+    partial
+        .abs()
+        .into_data()
+        .assert_eq(&TensorData::from([2.0f32]), true);
+}
+
+#[test]
 fn one_member_has_no_inter_member_reshardings() {
     let device = sharded_compute(1);
     let x = sharded::<2>(values([4, 6], 1), &device, Split { dim: 0 });

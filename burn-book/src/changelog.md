@@ -291,8 +291,7 @@ Reports also include the measured cost of a kernel launch.
 - `PerMember::collectives` counts the collectives a sharded compute device ran, by operation, path
   and size, with each member's part time and exposed time (`CollectiveTime`). Kernels are placed on
   the member whose device ran them, so a sharded compute device whose members do not fuse is timed
-  per member too; `DispatchDevice::member_ids` names the members' devices. Measurement files
-  are version 6.
+  per member too; `DispatchDevice::member_ids` names the members' devices.
   ([#6527](https://github.com/tracel-ai/burn/pull/6527))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
@@ -300,8 +299,7 @@ Reports also include the measured cost of a kernel launch.
   by layers, with each device a member of `Breakdown::per_member`. `PerMember::schedule` says
   whether members worked at once or in turn, and the report sums members in turn.
   `DispatchDevice::shard_member_ids` is replaced by `member_ids`, which also yields a cubecl
-  device's own id. Measurement files are version 7, and one of version 6 is refused: measure it
-  again.
+  device's own id.
   ([#6632](https://github.com/tracel-ai/burn/pull/6632))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
@@ -314,7 +312,7 @@ Reports also include the measured cost of a kernel launch.
   to its lead's floor; one whose bounds read no shape through `tensor_dims` and never call
   `pricing_lead` is left unscored there.
   `tensor_bytes` counts a quantized tensor as its layout stores it, padded words and every scale
-  included. Measurement files are version 8, and one of version 7 is refused: measure it again.
+  included.
   ([#6651](https://github.com/tracel-ai/burn/pull/6651))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 

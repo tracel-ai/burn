@@ -1223,18 +1223,13 @@ mod tests {
         assert_fails_on_every_member(&interpreter, &out, "shorter than");
     }
 
-    /// A Flex pair gathering as `split_gathers` says, and an op without a rule, which asks for
-    /// its input whole, run on a tensor of `sharding`.
-    fn run_unruled_op(
-        split_gathers: SplitGathers,
-        sharding: Sharding,
-    ) -> (ShardInterpreter<Flex>, TensorId) {
+    fn run_unruled_op(split_gathers: SplitGathers) -> (ShardInterpreter<Flex>, TensorId) {
         let mut interpreter =
             ShardInterpreter::<Flex>::new(vec![FlexDevice, FlexDevice], ShardCustomOps::default())
                 .unwrap()
                 .with_split_gathers(split_gathers);
         let data = TensorData::new(vec![1f32; 24], [4, 6]);
-        let (x, _) = joined(&mut interpreter, &data, sharding);
+        let (x, _) = joined(&mut interpreter, &data, Sharding::Split { dim: 0 });
         let out = interpreter.new_tensor_id();
         interpreter.register_op(custom_op("unruled", whole(x, TensorStatus::ReadOnly), out));
         (interpreter, out)
@@ -1242,7 +1237,7 @@ mod tests {
 
     #[test]
     fn a_gathered_input_is_tallied_under_its_op() {
-        let (interpreter, _) = run_unruled_op(SplitGathers::Allowed, Sharding::Split { dim: 0 });
+        let (interpreter, _) = run_unruled_op(SplitGathers::Allowed);
 
         assert_eq!(
             interpreter.reshardings(),
@@ -1258,16 +1253,9 @@ mod tests {
 
     #[test]
     fn strict_gathers_fail_an_op_that_gathers_a_split_input() {
-        let (interpreter, out) = run_unruled_op(SplitGathers::Refused, Sharding::Split { dim: 0 });
+        let (interpreter, out) = run_unruled_op(SplitGathers::Refused);
 
         assert_fails_on_every_member(&interpreter, &out, "strict gathers");
-    }
-
-    #[test]
-    fn strict_gathers_still_reduce_a_partial_sum() {
-        let (interpreter, _) = run_unruled_op(SplitGathers::Refused, Sharding::PartialSum);
-
-        assert_eq!(interpreter.reshardings()[0].from, Sharding::PartialSum);
     }
 
     /// A built-in reshape keeps this split, but a custom one reads its target shape from its own
