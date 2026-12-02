@@ -385,6 +385,11 @@ impl<B: FusionBackend> Backend for Fusion<B> {
         B::measure_peaks(device, keys)
     }
 
+    /// As [`measure_peaks`](Self::measure_peaks), on the backend directly.
+    fn measure_device_peaks(device: &Self::Device) {
+        B::measure_device_peaks(device)
+    }
+
     fn measure_link(
         from: &Self::Device,
         to: &Self::Device,

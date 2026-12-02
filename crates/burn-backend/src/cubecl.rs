@@ -32,7 +32,7 @@ pub use cubecl::Device;
 pub use cubecl::RuntimeId;
 pub use cubecl::ir::{AdapterLuid, DeviceIdentity, PciAddress, PciVendor, PhysicalDevice};
 pub use cubecl::std::throughput::{
-    measure_link_throughput, measure_peak_throughput, transfer_route,
+    measure_device_peaks, measure_link_throughput, measure_peak_throughput, transfer_route,
 };
 
 /// What a cubecl device can do, as its runtime states it once the device is
