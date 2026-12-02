@@ -1,6 +1,6 @@
 use burn_core as burn;
 
-use crate::RecordState;
+use crate::{RecordState, StateMappable};
 use burn::config::Config;
 use burn::tensor::Device;
 use burn::tensor::Tensor;
@@ -56,11 +56,14 @@ pub struct AdamW {
     cautious_weight_decay: bool,
 }
 
-/// AdamW state.
-#[derive(RecordState, Clone, new, crate::StateMappable)]
-pub struct AdamWState<const D: usize> {
-    /// Th current adaptive momentum state.
-    pub momentum: AdaptiveMomentumState<D>,
+/// AdamW state for a parameter of rank `D`.
+pub type AdamWState<const D: usize> = AdamWRecord<AdaptiveMomentumState<D>>;
+
+/// AdamW checkpoint containing its adaptive momentum component in the chosen representation.
+#[derive(RecordState, Clone, new, StateMappable)]
+pub struct AdamWRecord<Component: StateMappable> {
+    /// The adaptive momentum component.
+    pub momentum: Component,
 }
 
 impl Optimizer for AdamW {

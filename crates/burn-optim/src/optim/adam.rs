@@ -1,6 +1,6 @@
 use burn_core as burn;
 
-use crate::RecordState;
+use crate::{RecordState, StateMappable};
 
 use burn::config::Config;
 use burn::tensor::Device;
@@ -49,11 +49,14 @@ pub struct Adam {
     weight_decay: Option<WeightDecay>,
 }
 
-/// Adam state.
-#[derive(RecordState, Clone, new, crate::StateMappable)]
-pub struct AdamState<const D: usize> {
-    /// The current adaptive momentum.
-    pub momentum: AdaptiveMomentumState<D>,
+/// Adam state for a parameter of rank `D`.
+pub type AdamState<const D: usize> = AdamRecord<AdaptiveMomentumState<D>>;
+
+/// Adam checkpoint containing its adaptive momentum component in the chosen representation.
+#[derive(RecordState, Clone, new, StateMappable)]
+pub struct AdamRecord<Component: StateMappable> {
+    /// The adaptive momentum component.
+    pub momentum: Component,
 }
 
 impl Optimizer for Adam {
@@ -122,18 +125,37 @@ impl AdamConfig {
     }
 }
 
-/// Adaptive momentum state.
-#[derive(RecordState, new, Clone, crate::StateMappable)]
-pub struct AdaptiveMomentumState<const D: usize> {
+/// Adaptive momentum with floating-point tensor moments for a parameter of rank `D`.
+pub type AdaptiveMomentumState<const D: usize> = MomentRecord<Tensor<D>, Tensor<D>, Tensor<D>>;
+
+/// Adaptive momentum with independently represented first, second, and AMSGrad moments.
+#[derive(RecordState, new, Clone, StateMappable)]
+pub struct MomentRecord<First: StateMappable, Second: StateMappable, Maximum: StateMappable> {
     /// The number of iterations aggregated.
     pub time: usize,
     /// The first order momentum.
-    pub moment_1: Tensor<D>,
+    pub moment_1: First,
     /// The second order momentum.
-    pub moment_2: Tensor<D>,
-    /// Max of second  order momentum (for AMSGrad)
+    pub moment_2: Second,
+    /// Maximum second moment when AMSGrad is enabled.
     #[new(default)]
-    pub max_moment_2: Option<Tensor<D>>,
+    pub max_moment_2: Option<Maximum>,
+}
+
+impl<F: StateMappable, S: StateMappable, M: StateMappable> MomentRecord<F, S, M> {
+    pub(super) fn map<F2: StateMappable, S2: StateMappable, M2: StateMappable>(
+        self,
+        first: impl FnOnce(F) -> F2,
+        second: impl FnOnce(S) -> S2,
+        maximum: impl FnOnce(M) -> M2,
+    ) -> MomentRecord<F2, S2, M2> {
+        MomentRecord {
+            time: self.time,
+            moment_1: first(self.moment_1),
+            moment_2: second(self.moment_2),
+            max_moment_2: self.max_moment_2.map(maximum),
+        }
+    }
 }
 
 #[derive(Clone)]

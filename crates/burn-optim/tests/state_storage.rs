@@ -4,16 +4,15 @@ use burn_core::{
     tensor::{DType, Device, FloatDType, Int, IntDType, Tensor},
 };
 use burn_optim::{
-    AdaGrad, AdaGradConfig, AdaGradState, AdamConfig, AdamMomentStorage, AdamWConfig,
-    GradientsParams, LrDecayState, ModuleOptimizer, OptimizerPrecision, OptimizerStateStorage,
-    RecordState, StatisticCodec,
+    AccumulatorStorage, AdaGradConfig, AdamConfig, AdamMomentStorage, AdamWConfig, GradientsParams,
+    ModuleOptimizer, OptimizerPrecision, RecordState, StateMappable, StatisticCodec,
 };
 
 /// Use each row along the last dimension as a quantization block.
 #[derive(Clone, Copy)]
 struct RowwiseI8;
 
-#[derive(Clone, RecordState)]
+#[derive(Clone, RecordState, StateMappable)]
 struct QuantizedRows<const D: usize> {
     codes: Tensor<D, Int>,
     scales: Tensor<D>,
@@ -36,13 +35,6 @@ impl StatisticCodec for RowwiseI8 {
 
     fn decode<const D: usize>(&self, stored: QuantizedRows<D>, compute: FloatDType) -> Tensor<D> {
         (stored.codes.cast(FloatDType::F32) * stored.scales).cast(compute)
-    }
-
-    fn to_device<const D: usize>(stored: QuantizedRows<D>, device: &Device) -> QuantizedRows<D> {
-        QuantizedRows {
-            codes: stored.codes.to_device(device),
-            scales: stored.scales.to_device(device),
-        }
     }
 }
 
@@ -192,46 +184,6 @@ fn native_scheme_preserves_empty_statistics_without_calibration() {
     assert_eq!(stored.dims(), [3, 0]);
 }
 
-#[derive(Clone)]
-struct AdaGradStorage<C>(C);
-
-#[derive(Clone, RecordState)]
-struct StoredAdaGrad<S: RecordState> {
-    time: usize,
-    sum: S,
-}
-
-impl<C: StatisticCodec> OptimizerStateStorage<AdaGrad> for AdaGradStorage<C> {
-    type Stored<const D: usize> = StoredAdaGrad<C::Encoded<D>>;
-
-    fn store<const D: usize>(&self, state: AdaGradState<D>) -> Self::Stored<D> {
-        StoredAdaGrad {
-            time: state.lr_decay.time,
-            sum: self.0.encode(state.lr_decay.sum),
-        }
-    }
-
-    fn restore<const D: usize>(
-        &self,
-        stored: Self::Stored<D>,
-        compute: FloatDType,
-    ) -> AdaGradState<D> {
-        AdaGradState {
-            lr_decay: LrDecayState {
-                time: stored.time,
-                sum: self.0.decode(stored.sum, compute),
-            },
-        }
-    }
-
-    fn to_device<const D: usize>(stored: Self::Stored<D>, device: &Device) -> Self::Stored<D> {
-        StoredAdaGrad {
-            time: stored.time,
-            sum: C::to_device::<D>(stored.sum, device),
-        }
-    }
-}
-
 #[test]
 fn adagrad_resumes_with_a_quantized_accumulator_and_learning_rate_decay() {
     let device = Device::default();
@@ -242,7 +194,7 @@ fn adagrad_resumes_with_a_quantized_accumulator_and_learning_rate_decay() {
             .build();
         ModuleOptimizer::from(
             OptimizerPrecision::new(FloatDType::F32)
-                .with_state_storage(AdaGradStorage(RowwiseI8))
+                .with_state_storage(AccumulatorStorage::new(RowwiseI8))
                 .wrap(optimizer),
         )
     };
@@ -260,11 +212,11 @@ fn adagrad_resumes_with_a_quantized_accumulator_and_learning_rate_decay() {
     assert_eq!(tensors.len(), 2);
     let codes = tensors
         .iter()
-        .find(|t| t.name.ends_with(".sum.codes"))
+        .find(|t| t.name.ends_with(".lr_decay.sum.codes"))
         .unwrap();
     let scales = tensors
         .iter()
-        .find(|t| t.name.ends_with(".sum.scales"))
+        .find(|t| t.name.ends_with(".lr_decay.sum.scales"))
         .unwrap();
     assert_eq!(codes.dtype, DType::I8);
     assert_eq!(scales.dtype, DType::F32);
@@ -277,4 +229,40 @@ fn adagrad_resumes_with_a_quantized_accumulator_and_learning_rate_decay() {
     let expected = -0.5 * 0.1 / (1.0_f32 / 127. + 0.01).sqrt();
     let weights = param.val().try_into_vec_as::<f32>().unwrap();
     assert!((weights[1] - expected).abs() < 1e-6);
+}
+
+#[test]
+fn downstream_record_embeds_an_encoded_accumulator() {
+    use burn_optim::{ComponentEncoder, LrDecayState, StateSink};
+
+    #[derive(Clone, RecordState, StateMappable)]
+    struct LookaheadState<C: StateMappable> {
+        inner: C,
+        slow_weight: Tensor<1>,
+    }
+
+    let device = Device::default();
+    let codec = AccumulatorStorage::new(RowwiseI8);
+    let state = LookaheadState {
+        inner: codec.encode(LrDecayState::new(
+            7,
+            Tensor::<1>::from_floats([3.0], &device),
+        )),
+        slow_weight: Tensor::from_floats([0.5], &device),
+    };
+    let mut sink = StateSink::default();
+    state.state_flatten("param", &mut sink);
+    let names: Vec<_> = sink.tensors.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "param.inner.sum.codes",
+            "param.inner.sum.scales",
+            "param.slow_weight"
+        ]
+    );
+
+    let restored: LrDecayState<1> = codec.decode(state.inner, FloatDType::F32);
+    assert_eq!(restored.time, 7);
+    assert_eq!(restored.sum.into_scalar::<f32>(), 3.0);
 }

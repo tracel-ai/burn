@@ -1212,16 +1212,21 @@ For example, update custom progress logger implementations:
 - Use `OptimizerPrecision` to evaluate updates in a chosen dtype, optionally retain master weights,
   and choose checkpointable storage per statistic or parameter group. Pass a native `QuantScheme`
   to compress floating statistics, or use `AdamMomentStorage` to select a scheme, float dtype, or
-  custom `StatisticCodec` for each Adam or AdamW moment. An explicit
+  custom `StatisticCodec` for each Adam or AdamW moment. Use `AccumulatorStorage::new(codec)`
+  for the AdaGrad accumulator. An explicit
   compute dtype overrides Adafactor’s default FP32 promotion for F16 and BF16 parameters.
   Custom optimizer states can mix floating statistics with integer and boolean tensors, and
   ordinary checkpoints preserve their native quantized leaves. Global norm clipping rounds each
   scaled gradient directly to its group's selected update dtype.
 - Custom `WeightStorage` policies can retain a correction alongside the model weight. Built-in
-  per-parameter optimizers expose their state so external codecs can encode their accumulators.
+  momentum and accumulator components expose their encoders for use in custom optimizers.
+  When updating an implementation from an earlier PR revision, derive `StateMappable` on
+  encoded statistics and auxiliary weights and remove the policy’s `to_device` method.
 - Optimizer file and byte loads and learner checkpoint resume now report incompatible records.
   Use `ModuleOptimizer::try_load_record` for checked in-memory resume or `warm_start` for a
-  partial warm start, including importing statistics into a bare optimizer and discarding master weights.
+  partial warm start. Bare optimizers discard master weights and skip parameters whose floating
+  statistics require a custom integer decoder. Checked Adafactor resume requires both factored
+  moments for matrices and higher-rank parameters.
 
 #### Optimizer-step metrics
 

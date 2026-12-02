@@ -1,5 +1,5 @@
-use crate::RecordState;
-use burn_core::tensor::{Device, FloatDType, Tensor};
+use crate::StateMappable;
+use burn_core::tensor::{FloatDType, Tensor};
 
 /// Controls how an unrounded optimizer update is represented between steps.
 ///
@@ -8,8 +8,9 @@ use burn_core::tensor::{Device, FloatDType, Tensor};
 /// `__precision.master` in its optimizer checkpoint. Resume with the same policy and
 /// matching model weights. Reset optimizer state when replacing the model weights.
 pub trait WeightStorage: Clone + Send + Sync + 'static {
-    /// Additional information retained alongside a model weight of rank `D`.
-    type Auxiliary<const D: usize>: RecordState + Clone;
+    /// Additional information retained alongside a model weight of rank `D`. Its mapped
+    /// tensor leaves migrate with the parameter.
+    type Auxiliary<const D: usize>: StateMappable;
 
     /// Reconstruct the weight in `compute` on the model's device, preserving its shape.
     /// A missing record is normal on the first update and when importing ordinary weights.
@@ -27,12 +28,6 @@ pub trait WeightStorage: Clone + Send + Sync + 'static {
         updated: Tensor<D>,
         model_dtype: FloatDType,
     ) -> (Tensor<D>, Option<Self::Auxiliary<D>>);
-
-    /// Move all auxiliary leaves to `device`, preserving their stored representation.
-    fn to_device<const D: usize>(
-        auxiliary: Self::Auxiliary<D>,
-        device: &Device,
-    ) -> Self::Auxiliary<D>;
 }
 
 /// Start each step from the model weight and round the result back to its dtype.
@@ -58,8 +53,6 @@ impl WeightStorage for DirectWeights {
     ) -> (Tensor<D>, Option<()>) {
         (updated.cast(model_dtype), None)
     }
-
-    fn to_device<const D: usize>(_: (), _: &Device) {}
 }
 
 /// Retain a full compute-dtype weight when the model uses a different dtype.
@@ -85,9 +78,5 @@ impl WeightStorage for FullMasterWeights {
     ) -> (Tensor<D>, Option<Tensor<D>>) {
         let master = (updated.dtype() != model_dtype.into()).then(|| updated.clone());
         (updated.cast(model_dtype), master)
-    }
-
-    fn to_device<const D: usize>(auxiliary: Tensor<D>, device: &Device) -> Tensor<D> {
-        auxiliary.to_device(device)
     }
 }

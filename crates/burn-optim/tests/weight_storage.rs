@@ -5,13 +5,13 @@ use burn_core::{
 };
 use burn_optim::{
     GradientsParams, LionConfig, ModuleOptimizer, OptimizerPrecision, RecordState, SgdConfig,
-    WeightStorage,
+    StateMappable, WeightStorage,
 };
 
 #[derive(Clone)]
 struct SplitWeights;
 
-#[derive(Clone, RecordState)]
+#[derive(Clone, RecordState, StateMappable)]
 struct Residual<const D: usize> {
     codes: Tensor<D, Int>,
     units_per_weight: f32,
@@ -49,13 +49,6 @@ impl WeightStorage for SplitWeights {
                 units_per_weight,
             }),
         )
-    }
-
-    fn to_device<const D: usize>(residual: Residual<D>, device: &Device) -> Residual<D> {
-        Residual {
-            codes: residual.codes.to_device(device),
-            ..residual
-        }
     }
 }
 

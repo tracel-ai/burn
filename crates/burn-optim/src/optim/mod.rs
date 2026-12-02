@@ -25,9 +25,9 @@ mod state;
 mod visitor;
 
 pub use adafactor::*;
-pub use adagrad::*;
-pub use adam::*;
-pub use adamw::*;
+pub use adagrad::{AccumulatorRecord, AdaGrad, AdaGradConfig, AdaGradState, LrDecayState};
+pub use adam::{Adam, AdamConfig, AdamState, AdaptiveMomentumState, MomentRecord};
+pub use adamw::{AdamW, AdamWConfig, AdamWState};
 pub use adan::*;
 pub use base::*;
 pub use burn_derive::{RecordState, StateMappable};

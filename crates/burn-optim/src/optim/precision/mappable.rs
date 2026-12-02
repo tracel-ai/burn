@@ -1,9 +1,14 @@
 use crate::{OptimizerStateMapper, RecordState, StatePath};
-use burn_core::tensor::{Bool, Float, Int, Tensor};
+use burn_core::tensor::{Bool, Device, Float, Int, Tensor};
 
 /// State whose tensor leaves can be transformed, including nested and optional components.
 /// Implementations visit every tensor exactly once and preserve scalar bookkeeping.
 pub trait StateMappable: RecordState + Clone {
+    /// Move all tensor leaves to the device, preserving their stored representations.
+    fn to_device(self, device: &Device) -> Self {
+        super::device_mapper::move_state(self, device)
+    }
+
     /// Apply a mapper to each tensor leaf while preserving the structure of the state.
     fn map_tensors<M: OptimizerStateMapper>(self, mapper: &M) -> Self {
         self.map_tensors_at(mapper, &StatePath::Root)

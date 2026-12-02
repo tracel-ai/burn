@@ -1,5 +1,7 @@
+use super::{ComponentEncoder, move_state};
+use crate::optim::{adam::AdamRecord, adamw::AdamWRecord};
 use crate::{
-    Adam, AdamState, AdamW, AdamWState, AdaptiveMomentumState, OptimizerStateStorage, RecordState,
+    Adam, AdamState, AdamW, AdamWState, AdaptiveMomentumState, MomentRecord, OptimizerStateStorage,
     StatisticCodec,
 };
 use burn_core::tensor::{Device, FloatDType};
@@ -36,80 +38,38 @@ impl<First, Second, Maximum> AdamMomentStorage<First, Second, Maximum> {
     }
 }
 
-/// Checkpoint record preserving the Adam momentum namespace and step counter.
-#[derive(Clone, RecordState)]
-pub struct StoredAdamState<F: RecordState, S: RecordState, M: RecordState> {
-    momentum: StoredMoments<F, S, M>,
-}
+impl<const D: usize, F: StatisticCodec, S: StatisticCodec, M: StatisticCodec>
+    ComponentEncoder<AdaptiveMomentumState<D>> for AdamMomentStorage<F, S, M>
+{
+    type Encoded = MomentRecord<F::Encoded<D>, S::Encoded<D>, M::Encoded<D>>;
 
-#[derive(Clone, RecordState)]
-struct StoredMoments<F: RecordState, S: RecordState, M: RecordState> {
-    time: usize,
-    moment_1: F,
-    moment_2: S,
-    max_moment_2: Option<M>,
-}
-
-type EncodedAdamState<const D: usize, F, S, M> = StoredAdamState<
-    <F as StatisticCodec>::Encoded<D>,
-    <S as StatisticCodec>::Encoded<D>,
-    <M as StatisticCodec>::Encoded<D>,
->;
-
-impl<F: StatisticCodec, S: StatisticCodec, M: StatisticCodec> AdamMomentStorage<F, S, M> {
-    fn encode<const D: usize>(
-        &self,
-        state: AdaptiveMomentumState<D>,
-    ) -> EncodedAdamState<D, F, S, M> {
-        StoredAdamState {
-            momentum: StoredMoments {
-                time: state.time,
-                moment_1: self.first.encode(state.moment_1),
-                moment_2: self.second.encode(state.moment_2),
-                max_moment_2: state.max_moment_2.map(|t| self.maximum.encode(t)),
-            },
-        }
+    fn encode(&self, state: AdaptiveMomentumState<D>) -> Self::Encoded {
+        state.map(
+            |value| self.first.encode(value),
+            |value| self.second.encode(value),
+            |value| self.maximum.encode(value),
+        )
     }
 
-    fn decode<const D: usize>(
-        &self,
-        stored: EncodedAdamState<D, F, S, M>,
-        compute: FloatDType,
-    ) -> AdaptiveMomentumState<D> {
-        let state = stored.momentum;
-        AdaptiveMomentumState {
-            time: state.time,
-            moment_1: self.first.decode(state.moment_1, compute),
-            moment_2: self.second.decode(state.moment_2, compute),
-            max_moment_2: state.max_moment_2.map(|s| self.maximum.decode(s, compute)),
-        }
-    }
-
-    fn move_record<const D: usize>(
-        stored: EncodedAdamState<D, F, S, M>,
-        device: &Device,
-    ) -> EncodedAdamState<D, F, S, M> {
-        let state = stored.momentum;
-        StoredAdamState {
-            momentum: StoredMoments {
-                time: state.time,
-                moment_1: F::to_device::<D>(state.moment_1, device),
-                moment_2: S::to_device::<D>(state.moment_2, device),
-                max_moment_2: state.max_moment_2.map(|s| M::to_device::<D>(s, device)),
-            },
-        }
+    fn decode(&self, stored: Self::Encoded, compute: FloatDType) -> AdaptiveMomentumState<D> {
+        stored.map(
+            |value| self.first.decode(value, compute),
+            |value| self.second.decode(value, compute),
+            |value| self.maximum.decode(value, compute),
+        )
     }
 }
 
 macro_rules! impl_adam_storage {
-    ($optim:ty, $state:ident) => {
+    ($optim:ty, $state:ident, $record:ident) => {
         impl<F: StatisticCodec, S: StatisticCodec, M: StatisticCodec> OptimizerStateStorage<$optim>
             for AdamMomentStorage<F, S, M>
         {
-            type Stored<const D: usize> = EncodedAdamState<D, F, S, M>;
+            type Stored<const D: usize> =
+                $record<<Self as ComponentEncoder<AdaptiveMomentumState<D>>>::Encoded>;
 
             fn store<const D: usize>(&self, state: $state<D>) -> Self::Stored<D> {
-                self.encode(state.momentum)
+                $record::new(self.encode(state.momentum))
             }
 
             fn restore<const D: usize>(
@@ -117,17 +77,17 @@ macro_rules! impl_adam_storage {
                 stored: Self::Stored<D>,
                 compute: FloatDType,
             ) -> $state<D> {
-                $state::new(self.decode(stored, compute))
+                $state::new(self.decode(stored.momentum, compute))
             }
 
             fn to_device<const D: usize>(
                 stored: Self::Stored<D>,
                 device: &Device,
             ) -> Self::Stored<D> {
-                Self::move_record::<D>(stored, device)
+                move_state(stored, device)
             }
         }
     };
 }
-impl_adam_storage!(Adam, AdamState);
-impl_adam_storage!(AdamW, AdamWState);
+impl_adam_storage!(Adam, AdamState, AdamRecord);
+impl_adam_storage!(AdamW, AdamWState, AdamWRecord);

@@ -1,5 +1,5 @@
 use super::{WeightStorage, state::PrecisionState};
-use crate::{LearningRate, Optimizer, OptimizerStateStorage};
+use crate::{LearningRate, Optimizer, OptimizerStateStorage, StateMappable};
 use burn_core::tensor::{Device, FloatDType, Tensor};
 
 #[derive(Clone)]
@@ -58,7 +58,7 @@ impl<O: Optimizer, S: OptimizerStateStorage<O>, W: WeightStorage> Optimizer
     fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> {
         PrecisionState {
             statistics: state.statistics.map(|s| S::to_device::<D>(s, device)),
-            auxiliary: state.auxiliary.map(|s| W::to_device::<D>(s, device)),
+            auxiliary: state.auxiliary.map(|s| s.to_device(device)),
         }
     }
 }

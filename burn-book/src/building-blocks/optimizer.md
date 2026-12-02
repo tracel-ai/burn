@@ -225,18 +225,23 @@ Choose a scheme supported by the device and the shapes in the parameter group. F
 the block above requires the trailing dimension to be divisible by 32. Empty statistics stay
 in the compute dtype.
 
-To supply your own format, implement `StatisticCodec` for a type in your crate. Its
-`encode` method takes one floating-point tensor. Its `Encoded<D>` can be a tensor or a struct
-deriving `RecordState`, such as integer codes and a scale per block. Implement `decode` to recover
-the original shape in the requested compute dtype, and `to_device` to move all encoded leaves.
-Pass your codec directly to `AdamMomentStorage::new(my_codec, FloatDType::F32)`. Burn handles the
-step counter, optional maximum and checkpoint paths.
+To supply your own format, implement `StatisticCodec`. Its `encode` method receives a
+floating-point tensor. Its `decode` method reconstructs the original shape in the requested
+compute dtype. A custom encoded record can hold integer codes and per-block scales. Derive
+`RecordState` and `StateMappable` on the record so Burn can checkpoint it and move its leaves
+between devices.
 
-Use `MappedStorage(mapper)` to select a tensor format by field path when a cast back to the
-compute dtype decodes each stored leaf. Implement `OptimizerStateStorage<MyOptimizer>` to define a whole-record policy
-that delegates individual tensors to the same `StatisticCodec` implementations. For example,
-an AdaGrad policy can encode `state.lr_decay.sum` using the same codec as an Adam moment and
-retain `state.lr_decay.time` as an integer. See the [downstream codec example](https://github.com/tracel-ai/burn/blob/main/crates/burn-optim/tests/state_storage.rs).
+Pass the same codec to `AdamMomentStorage::new(my_codec, FloatDType::F32)` for Adam’s first
+moment or to `AccumulatorStorage::new(my_codec)` for AdaGrad’s sum of squared gradients.
+The built-in AdaGrad policy keeps the native `lr_decay.time` and `lr_decay.sum` field paths.
+To resume a checkpoint written by a custom whole-record policy with different paths, load it
+with that policy. See the
+[downstream codec example](https://github.com/tracel-ai/burn/blob/main/crates/burn-optim/tests/state_storage.rs).
+
+For a custom optimizer that embeds either component, its `OptimizerStateStorage` policy can
+use `ComponentEncoder::encode` and `ComponentEncoder::decode` on that component directly.
+Use `MappedStorage(mapper)` for a path-based policy when all stored leaves decode by casting
+back to the compute dtype.
 
 Compression reduces the state retained between updates. During an update, the portable optimizer
 decodes each statistic for the equation and re-encodes the result. Include these temporary tensors
@@ -248,7 +253,9 @@ The load device must support these representations. Float and native quantized t
 preserve the original record names, so an ordinary checkpoint can seed their statistics and
 the model can supply the initial master. To import compatible statistics from a precision
 checkpoint into a bare optimizer, use `warm_start`. This discards auxiliary weights and converts
-floating statistics to the load device's default float dtype, decoding quantized tensors as needed.
+floating statistics to the load device's default float dtype, decoding native quantized tensors
+as needed. A parameter whose floating statistic is stored as custom integer codes starts fresh
+when the receiving optimizer lacks its decoder.
 Choose a load dtype suitable for the bare optimizer's update. For mixed-dtype groups, select the
 compute dtype explicitly.
 An ordinary custom optimizer loading its own quantized state retains the recorded scheme.
@@ -261,7 +268,8 @@ two codecs that interpret the same bytes differently.
 A `WeightStorage` policy reconstructs a parameter from the model weight and its optional saved
 record. After the equation runs, the policy receives the unrounded update and returns both the
 weight in the model dtype and the record for the next step. The optimizer handles this record
-alongside the statistics during checkpointing and device migration. Use `DirectWeights` or
+alongside the statistics during checkpointing and device migration. Derive `RecordState` and
+`StateMappable` on a custom auxiliary record. Use `DirectWeights` or
 `FullMasterWeights` directly when a custom policy delegates to the built-in behavior. The
 [downstream weight policy example](https://github.com/tracel-ai/burn/blob/main/crates/burn-optim/tests/weight_storage.rs)
 shows how a narrower correction preserves updates that would otherwise round away.

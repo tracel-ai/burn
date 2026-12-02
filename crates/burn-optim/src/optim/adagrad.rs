@@ -1,6 +1,6 @@
 use burn_core as burn;
 
-use crate::RecordState;
+use crate::{RecordState, StateMappable};
 
 use burn::config::Config;
 use burn::tensor::Device;
@@ -33,11 +33,14 @@ pub struct AdaGrad {
     weight_decay: Option<WeightDecay>,
 }
 
-/// AdaGrad state.
-#[derive(RecordState, Clone, new, crate::StateMappable)]
-pub struct AdaGradState<const D: usize> {
-    /// Accumulated gradient squares and the step used for learning-rate decay.
-    pub lr_decay: LrDecayState<D>,
+/// AdaGrad state for a parameter of rank `D`.
+pub type AdaGradState<const D: usize> = AdaGradRecord<LrDecayState<D>>;
+
+/// AdaGrad checkpoint containing its learning-rate decay component in the chosen representation.
+#[derive(RecordState, Clone, new, StateMappable)]
+pub struct AdaGradRecord<Component: StateMappable> {
+    /// The learning-rate decay component.
+    pub lr_decay: Component,
 }
 
 impl Optimizer for AdaGrad {
@@ -103,13 +106,22 @@ impl AdaGradConfig {
     }
 }
 
-/// Learning rate decay state (also includes sum state).
-#[derive(RecordState, new, Clone, crate::StateMappable)]
-pub struct LrDecayState<const D: usize> {
+/// Learning-rate decay with a tensor accumulator for a parameter of rank `D`.
+pub type LrDecayState<const D: usize> = AccumulatorRecord<Tensor<D>>;
+
+/// Learning-rate decay with its sum of squares stored in the chosen representation.
+#[derive(RecordState, new, Clone, StateMappable)]
+pub struct AccumulatorRecord<Sum: StateMappable> {
     /// Number of updates applied to this parameter.
     pub time: usize,
     /// Elementwise sum of squared gradients over these updates.
-    pub sum: Tensor<D>,
+    pub sum: Sum,
+}
+
+impl<S: StateMappable> AccumulatorRecord<S> {
+    pub(super) fn map<T: StateMappable>(self, sum: impl FnOnce(S) -> T) -> AccumulatorRecord<T> {
+        AccumulatorRecord::new(self.time, sum(self.sum))
+    }
 }
 
 #[derive(Clone)]

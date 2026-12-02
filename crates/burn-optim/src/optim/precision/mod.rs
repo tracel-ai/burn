@@ -1,4 +1,6 @@
+mod accumulator;
 mod adam;
+mod component;
 mod compute;
 mod config;
 mod device_mapper;
@@ -10,7 +12,9 @@ mod state;
 mod statistic;
 mod storage;
 mod weight;
+pub use accumulator::AccumulatorStorage;
 pub use adam::AdamMomentStorage;
+pub use component::ComponentEncoder;
 pub use statistic::StatisticCodec;
 pub use storage::*;
 pub use weight::{DirectWeights, FullMasterWeights, WeightStorage};
