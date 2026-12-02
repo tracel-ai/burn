@@ -586,6 +586,13 @@ fn split_tensors_stay_split_through_module_ops() {
     let variance = float_on_members(&positive(data([4], 9)), &device, Replicated);
     let normed = Shard::batch_norm(image, channel(6), channel(7), channel(8), variance, 1e-5);
     assert_eq!(sharding_of(&normed), Split { dim: 1 });
+    let batch = float_on_members(&data([4, 4, 5, 6], 1), &device, Split { dim: 0 });
+    let options = UnfoldOptions::new([1, 1], [0, 0], [1, 1]);
+    let unfolded = Shard::unfold4d(batch.clone(), [2, 2], options);
+    assert_eq!(sharding_of(&unfolded), Split { dim: 0 });
+    let last = |seed| float_on_members(&data([6], seed), &device, Replicated);
+    let normed = Shard::layer_norm(batch, last(5), Some(last(6)), 1e-5);
+    assert_eq!(sharding_of(&normed), Split { dim: 0 });
 
     let x = float_on_members(&data([4, 4, 5, 6], 1), &device, Replicated);
     let weight = float_on_members(&data([6, 4, 3, 3], 2), &device, Split { dim: 0 });
