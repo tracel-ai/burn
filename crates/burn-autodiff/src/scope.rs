@@ -1,10 +1,5 @@
 //! Record the scope in which every backward operation runs, based on the scope of the forward
 //! operation that registered it.
-//!
-//! A backward runs every step of the graph from one call, so an observer of the forward sees all
-//! of its work under that call alone. A [`StepScoper`], once installed, captures a scope for each
-//! operation as it is recorded and has each step's work run inside the scope its operation was
-//! recorded in: a profiler can then place the backward of every layer under that layer.
 
 use alloc::boxed::Box;
 use burn_std::sync::Arc;
