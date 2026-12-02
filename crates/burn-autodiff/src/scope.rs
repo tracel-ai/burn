@@ -15,9 +15,7 @@ static SCOPER: spin::Once<&'static dyn StepScoper> = spin::Once::new();
 ///
 /// # Assumptions
 ///
-/// An operation is recorded, and its backward run, on the thread whose scope it belongs to:
-/// autodiff calls [`capture`](Self::capture) on the thread recording the operation and
-/// [`scoping`](Self::scoping) on the thread calling `backward`.
+/// Called on the thread that records the operation, or that runs the backward.
 pub trait StepScoper: Send + Sync {
     /// The scope of an operation recorded now on this thread, or `None` where it has none.
     fn capture(&self) -> Option<StepScope>;
