@@ -26,12 +26,6 @@ let optimizer = AdamWConfig::new()
     .with_grad_clipping(GradientClipping::Norm(1.0));
 ```
 
-To save clipping settings, store an `Option<GradientClippingConfig>` on your training config.
-Pass `clipping.init()` to `ModuleOptimizer::with_grad_clipping` when it is `Some`.
-When migrating saved JSON, move the old optimizer’s `grad_clipping` field
-(`gradient_clipping` for SGD) to this training config field. Old fields left inside the optimizer
-config are ignored, so training would continue without that clipping limit.
-
 Adafactor saves memory by storing row and column second moments for matrices and higher-rank
 parameters. By default, the learning rate passed to `step` caps the relative step size at
 `min(learning_rate, 1 / sqrt(step))`, and updates are scaled by the parameter RMS. Use `0.01`
@@ -163,6 +157,53 @@ For `step_multi`, each parameter's running sum must fit in F32 (F64 for F64 grad
 
 Learning-rate schedulers support the same grouping model, so optimizer choice and learning-rate
 policy can be assigned independently. See [Learner](./learner.md#parameter-groups).
+
+### Saving gradient clipping in a training config
+
+For example, an AdamW training run clips each gradient tensor to an L2 norm of `1.0`.
+Move the same value from inside `optimizer` to a sibling field on the training config.
+For SGD, the old nested key was `gradient_clipping`.
+
+```diff
+ {
++  "grad_clipping": { "Norm": 1.0 },
+   "optimizer": {
+-    "grad_clipping": { "Norm": 1.0 },
+     "beta_1": 0.9,
+     "beta_2": 0.999,
+     "epsilon": 0.00001,
+     "weight_decay": 0.01,
+     "cautious_weight_decay": false,
+     "amsgrad": false
+   }
+ }
+```
+
+Declare the field on your training config and apply it when building the optimizer.
+
+```rust
+use burn::config::Config;
+use burn::optim::{AdamWConfig, ModuleOptimizer, grad_clipping::GradientClippingConfig};
+
+#[derive(Config, Debug)]
+struct TrainingConfig {
+    optimizer: AdamWConfig,
+    grad_clipping: Option<GradientClippingConfig>,
+}
+
+impl TrainingConfig {
+    fn init_optimizer(&self) -> ModuleOptimizer {
+        let optimizer = self.optimizer.init();
+        match &self.grad_clipping {
+            Some(clipping) => optimizer.with_grad_clipping(clipping.init()),
+            None => optimizer,
+        }
+    }
+}
+```
+
+A missing or `null` top-level value disables clipping. The optimizer config ignores the old
+nested key, so move it before resuming training. Optimizer state checkpoints require no conversion.
 
 ## Optimizer State and Records
 
