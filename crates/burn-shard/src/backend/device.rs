@@ -153,9 +153,10 @@ impl ShardedComputeDevice {
         get_client::<ShardChannel>(self).num_members()
     }
 
-    /// Every resharding that has sent part of an op's input between members since the device
-    /// was made, tallied by operation and pair of shardings, in the order each tally was first
-    /// recorded. A tally keeps its position, so a later call extends an earlier one's list.
+    /// Every resharding an op asked for that sends part of its input between members, since
+    /// the device was made, tallied by operation and pair of shardings, in the order each tally
+    /// was first recorded. A tally keeps its position, so a later call extends an earlier one's
+    /// list.
     ///
     /// Replaying a captured graph runs no op through the device, so it adds nothing.
     pub fn reshardings(&self) -> Vec<ReshardingTally> {

@@ -99,9 +99,9 @@ pub struct Breakdown {
     /// Partial where [`timed_alone`](Self::timed_alone) is set: launches ran one at a time.
     pub per_member: Option<PerMember>,
     /// On a sharded compute device, the operations that asked for an input in another sharding,
-    /// sending part of it between members: what most of [`PerMember::collectives`] carry out.
-    /// One entry per operation and pair of shardings, in the order each was first seen on the
-    /// device; empty on any other device, and without this crate's `shard` feature.
+    /// one that sends part of it between members: what most of [`PerMember::collectives`]
+    /// carry out. One entry per operation and pair of shardings, in the order each was first
+    /// seen on the device; empty on any other device, and without this crate's `shard` feature.
     pub reshardings: Vec<ReshardingTally>,
 }
 

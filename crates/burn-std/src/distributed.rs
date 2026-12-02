@@ -97,8 +97,8 @@ impl<T> Shards<T> {
     }
 }
 
-/// The times one operation moved an input of a sharded compute device between members, from
-/// one sharding to another.
+/// The times one operation asked for an input of a sharded compute device to move between
+/// members, from one sharding to another.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReshardingTally {
