@@ -1,11 +1,7 @@
 //! The backward of every component, entered at the path its forward was.
 //!
-//! Autodiff runs every step of a backward from one call, so without this all of a backward's
-//! work lands on the component open around that call. Each operation recorded while a component
-//! is open keeps that component, and its step is run with the same path entered again, below the
-//! components still open around the backward: `train step › backward › block › conv2d`. Each
-//! component's backward is declared once per run, with the floor [`Bounds::backward`] derives from
-//! its forward's, so it is scored as its forward is.
+//! Each operation recorded while a component is open keeps that component, and its step is run
+//! with the same path entered again.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
