@@ -244,6 +244,12 @@ mod tests {
             PartialSum
         );
         assert_eq!(
+            ConvRule::new(ConvPass::WeightGrad, &batch, 1, false, DType::BF16)
+                .sharding(3)
+                .output,
+            Replicated
+        );
+        assert_eq!(
             ConvRule::new(ConvPass::BiasGrad, &output_channels, 1, false, F32)
                 .sharding(3)
                 .output,
