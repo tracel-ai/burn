@@ -62,7 +62,8 @@ pub enum OpKind<'a> {
     /// Attention of a query, key and value, then an optional mask or bias, or both.
     Attention,
     /// Treats each entry of its first `leading` dims independently and reads the others whole,
-    /// like a pool over batch and channels. Every input has its first's leading dims.
+    /// like a pool over batch and channels. Every input and the output have its first's leading
+    /// dims.
     Spatial { leading: usize },
     /// Per element of its first input, each further input holding one entry per channel of its
     /// dim 1, like a batch norm with its statistics.

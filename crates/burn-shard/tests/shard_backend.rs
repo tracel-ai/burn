@@ -611,6 +611,15 @@ fn split_tensors_stay_split_through_module_ops() {
         Flex::int_from_data(indices.clone(), &FlexDevice),
     );
     assert_close(read::<Shard>(rows), read::<Flex>(expected), "embedding");
+    let split_indices = made_on_members(&indices, &device, Split { dim: 1 }, |data| {
+        HandleKind::Int(Flex::int_from_data(data, &FlexDevice))
+    });
+    let table = float_on_members(&data([7, 6], 2), &device, Replicated);
+    let rows = float_on_members(&data([2, 4, 6], 3), &device, Split { dim: 1 });
+    assert_eq!(
+        sharding_of(&Shard::embedding_backward(table, rows, split_indices)),
+        PartialSum
+    );
     let columns = float_on_members(&data([7, 6], 2), &device, Split { dim: 1 });
     let whole_indices = Shard::int_from_data(indices, &device);
     assert_eq!(
