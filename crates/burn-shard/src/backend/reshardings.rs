@@ -25,8 +25,7 @@ struct TallyKey {
     to: Sharding,
 }
 
-/// An op's [name](OperationIr::name), made the first time it is asked for: naming formats the
-/// whole op, which an op resharding many inputs would otherwise pay once per input.
+/// All resharded inputs of one operation share its name.
 pub struct OpName<'a> {
     op: &'a OperationIr,
     name: OnceCell<String>,
@@ -93,7 +92,7 @@ fn stored_bytes(tensor: &TensorIr) -> u64 {
 #[cfg(test)]
 mod tests {
     use burn_ir::{TensorId, TensorStatus, UnaryOpIr};
-    use burn_std::{QuantScheme, QuantStore, QuantValue, ScaleDtype, Shape};
+    use burn_std::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype, Shape};
 
     use super::*;
 
@@ -165,7 +164,7 @@ mod tests {
         let scheme = QuantScheme::default()
             .with_value(QuantValue::Q8S)
             .with_store(QuantStore::PackedU32(0))
-            .per_tensor(ScaleDtype::F32);
+            .with_levels([BlockScale::per_tensor(ScaleDtype::F32)]);
         let input = tensor([2, 3], DType::QFloat(scheme));
         let mut recorder = ReshardingRecorder::default();
 

@@ -104,6 +104,7 @@ spin = { version = "0.12.3", features = [
     "portable-atomic",
 ] }
 strum = { version = "0.28.0", features = ["derive"] }
+strum_macros = "0.28.0"
 syn = { version = "3.0.6", features = ["full", "extra-traits"] }
 tar = "0.4.46"
 tempfile = "3.27.0"

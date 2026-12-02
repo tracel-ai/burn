@@ -2,6 +2,7 @@ use burn_backend::ops::{AttentionModuleOptions, CausalAlignment};
 use burn_backend::tensor::IndexingUpdateOp;
 use core::hash::Hash;
 use serde::{Deserialize, Serialize};
+use strum_macros::AsRefStr;
 
 use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
@@ -141,7 +142,7 @@ pub enum OperationIr {
 }
 
 /// Operation intermediate representation specific to a float tensor.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, AsRefStr)]
 pub enum FloatOperationIr {
     /// Operation corresponding to [exp](burn_backend::ops::FloatTensorOps::float_exp).
     Exp(UnaryOpIr),
@@ -220,7 +221,7 @@ pub enum FloatOperationIr {
 }
 
 /// Operation intermediate representation specific to module.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, AsRefStr)]
 pub enum ModuleOperationIr {
     /// Batch normalization with explicitly supplied statistics, corresponding
     /// to [batch_norm](burn_backend::ops::ModuleOps::batch_norm).
@@ -373,7 +374,7 @@ pub enum ModuleOperationIr {
 }
 
 /// Basic operations that can be done on any tensor type.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, AsRefStr)]
 pub enum BaseOperationIr {
     /// Operation corresponding to:
     ///
@@ -535,7 +536,7 @@ pub enum BaseOperationIr {
 }
 
 /// Numeric operations on int and float tensors.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, AsRefStr)]
 pub enum NumericOperationIr {
     /// Operation corresponding to:
     ///
@@ -809,7 +810,7 @@ pub enum NumericOperationIr {
 }
 
 /// Operation intermediate representation specific to an int tensor.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, AsRefStr)]
 pub enum IntOperationIr {
     /// Operation corresponding to [into float](burn_backend::ops::IntTensorOps::int_into_float).
     IntoFloat(CastOpIr),
@@ -862,7 +863,7 @@ pub enum IntOperationIr {
 }
 
 /// Operation intermediate representation specific to a bool tensor.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, AsRefStr)]
 pub enum BoolOperationIr {
     /// Operation corresponding to [into float](burn_backend::ops::BoolTensorOps::bool_into_float).
     IntoFloat(CastOpIr),
@@ -2436,25 +2437,20 @@ impl OperationIr {
     /// The operation's variant and the variant inside it, such as `BaseFloat::Select`, or
     /// `Custom::<id>` for a custom operation.
     pub fn name(&self) -> String {
-        fn inner(op: &impl core::fmt::Debug) -> String {
-            let debug = alloc::format!("{op:?}");
-            let end = debug.find(['(', '{', ' ']).unwrap_or(debug.len());
-            debug[..end].to_owned()
-        }
         match self {
-            OperationIr::BaseFloat(x) => alloc::format!("BaseFloat::{}", inner(x)),
-            OperationIr::BaseInt(x) => alloc::format!("BaseInt::{}", inner(x)),
-            OperationIr::BaseBool(x) => alloc::format!("BaseBool::{}", inner(x)),
-            OperationIr::NumericFloat(_, x) => alloc::format!("NumericFloat::{}", inner(x)),
-            OperationIr::NumericInt(_, x) => alloc::format!("NumericInt::{}", inner(x)),
-            OperationIr::Bool(x) => alloc::format!("Bool::{}", inner(x)),
-            OperationIr::Int(x) => alloc::format!("Int::{}", inner(x)),
-            OperationIr::Float(_, x) => alloc::format!("Float::{}", inner(x)),
-            OperationIr::Module(x) => alloc::format!("Module::{}", inner(x)),
-            OperationIr::Init(x) => alloc::format!("Init::{}", inner(x)),
+            OperationIr::BaseFloat(x) => alloc::format!("BaseFloat::{}", x.as_ref()),
+            OperationIr::BaseInt(x) => alloc::format!("BaseInt::{}", x.as_ref()),
+            OperationIr::BaseBool(x) => alloc::format!("BaseBool::{}", x.as_ref()),
+            OperationIr::NumericFloat(_, x) => alloc::format!("NumericFloat::{}", x.as_ref()),
+            OperationIr::NumericInt(_, x) => alloc::format!("NumericInt::{}", x.as_ref()),
+            OperationIr::Bool(x) => alloc::format!("Bool::{}", x.as_ref()),
+            OperationIr::Int(x) => alloc::format!("Int::{}", x.as_ref()),
+            OperationIr::Float(_, x) => alloc::format!("Float::{}", x.as_ref()),
+            OperationIr::Module(x) => alloc::format!("Module::{}", x.as_ref()),
+            OperationIr::Init(_) => "Init::InitOperationIr".to_owned(),
             OperationIr::Custom(x) => alloc::format!("Custom::{}", x.id),
             OperationIr::Drop(_) => "Drop".to_owned(),
-            OperationIr::Activation(x) => alloc::format!("Activation::{}", inner(x)),
+            OperationIr::Activation(x) => alloc::format!("Activation::{}", x.as_ref()),
         }
     }
 
@@ -5376,7 +5372,7 @@ pub struct HardSigmoidOpIr {
 /// Activations are kept in their own enum (rather than smeared across `FloatOperationIr`)
 /// so backends can match a single arm to dispatch the fused implementation, instead of
 /// receiving the function decomposed into 5–20 primitive ops.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, AsRefStr)]
 pub enum ActivationOperationIr {
     /// [relu](burn_backend::ops::ActivationOps::relu).
     Relu(UnaryOpIr),

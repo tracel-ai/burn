@@ -42,6 +42,16 @@ fn silu_keeps_a_split() {
 }
 
 #[test]
+fn one_member_has_no_inter_member_reshardings() {
+    let device = sharded_compute(1);
+    let x = sharded::<2>(values([4, 6], 1), &device, Split { dim: 0 });
+    let _ = x.cumsum(0).into_data();
+
+    let tallies = device.as_dispatch().shard_reshardings().unwrap();
+    assert!(tallies.is_empty(), "{tallies:?}");
+}
+
+#[test]
 fn a_cumsum_along_the_split_dim_is_tallied_as_a_gather() {
     let device = sharded_compute(2);
     let x = sharded::<2>(values([4, 6], 1), &device, Split { dim: 0 });

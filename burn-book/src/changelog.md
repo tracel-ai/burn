@@ -320,7 +320,9 @@ Reports also include the measured cost of a kernel launch.
 
 - `Breakdown::reshardings` names the ops behind a run's collectives on a sharded compute device:
   each op that asked for an input in another sharding, with the two shardings, how many times and
-  the bytes. Measurement files are version 7.
+  the bytes.
+  **Breaking:** Add `reshardings: Vec::new()` to existing `Breakdown` struct literals. Rerun
+  measurements saved with version 8 or earlier to read them with the version 9 reader.
 
 #### Flex SIMD operations
 

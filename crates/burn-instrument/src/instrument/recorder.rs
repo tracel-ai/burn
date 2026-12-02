@@ -435,7 +435,10 @@ impl State {
 fn reshardings_of(devices: &DeviceList) -> Vec<ReshardingTally> {
     #[cfg(feature = "shard")]
     {
-        devices.single().and_then(|device| device.as_dispatch().shard_reshardings()).unwrap_or_default()
+        devices
+            .single()
+            .and_then(|device| device.as_dispatch().shard_reshardings())
+            .unwrap_or_default()
     }
     #[cfg(not(feature = "shard"))]
     {

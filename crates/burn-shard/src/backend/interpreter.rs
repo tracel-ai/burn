@@ -619,7 +619,7 @@ impl<B: BackendIr> ShardInterpreter<B> {
         let shards = self
             .sharded_tensor(tensor, current)
             .reshard(resharding, &tensor.shape)?;
-        if resharding.sends(tensor.dtype) {
+        if self.interpreters.len() > 1 && resharding.sends(tensor.dtype) {
             self.reshardings.record(op, tensor, current, target);
         }
         let id = self.new_tensor_id();

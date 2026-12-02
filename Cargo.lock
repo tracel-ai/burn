@@ -1274,6 +1274,7 @@ dependencies = [
  "burn-std",
  "hashbrown 0.17.2",
  "serde",
+ "strum_macros 0.28.0",
 ]
 
 [[package]]
