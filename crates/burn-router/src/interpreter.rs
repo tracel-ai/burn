@@ -55,7 +55,7 @@ impl<B: IrBackend> InterpreterContext<B> {
     }
 }
 
-/// A tensor interpreter is responsible for executing tensor operations for a given [intermediate backend](IrBackend).
+/// Executes tensor operations on an [IR backend](trait@IrBackend).
 ///
 /// Single-owner and **not** `Clone`: the interpreter is driven by exactly one thread (the remote
 /// server's per-session worker), so the handle container is owned directly rather than behind a

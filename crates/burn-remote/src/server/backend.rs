@@ -23,8 +23,8 @@ use crate::{
 /// A server hosting devices of backend `B`.
 ///
 /// `burn::server::RemoteServer` serves Burn's own backends, picking the backend from its devices;
-/// this serves any [`IrBackend`] backend, one outside Burn included. Custom operations are typed by
-/// `B`, since their handlers call into `B`'s primitives.
+/// this serves any [`trait@IrBackend`], including an application-provided backend. Custom operations
+/// are typed by `B`, since their handlers call into `B`'s primitives.
 ///
 /// ```rust,ignore
 /// BackendServer::<MyBackend>::new([MyDevice::default()])

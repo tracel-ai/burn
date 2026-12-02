@@ -13,7 +13,7 @@
 //! Describing work as data rather than calls lets it be inspected, optimized and moved before
 //! it runs. Kernel fusion (`burn-fusion`), remote execution (`burn-remote`, through
 //! `burn-router`) and graph capture (`burn-capture`) are built on it. A backend that
-//! implements [`IrBackend`] can execute operations received in this form.
+//! implements [`trait@IrBackend`] can execute operations received in this form.
 //!
 //! Applications do not use this crate directly.
 //!
@@ -35,6 +35,9 @@ mod tensor;
 pub use backend::IrBackend as BackendIr;
 pub use backend::*;
 pub use builder::*;
+#[doc(hidden)]
+pub use burn_backend::Backend as __Backend;
+pub use burn_derive::IrBackend;
 pub use graph::*;
 pub use handle::*;
 pub use operation::*;

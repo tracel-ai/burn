@@ -12,8 +12,18 @@ pub struct TensorHandle<H: Clone> {
     pub shape: Shape,
 }
 
-/// Backend extension trait that allows an existing [backend](Backend) to use the Burn tensor
-/// intermediate representation for compilation purpose or other...
+/// A backend whose native tensor primitives can be stored and recovered by an IR interpreter.
+///
+/// Derive this trait to store whole primitives in [`HandleKind`]. Implement it manually when the
+/// backend reconstructs a primitive from a lower-level handle and [`TensorHandle::shape`].
+///
+/// # Assumptions
+///
+/// A handle is recovered with the tensor kind and logical shape under which it was stored.
+///
+/// # Guarantees
+///
+/// Recovering a stored tensor preserves its value, dtype and device.
 pub trait IrBackend: Backend {
     /// The type that can be used to point to a tensor of any kind.
     type Handle: Sync + Send + Clone;
