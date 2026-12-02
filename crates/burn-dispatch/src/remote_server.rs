@@ -1,7 +1,7 @@
 //! Serving Burn's own backends: the backend is the one the devices belong to.
 //!
 //! Lives in `burn-dispatch` because matching on [`DispatchDevice`] requires the local
-//! `cube_backend` cfg set by this crate's `build.rs`, plus visibility of every in-tree `BackendIr`
+//! `cube_backend` cfg set by this crate's `build.rs`, plus visibility of every in-tree `IrBackend`
 //! type. The user surface is `burn::server::RemoteServer`.
 
 #[cfg(not(target_family = "wasm"))]

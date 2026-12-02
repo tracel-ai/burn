@@ -18,7 +18,7 @@ runs. It is the basis of:
 - remote execution, in [burn-remote](https://github.com/tracel-ai/burn/tree/main/crates/burn-remote) through [burn-router](https://github.com/tracel-ai/burn/tree/main/crates/burn-router);
 - graph capture, in [burn-capture](https://github.com/tracel-ai/burn/tree/main/crates/burn-capture).
 
-A backend that implements `BackendIr` can execute operations received in this form. Applications
+A backend that implements `IrBackend` can execute operations received in this form. Applications
 do not use this crate directly.
 
 ## Feature Flags

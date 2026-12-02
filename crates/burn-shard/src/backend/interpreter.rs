@@ -3,7 +3,7 @@ use std::{any::Any, collections::HashMap};
 
 use burn_backend::{DType, DTypeUsageSet, DeviceSettings, ExecutionError, Shape, TensorData};
 use burn_ir::{
-    BackendIr, BaseOperationIr, CapturedGraphId, HandleKind, IrVisitorMut, OperationIr,
+    BaseOperationIr, CapturedGraphId, HandleKind, IrBackend, IrVisitorMut, OperationIr,
     TensorError, TensorId, TensorIr, TensorStatus,
 };
 use burn_router::TensorInterpreter;
@@ -119,7 +119,7 @@ pub struct JoinedTensor {
 
 /// The interpreter of a sharded compute device whose members run `B`: one [`TensorInterpreter`] per member, and
 /// where each tensor's shards sit.
-pub struct ShardInterpreter<B: BackendIr> {
+pub struct ShardInterpreter<B: IrBackend> {
     interpreters: Vec<TensorInterpreter<B>>,
     devices: Vec<B::Device>,
     shardings: Shardings,
@@ -129,7 +129,7 @@ pub struct ShardInterpreter<B: BackendIr> {
     graphs: MemberGraphs<B>,
 }
 
-impl<B: BackendIr> ShardInterpreter<B> {
+impl<B: IrBackend> ShardInterpreter<B> {
     /// The members of `devices` run the custom operations of `custom_ops`.
     ///
     /// # Errors
@@ -203,7 +203,7 @@ impl<B: BackendIr> ShardInterpreter<B> {
     }
 }
 
-impl<B: BackendIr> DynShardInterpreter for ShardInterpreter<B> {
+impl<B: IrBackend> DynShardInterpreter for ShardInterpreter<B> {
     fn new_tensor_id(&mut self) -> TensorId {
         self.next_id += 1;
         TensorId::new(self.next_id)
@@ -340,7 +340,7 @@ impl<B: BackendIr> DynShardInterpreter for ShardInterpreter<B> {
     }
 }
 
-impl<B: BackendIr> ShardInterpreter<B> {
+impl<B: IrBackend> ShardInterpreter<B> {
     fn run(&mut self, mut op: OperationIr) {
         let plan = OpPlan::new(&op, &self.shardings, &self.rules, self.interpreters.len());
         if let Some(error) = self.failure(&op, &plan) {

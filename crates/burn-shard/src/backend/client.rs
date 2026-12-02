@@ -7,7 +7,7 @@ use burn_backend::{
     PruneOptions, Pruned, SaveOptions, TensorData,
 };
 use burn_ir::{
-    BackendIr, CapturedGraphId, GraphBindings, GraphId, HandleKind, OperationIr, TensorId, TensorIr,
+    CapturedGraphId, GraphBindings, GraphId, HandleKind, IrBackend, OperationIr, TensorId, TensorIr,
 };
 use burn_router::{RouterClient, RouterTensor};
 use burn_std::{future::DynFut, sync::Mutex};
@@ -55,7 +55,7 @@ impl ShardClient {
     /// # Errors
     ///
     /// When the members run another backend than `B`, or the shards do not make up one tensor.
-    pub fn join_shards<B: BackendIr>(
+    pub fn join_shards<B: IrBackend>(
         &self,
         shards: Shards<HandleKind<B>>,
     ) -> Result<RouterTensor<Self>, ShardsError> {
@@ -73,7 +73,7 @@ impl ShardClient {
     /// # Panics
     ///
     /// When the members run another backend than `B`.
-    pub fn take_shards<B: BackendIr>(&self, tensor: RouterTensor<Self>) -> Shards<HandleKind<B>> {
+    pub fn take_shards<B: IrBackend>(&self, tensor: RouterTensor<Self>) -> Shards<HandleKind<B>> {
         // Giving up the tensor can register a drop through this same interpreter, so its ir is
         // taken before the lock.
         let ir = tensor.into_ir();

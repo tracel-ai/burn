@@ -5,7 +5,7 @@ use burn_std::{BoolStore, DeviceSettings, QuantConfig, QuantScheme, QuantStore};
 use burn_backend::{
     Backend, BackendTypes, DType, DTypeUsage, DTypeUsageSet, DeviceId, DeviceOps, ExecutionError,
 };
-use burn_ir::{BackendIr, HandleKind, TensorHandle};
+use burn_ir::{HandleKind, IrBackend, TensorHandle};
 use burn_std::device::Device;
 use burn_std::rand::{SeedableRng, StdRng};
 use burn_std::sync::Mutex;
@@ -170,7 +170,7 @@ impl Backend for Flex {
     }
 }
 
-impl BackendIr for Flex {
+impl IrBackend for Flex {
     type Handle = HandleKind<Self>;
 
     fn float_tensor(handle: TensorHandle<Self::Handle>) -> FlexTensor {

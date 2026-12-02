@@ -40,7 +40,7 @@ use std::sync::{Arc, Mutex};
 
 use burn_backend::PeakError;
 use burn_backend::tensor::FloatTensor;
-use burn_ir::{BackendIr, GraphBindings, GraphId, HandleKind, TensorError, TensorId, TensorIr};
+use burn_ir::{GraphBindings, GraphId, HandleKind, IrBackend, TensorError, TensorId, TensorIr};
 use burn_router::{Graph, TensorInterpreter};
 use burn_std::{DType, ExecutionError, future::DynFut, id::StreamId};
 use serde_bytes::ByteBuf;
@@ -78,7 +78,7 @@ const TASK_CHANNEL_CAPACITY: usize = 64;
 
 /// What a server shares with each of its sessions: the tensor transfers to other servers and
 /// between its own sessions, its device queries and its telemetry.
-pub struct SessionServices<B: BackendIr, T> {
+pub struct SessionServices<B: IrBackend, T> {
     pub transfer: Arc<T>,
     pub local_comm: Arc<LocalCommService<B>>,
     pub queries: DeviceQueries<B>,
@@ -91,7 +91,7 @@ pub struct SessionServices<B: BackendIr, T> {
 /// these comm services.
 pub(crate) struct SessionHandler<B, T>
 where
-    B: BackendIr,
+    B: IrBackend,
     T: TensorTransfer<B>,
 {
     session_id: SessionId,
@@ -120,7 +120,7 @@ where
 
 impl<B, T> SessionHandler<B, T>
 where
-    B: BackendIr,
+    B: IrBackend,
     T: TensorTransfer<B>,
 {
     /// Start the session worker; the worker runs until every clone of the returned sender is
@@ -922,7 +922,7 @@ mod tests {
 
     struct NoTransfer;
 
-    impl<B: BackendIr> TensorTransfer<B> for NoTransfer {
+    impl<B: IrBackend> TensorTransfer<B> for NoTransfer {
         async fn expose_data(&self, _: TensorData, _: u32, _: TransferCapability, _: PeerId) {}
 
         async fn download_tensor(&self, _: PeerAddr, _: TransferCapability) -> Option<TensorData> {
