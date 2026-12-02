@@ -61,7 +61,7 @@ conflicts with it (E0119); delete the handwritten one.
   not read whole, instead of gathering their inputs. `gather` and `scatter` keep a split of any
   input along a dim they do not index, where every input has the same length, and `select_assign`
   one of its tensor or values. `gather_nd` and `scatter_nd` keep a split of a dim the index tuples
-  do not address. Module ops other than attention still gather.
+  do not address.
   ([#6576](https://github.com/tracel-ai/burn/pull/6576))
 
 - On a sharded compute device, a quantized tensor whose scales are all per block stays split
@@ -83,6 +83,20 @@ conflicts with it (E0119); delete the handwritten one.
   `ShardingError` has a new `SplitGathered` variant.
   ([#6612](https://github.com/tracel-ai/burn/pull/6612))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+
+- On a sharded compute device, pools, `interpolate`, convolutions and their gradients keep a split
+  of the batch or the channels instead of gathering their inputs, and `unfold4d` one of the batch.
+  `batch_norm` keeps any split of its input, and `layer_norm` one of any dim it does not normalize.
+  A convolution can split its output channels. Without a bias it can also sum over split input
+  channels.
+  FP16 and BF16 convolutions and their gradients keep the dimension they sum over whole.
+  Grouped convolutions split only along the batch.
+  `embedding` and its gradient keep a split of the indices or of the table's columns. An FP16 or
+  BF16 gradient gathers a split of the indices. Splits of spatial dims still gather, as do
+  deformable convolutions and CTC loss.
+  Exhaustive matches on `burn_shard::OpKind` must handle `Spatial`, `PerChannel`, `Embedding`,
+  `EmbeddingBackward` and `Conv`.
+  ([#6601](https://github.com/tracel-ai/burn/pull/6601))
 
 #### Compilation and autotuning
 
