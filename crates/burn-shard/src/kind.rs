@@ -65,8 +65,8 @@ pub enum OpKind<'a> {
     /// like a pool over batch and channels. Every input and the output have its first's leading
     /// dims.
     Spatial { leading: usize },
-    /// Per element of its first input, each further input holding one entry per channel of its
-    /// dim 1, like a batch norm with its statistics.
+    /// Per element of its first input, each further input a `[C]` tensor holding one entry per
+    /// channel of its dim 1, like a batch norm with its statistics.
     PerChannel,
     /// The rows of its first input, a table, at the indices of its second, each row a new last
     /// dim.
