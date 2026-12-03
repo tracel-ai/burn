@@ -251,6 +251,23 @@ pub enum IntDType {
     U8,
 }
 
+impl IntDType {
+    /// Whether every zero-based index along an axis of this length fits in this dtype.
+    pub fn can_index_axis(self, axis_len: usize) -> bool {
+        let max_index = axis_len.saturating_sub(1);
+        match self {
+            Self::I8 => i8::try_from(max_index).is_ok(),
+            Self::I16 => i16::try_from(max_index).is_ok(),
+            Self::I32 => i32::try_from(max_index).is_ok(),
+            Self::I64 => i64::try_from(max_index).is_ok(),
+            Self::U8 => u8::try_from(max_index).is_ok(),
+            Self::U16 => u16::try_from(max_index).is_ok(),
+            Self::U32 => u32::try_from(max_index).is_ok(),
+            Self::U64 => true,
+        }
+    }
+}
+
 impl From<DType> for IntDType {
     fn from(value: DType) -> Self {
         match value {
