@@ -268,7 +268,7 @@ impl<B: Backend> AutodiffTensor<B> {
     ///
     /// # Panics
     ///
-    /// Nested autodiff gradients cannot be synchronized across ranks.
+    /// With the `std` feature, registering a nested autodiff gradient for synchronization panics.
     pub fn grad_distributed(mut self, param_id: DistributedParamId) -> Self {
         self.node = Node::new(
             vec![],

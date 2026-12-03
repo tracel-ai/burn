@@ -636,7 +636,7 @@ fn gen_backend_call(
 ) -> TokenStream2 {
     let b_ident = &backend.ident;
     let paths = routing::RoutingPaths::extension();
-    let invoke = routing::invoke(op, &paths);
+    let invoke = routing::invoke(op, &paths, routing::Target::Concrete(b_ident));
     let wrap_out = routing::wrap_output(&op.output, &paths, route, quote!(__output));
 
     quote! {

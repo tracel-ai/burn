@@ -448,7 +448,7 @@ fn routing_candidate(
     }
 }
 
-pub fn invoke(operation: &Operation, paths: &RoutingPaths) -> TokenStream {
+pub fn invoke(operation: &Operation, paths: &RoutingPaths, target: Target<'_>) -> TokenStream {
     match &operation.invocation {
         Invocation::Body(body) => quote!(let __output = #body;),
         Invocation::Trait {
@@ -467,10 +467,16 @@ pub fn invoke(operation: &Operation, paths: &RoutingPaths) -> TokenStream {
             } else {
                 call
             };
-            let await_output = await_call.then(|| quote!(.await));
-            quote! {
-                let __output = #call #await_output;
-            }
+            let output = match (await_call, target) {
+                // An extension on Autodiff<Dispatch> can forward to this same dispatch future.
+                (true, Target::Autodiff { .. }) => quote!({
+                    extern crate alloc;
+                    alloc::boxed::Box::pin(#call).await
+                }),
+                (true, Target::Concrete(_)) => quote!(#call.await),
+                (false, _) => call,
+            };
+            quote!(let __output = #output;)
         }
     }
 }
@@ -894,7 +900,7 @@ fn route_fragments(
         autodiff_cfg,
         selected,
     );
-    let concrete_invoke = invoke(operation, paths);
+    let concrete_invoke = invoke(operation, paths, Target::Concrete(backend));
     let concrete_disabled = wrap_output(
         &operation.output,
         paths,
@@ -933,14 +939,9 @@ pub fn autodiff_route(
 ) -> TokenStream {
     let dispatch_root = &paths.dispatch_root;
     let backend_alias = &paths.backend_alias;
-    let inputs = extract_inputs(
-        operation,
-        paths,
-        Target::Autodiff { check_backend },
-        None,
-        None,
-    );
-    let invoke = invoke(operation, paths);
+    let target = Target::Autodiff { check_backend };
+    let inputs = extract_inputs(operation, paths, target, None, None);
+    let invoke = invoke(operation, paths, target);
     let output = wrap_output(
         &operation.output,
         paths,

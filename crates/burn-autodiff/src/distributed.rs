@@ -50,7 +50,7 @@ impl<B: Backend> DistributedRegistration for DistributedGradientRegistration<B> 
 
             if *n_required == 0 {
                 let gradient = container
-                    .get::<TensorPrimitive<B>>(&id.value)
+                    .remove::<TensorPrimitive<B>>(&id.value)
                     .unwrap()
                     .tensor();
                 let reduced = self.reduced.clone();
@@ -71,5 +71,39 @@ impl<B: Backend> DistributedRegistration for DistributedGradientRegistration<B> 
         for (id, gradient) in self.reduced.lock().unwrap().drain(..) {
             container.register::<TensorPrimitive<B>>(id, TensorPrimitive::Float(gradient));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use burn_backend::{TensorData, ops::FloatTensorOps};
+    use burn_flex::{Flex, FlexDevice};
+
+    #[test]
+    fn final_registration_moves_gradient_until_collective_finishes() {
+        let id = NodeId::new();
+        let params = DistributedParams {
+            param_id: Default::default(),
+        };
+        let mut registration = Box::new(DistributedGradientRegistration::<Flex>::new(
+            HashMap::from([(id, 1)]),
+            HashMap::from([(id, params)]),
+            FlexDevice,
+        ));
+        let mut container = TensorContainer::new();
+        let data = TensorData::from([2.0f32, 3.0]);
+        let gradient = Flex::float_from_data(data.clone(), &FlexDevice);
+        container.register(id.value, TensorPrimitive::<Flex>::Float(gradient));
+
+        registration.on_register(&id, &mut container);
+        assert!(container.is_empty());
+        registration.finish(&mut container);
+
+        let gradient = container
+            .remove::<TensorPrimitive<Flex>>(&id.value)
+            .unwrap();
+        let result = burn_backend::read_sync(Flex::float_into_data(gradient.tensor())).unwrap();
+        result.assert_eq(&data, true);
     }
 }

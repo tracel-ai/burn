@@ -1260,6 +1260,7 @@ mod autodiff_representation {
         Dispatch::float_add(tracked, malformed);
     }
 
+    #[cfg(feature = "std")]
     #[test]
     #[should_panic(expected = "Distributed backward does not support nested autodiff")]
     fn nested_parameter_rejects_distributed_registration() {

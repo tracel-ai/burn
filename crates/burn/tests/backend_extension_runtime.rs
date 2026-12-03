@@ -81,6 +81,37 @@ fn all_tensorless_input_panics() {
 }
 
 #[cfg(feature = "autodiff")]
+mod async_autodiff {
+    use super::*;
+    use burn::backend::autodiff::checkpoint::strategy::CheckpointStrategy;
+    use burn::backend::{Autodiff, AutodiffBackend};
+
+    #[backend_extension(Autodiff, Flex)]
+    trait CountLevels: burn::backend::Backend {
+        async fn levels(x: FloatTensor<Self>) -> usize;
+    }
+
+    impl CountLevels for Flex {
+        async fn levels(_x: FloatTensor<Self>) -> usize {
+            0
+        }
+    }
+
+    impl<B: CountLevels, C: CheckpointStrategy> CountLevels for Autodiff<B, C> {
+        async fn levels(x: FloatTensor<Self>) -> usize {
+            1 + B::levels(Self::inner(x)).await
+        }
+    }
+
+    #[test]
+    fn async_extension_forwards_through_each_autodiff_level() {
+        let x = Tensor::<1>::from_floats([1.0], &Device::flex()).into_dispatch();
+        let x = Dispatch::from_inner(Dispatch::from_inner(x));
+        assert_eq!(burn_std::future::block_on(Dispatch::levels(x)), 2);
+    }
+}
+
+#[cfg(feature = "autodiff")]
 mod associated_integer_output {
     use super::*;
     use burn::backend::autodiff::checkpoint::strategy::CheckpointStrategy;
