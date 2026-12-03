@@ -832,6 +832,15 @@ Capture preserves explicit backend keys. Implicit random operations (`Tensor::ra
 `random_like`) during capture are unsupported and panic; capture does not allocate seeds or
 own a random generator.
 
+#### Sorting
+
+- Integer `argsort` and `sort_with_indices` return indices in the device's configured integer dtype,
+  matching float sorts. Sorts that return indices, `argtopk`, and `topk_with_indices` now panic if
+  that dtype cannot represent every index along the selected axis. Configure a wider integer dtype
+  for longer axes. **Breaking for third-party backends:** Accept an `indices_dtype: IntDType`
+  argument in `IntTensorOps::int_argsort` and `int_sort_with_indices` and return indices of that
+  dtype. Upgrade remote clients and servers together for protocol version 18.
+
 #### Tensor chunking
 
 - Fix `chunk` panicking when the requested number of chunks cannot all be filled. It now returns
@@ -873,6 +882,16 @@ own a random generator.
   ([#6058](https://github.com/tracel-ai/burn/pull/6058))
 
 #### Tensor reductions
+
+- Integer `argmax`, `argmin`, `argtopk`, `max_dim_with_indices`, `min_dim_with_indices`, and
+  `topk_with_indices` return indices in the device's configured integer dtype. Paired values keep
+  the input dtype. Index-returning reductions panic if the configured dtype cannot represent every
+  position along the reduced axis, including for float and quantized inputs. Configure a wider
+  integer dtype for longer axes. CubeCL indexed reductions support axis lengths up to `u32::MAX`.
+
+- **Breaking for third-party backends:** Add a final `indices_dtype: IntDType` argument to the six
+  corresponding `IntTensorOps` methods and return indices of that dtype. Upgrade remote clients
+  and servers together for protocol version 19.
 
 - Autotune CubeCL `sum_dims` between folded reductions and a copy followed by one reduction,
   including the copy cost. Tuning anchors shapes and strides to reuse plan choices across nearby

@@ -251,6 +251,30 @@ pub enum IntDType {
     U8,
 }
 
+impl IntDType {
+    /// Returns the largest integer representable by this dtype.
+    ///
+    /// ```
+    /// use burn_std::IntDType;
+    ///
+    /// assert_eq!(IntDType::I8.max_value(), 127);
+    /// assert_eq!(IntDType::U8.max_value(), 255);
+    /// assert_eq!(IntDType::U64.max_value(), u64::MAX);
+    /// ```
+    pub const fn max_value(self) -> u64 {
+        match self {
+            Self::I8 => i8::MAX as u64,
+            Self::I16 => i16::MAX as u64,
+            Self::I32 => i32::MAX as u64,
+            Self::I64 => i64::MAX as u64,
+            Self::U8 => u8::MAX as u64,
+            Self::U16 => u16::MAX as u64,
+            Self::U32 => u32::MAX as u64,
+            Self::U64 => u64::MAX,
+        }
+    }
+}
+
 impl From<DType> for IntDType {
     fn from(value: DType) -> Self {
         match value {
