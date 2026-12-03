@@ -4,7 +4,8 @@
 
 //! Optimizers and learning rate schedulers for Burn.
 //!
-//! Applications use these through `burn::optim`, `burn::lr_scheduler` and `burn::grad_clipping`.
+//! Applications use these through `burn::optim`, `burn::ema`, `burn::lr_scheduler` and
+//! `burn::grad_clipping`.
 //! An optimizer is built from its config and applied to a module with gradients from a backward pass:
 //!
 //! ```rust,ignore
@@ -17,6 +18,7 @@
 //!   with momentum, weight decay and gradient accumulation helpers.
 //! - [`lr_scheduler`]: constant, step, exponential, linear, cosine, Noam, and sequential or
 //!   composed schedules.
+//! - [`ema`]: exponential moving average of module parameters.
 //! - [`grad_clipping`]: clipping by value or by norm.
 //!
 //! # Feature flags
@@ -31,6 +33,10 @@ extern crate alloc;
 /// Optimizer module.
 mod optim;
 pub use optim::*;
+
+/// Exponential moving average module.
+pub mod ema;
+pub use ema::*;
 
 /// Gradient clipping module.
 pub mod grad_clipping;
