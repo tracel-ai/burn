@@ -9,8 +9,5 @@ burn = { workspace = true, features = ["std", "external"] }
 # Use Flex as an ordinary backend dependency, selected by Device::external.
 burn-flex = { workspace = true, features = ["std"] }
 
-[dev-dependencies]
-burn = { workspace = true, features = ["autodiff"] }
-
 [lints]
 workspace = true

@@ -195,7 +195,7 @@ pub(crate) fn handle_backend_tests(
             "burn-backend-tests/flex,burn-backend-tests/cpu,burn-backend-tests/std",
             "burn-core/flex,burn-core/cpu,burn-core/std",
             "burn-dispatch/flex,burn-dispatch/cpu,burn-dispatch/std,burn-dispatch/autodiff",
-            "burn/flex,burn/cpu,burn/std,burn/autodiff,burn/extension,burn/optim",
+            "burn/flex,burn/cpu,burn/std,burn/autodiff,burn/extension,burn/external,burn/optim",
         ]
         .join(",");
         // Dispatch unit tests and transfer integration targets share the same CPU stack.
@@ -478,15 +478,6 @@ fn handle_crate_tests(
             "std with graph capture",
         )?;
     } else {
-        // Resolve the consumer independently so workspace features cannot enable Flex dispatch.
-        build_helpers::custom_crates_tests(
-            vec!["external-backend"],
-            handle_test_args(&[], args.release),
-            None,
-            None,
-            "external backend consumer",
-        )?;
-
         // The relocated websocket FFT test requires explicit server features.
         #[cfg(target_os = "linux")]
         if !args.exclude.iter().any(|name| name == "burn-signal") {
