@@ -130,15 +130,16 @@ let x = Tensor::<1>::from_floats([1.0, 2.0], &device);
 let squares = x.clone() * x;
 ```
 
-Construct the device once and clone it to share it. Each constructor creates a distinct logical
-device with its own tensor handles, even if two native devices have the same index. Use
-`to_device` to move values between them. With `autodiff` enabled, `device.autodiff()` supports
-gradient tracking.
+Each call to `Device::external` creates a distinct logical device, even for the same native
+device. As with other Burn devices, use `tensor.to_device(&device)` to move a tensor to it.
+With the `autodiff` feature enabled, use `device.autodiff()` to create a device for gradient
+tracking.
 
-A provider implements Burn's `Backend` trait and the handle conversions in `burn_ir::IrBackend`.
-If its native tensor primitives carry their full shape, `#[derive(burn_ir::IrBackend)]` implements
-the conversions using `HandleKind<Self>`. Backends that reconstruct a tensor from a resource
-handle and a separate shape can implement the trait directly.
+A backend provider implements Burn's `Backend` and `burn_ir::IrBackend` traits. Eager backends
+like Flex can use `#[derive(burn_ir::IrBackend)]` when their tensor primitives carry their shapes.
+The derive stores each whole primitive in a `HandleKind<Self>`. CubeCL's `CubeBackend` implements
+the trait directly because its fusion runtime reconstructs a tensor from a `CubeFusionHandle`
+and the shape supplied by the IR.
 
 The external device interprets built-in operations locally as they are submitted.
 
