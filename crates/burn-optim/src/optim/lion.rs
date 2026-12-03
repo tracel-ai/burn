@@ -1,6 +1,6 @@
 use burn_core as burn;
 
-use crate::{LearningRate, RecordState, grad_clipping::GradientClippingConfig};
+use crate::{LearningRate, RecordState};
 use burn::config::Config;
 use burn::tensor::{Device, Tensor};
 
@@ -18,8 +18,6 @@ pub struct LionConfig {
     /// Decoupled weight decay factor.
     #[config(default = 0.0)]
     weight_decay: f32,
-    /// [Gradient clipping](GradientClippingConfig) configuration.
-    grad_clipping: Option<GradientClippingConfig>,
 }
 
 /// Lion (EvoLved Sign Momentum) optimizer.
@@ -49,10 +47,8 @@ pub struct LionState<const D: usize> {
 impl LionConfig {
     /// Build a [`Lion`] from the config.
     ///
-    /// The bare optimizer, which
-    /// [`ModuleOptimizer::with_group`](crate::ModuleOptimizer::with_group) takes to
-    /// optimize one parameter group. [`init`](Self::init) is the whole-module
-    /// counterpart, and the only one that applies the configured gradient clipping.
+    /// Pass this optimizer to [`ModuleOptimizer::with_group`] to update one parameter group.
+    /// Use [`Self::init`] to update the whole module.
     pub fn build(&self) -> Lion {
         Lion {
             beta_1: self.beta_1,
@@ -63,11 +59,7 @@ impl LionConfig {
 
     /// Initialize a Lion optimizer for a module.
     pub fn init(&self) -> ModuleOptimizer {
-        let mut optim = ModuleOptimizer::from(self.build());
-        if let Some(config) = &self.grad_clipping {
-            optim = optim.with_grad_clipping(config.init());
-        }
-        optim
+        ModuleOptimizer::from(self.build())
     }
 }
 

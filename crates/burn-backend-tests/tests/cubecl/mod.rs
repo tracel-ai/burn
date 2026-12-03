@@ -16,6 +16,8 @@ mod conv_backward_data;
 mod conv_transpose2d;
 mod conv_transpose3d;
 mod cross;
+#[cfg(feature = "fusion")]
+mod fusion_operands;
 mod gather;
 mod interpolate_nearest;
 mod mask_fill;

@@ -6,7 +6,6 @@ use super::module_optimizer::ModuleOptimizer;
 use super::momentum::{Momentum, MomentumConfig, MomentumState};
 use crate::LearningRate;
 use crate::RecordState;
-use crate::grad_clipping::GradientClippingConfig;
 use burn::config::Config;
 use burn::tensor::Device;
 use burn::tensor::Tensor;
@@ -18,8 +17,6 @@ pub struct SgdConfig {
     weight_decay: Option<WeightDecayConfig>,
     /// [Momentum](MomentumConfig) config.
     momentum: Option<MomentumConfig>,
-    /// [Gradient Clipping](GradientClippingConfig) config.
-    gradient_clipping: Option<GradientClippingConfig>,
 }
 
 /// Optimizer that implements stochastic gradient descent with momentum.
@@ -41,10 +38,8 @@ pub struct SgdState<const D: usize> {
 impl SgdConfig {
     /// Build a [`Sgd`] from the config.
     ///
-    /// The bare optimizer, which
-    /// [`ModuleOptimizer::with_group`](crate::ModuleOptimizer::with_group) takes to
-    /// optimize one parameter group. [`init`](Self::init) is the whole-module
-    /// counterpart, and the only one that applies the configured gradient clipping.
+    /// Pass this optimizer to [`ModuleOptimizer::with_group`] to update one parameter group.
+    /// Use [`Self::init`] to update the whole module.
     pub fn build(&self) -> Sgd {
         Sgd {
             momentum: self.momentum.as_ref().map(Momentum::new),
@@ -54,11 +49,7 @@ impl SgdConfig {
 
     /// Initializes the SGD optimizer from the configuration.
     pub fn init(&self) -> ModuleOptimizer {
-        let mut optim = ModuleOptimizer::from(self.build());
-        if let Some(config) = &self.gradient_clipping {
-            optim = optim.with_grad_clipping(config.init());
-        }
-        optim
+        ModuleOptimizer::from(self.build())
     }
 }
 
@@ -219,7 +210,6 @@ mod tests {
                 dampening: 0.1,
                 nesterov: true,
             }),
-            gradient_clipping: None,
         }
         .init()
     }
