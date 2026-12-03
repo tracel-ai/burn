@@ -252,18 +252,25 @@ pub enum IntDType {
 }
 
 impl IntDType {
-    /// Whether every zero-based index along an axis of this length fits in this dtype.
-    pub fn can_index_axis(self, axis_len: usize) -> bool {
-        let max_index = axis_len.saturating_sub(1);
+    /// Returns the largest integer representable by this dtype.
+    ///
+    /// ```
+    /// use burn_std::IntDType;
+    ///
+    /// assert_eq!(IntDType::I8.max_value(), 127);
+    /// assert_eq!(IntDType::U8.max_value(), 255);
+    /// assert_eq!(IntDType::U64.max_value(), u64::MAX);
+    /// ```
+    pub const fn max_value(self) -> u64 {
         match self {
-            Self::I8 => i8::try_from(max_index).is_ok(),
-            Self::I16 => i16::try_from(max_index).is_ok(),
-            Self::I32 => i32::try_from(max_index).is_ok(),
-            Self::I64 => i64::try_from(max_index).is_ok(),
-            Self::U8 => u8::try_from(max_index).is_ok(),
-            Self::U16 => u16::try_from(max_index).is_ok(),
-            Self::U32 => u32::try_from(max_index).is_ok(),
-            Self::U64 => true,
+            Self::I8 => i8::MAX as u64,
+            Self::I16 => i16::MAX as u64,
+            Self::I32 => i32::MAX as u64,
+            Self::I64 => i64::MAX as u64,
+            Self::U8 => u8::MAX as u64,
+            Self::U16 => u16::MAX as u64,
+            Self::U32 => u32::MAX as u64,
+            Self::U64 => u64::MAX,
         }
     }
 }

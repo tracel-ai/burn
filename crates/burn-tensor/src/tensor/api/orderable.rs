@@ -269,7 +269,7 @@ where
     }
 
     /// Returns the `k` largest elements of the given input tensor along a given dimension.
-    /// Also returns the indices.
+    /// The values retain the input dtype and the indices use the device's configured integer dtype.
     ///
     /// # Arguments
     ///
@@ -303,14 +303,14 @@ where
     /// // [[0], [2]]
     /// ```
     pub fn topk_with_indices<I: AsIndex>(self, k: usize, dim: I) -> (Self, Tensor<D, Int>) {
-        let (dim, _) = self.checked_index_dim(dim, "Top K With Indices");
+        let (dim, indices_dtype) = self.checked_index_dim(dim, "Top K With Indices");
         check!(TensorCheck::topk(
             "Top K With Indices",
             k,
             dim,
             &self.shape()
         ));
-        let (values, indices) = K::topk_with_indices(self.primitive, dim, k);
+        let (values, indices) = K::topk_with_indices(self.primitive, dim, k, indices_dtype);
         (Tensor::new(values), Tensor::new(indices))
     }
 
@@ -648,6 +648,7 @@ where
     }
 
     /// Applies the argmax function along the given dimension and returns an integer tensor.
+    /// The indices use the device's configured integer dtype.
     ///
     /// # Arguments
     ///
@@ -659,6 +660,10 @@ where
     /// For floating-point tensors, NaNs take precedence over non-NaN values. If a reduced slice
     /// contains multiple NaNs, the lowest coordinate along `dim` is returned. Non-NaN ties also
     /// return the lowest coordinate.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the device's configured integer dtype cannot represent every index along `dim`.
     ///
     /// # Example
     ///
@@ -676,11 +681,12 @@ where
     /// assert_eq!(index, 1);
     /// ```
     pub fn argmax(self, dim: impl AsIndex) -> Tensor<D, Int> {
-        let dim = unwrap_dim_index(dim.try_dim_index(D), "Argmax");
-        Tensor::new(K::argmax(self.primitive, dim))
+        let (dim, indices_dtype) = self.checked_index_dim(dim, "Argmax");
+        Tensor::new(K::argmax(self.primitive, dim, indices_dtype))
     }
 
     /// Applies the argtopk function along the given dimension and returns an integer tensor.
+    /// The indices use the device's configured integer dtype.
     ///
     /// # Arguments
     ///
@@ -703,9 +709,9 @@ where
     /// println!("{:?}", tensor.shape());
     /// ```
     pub fn argtopk(self, k: usize, dim: impl AsIndex) -> Tensor<D, Int> {
-        let (dim, _) = self.checked_index_dim(dim, "Argtopk");
+        let (dim, indices_dtype) = self.checked_index_dim(dim, "Argtopk");
         assert!(self.shape()[dim] > k);
-        Tensor::new(K::argtopk(self.primitive, dim, k))
+        Tensor::new(K::argtopk(self.primitive, dim, k, indices_dtype))
     }
 
     /// Find the maximum value.
@@ -733,11 +739,15 @@ where
 
     /// Find the maximum value along the given dimension.
     ///
-    /// Also returns the indices.
+    /// The values retain the input dtype and the indices use the device's configured integer dtype.
     ///
     /// For floating-point tensors, a NaN in a reduced slice produces a NaN value. The returned
     /// index is the lowest coordinate containing NaN. Non-NaN ties also return the lowest
     /// coordinate.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the device's configured integer dtype cannot represent every index along `dim`.
     ///
     /// # Example
     ///
@@ -753,9 +763,9 @@ where
     /// println!("{index}");
     /// ```
     pub fn max_dim_with_indices<I: AsIndex>(self, dim: I) -> (Self, Tensor<D, Int>) {
-        let dim = unwrap_dim_index(dim.try_dim_index(D), "Max Dim With Indices");
+        let (dim, indices_dtype) = self.checked_index_dim(dim, "Max Dim With Indices");
 
-        let (tensor, index) = K::max_dim_with_indices(self.primitive, dim);
+        let (tensor, index) = K::max_dim_with_indices(self.primitive, dim, indices_dtype);
 
         let tensor = Tensor::new(tensor);
         let index = Tensor::new(index);
@@ -887,6 +897,7 @@ where
     }
 
     /// Applies the argmin function along the given dimension and returns an integer tensor.
+    /// The indices use the device's configured integer dtype.
     ///
     /// # Arguments
     ///
@@ -898,6 +909,10 @@ where
     /// For floating-point tensors, NaNs take precedence over non-NaN values. If a reduced slice
     /// contains multiple NaNs, the lowest coordinate along `dim` is returned. Non-NaN ties also
     /// return the lowest coordinate.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the device's configured integer dtype cannot represent every index along `dim`.
     ///
     /// # Example
     ///
@@ -911,8 +926,8 @@ where
     /// // Shape { dims: [2, 1, 3] }
     /// ```
     pub fn argmin(self, dim: impl AsIndex) -> Tensor<D, Int> {
-        let dim = unwrap_dim_index(dim.try_dim_index(D), "Argmin");
-        Tensor::new(K::argmin(self.primitive, dim))
+        let (dim, indices_dtype) = self.checked_index_dim(dim, "Argmin");
+        Tensor::new(K::argmin(self.primitive, dim, indices_dtype))
     }
 
     /// Find the minimum value.
@@ -995,11 +1010,15 @@ where
 
     /// Find the minimum value along the given dimension.
     ///
-    /// Also returns the indices.
+    /// The values retain the input dtype and the indices use the device's configured integer dtype.
     ///
     /// For floating-point tensors, a NaN in a reduced slice produces a NaN value. The returned
     /// index is the lowest coordinate containing NaN. Non-NaN ties also return the lowest
     /// coordinate.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the device's configured integer dtype cannot represent every index along `dim`.
     ///
     /// # Example
     ///
@@ -1015,9 +1034,9 @@ where
     /// // [[1, 0, 0]]
     /// ```
     pub fn min_dim_with_indices<I: AsIndex>(self, dim: I) -> (Self, Tensor<D, Int>) {
-        let dim = unwrap_dim_index(dim.try_dim_index(D), "Min Dim With Indices");
+        let (dim, indices_dtype) = self.checked_index_dim(dim, "Min Dim With Indices");
 
-        let (tensor, index) = K::min_dim_with_indices(self.primitive, dim);
+        let (tensor, index) = K::min_dim_with_indices(self.primitive, dim, indices_dtype);
 
         let tensor = Tensor::new(tensor);
         let index = Tensor::new(index);

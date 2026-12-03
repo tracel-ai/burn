@@ -398,6 +398,15 @@ fn argsort(shape: &[usize]) -> Vec<usize> {
     indices
 }
 
+/// CubeK carries the axis length and positions of an indexed reduction in `u32`.
+fn check_indexed_axis_len(axis_len: usize) {
+    assert!(
+        u32::try_from(axis_len).is_ok(),
+        "CubeK indexed reductions support axis lengths up to {}, got {axis_len}",
+        u32::MAX
+    );
+}
+
 /// Reduce the given `axis` of the `input` tensor using the instruction `Rd` and the given [strategy](KernelReduceStrategy).
 ///
 /// Return an error if `strategy` is `Specific(strategy)` and the specified strategy is not supported by the `client`.
@@ -405,6 +414,11 @@ fn argsort(shape: &[usize]) -> Vec<usize> {
 ///
 /// If there is no error, the output is a tensor with decreasing strides
 /// where the shape of reduced dim is set to 1 but all shape are similar to the input.
+///
+/// # Panics
+///
+/// Panics when the reduction produces indices and the nonempty result requires an axis
+/// longer than `u32::MAX`.
 pub fn reduce_dim(
     input: CubeTensor,
     output_dtype: Option<DType>,
@@ -452,6 +466,9 @@ pub fn reduce_dim(
     }
 
     let device = input.device.clone();
+    if config.carrier().carries_indices() {
+        check_indexed_axis_len(axis_length);
+    }
     let workspace = reduce_workspace(&client, &input, dim, config, elements, false);
     let tensors = ReduceTensors::checked(
         &client,
@@ -476,6 +493,10 @@ pub fn reduce_dim(
 /// config is an alias of its value counterpart here, since both halves are written either
 /// way. Any other operation returns [`ReduceError::IndicesUnsupported`]. Both outputs are
 /// contiguous with the reduced `dim` set to `k` for top-k and `1` otherwise.
+///
+/// # Panics
+///
+/// Panics when the result is nonempty and the reduced axis is longer than `u32::MAX`.
 pub fn reduce_dim_with_indices(
     input: CubeTensor,
     indices_dtype: DType,
@@ -533,6 +554,7 @@ pub fn reduce_dim_with_indices(
     let client = input.client.clone();
 
     let device = input.device.clone();
+    check_indexed_axis_len(input.meta.shape[dim]);
     let workspace = reduce_workspace(&client, &input, dim, config, elements, true);
     let tensors = ReduceTensors::checked_with_indices(
         &client,
@@ -655,5 +677,19 @@ impl Default for KernelReduceStrategy {
 
         #[cfg(not(feature = "autotune"))]
         return Self::Unspecified;
+    }
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod tests {
+    use super::check_indexed_axis_len;
+
+    #[test]
+    #[should_panic(
+        expected = "CubeK indexed reductions support axis lengths up to 4294967295, got 4294967296"
+    )]
+    fn indexed_axis_length_must_fit_u32() {
+        check_indexed_axis_len(u32::MAX as usize);
+        check_indexed_axis_len(u32::MAX as usize + 1);
     }
 }

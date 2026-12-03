@@ -734,25 +734,36 @@ impl<R: RouterChannel> IntTensorOps<Self> for BackendRouter<R> {
             .output()
     }
 
-    fn int_argmax(tensor: IntTensor<Self>, dim: usize) -> IntTensor<Self> {
+    fn int_argmax(tensor: IntTensor<Self>, dim: usize, indices_dtype: IntDType) -> IntTensor<Self> {
         let client = tensor.client.clone();
-        let desc = ReduceDimOpIr::create(tensor.into_ir(), dim, 1, || client.create_empty_handle());
+        let desc =
+            ReduceDimOpIr::create_arg(tensor.into_ir(), dim, 1, indices_dtype.into(), || {
+                client.create_empty_handle()
+            });
 
         client
             .register(OperationIr::NumericInt(
-                desc.out.dtype,
+                desc.input.dtype,
                 NumericOperationIr::ArgMax(desc),
             ))
             .output()
     }
 
-    fn int_argtopk(tensor: IntTensor<Self>, dim: usize, k: usize) -> IntTensor<Self> {
+    fn int_argtopk(
+        tensor: IntTensor<Self>,
+        dim: usize,
+        k: usize,
+        indices_dtype: IntDType,
+    ) -> IntTensor<Self> {
         let client = tensor.client.clone();
-        let desc = ReduceDimOpIr::create(tensor.into_ir(), dim, k, || client.create_empty_handle());
+        let desc =
+            ReduceDimOpIr::create_arg(tensor.into_ir(), dim, k, indices_dtype.into(), || {
+                client.create_empty_handle()
+            });
 
         client
             .register(OperationIr::NumericInt(
-                desc.out.dtype,
+                desc.input.dtype,
                 NumericOperationIr::ArgTopK(desc),
             ))
             .output()
@@ -770,13 +781,16 @@ impl<R: RouterChannel> IntTensorOps<Self> for BackendRouter<R> {
             .output()
     }
 
-    fn int_argmin(tensor: IntTensor<Self>, dim: usize) -> IntTensor<Self> {
+    fn int_argmin(tensor: IntTensor<Self>, dim: usize, indices_dtype: IntDType) -> IntTensor<Self> {
         let client = tensor.client.clone();
-        let desc = ReduceDimOpIr::create(tensor.into_ir(), dim, 1, || client.create_empty_handle());
+        let desc =
+            ReduceDimOpIr::create_arg(tensor.into_ir(), dim, 1, indices_dtype.into(), || {
+                client.create_empty_handle()
+            });
 
         client
             .register(OperationIr::NumericInt(
-                desc.out.dtype,
+                desc.input.dtype,
                 NumericOperationIr::ArgMin(desc),
             ))
             .output()
@@ -858,14 +872,15 @@ impl<R: RouterChannel> IntTensorOps<Self> for BackendRouter<R> {
         tensor: IntTensor<Self>,
         dim: usize,
         k: usize,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Self>, IntTensor<Self>) {
         // Forwarded explicitly rather than left to the trait default: the default would run
         // its own sort here and never reach the backend's fused top-k.
-        let dtype = tensor.dtype;
         let client = tensor.client.clone();
-        let desc = TopKWithIndicesOpIr::create(tensor.into_ir(), dim, k, dtype, || {
-            client.create_empty_handle()
-        });
+        let desc =
+            TopKWithIndicesOpIr::create(tensor.into_ir(), dim, k, indices_dtype.into(), || {
+                client.create_empty_handle()
+            });
 
         client
             .register(OperationIr::NumericInt(
@@ -879,12 +894,13 @@ impl<R: RouterChannel> IntTensorOps<Self> for BackendRouter<R> {
     fn int_max_dim_with_indices(
         tensor: IntTensor<Self>,
         dim: usize,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Self>, IntTensor<Self>) {
-        let dtype = tensor.dtype;
         let client = tensor.client.clone();
-        let desc = ReduceDimWithIndicesOpIr::create(tensor.into_ir(), dim, dtype, || {
-            client.create_empty_handle()
-        });
+        let desc =
+            ReduceDimWithIndicesOpIr::create(tensor.into_ir(), dim, indices_dtype.into(), || {
+                client.create_empty_handle()
+            });
 
         client
             .register(OperationIr::NumericInt(
@@ -946,16 +962,17 @@ impl<R: RouterChannel> IntTensorOps<Self> for BackendRouter<R> {
     fn int_min_dim_with_indices(
         tensor: IntTensor<Self>,
         dim: usize,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Self>, IntTensor<Self>) {
-        let dtype = tensor.dtype;
         let client = tensor.client.clone();
-        let desc = ReduceDimWithIndicesOpIr::create(tensor.into_ir(), dim, dtype, || {
-            client.create_empty_handle()
-        });
+        let desc =
+            ReduceDimWithIndicesOpIr::create(tensor.into_ir(), dim, indices_dtype.into(), || {
+                client.create_empty_handle()
+            });
 
         client
             .register(OperationIr::NumericInt(
-                desc.out.dtype,
+                desc.tensor.dtype,
                 NumericOperationIr::MinDimWithIndices(desc),
             ))
             .outputs()

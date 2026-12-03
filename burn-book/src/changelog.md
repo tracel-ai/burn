@@ -883,6 +883,16 @@ own a random generator.
 
 #### Tensor reductions
 
+- Integer `argmax`, `argmin`, `argtopk`, `max_dim_with_indices`, `min_dim_with_indices`, and
+  `topk_with_indices` return indices in the device's configured integer dtype. Paired values keep
+  the input dtype. Index-returning reductions panic if the configured dtype cannot represent every
+  position along the reduced axis, including for float and quantized inputs. Configure a wider
+  integer dtype for longer axes. CubeCL indexed reductions support axis lengths up to `u32::MAX`.
+
+- **Breaking for third-party backends:** Add a final `indices_dtype: IntDType` argument to the six
+  corresponding `IntTensorOps` methods and return indices of that dtype. Upgrade remote clients
+  and servers together for protocol version 19.
+
 - Autotune CubeCL `sum_dims` between folded reductions and a copy followed by one reduction,
   including the copy cost. Tuning anchors shapes and strides to reuse plan choices across nearby
   workloads; Full autotuning keeps exact shapes and strides.
