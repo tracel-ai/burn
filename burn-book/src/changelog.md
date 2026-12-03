@@ -362,6 +362,10 @@ Reports also include the measured cost of a kernel launch.
   [#6353](https://github.com/tracel-ai/burn/pull/6353),
   [#6354](https://github.com/tracel-ai/burn/pull/6354)) [@antimora](https://github.com/antimora)
 
+- Speed up Flex CPU F32 `erf`, GELU, and GELU backward on SIMD targets with hardware fused
+  multiply-add. ([#6676](https://github.com/tracel-ai/burn/pull/6676))
+  [@Kostyanikov](https://github.com/Kostyanikov)
+
 - Speed up Flex CPU `clamp` and `sign` by letting their loops vectorize, and run F32/F64 `powi`
   with integer exponents other than 0, ±1 and ±2 with SIMD, matching the scalar results bit for
   bit. ([#6351](https://github.com/tracel-ai/burn/pull/6351)) [@antimora](https://github.com/antimora)
@@ -620,6 +624,13 @@ included.
   the session. ([#6598](https://github.com/tracel-ai/burn/pull/6598))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
+- Iroh endpoints send segmentation-offloaded (GSO) batches again, now that Iroh 1.6 stops sending
+  them after the kernel refuses one. **Breaking:** `RemoteConfig::iroh_segmentation_offload` is
+  removed; drop it from code that builds a `RemoteConfig` field by field. An
+  `iroh_segmentation_offload` key under `[remote]` in `burn.toml` is ignored.
+  ([#6721](https://github.com/tracel-ai/burn/pull/6721))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+
 #### Sharded compute devices
 
 Experimental: with the `shard` feature, `Device::shard_options(&devices).init()` makes one device
@@ -795,6 +806,12 @@ whose tensors are split over `devices` (crate `burn-shard`).
   format of its value (`QuantValue::Index4`), and `QuantValue` also names `F32`, `F16` and
   `BF16`, which no quantized tensor holds (`quantizable` refuses them). Saved schemes read back
   unchanged. ([#6668](https://github.com/tracel-ai/burn/pull/6668))
+
+- Add `TensorData::from_quantized_parts` and `QuantizedBytes::from_parts`, which build quantized
+data from codes and scales already in their stored encoding, without decoding them.
+
+- **Breaking:** `DataError` has a new `QuantizedParts` variant; an exhaustive `match` on
+  `DataError` needs an arm for it.
 
 #### Random operation keys
 
@@ -1256,6 +1273,12 @@ See [optimizer-step metrics](./building-blocks/metric.md#optimizer-step-metrics)
 
 #### Optimizers
 
+- **Breaking:** Configure gradient clipping on `ModuleOptimizer` after `init()`. Replace
+  `with_grad_clipping(Some(GradientClippingConfig::Norm(limit))).init()` with
+  `init().with_grad_clipping(GradientClipping::Norm(limit))`. SGD's old setter was
+  `with_gradient_clipping`. For saved configs, move `grad_clipping` (`gradient_clipping` for SGD)
+  out of the optimizer config and apply it at initialization. Old nested JSON fields are ignored.
+
 - Optimizer checkpoints restore each state tensor in its saved numeric dtype, so training can
   resume when an optimizer's accumulator precision differs from the device default.
 
@@ -1347,6 +1370,13 @@ let pack_tensor = tensor.into_pack();
 - Avoid repeated SafeTensors header parsing when loading models with many tensors.
   ([#6269](https://github.com/tracel-ai/burn/pull/6269))
   [@Arc000007](https://github.com/Arc000007)
+
+- Load quantized checkpoints that store each weight's codes and block scales as separate entries
+  (`<p>.weight` beside `<p>.scale`): `SafetensorsStore::with_grouping` takes a `TensorGrouping`
+  that names, for each file, the entries forming one quantized tensor and its `QuantScheme`, and the
+  store reads each group as one `QFloat` tensor without decoding it. The default, `NoGrouping`,
+  groups nothing. An entry at a dtype Burn has no plain tensor for (`F8_E4M3`, `F8_E8M0`, `F4`) now
+  fails naming the tensor, instead of failing the whole file.
 
 ### Extensions
 
