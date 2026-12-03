@@ -170,7 +170,9 @@ mod tests {
         all(feature = "wgpu-msl", target_vendor = "apple")
     ))]
     fn assert_fp4_dtypes(device: &cubecl::Device) {
-        use burn_backend::quantization::{QuantScheme, QuantStore, QuantValue, ScaleDtype};
+        use burn_backend::quantization::{
+            BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype,
+        };
 
         // FP8 block scale storage and software conversion support NVFP4 and MXFP4.
         let fp4 = QuantScheme::default()
