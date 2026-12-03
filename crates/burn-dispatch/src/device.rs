@@ -691,6 +691,17 @@ impl TryFrom<u16> for DispatchDeviceId {
 }
 
 impl DeviceOps for DispatchDevice {
+    #[cfg(feature = "external")]
+    fn settings_key(&self) -> (DeviceId, core::any::TypeId) {
+        match self {
+            Self::External(device) => device.settings_key(),
+            #[cfg(feature = "autodiff")]
+            Self::Autodiff(device) => device.inner.settings_key(),
+            #[allow(unreachable_patterns)]
+            _ => (self.id(), core::any::TypeId::of::<Self>()),
+        }
+    }
+
     fn defaults(&self) -> DeviceSettings {
         match self {
             #[cfg(not(backend_enabled))]

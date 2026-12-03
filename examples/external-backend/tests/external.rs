@@ -1,4 +1,4 @@
-use burn::tensor::{Device, Tensor};
+use burn::tensor::{DType, Device, FloatDType, Tensor};
 use burn_flex::{Flex, FlexDevice};
 
 #[test]
@@ -22,4 +22,17 @@ fn separate_clients_can_transfer_tensors() {
     assert_eq!(output.device(), second);
     assert_eq!(output.try_into_vec_as::<f32>().unwrap(), [5.0, 6.0]);
     assert_eq!(x.try_into_vec_as::<f32>().unwrap(), [2.0, 7.0]);
+}
+
+#[test]
+fn quantized_matmul_uses_the_configured_float_dtype() {
+    let mut device = Device::external::<Flex>(FlexDevice).unwrap();
+    device.configure(FloatDType::F64).unwrap();
+    let scheme = device.settings().quantization.scheme;
+    // Its square is not exactly representable in the provider's default f32.
+    let x = Tensor::<2>::from_floats([[4097.]], &device).quantize_dynamic(&scheme);
+    let value = x.clone().dequantize().into_scalar::<f64>();
+    let output = x.clone().matmul(x);
+    assert_eq!(output.dtype(), DType::F64);
+    assert_eq!(output.into_scalar::<f64>(), value * value);
 }
