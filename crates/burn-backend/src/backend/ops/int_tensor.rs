@@ -949,11 +949,12 @@ pub trait IntTensorOps<B: Backend> {
     ///
     /// * `tensor` - The tensor to get the maximum indices of.
     /// * `dim` - The dimension to get the maximum indices along.
+    /// * `indices_dtype` - The dtype of the returned indices. It must represent every index along `dim`.
     ///
     /// # Returns
     ///
     /// The indices of the maximum elements along the dimension.
-    fn int_argmax(tensor: IntTensor<B>, dim: usize) -> IntTensor<B>;
+    fn int_argmax(tensor: IntTensor<B>, dim: usize, indices_dtype: IntDType) -> IntTensor<B>;
 
     /// Gets the indices of the k maximum elements along a dimension.
     /// If two elements share the same value, it will be ordered by the lowest
@@ -964,15 +965,24 @@ pub trait IntTensorOps<B: Backend> {
     /// * `tensor` - The tensor to get the maximum indices of.
     /// * `dim` - The dimension to get the maximum indices along.
     /// * `k` - number of maximum elements.
+    /// * `indices_dtype` - The dtype of the returned indices. It must represent every index along `dim`.
     ///
     /// # Returns
     ///
     /// The indices of the maximum elements along the dimension.
-    fn int_argtopk(tensor: IntTensor<B>, dim: usize, k: usize) -> IntTensor<B> {
+    fn int_argtopk(
+        tensor: IntTensor<B>,
+        dim: usize,
+        k: usize,
+        indices_dtype: IntDType,
+    ) -> IntTensor<B> {
         let device = &tensor.device();
-        let dtype = get_or_init_device_settings::<B>(device).int_dtype;
-        let k_indices = B::int_arange(0..k as i64, device, dtype);
-        Self::int_select(Self::int_argsort(tensor, dim, true), dim, k_indices)
+        let k_indices = B::int_arange(0..k as i64, device, indices_dtype);
+        Self::int_select(
+            Self::int_argsort(tensor, dim, true, indices_dtype),
+            dim,
+            k_indices,
+        )
     }
 
     /// Gets the values of the k maximum elements along a dimension.
@@ -987,7 +997,7 @@ pub trait IntTensorOps<B: Backend> {
     /// The values of the maximum elements along the dimension.
     fn int_topk(tensor: IntTensor<B>, dim: usize, k: usize) -> IntTensor<B> {
         let device = &tensor.device();
-        let dtype = get_or_init_device_settings::<B>(device).int_dtype;
+        let dtype = crate::internal_index_dtype::<B>(device, k);
         let k_indices = Self::int_arange(0..k as i64, device, dtype);
         Self::int_select(Self::int_sort(tensor, dim, true), dim, k_indices)
     }
@@ -999,25 +1009,23 @@ pub trait IntTensorOps<B: Backend> {
     /// * `tensor` - The tensor to get the maximum values of.
     /// * `dim` - The dimension to get the maximum values along.
     /// * `k` - number of maximum elements.
+    /// * `indices_dtype` - The dtype of the returned indices. It must represent every index along `dim`.
     ///
     /// # Returns
     ///
     /// A tuple with the values of the k maximum elements along the dimension, and their indices.
     ///
-    /// The default sorts once and keeps the first `k` of each half. It deliberately does not
-    /// compose `int_topk` with `int_argtopk`: those default to a sort each, so that would sort
-    /// twice, and `int_argtopk` has no default at all, so backends that only sort could not
-    /// serve this. Backends whose top-k already carries both results should override this and
-    /// produce them in a single pass.
+    /// The default sorts once and keeps the first `k` values and indices. Backends with a
+    /// top-k kernel that computes both outputs should override this method.
     fn int_topk_with_indices(
         tensor: IntTensor<B>,
         dim: usize,
         k: usize,
+        indices_dtype: IntDType,
     ) -> (IntTensor<B>, IntTensor<B>) {
         let device = tensor.device();
-        let dtype = get_or_init_device_settings::<B>(&device).int_dtype;
-        let k_indices = Self::int_arange(0..k as i64, &device, dtype);
-        let (values, indices) = Self::int_sort_with_indices(tensor, dim, true);
+        let k_indices = Self::int_arange(0..k as i64, &device, indices_dtype);
+        let (values, indices) = Self::int_sort_with_indices(tensor, dim, true, indices_dtype);
 
         (
             Self::int_select(values, dim, k_indices.clone()),
@@ -1031,11 +1039,12 @@ pub trait IntTensorOps<B: Backend> {
     ///
     /// * `tensor` - The tensor to get the minimum indices of.
     /// * `dim` - The dimension to get the minimum indices along.
+    /// * `indices_dtype` - The dtype of the returned indices. It must represent every index along `dim`.
     ///
     /// # Returns
     ///
     /// The indices of the minimum elements along the dimension.
-    fn int_argmin(tensor: IntTensor<B>, dim: usize) -> IntTensor<B>;
+    fn int_argmin(tensor: IntTensor<B>, dim: usize, indices_dtype: IntDType) -> IntTensor<B>;
 
     /// Gets the maximum element in the tensor.
     ///
@@ -1064,7 +1073,8 @@ pub trait IntTensorOps<B: Backend> {
     ///
     /// The maximum element in the tensor along the dimension.
     fn int_max_dim(tensor: IntTensor<B>, dim: usize) -> IntTensor<B> {
-        let index = B::int_argmax(tensor.clone(), dim);
+        let dtype = crate::internal_index_dtype::<B>(&tensor.device(), tensor.shape()[dim]);
+        let index = B::int_argmax(tensor.clone(), dim, dtype);
         B::int_gather(dim, tensor, index)
     }
 
@@ -1074,12 +1084,17 @@ pub trait IntTensorOps<B: Backend> {
     ///
     /// * `tensor` - The tensor to get the maximum elements and indices of.
     /// * `dim` - The dimension to get the maximum elements and indices along.
+    /// * `indices_dtype` - The dtype of the returned indices. It must represent every index along `dim`.
     ///
     /// # Returns
     ///
     /// The maximum elements and corresponding indices along the dimension.
-    fn int_max_dim_with_indices(tensor: IntTensor<B>, dim: usize) -> (IntTensor<B>, IntTensor<B>) {
-        let index = B::int_argmax(tensor.clone(), dim);
+    fn int_max_dim_with_indices(
+        tensor: IntTensor<B>,
+        dim: usize,
+        indices_dtype: IntDType,
+    ) -> (IntTensor<B>, IntTensor<B>) {
+        let index = B::int_argmax(tensor.clone(), dim, indices_dtype);
         let values = B::int_gather(dim, tensor, index.clone());
 
         (values, index)
@@ -1142,7 +1157,8 @@ pub trait IntTensorOps<B: Backend> {
     ///
     /// The minimum element in the tensor along the dimension.
     fn int_min_dim(tensor: IntTensor<B>, dim: usize) -> IntTensor<B> {
-        let index = B::int_argmin(tensor.clone(), dim);
+        let dtype = crate::internal_index_dtype::<B>(&tensor.device(), tensor.shape()[dim]);
+        let index = B::int_argmin(tensor.clone(), dim, dtype);
         B::int_gather(dim, tensor, index)
     }
 
@@ -1152,12 +1168,17 @@ pub trait IntTensorOps<B: Backend> {
     ///
     /// * `tensor` - The tensor to get the minimum elements and indices of.
     /// * `dim` - The dimension to get the minimum elements and indices along.
+    /// * `indices_dtype` - The dtype of the returned indices. It must represent every index along `dim`.
     ///
     /// # Returns
     ///
     /// The minimum elements and corresponding indices along the dimension.
-    fn int_min_dim_with_indices(tensor: IntTensor<B>, dim: usize) -> (IntTensor<B>, IntTensor<B>) {
-        let indices = B::int_argmin(tensor.clone(), dim);
+    fn int_min_dim_with_indices(
+        tensor: IntTensor<B>,
+        dim: usize,
+        indices_dtype: IntDType,
+    ) -> (IntTensor<B>, IntTensor<B>) {
+        let indices = B::int_argmin(tensor.clone(), dim, indices_dtype);
         let values = B::int_gather(dim, tensor, indices.clone());
 
         (values, indices)
@@ -1430,6 +1451,8 @@ pub trait IntTensorOps<B: Backend> {
     ///
     /// * `tensor` - The input tensor.
     /// * `dim` - The axis along which to sort.
+    /// * `descending` - The sorting order.
+    /// * `indices_dtype` - The dtype of the returned indices. It must represent every index along `dim`.
     ///
     /// # Returns
     ///
@@ -1439,14 +1462,14 @@ pub trait IntTensorOps<B: Backend> {
         tensor: IntTensor<B>,
         dim: usize,
         descending: bool,
+        indices_dtype: IntDType,
     ) -> (IntTensor<B>, IntTensor<B>) {
-        let dtype = tensor.dtype();
         let device = tensor.device();
         sort_with_indices::<B, _, _, _>(
             tensor,
             dim,
             descending,
-            dtype.into(),
+            indices_dtype,
             device,
             |tensor| {
                 let msg = "Failed to synchronously read tensor data. This operation is not supported until this backend has a GPU sorting implementation.";
@@ -1468,14 +1491,19 @@ pub trait IntTensorOps<B: Backend> {
     /// * `tensor` - The input tensor.
     /// * `dim` - The axis along which to sort.
     /// * `descending` - The sorting order.
+    /// * `indices_dtype` - The dtype of the returned indices. It must represent every index along `dim`.
     ///
     /// # Returns
     ///
     /// A tensor with the same shape as the input tensor the indices map back to the original input tensor.
-    fn int_argsort(tensor: IntTensor<B>, dim: usize, descending: bool) -> IntTensor<B> {
-        let dtype = tensor.dtype();
+    fn int_argsort(
+        tensor: IntTensor<B>,
+        dim: usize,
+        descending: bool,
+        indices_dtype: IntDType,
+    ) -> IntTensor<B> {
         let device = tensor.device();
-        argsort::<B, _, _>(tensor, dim, descending, dtype.into(), device, |tensor| {
+        argsort::<B, _, _>(tensor, dim, descending, indices_dtype, device, |tensor| {
             let msg = "Failed to synchronously read tensor data. This operation is not supported until this backend has a GPU sorting implementation.";
             try_read_sync(B::int_into_data(tensor))
                 .expect(msg)

@@ -186,10 +186,19 @@ impl ReduceOptimizationTuneArg {
     pub fn run(self, context: &mut Context<CubeFusionHandle>) {
         // An empty input leaves the fused launch either an axis it rejects or nothing to launch
         // over.
-        let input = context.tensors.get(&self.info.reduce.op.input.id).unwrap();
+        let reduce = &self.info.reduce;
+        let input = context.tensors.get(&reduce.op.input.id).unwrap();
         if input.shape.num_elements() == 0 {
             self.execute_fallback(context);
             return;
+        }
+        if reduce_operation(reduce.inst).carrier().carries_indices() {
+            let axis_len = input.shape[reduce.axis];
+            assert!(
+                u32::try_from(axis_len).is_ok(),
+                "CubeK indexed reductions support axis lengths up to {}, got {axis_len}",
+                u32::MAX
+            );
         }
 
         #[cfg(feature = "autotune")]

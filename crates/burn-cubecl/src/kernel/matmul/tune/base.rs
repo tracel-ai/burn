@@ -74,7 +74,12 @@ impl AutotuneOutput for MatmulProduct {
     }
 }
 
-static FEW_ROWS_TUNER: LocalTuner<MatmulTuneKey, CubeTuneId> = local_tuner!("few-rows");
+/// A stored winner is read back under its table's name and its candidates' names
+/// (`autotunes.txt`). Where the kernels behind the same names change, the table takes a new
+/// version and the earlier one is left as it is, never read again: version 2, the staged routine's
+/// fill engine chosen by the launch rather than by the routine, which keeps the one-step packed
+/// candidates' names.
+static FEW_ROWS_TUNER: LocalTuner<MatmulTuneKey, CubeTuneId> = local_tuner!("few-rows-v2");
 static MANY_ROWS_TUNER: LocalTuner<MatmulTuneKey, CubeTuneId> = local_tuner!("many-rows");
 static BLOCK_SCALED_TUNER: LocalTuner<MatmulTuneKey, CubeTuneId> = local_tuner!("block-scaled");
 static FEW_ROWS_BLOCK_SCALED_TUNER: LocalTuner<MatmulTuneKey, CubeTuneId> =
