@@ -42,6 +42,75 @@ fn silu_keeps_a_split() {
 }
 
 #[test]
+fn strict_gathers_report_the_refused_cumsum_on_read() {
+    let device = Device::shard_options(&[Device::flex(), Device::flex()])
+        .with_strict_gathers()
+        .init()
+        .unwrap();
+    let x = sharded::<2>(values([4, 6], 1), &device, Split { dim: 0 });
+
+    let error = x.cumsum(0).try_into_data().unwrap_err().to_string();
+    assert!(error.contains("NumericFloat::CumSum"), "{error}");
+    assert!(error.contains("strict gathers"), "{error}");
+}
+
+#[test]
+fn strict_gathers_still_reduce_a_partial_sum() {
+    let members = [Device::flex(), Device::flex()];
+    let device = Device::shard_options(&members)
+        .with_strict_gathers()
+        .init()
+        .unwrap();
+    let partial = Tensor::<1>::from_shards(
+        Shards {
+            shards: vec![
+                Tensor::from_data([-3.0f32], &members[0]),
+                Tensor::from_data([1.0f32], &members[1]),
+            ],
+            sharding: PartialSum,
+        },
+        &device,
+    )
+    .unwrap();
+
+    partial
+        .abs()
+        .into_data()
+        .assert_eq(&TensorData::from([2.0f32]), true);
+}
+
+#[test]
+fn one_member_has_no_inter_member_reshardings() {
+    let device = sharded_compute(1);
+    let x = sharded::<2>(values([4, 6], 1), &device, Split { dim: 0 });
+    let _ = x.cumsum(0).into_data();
+
+    let tallies = device.as_dispatch().shard_reshardings().unwrap();
+    assert!(tallies.is_empty(), "{tallies:?}");
+}
+
+#[test]
+fn a_cumsum_along_the_split_dim_is_tallied_as_a_gather() {
+    let device = sharded_compute(2);
+    let x = sharded::<2>(values([4, 6], 1), &device, Split { dim: 0 });
+
+    let _ = x.cumsum(0).into_data();
+
+    let tallies = device
+        .as_dispatch()
+        .shard_reshardings()
+        .expect("A sharded compute device");
+    let gathers: Vec<_> = tallies
+        .iter()
+        .map(|tally| (tally.operation.as_str(), tally.from, tally.to, tally.count))
+        .collect();
+    assert_eq!(
+        gathers,
+        [("NumericFloat::CumSum", Split { dim: 0 }, Replicated, 1)]
+    );
+}
+
+#[test]
 fn heads_split_out_of_a_split_hidden_dim_stay_split() {
     let data = values([2, 3, 12], 1);
     let expected = Tensor::<3>::from_data(data.clone(), &Device::flex())

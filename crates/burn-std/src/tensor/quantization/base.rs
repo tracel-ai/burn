@@ -262,27 +262,20 @@ impl QuantizedBytes {
         }
 
         let i8s: Vec<i8> = bytemuck::allocation::cast_vec(value);
-        let layout = ValueLayout::new(&scheme);
-        let mut bytes = match layout {
+        let codes = match ValueLayout::new(&scheme) {
             ValueLayout::Bytes => Bytes::from_elems(i8s),
             ValueLayout::Packed { packed_dim, word } => {
                 Bytes::from_elems(PackedOrder::new(shape.as_slice(), packed_dim).pack(&i8s, &word))
             }
         };
-
-        let scales = match (
-            inner_level(&scheme).size,
-            layout.block_scale_order(&shape, &scheme),
-        ) {
-            (BlockSize::TENSOR, _) => scales[..1].to_vec(),
-            (_, Some(order)) => order.to_stored(scales),
-            (_, None) => scales.to_vec(),
+        let inner = inner_level(&scheme);
+        let scales = match inner.size {
+            BlockSize::TENSOR => &scales[..1],
+            _ => scales,
         };
-        let scale_bytes = encode_scales(&scales, inner_level(&scheme).dtype);
-        bytes.extend_from_byte_slice_aligned(scale_bytes.as_slice(), QPARAM_ALIGN);
+        let scales = encode_scales(scales, inner.dtype);
 
-        // Last, so a reader can peel it off the end before the block scales it normalizes.
-        match (scheme.levels().nth(1), coarser) {
+        let coarser = match (scheme.levels().nth(1), coarser) {
             (Some(level), Some(coarser)) => {
                 // Encoding a coarser scale narrower would round it, and the block scales were
                 // normalized against the unrounded one.
@@ -298,23 +291,64 @@ impl QuantizedBytes {
                     "{scheme:?} over {shape:?} takes {grid} coarser scales, not {}",
                     coarser.len()
                 );
-                let coarser = match layout.level_order(&shape, &level) {
-                    Some(order) => order.to_stored(coarser),
-                    None => coarser.to_vec(),
-                };
-                let coarser_bytes = encode_scales(&coarser, level.dtype);
-                bytes.extend_from_byte_slice_aligned(coarser_bytes.as_slice(), QPARAM_ALIGN);
+                Some(encode_scales(coarser, level.dtype))
             }
             (Some(_), None) => panic!("{scheme:?} requires coarser scales"),
             (None, Some(_)) => panic!("{scheme:?} does not take coarser scales"),
-            (None, None) => {}
+            (None, None) => None,
+        };
+
+        Self::from_parts(codes, &scales, coarser.as_deref(), shape, scheme)
+            .unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    /// Creates a quantized bytes representation from parts already in the encoding of `scheme`
+    /// (unlike [`new`](Self::new) that takes values unpacked as plain Rust types). Codes are kept
+    /// as given and the scales only reordered, for a store that packs them along an outer axis.
+    ///
+    /// `scales` holds the block scales and `coarser` the coarser level's scales of a two-level
+    /// scheme, each row-major over its grid.
+    ///
+    /// # Errors
+    ///
+    /// [`QuantizedPartsError`] when a part's length disagrees with `shape` and `scheme`, or when
+    /// `scheme` lays out no storage for `shape`.
+    pub fn from_parts(
+        codes: Bytes,
+        scales: &[u8],
+        coarser: Option<&[u8]>,
+        shape: impl Into<Shape>,
+        scheme: QuantScheme,
+    ) -> Result<Self, QuantizedPartsError> {
+        let shape = shape.into();
+        check_quantized_parts(
+            &shape,
+            &scheme,
+            [codes.len(), scales.len()],
+            coarser.map(<[u8]>::len),
+        )?;
+        let layout = ValueLayout::new(&scheme);
+
+        let mut bytes = codes;
+        let levels = [Some(scales), coarser].into_iter().flatten();
+        // The coarser scales go last, so a reader can peel them off the end before the block
+        // scales they normalize.
+        for (level, encoded) in scheme.levels().zip(levels) {
+            let stored = match layout.level_order(&shape, &level) {
+                Some(order) => {
+                    let entries: Vec<&[u8]> = encoded.chunks(scale_size(level.dtype)).collect();
+                    order.to_stored(&entries).concat()
+                }
+                None => encoded.to_vec(),
+            };
+            bytes.extend_from_byte_slice_aligned(&stored, QPARAM_ALIGN);
         }
 
-        Self {
+        Ok(Self {
             bytes,
             scheme,
             shape,
-        }
+        })
     }
 
     /// The number of quantized elements.
@@ -393,6 +427,77 @@ impl QuantizedBytes {
 
         (values, (qparams, num_params))
     }
+}
+
+/// Whether the lengths of the codes, block scales and coarser scales are expected for a tensor of
+/// `shape` under `scheme`, each in its stored encoding.
+///
+/// # Errors
+///
+/// [`QuantizedPartsError`] naming the first part whose length is wrong.
+pub fn check_quantized_parts(
+    shape: &Shape,
+    scheme: &QuantScheme,
+    lengths: [usize; 2],
+    coarser: Option<usize>,
+) -> Result<(), QuantizedPartsError> {
+    let codes = storage_elements(scheme, shape).ok_or_else(|| QuantizedPartsError::Layout {
+        shape: shape.clone(),
+        scheme: *scheme,
+    })? * scheme.size_bits_stored().div_ceil(8);
+    let scales = params_shape(shape, scheme).num_elements() * scale_size(inner_level(scheme).dtype);
+    let expected = [
+        (QuantizedPart::Codes, codes, lengths[0]),
+        (QuantizedPart::Scales, scales, lengths[1]),
+        (
+            QuantizedPart::Coarser,
+            coarser_scales_size(scheme, shape),
+            coarser.unwrap_or(0),
+        ),
+    ];
+    if let Some(&(part, expected, actual)) = expected.iter().find(|(_, e, a)| e != a) {
+        return Err(QuantizedPartsError::Length {
+            part,
+            expected,
+            actual,
+        });
+    }
+    Ok(())
+}
+
+/// A part of a quantized tensor's storage: the codes, the block scales, and the coarser scales of
+/// a two-level scheme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuantizedPart {
+    /// The quantized values.
+    Codes,
+    /// The block scales.
+    Scales,
+    /// The coarser scales of a two-level scheme.
+    Coarser,
+}
+
+/// Why stored codes and scales cannot form a quantized tensor of a given shape and scheme.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum QuantizedPartsError {
+    /// A part holds another number of bytes than the shape and scheme lay out for it.
+    #[error("the {part:?} of a quantized tensor take {expected} bytes, not {actual}")]
+    Length {
+        /// The part whose length is wrong.
+        part: QuantizedPart,
+        /// The bytes the shape and scheme lay out for it.
+        expected: usize,
+        /// The bytes given.
+        actual: usize,
+    },
+    /// The scheme lays out no storage for the shape, or its size overflows.
+    #[error("{scheme:?} lays out no storage for shape {:?}", shape.as_slice())]
+    Layout {
+        /// The shape of the tensor.
+        shape: Shape,
+        /// The scheme it is quantized under.
+        scheme: QuantScheme,
+    },
 }
 
 /// Round a scale up to the smallest value representable by the scale dtype that is no smaller.
@@ -736,6 +841,32 @@ mod tests {
         assert_eq!(q_values, values);
         assert_eq!(scales.block, block_scales);
         assert_eq!(scales.coarser, None);
+    }
+
+    /// A part of the wrong length is refused, naming it.
+    #[test]
+    fn parts_of_the_wrong_length_are_refused() {
+        let scheme = QuantScheme::default()
+            .with_value(QuantValue::E4M3)
+            .with_store(QuantStore::Native)
+            .with_levels([BlockScale::per_block([32, 32], ScaleDtype::UE8M0)]);
+
+        let refused = QuantizedBytes::from_parts(
+            Bytes::from_bytes_vec(alloc::vec![0; 64 * 64]),
+            &[0; 3],
+            None,
+            [64, 64],
+            scheme,
+        );
+
+        assert!(matches!(
+            refused,
+            Err(QuantizedPartsError::Length {
+                part: QuantizedPart::Scales,
+                expected: 4,
+                actual: 3
+            })
+        ));
     }
 
     #[test]

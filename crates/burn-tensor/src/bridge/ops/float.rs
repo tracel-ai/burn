@@ -9,7 +9,7 @@ use burn_backend::{
     },
 };
 use burn_dispatch::Dispatch;
-use burn_std::{DType, ExecutionError, IndexingUpdateOp, PadMode, Shape, Slice};
+use burn_std::{DType, ExecutionError, IndexingUpdateOp, IntDType, PadMode, Shape, Slice};
 
 use crate::{
     Device, Float,
@@ -740,40 +740,41 @@ impl Ordered for Float {
         tensor: BridgeTensor,
         dim: usize,
         descending: bool,
+        indices_dtype: IntDType,
     ) -> (BridgeTensor, BridgeTensor) {
-        let settings = tensor.device_settings();
         let (kind, tensor) = tensor.into_parts();
         match kind {
             BridgeKind::Float => {
                 let (values, indices) =
-                    Dispatch::float_sort_with_indices(tensor, dim, descending, settings.int_dtype);
+                    Dispatch::float_sort_with_indices(tensor, dim, descending, indices_dtype);
                 (BridgeTensor::float(values), BridgeTensor::int(indices))
             }
             BridgeKind::QFloat => {
                 let (values, indices) =
-                    Dispatch::q_sort_with_indices(tensor, dim, descending, settings.int_dtype);
+                    Dispatch::q_sort_with_indices(tensor, dim, descending, indices_dtype);
                 (BridgeTensor::qfloat(values), BridgeTensor::int(indices))
             }
             _ => panic!("Should be Float primitive kind"),
         }
     }
 
-    fn argsort(tensor: BridgeTensor, dim: usize, descending: bool) -> BridgeTensor {
-        let settings = tensor.device_settings();
+    fn argsort(
+        tensor: BridgeTensor,
+        dim: usize,
+        descending: bool,
+        indices_dtype: IntDType,
+    ) -> BridgeTensor {
         let (kind, tensor) = tensor.into_parts();
         match kind {
             BridgeKind::Float => BridgeTensor::int(Dispatch::float_argsort(
                 tensor,
                 dim,
                 descending,
-                settings.int_dtype,
+                indices_dtype,
             )),
-            BridgeKind::QFloat => BridgeTensor::int(Dispatch::q_argsort(
-                tensor,
-                dim,
-                descending,
-                settings.int_dtype,
-            )),
+            BridgeKind::QFloat => {
+                BridgeTensor::int(Dispatch::q_argsort(tensor, dim, descending, indices_dtype))
+            }
             _ => panic!("Should be Float primitive kind"),
         }
     }

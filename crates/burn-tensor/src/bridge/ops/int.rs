@@ -6,7 +6,7 @@ use burn_backend::{
     ops::{CollectiveOps, IntTensorOps, TransactionPrimitive},
 };
 use burn_dispatch::Dispatch;
-use burn_std::{DType, ExecutionError, IndexingUpdateOp, PadMode, Shape, Slice};
+use burn_std::{DType, ExecutionError, IndexingUpdateOp, IntDType, PadMode, Shape, Slice};
 
 use crate::{
     Device, Int,
@@ -417,13 +417,25 @@ impl Ordered for Int {
         tensor: BridgeTensor,
         dim: usize,
         descending: bool,
+        indices_dtype: IntDType,
     ) -> (BridgeTensor, BridgeTensor) {
-        let (values, indices) = Dispatch::int_sort_with_indices(tensor.into(), dim, descending);
+        let (values, indices) =
+            Dispatch::int_sort_with_indices(tensor.into(), dim, descending, indices_dtype);
         (BridgeTensor::int(values), BridgeTensor::int(indices))
     }
 
-    fn argsort(tensor: BridgeTensor, dim: usize, descending: bool) -> BridgeTensor {
-        BridgeTensor::int(Dispatch::int_argsort(tensor.into(), dim, descending))
+    fn argsort(
+        tensor: BridgeTensor,
+        dim: usize,
+        descending: bool,
+        indices_dtype: IntDType,
+    ) -> BridgeTensor {
+        BridgeTensor::int(Dispatch::int_argsort(
+            tensor.into(),
+            dim,
+            descending,
+            indices_dtype,
+        ))
     }
 
     fn cummin(tensor: BridgeTensor, dim: usize) -> BridgeTensor {

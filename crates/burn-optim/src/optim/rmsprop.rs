@@ -7,7 +7,7 @@ use super::{
     decay::{WeightDecay, WeightDecayConfig},
     module_optimizer::ModuleOptimizer,
 };
-use crate::{LearningRate, grad_clipping::GradientClippingConfig};
+use crate::LearningRate;
 
 use burn::config::Config;
 use burn::tensor::{Device, Tensor};
@@ -32,17 +32,13 @@ pub struct RmsPropConfig {
     centered: bool,
     /// [Weight decay](WeightDecayConfig) configuration.
     weight_decay: Option<WeightDecayConfig>,
-    /// [Gradient clipping](GradientClippingConfig) configuration.
-    grad_clipping: Option<GradientClippingConfig>,
 }
 
 impl RmsPropConfig {
     /// Build a [`RmsProp`] from the config.
     ///
-    /// The bare optimizer, which
-    /// [`ModuleOptimizer::with_group`](crate::ModuleOptimizer::with_group) takes to
-    /// optimize one parameter group. [`init`](Self::init) is the whole-module
-    /// counterpart, and the only one that applies the configured gradient clipping.
+    /// Pass this optimizer to [`ModuleOptimizer::with_group`] to update one parameter group.
+    /// Use [`Self::init`] to update the whole module.
     pub fn build(&self) -> RmsProp {
         let weight_decay = self.weight_decay.as_ref().map(WeightDecay::new);
         RmsProp {
@@ -62,12 +58,7 @@ impl RmsPropConfig {
     ///
     /// Returns an optimizer that can be used to optimize a module.
     pub fn init(&self) -> ModuleOptimizer {
-        let mut optim = ModuleOptimizer::from(self.build());
-        if let Some(config) = &self.grad_clipping {
-            optim = optim.with_grad_clipping(config.init());
-        }
-
-        optim
+        ModuleOptimizer::from(self.build())
     }
 }
 
