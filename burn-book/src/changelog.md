@@ -891,7 +891,8 @@ own a random generator.
 
 - **Breaking for third-party backends:** Add a final `indices_dtype: IntDType` argument to the six
   corresponding `IntTensorOps` methods and return indices of that dtype. Upgrade remote clients
-  and servers together for protocol version 19.
+  and servers together for protocol version 19. For code tracking `main`, replace the unreleased
+  `dtype.can_index_axis(len)` with `(len.saturating_sub(1) as u64) <= dtype.max_value()`.
 
 - Autotune CubeCL `sum_dims` between folded reductions and a copy followed by one reduction,
   including the copy cost. Tuning anchors shapes and strides to reuse plan choices across nearby

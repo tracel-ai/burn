@@ -27,7 +27,7 @@ fn test_argmin_2d_dim0_int() {
 fn integer_reductions_use_the_configured_index_dtype() {
     let device = burn_tensor::Device::default();
     let index_dtype = device.settings().int_dtype;
-    if !device.supports_dtype(burn_tensor::DType::I8) || !index_dtype.can_index_axis(130) {
+    if !device.supports_dtype(burn_tensor::DType::I8) || index_dtype.max_value() < 129 {
         return;
     }
 

@@ -145,7 +145,8 @@ pub fn get_or_init_device_settings<B: Backend>(device: &B::Device) -> DeviceSett
 /// Panics if no supported integer dtype can represent every position.
 pub fn internal_index_dtype<B: Backend>(device: &B::Device, axis_len: usize) -> IntDType {
     let configured = get_or_init_device_settings::<B>(device).int_dtype;
-    if configured.can_index_axis(axis_len) {
+    let max_index = axis_len.saturating_sub(1) as u64;
+    if max_index <= configured.max_value() {
         return configured;
     }
     [
@@ -158,7 +159,7 @@ pub fn internal_index_dtype<B: Backend>(device: &B::Device, axis_len: usize) -> 
         IntDType::U8,
     ]
     .into_iter()
-    .find(|&dtype| dtype.can_index_axis(axis_len) && B::supports_dtype(device, dtype.into()))
+    .find(|&dtype| max_index <= dtype.max_value() && B::supports_dtype(device, dtype.into()))
     .unwrap_or_else(|| panic!("No supported integer dtype can index an axis of length {axis_len}"))
 }
 
