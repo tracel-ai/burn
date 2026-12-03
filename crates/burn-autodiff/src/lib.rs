@@ -59,7 +59,6 @@ mod backend;
 
 pub(crate) mod runtime;
 
-/// Running each backward step in the scope its operation was recorded in.
 pub mod scope;
 
 pub use backend::*;

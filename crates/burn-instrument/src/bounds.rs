@@ -63,14 +63,13 @@ impl Bounds {
     pub fn moves_within(self, ceiling: Bounds) -> bool {
         self.read <= ceiling.read && self.write <= ceiling.write
     }
-    /// The floor of this component's backward, where it reads its inputs and writes its outputs
-    /// as these bounds say and every input it reads needs a gradient.
+    /// The bounds of this component's backward.
+    ///
+    /// # Assumptions
     ///
     /// The backward reads what the forward read and the gradient of what it wrote, writes a
-    /// gradient as large as each input, and does the forward's arithmetic once per operand: twice,
-    /// for the products a matmul or a convolution forms of an input and a weight. An input that
-    /// needs no gradient, such as a frozen weight, is charged all the same, so the floor of a
-    /// component that has one sits above what its backward has to do.
+    /// gradient as large as each input, and does the forward's arithmetic twice, once per operand
+    /// of each product, as a matmul or a convolution does for its input and its weight.
     pub fn backward(self) -> Bounds {
         Bounds {
             read: self.read + self.write,
@@ -143,6 +142,24 @@ mod tests {
     use burn_tensor::quantization::{QuantScheme, QuantStore, QuantValue};
 
     /// Each row of a `[3, 3]` 4-bit tensor packs into a word of its own, and its scale follows.
+    #[test]
+    fn a_backward_reads_what_the_forward_moved_and_writes_its_inputs() {
+        let forward = Bounds {
+            read: 8,
+            write: 4,
+            flops: 2,
+        };
+
+        assert_eq!(
+            forward.backward(),
+            Bounds {
+                read: 12,
+                write: 8,
+                flops: 4
+            }
+        );
+    }
+
     #[test]
     fn a_packed_tensor_occupies_its_padded_words_and_its_scale() {
         let scheme = QuantScheme::default()

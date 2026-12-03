@@ -89,6 +89,8 @@ mod backward;
 mod bounds;
 mod label;
 mod observer;
+#[cfg(feature = "instrument")]
+mod open;
 
 #[cfg(feature = "std")]
 mod breakdown;

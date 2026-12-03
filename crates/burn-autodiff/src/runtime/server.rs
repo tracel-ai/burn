@@ -11,7 +11,7 @@ use crate::{
         NodeRef, StepBoxed,
         traversal::{GraphTraversal, TraversalItem},
     },
-    scope::{StepScope, installed_scoper},
+    scope::{StepScope, installed_capturer},
     tensor::NodeRefCount,
 };
 use alloc::vec::Vec;
@@ -24,6 +24,7 @@ use crate::grads::GradSyncContext;
 type ScopedStep = (StepBoxed, Option<StepScope>);
 
 struct TapeResult {
+    /// The steps to run, by depth, each with the scope its operation was recorded in.
     tape: Vec<Vec<ScopedStep>>,
     checkpointer: Checkpointer,
     #[cfg(feature = "std")]
@@ -34,8 +35,8 @@ struct TapeResult {
 pub struct AutodiffServer {
     steps: HashMap<NodeId, StepBoxed>,
     actions_builder: HashMap<NodeId, CheckpointerBuilder>,
-    /// The scope each operation was recorded in, looked up by the operation's node. An operation
-    /// recorded while nothing was observing has none.
+    /// The scope each operation was recorded in, looked up by the operation's node. A leaf, and
+    /// an operation the installed capturer gave no scope, have none.
     scopes: HashMap<NodeId, StepScope>,
     memory_management: GraphMemoryManagement,
 }
@@ -58,13 +59,16 @@ impl AutodiffServer {
 
     pub fn register(&mut self, rc: NodeRefCount, step: StepBoxed, actions: CheckpointerBuilder) {
         let parents = step.parents();
+        // A step with no parents is a leaf's, which does no work in the backward.
+        let leaf = parents.is_empty();
         let node_id = *rc.as_ref();
 
         self.memory_management.register(rc, parents);
 
         self.steps.insert(node_id, step);
         self.actions_builder.insert(node_id, actions);
-        if let Some(scope) = installed_scoper().and_then(|scoper| scoper.capture()) {
+        let capturer = installed_capturer().filter(|_| !leaf);
+        if let Some(scope) = capturer.and_then(|capturer| capturer.capture()) {
             self.scopes.insert(node_id, scope);
         }
     }
@@ -218,14 +222,14 @@ impl AutodiffServer {
         mut grads: Gradients,
         mut checkpointer: Checkpointer,
     ) -> Gradients {
-        let mut scoping = installed_scoper().map(|scoper| scoper.scoping());
+        let mut placer = installed_capturer().map(|capturer| capturer.placer());
         tape.into_iter().rev().flatten().for_each(|(step, scope)| {
-            if let Some(scoping) = scoping.as_mut() {
-                scoping.enter(scope.as_ref());
+            if let Some(placer) = placer.as_mut() {
+                placer.place(scope.as_ref());
             }
             step.step(&mut grads, &mut checkpointer)
         });
-        drop(scoping);
+        drop(placer);
 
         // For checkpointing tests
         #[cfg(feature = "export_tests")]
