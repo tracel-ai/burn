@@ -207,7 +207,7 @@ mod tests {
 
         // F64 is supported through the shader_float64 feature.
         assert!(B::supports_dtype(&device, DType::F64));
-        assert!(!B::supports_dtype(&device, DType::Flex32));
+        assert!(B::supports_dtype(&device, DType::Flex32));
         // BF16 supports storage and conversion, but not all scalar arithmetic operations.
         assert!(!B::supports_dtype(&device, DType::BF16));
 
