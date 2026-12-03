@@ -184,11 +184,6 @@ transport.
 Larger thresholds allow more batching; smaller thresholds reduce the delay before buffered work is
 sent.
 
-**Transport Settings:**
-
-- `iroh_segmentation_offload`: Lets the Iroh endpoints Burn binds send segmentation-offloaded (GSO)
-  batches (default: `false`, see [iroh#4555](https://github.com/n0-computer/iroh/issues/4555)).
-
 **Example:**
 
 ```toml

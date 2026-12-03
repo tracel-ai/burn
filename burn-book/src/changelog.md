@@ -624,6 +624,13 @@ included.
   the session. ([#6598](https://github.com/tracel-ai/burn/pull/6598))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
+- Iroh endpoints send segmentation-offloaded (GSO) batches again, now that Iroh 1.6 stops sending
+  them after the kernel refuses one. **Breaking:** `RemoteConfig::iroh_segmentation_offload` is
+  removed; drop it from code that builds a `RemoteConfig` field by field. An
+  `iroh_segmentation_offload` key under `[remote]` in `burn.toml` is ignored.
+  ([#6721](https://github.com/tracel-ai/burn/pull/6721))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+
 #### Sharded compute devices
 
 Experimental: with the `shard` feature, `Device::shard_options(&devices).init()` makes one device
