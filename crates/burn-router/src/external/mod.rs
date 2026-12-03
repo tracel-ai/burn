@@ -2,24 +2,25 @@
 
 mod executor;
 
-use alloc::{
-    boxed::Box,
-    collections::BTreeMap,
-    string::String,
-    sync::{Arc, Weak},
-    vec::Vec,
-};
+use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
 use core::fmt;
 use hashbrown::HashMap;
 
+#[cfg(target_has_atomic = "ptr")]
+use alloc::sync::Weak;
 use burn_backend::{
     BoolDType, DType, Device, DeviceId, DeviceOps, DeviceSettings, ExecutionError,
     RouterDeviceType, Shape, TensorData,
 };
 use burn_ir::{GraphBindings, GraphId, IrBackend, OperationIr, TensorId, TensorIr, TensorStatus};
-use burn_std::{future::DynFut, sync::Mutex};
+use burn_std::{
+    future::DynFut,
+    sync::{Arc, Mutex},
+};
 use executor::{Executor, LocalExecutor};
 use portable_atomic::{AtomicU32, AtomicU64, Ordering};
+#[cfg(not(target_has_atomic = "ptr"))]
+use portable_atomic_util::Weak;
 
 use crate::{Graph, MultiBackendBridge, RouterChannel, RouterClient, RouterTensor};
 

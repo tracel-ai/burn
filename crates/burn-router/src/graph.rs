@@ -6,8 +6,8 @@
 //! client's cached optimization — it turns a recurring computation (e.g. a model block per step)
 //! into one registration plus cheap replays.
 
-use alloc::sync::Arc;
 use alloc::vec::Vec;
+use burn_std::sync::Arc;
 
 use burn_backend::Slice;
 use burn_ir::{
