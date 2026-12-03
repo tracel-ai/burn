@@ -22,7 +22,7 @@ use crate::{
 };
 
 use burn_backend::{
-    Backend, TensorData, TensorMetadata, get_or_init_device_settings, internal_index_dtype,
+    Backend, TensorData, TensorMetadata, get_or_init_device_settings,
     ops::FloatTensorOps,
     tensor::{BoolTensor, Device, FloatTensor, IntTensor},
 };
@@ -32,6 +32,27 @@ use burn_std::{BoolDType, FloatDType, IndexingUpdateOp, IntDType, Shape, Slice};
 use burn_backend::distributed::DistributedParams;
 
 use super::maxmin::MaxMinDim;
+
+/// Chooses a dtype that can store the positions saved for the backward pass.
+fn backward_index_dtype<B: Backend>(device: &Device<B>, axis_len: usize) -> IntDType {
+    let configured = get_or_init_device_settings::<B>(device).int_dtype;
+    let max_index = axis_len.saturating_sub(1) as u64;
+    if max_index <= configured.max_value() {
+        return configured;
+    }
+    [
+        IntDType::I32,
+        IntDType::U32,
+        IntDType::I64,
+        IntDType::U64,
+        IntDType::I16,
+        IntDType::U16,
+        IntDType::U8,
+    ]
+    .into_iter()
+    .find(|&dtype| max_index <= dtype.max_value() && B::supports_dtype(device, dtype.into()))
+    .unwrap_or_else(|| panic!("No supported integer dtype can index an axis of length {axis_len}"))
+}
 
 // Unsqueeze op on primitive.
 fn unsqueeze_like<B: Backend>(
@@ -3153,7 +3174,7 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
             OpsKind::Tracked(prep) => {
                 let shape = tensor.primitive.shape();
                 let indices_dtype =
-                    internal_index_dtype::<B>(&tensor.primitive.device(), shape[dim]);
+                    backward_index_dtype::<B>(&tensor.primitive.device(), shape[dim]);
                 let (tensor, indices) =
                     B::float_topk_with_indices(tensor.primitive, dim, k, indices_dtype);
                 prep.finish((indices, shape, dim), tensor)
@@ -4307,7 +4328,7 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
             OpsKind::Tracked(prep) => {
                 let shape = tensor.primitive.shape();
                 let indices_dtype =
-                    internal_index_dtype::<B>(&tensor.primitive.device(), shape[dim]);
+                    backward_index_dtype::<B>(&tensor.primitive.device(), shape[dim]);
                 let (tensor, index) =
                     B::float_max_dim_with_indices(tensor.primitive, dim, indices_dtype);
                 prep.finish((index, shape, dim), tensor)
@@ -4352,7 +4373,7 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
             OpsKind::Tracked(prep) => {
                 let shape = tensor.primitive.shape();
                 let indices_dtype =
-                    internal_index_dtype::<B>(&tensor.primitive.device(), shape[dim]);
+                    backward_index_dtype::<B>(&tensor.primitive.device(), shape[dim]);
                 let (tensor, index) =
                     B::float_min_dim_with_indices(tensor.primitive, dim, indices_dtype);
                 prep.finish((index, shape, dim), tensor)

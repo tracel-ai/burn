@@ -143,7 +143,7 @@ pub fn get_or_init_device_settings<B: Backend>(device: &B::Device) -> DeviceSett
 /// # Panics
 ///
 /// Panics if no supported integer dtype can represent every position.
-pub fn internal_index_dtype<B: Backend>(device: &B::Device, axis_len: usize) -> IntDType {
+pub(crate) fn internal_index_dtype<B: Backend>(device: &B::Device, axis_len: usize) -> IntDType {
     let configured = get_or_init_device_settings::<B>(device).int_dtype;
     let max_index = axis_len.saturating_sub(1) as u64;
     if max_index <= configured.max_value() {
