@@ -17,11 +17,10 @@ use cubek::matmul::kernels::plan::{MatmulCall, MatmulCallInput};
 use cubek::matmul::kernels::select::packed::nvfp4_scheme;
 use cubek::matmul::kernels::tensor::PlainTensor;
 use cubek::matmul::kernels::{
-    CubeShuffleMatmulRoutine, CubeStagedAsyncCopyMatmulRoutine, CubeStagedMatmulRoutine,
-    CubeStagedTmaFillerMatmulRoutine, CubeStagedTmaMatmulRoutine, CubeStagedTmaStoredMatmulRoutine,
-    HypercubeLastArrivalMatmulRoutine, MatmulBlueprint, MatmulPackedCandidate, MatmulRoutine,
-    MatmulRoutineCandidate, MatmulRoutineProblem, PlaneShuffleMatmulRoutine,
-    UnitRegistersMatmulRoutine, UnitWholeKMatmulRoutine,
+    CubeShuffleMatmulRoutine, CubeStagedFillerMatmulRoutine, CubeStagedMatmulRoutine,
+    CubeStagedTmaStoredMatmulRoutine, HypercubeLastArrivalMatmulRoutine, MatmulBlueprint,
+    MatmulPackedCandidate, MatmulRoutine, MatmulRoutineCandidate, MatmulRoutineProblem,
+    PlaneShuffleMatmulRoutine, UnitRegistersMatmulRoutine, UnitWholeKMatmulRoutine,
 };
 use cubek::microkernel::matmul::MatmulMicrokernel;
 use cubek::std::matmul_dimensions::{K, N};
@@ -145,7 +144,7 @@ impl Probe {
             |f: fn(&burn_cubecl::tune::Prediction) -> f64| parts.as_ref().map_or(f64::NAN, f);
         let staging = estimate.staging.as_ref();
         println!(
-            "{m},{n},{k},{name},\"{settings}\",{prio},{pred:.2},{floor:.2},{measured:.2},{},{},{:.2},{:.2},{:.2},{:.2},{:.3},{:.3},{},{},{:.2},{:?},{:.3e},{},{},{},{:?},{:?},{:?},{}",
+            "{m},{n},{k},{name},\"{settings}\",{prio},{pred:.2},{floor:.2},{measured:.2},{},{},{:.2},{:.2},{:.2},{:.2},{:.3},{:.3},{},{},{:.2},{:?},{:.3e},{},{},{},{},{:?},{:?},{}",
             estimate.cubes.unwrap_or(0),
             estimate.cube.units,
             part(|p| p.memory.as_secs_f64() * 1e6),
@@ -160,10 +159,10 @@ impl Probe {
             estimate.work.map(|w| w.instruction),
             staging.map_or(f64::NAN, |s| s.operations),
             staging.map_or(0, |s| s.stages),
-            staging.map_or(0, |s| s.stages_in_flight),
+            staging.map_or(0, |s| s.pipelining.stage_count()),
+            staging.map_or(0, |s| s.slot_count),
             estimate.work.map_or(0, |w| w.registers),
-            staging.map(|s| s.delivery),
-            staging.map(|s| s.prefetch),
+            staging.map(|s| s.engine),
             staging.map(|s| s.fill),
             self.packed,
         );
@@ -243,7 +242,7 @@ fn main() {
             (2048, 4096, 4096),
         ]);
     println!(
-        "m,n,k,routine,setting,priority,pred_us,floor_us,us,cubes,units,mem_us,cache_us,shared_us,comp_us,bw_share,lanes,worker_cubes,streams,overlap,instr,ops_per_cube,stages,in_flight,registers,delivery,prefetch,fill,packed"
+        "m,n,k,routine,setting,priority,pred_us,floor_us,us,cubes,units,mem_us,cache_us,shared_us,comp_us,bw_share,lanes,worker_cubes,streams,overlap,instr,ops_per_cube,stages,in_flight,slots,registers,engine,fill,packed"
     );
     for (m, n, k) in shapes {
         eprintln!("=== {m}x{n}x{k} ===");
@@ -294,9 +293,9 @@ fn main() {
                 CubeStagedMatmulRoutine.packed_settings(&hw),
             );
             probe.sweep_packed(
-                "cube_staged_async",
-                CubeStagedAsyncCopyMatmulRoutine,
-                CubeStagedAsyncCopyMatmulRoutine.packed_settings(&hw),
+                "cube_staged_filler",
+                CubeStagedFillerMatmulRoutine,
+                CubeStagedFillerMatmulRoutine.packed_settings(&hw),
             );
             probe.sweep_packed(
                 "hypercube_last_arrival",
@@ -309,9 +308,7 @@ fn main() {
         probe.sweep("cube_shuffle", CubeShuffleMatmulRoutine);
         probe.sweep("unit_whole_k", UnitWholeKMatmulRoutine);
         probe.sweep("cube_staged", CubeStagedMatmulRoutine);
-        probe.sweep("cube_staged_async", CubeStagedAsyncCopyMatmulRoutine);
-        probe.sweep("cube_staged_tma", CubeStagedTmaMatmulRoutine);
-        probe.sweep("cube_staged_tma_filler", CubeStagedTmaFillerMatmulRoutine);
+        probe.sweep("cube_staged_filler", CubeStagedFillerMatmulRoutine);
         probe.sweep("cube_staged_tma_stored", CubeStagedTmaStoredMatmulRoutine);
         probe.sweep("hypercube_last_arrival", HypercubeLastArrivalMatmulRoutine);
         probe.sweep("unit_registers", UnitRegistersMatmulRoutine);

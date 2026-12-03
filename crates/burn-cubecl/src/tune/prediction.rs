@@ -31,6 +31,7 @@ use cubecl::std::throughput::{
     compute_bound, measure_cache_read, measure_launch_overhead, measure_shared_read, memory_bound,
 };
 use cubecl::throughput::{CmmaDims, MemoryAccess, ResourceBound, ThroughputKey};
+use cubecl::tile::stage::Pipelining;
 use cubecl::tune::Work;
 use cubek::std::microkernel::{ArithmeticInstruction, GlobalStream, KernelEstimate, UnitWork};
 use cubek::std::{Hardware, Instructions, manual_mma};
@@ -230,9 +231,11 @@ impl Peaks {
         let read = transacted_bytes(&staging.reads, transaction);
         let written = transacted_bytes(&staging.writes, transaction);
 
-        // Reads in flight: a stage's share of a cube's reads, times the stages it holds.
+        // Reads in flight: a stage's share of a cube's reads, times the stages its pipelining
+        // keeps in flight, wherever each waits: a stage loaded ahead into registers takes no
+        // slot, yet its reads are in the air all the same.
         let stage_reads = read / staging.stages.max(1) as f64;
-        let in_flight = active * stage_reads * f64::from(staging.stages_in_flight.max(1));
+        let in_flight = active * stage_reads * stages_in_flight(staging.pipelining) as f64;
         let bandwidth_share = latency_hidden(in_flight, hw);
         // What the cubes request past the problem's own bytes, one reading again what another
         // read, comes from the cache.
@@ -257,7 +260,7 @@ impl Peaks {
             compute,
             shared,
             launch_overhead: self.launch_overhead,
-            streams: residency.streams(staging.stages_in_flight),
+            streams: residency.streams(staging.pipelining),
             // A kernel whose registers spill is not ranked down here: the estimate cannot tell
             // one that spills from one just under the register file, the fastest often being
             // the latter, so the race refuses the kernels the compiler reports spilling.
@@ -396,10 +399,10 @@ impl Residency {
         })
     }
 
-    /// The streams of work a worker interleaves for a kernel holding `stages_in_flight` stages:
-    /// each resident cube's stages in flight.
-    fn streams(&self, stages_in_flight: u32) -> u64 {
-        self.worker_cubes * u64::from(stages_in_flight.max(1))
+    /// The streams of work a worker interleaves for a kernel walking its stages under
+    /// `pipelining`: each resident cube's stages in flight.
+    fn streams(&self, pipelining: Pipelining) -> u64 {
+        self.worker_cubes * stages_in_flight(pipelining)
     }
 
     /// How much longer `cubes` take than whole waves of resident cubes would: the slots of
@@ -409,6 +412,12 @@ impl Residency {
         let cubes = cubes.max(wave);
         (cubes.div_ceil(wave) * wave) as f64 / cubes as f64
     }
+}
+
+/// The stages `pipelining` keeps in flight at once, the one computed included: one at least, as
+/// every kernel walks at least the stage it computes.
+fn stages_in_flight(pipelining: Pipelining) -> u64 {
+    pipelining.stage_count().max(1) as u64
 }
 
 /// The share of the bandwidth reads `in_flight` bytes at once reach: the bytes in flight over
@@ -460,10 +469,9 @@ fn transacted_bytes(streams: &[GlobalStream], transaction: usize) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cubecl::tile::launch::Delivery;
-    use cubecl::tile::stage::Prefetch;
+    use cubecl::tile::launch::{CopyEngine, MoveFill};
     use cubek::std::devices;
-    use cubek::std::microkernel::{CubeFootprint, CubeStaging, StageFill, UnitWork};
+    use cubek::std::microkernel::{CubeFootprint, CubeStaging, UnitWork};
 
     /// One byte a nanosecond and one operation a nanosecond, with a launch that costs nothing:
     /// a prediction reads in nanoseconds.
@@ -511,13 +519,13 @@ mod tests {
                 }],
                 writes: Vec::new(),
                 stages: 1,
-                stages_in_flight: 1,
+                slot_count: 1,
                 drain_atomics: 0,
                 shared_reads: 0,
                 shared_writes: 0,
-                delivery: Delivery::SyncPerUnit,
-                prefetch: Prefetch::InSlots,
-                fill: StageFill::AsStored,
+                pipelining: Pipelining::SINGLE,
+                engine: CopyEngine::Units,
+                fill: MoveFill::AsStored,
             }),
             work: Some(UnitWork {
                 instruction: ArithmeticInstruction::Vector,
@@ -593,7 +601,9 @@ mod tests {
         let staging = staged.staging.as_mut().unwrap();
         staging.stages = 2;
         let single = time(&staged);
-        staged.staging.as_mut().unwrap().stages_in_flight = 2;
+        let staging = staged.staging.as_mut().unwrap();
+        staging.pipelining = Pipelining::DOUBLE;
+        staging.slot_count = 2;
         assert_close(time(&staged) * 2, single);
     }
 
