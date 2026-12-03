@@ -90,6 +90,13 @@ pub trait RouterClient: Clone + Send + Sync + Sized {
 
     /// Reserves randomness before an operation is queued or sent to another device.
     fn next_random_key(&self) -> RandomKey;
+
+    /// Whether this device supports the dtype for general-purpose operations.
+    fn supports_dtype(&self, dtype: DType) -> bool {
+        self.dtype_usage(dtype)
+            .is_superset(burn_backend::DTypeUsage::general())
+    }
+
     /// Returns the supported data type usage set
     fn dtype_usage(&self, dtype: DType) -> burn_backend::DTypeUsageSet;
     /// Open a profiling window on the interpreter, where the calling stream

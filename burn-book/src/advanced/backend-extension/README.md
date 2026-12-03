@@ -131,7 +131,9 @@ let squares = x.clone() * x;
 ```
 
 Each call to `Device::external` creates a distinct logical device, even for the same native
-device. As with other Burn devices, use `tensor.to_device(&device)` to move a tensor to it.
+device. Call `device.configure(...)` before creating tensors to set the default dtypes for that
+registration. The provider determines which dtypes it supports. Use `tensor.to_device(&device)`
+to move a tensor to it.
 With the `autodiff` feature enabled, use `device.autodiff()` to create a device for gradient
 tracking.
 

@@ -16,6 +16,7 @@ macro_rules! device_operations {
             fn flush() -> Result<(), ExecutionError>;
             fn seed(seed: u64);
             fn next_random_key() -> RandomKey;
+            fn supports_dtype(dtype: DType) -> bool;
             fn dtype_usage(dtype: DType) -> DTypeUsageSet;
             fn profile_start() -> Result<Option<ProfileToken>, ExecutionError>;
             fn profile_end(token: ProfileToken, options: ProfileOptions) -> Result<ProfileDuration, ExecutionError>;
