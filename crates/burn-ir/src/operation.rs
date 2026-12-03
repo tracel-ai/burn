@@ -2,6 +2,7 @@ use burn_backend::ops::{AttentionModuleOptions, CausalAlignment};
 use burn_backend::tensor::IndexingUpdateOp;
 use core::hash::Hash;
 use serde::{Deserialize, Serialize};
+use strum_macros::IntoStaticStr;
 
 use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
@@ -109,7 +110,7 @@ impl CustomOpIr {
 }
 
 /// Describe all tensor operations possible.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, IntoStaticStr)]
 #[allow(clippy::large_enum_variant)]
 pub enum OperationIr {
     /// Basic operation on a float tensor.
@@ -141,7 +142,7 @@ pub enum OperationIr {
 }
 
 /// Operation intermediate representation specific to a float tensor.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, IntoStaticStr)]
 pub enum FloatOperationIr {
     /// Operation corresponding to [exp](burn_backend::ops::FloatTensorOps::float_exp).
     Exp(UnaryOpIr),
@@ -220,7 +221,7 @@ pub enum FloatOperationIr {
 }
 
 /// Operation intermediate representation specific to module.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, IntoStaticStr)]
 pub enum ModuleOperationIr {
     /// Batch normalization with explicitly supplied statistics, corresponding
     /// to [batch_norm](burn_backend::ops::ModuleOps::batch_norm).
@@ -373,7 +374,7 @@ pub enum ModuleOperationIr {
 }
 
 /// Basic operations that can be done on any tensor type.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, IntoStaticStr)]
 pub enum BaseOperationIr {
     /// Operation corresponding to:
     ///
@@ -535,7 +536,7 @@ pub enum BaseOperationIr {
 }
 
 /// Numeric operations on int and float tensors.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, IntoStaticStr)]
 pub enum NumericOperationIr {
     /// Operation corresponding to:
     ///
@@ -809,7 +810,7 @@ pub enum NumericOperationIr {
 }
 
 /// Operation intermediate representation specific to an int tensor.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, IntoStaticStr)]
 pub enum IntOperationIr {
     /// Operation corresponding to [into float](burn_backend::ops::IntTensorOps::int_into_float).
     IntoFloat(CastOpIr),
@@ -862,7 +863,7 @@ pub enum IntOperationIr {
 }
 
 /// Operation intermediate representation specific to a bool tensor.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, IntoStaticStr)]
 pub enum BoolOperationIr {
     /// Operation corresponding to [into float](burn_backend::ops::BoolTensorOps::bool_into_float).
     IntoFloat(CastOpIr),
@@ -1587,9 +1588,9 @@ pub struct ConvTranspose3dOptionsIr {
 pub struct QuantizationParametersIr {
     /// The scaling factor, one per block or a single one for a per-tensor level.
     pub scales: TensorIr,
-    /// The per-tensor scale that [`scales`](Self::scales) are expressed relative to, for a
+    /// The coarser level's scales that [`scales`](Self::scales) are expressed relative to, for a
     /// two-level scheme.
-    pub global: Option<TensorIr>,
+    pub coarser: Option<TensorIr>,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
@@ -2148,6 +2149,9 @@ pub struct AttentionOpIr {
     pub lengths: Option<TensorIr>,
     /// The page table of an attention over a paged key/value cache.
     pub pages: Option<TensorIr>,
+    /// How many positions an attention over a key/value cache attends, as its caller buckets it:
+    /// present exactly where `lengths` is.
+    pub depth: Option<usize>,
     pub options: AttentionOptionsIr,
     pub out: TensorIr,
 }
@@ -2428,6 +2432,26 @@ impl OperationIr {
             OperationIr::Drop(_repr) => Box::new([].into_iter()),
             OperationIr::Activation(repr) => repr.outputs(),
         }
+    }
+
+    /// The operation's variant and the variant inside it, such as `BaseFloat::Select`, or
+    /// `Custom::<id>` for a custom operation.
+    pub fn name(&self) -> String {
+        let category: &'static str = self.into();
+        let op: &str = match self {
+            OperationIr::BaseFloat(x) | OperationIr::BaseInt(x) | OperationIr::BaseBool(x) => {
+                x.into()
+            }
+            OperationIr::NumericFloat(_, x) | OperationIr::NumericInt(_, x) => x.into(),
+            OperationIr::Bool(x) => x.into(),
+            OperationIr::Int(x) => x.into(),
+            OperationIr::Float(_, x) => x.into(),
+            OperationIr::Module(x) => x.into(),
+            OperationIr::Activation(x) => x.into(),
+            OperationIr::Custom(x) => &x.id,
+            OperationIr::Init(_) | OperationIr::Drop(_) => return category.to_owned(),
+        };
+        alloc::format!("{category}::{op}")
     }
 
     /// Get all [tensor](TensorIr) involved with the current operation.
@@ -3428,7 +3452,7 @@ impl FloatOperationIr {
             FloatOperationIr::Quantize(repr) => Box::new(
                 [&repr.tensor, &repr.qparams.scales]
                     .into_iter()
-                    .chain(repr.qparams.global.iter()),
+                    .chain(repr.qparams.coarser.iter()),
             ),
             FloatOperationIr::Dequantize(repr) => Box::new([&repr.input].into_iter()),
             FloatOperationIr::IsNan(repr) => Box::new([&repr.input].into_iter()),
@@ -3552,8 +3576,8 @@ impl FloatOperationIr {
             FloatOperationIr::Quantize(repr) => {
                 repr.tensor.mark_read_only(nodes, &mut output);
                 repr.qparams.scales.mark_read_only(nodes, &mut output);
-                if let Some(global) = &mut repr.qparams.global {
-                    global.mark_read_only(nodes, &mut output);
+                if let Some(coarser) = &mut repr.qparams.coarser {
+                    coarser.mark_read_only(nodes, &mut output);
                 }
             }
             FloatOperationIr::Dequantize(repr) => {
@@ -3685,8 +3709,8 @@ impl FloatOperationIr {
             FloatOperationIr::Quantize(repr) => {
                 v.visit_tensor_mut(&mut repr.tensor);
                 v.visit_tensor_mut(&mut repr.qparams.scales);
-                if let Some(global) = &mut repr.qparams.global {
-                    v.visit_tensor_mut(global);
+                if let Some(coarser) = &mut repr.qparams.coarser {
+                    v.visit_tensor_mut(coarser);
                 }
                 v.visit_tensor_mut(&mut repr.out);
             }
@@ -5348,7 +5372,7 @@ pub struct HardSigmoidOpIr {
 /// Activations are kept in their own enum (rather than smeared across `FloatOperationIr`)
 /// so backends can match a single arm to dispatch the fused implementation, instead of
 /// receiving the function decomposed into 5–20 primitive ops.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, IntoStaticStr)]
 pub enum ActivationOperationIr {
     /// [relu](burn_backend::ops::ActivationOps::relu).
     Relu(UnaryOpIr),
@@ -5522,6 +5546,29 @@ mod tests {
 
     fn tensor(id: u64) -> TensorIr {
         TensorIr::uninit(TensorId::new(id), Shape::from([2, 2]), DType::F32)
+    }
+
+    #[test]
+    fn a_name_holds_the_inner_variant() {
+        let op = OperationIr::BaseFloat(BaseOperationIr::Permute(PermuteOpIr {
+            input: tensor(1),
+            out: tensor(2),
+            axes: Vec::from([1, 0]),
+        }));
+
+        assert_eq!(op.name(), "BaseFloat::Permute");
+    }
+
+    #[test]
+    fn a_custom_operation_is_named_by_its_id() {
+        let op = OperationIr::Custom(CustomOpIr {
+            id: "fused_rope".to_owned(),
+            inputs: Vec::from([tensor(1)]),
+            outputs: Vec::from([tensor(2)]),
+            scalars: Vec::new(),
+        });
+
+        assert_eq!(op.name(), "Custom::fused_rope");
     }
 
     /// Bumps every visited tensor id by 100 and collects (and rewrites) every visited scalar.

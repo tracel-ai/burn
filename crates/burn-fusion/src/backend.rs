@@ -7,9 +7,9 @@ use burn_backend::RandomKey;
 use burn_backend::{
     Backend, BackendGraph, BackendTypes, DType, DeviceDescription, DeviceOps, DeviceTelemetry,
     EnvironmentBundle, EnvironmentError, EnvironmentId, EnvironmentOrigin, EnvironmentSummary,
-    ExecutionError, ExecutionMode, ExecutionModeToken, ExecutionStatistics, MemoryReport, Peak,
-    PeakError, PeakKey, ProfileDuration, ProfileOptions, ProfileToken, PruneOptions, Pruned,
-    SaveOptions, Shape, profile_with_tokens,
+    ExecutionError, ExecutionMode, ExecutionModeToken, ExecutionStatistics, HostTransfer,
+    MemoryReport, Peak, PeakError, PeakKey, ProfileDuration, ProfileOptions, ProfileToken,
+    PruneOptions, Pruned, SaveOptions, Shape, TensorMetadata, profile_with_tokens,
     tensor::{BoolTensor, Device, FloatTensor, IntTensor, QuantizedTensor},
 };
 use burn_ir::{BackendIr, HandleContainer, OperationIr, TensorHandle, TensorIr};
@@ -31,6 +31,84 @@ pub(crate) fn server_error(err: CallError) -> ExecutionError {
 #[derive(Clone, Debug, Default)]
 pub struct Fusion<B: FusionBackend> {
     _backend: PhantomData<B>,
+}
+
+impl<B: FusionBackend> Fusion<B> {
+    /// `tensor` of the backend fusion runs on, as a tensor fusion orders with its own operations.
+    ///
+    /// For storage the backend builds outside its tensor operations, such as host memory a device
+    /// imports, which no [`TensorData`](burn_backend::TensorData) can describe.
+    ///
+    /// # Assumptions
+    ///
+    /// - `tensor` holds floats.
+    /// - No clone of `tensor` outlives the call: fusion may consume the storage of a tensor it
+    ///   holds alone, and a backend whose handles are ids, such as a router, shares that id.
+    ///
+    /// # Panics
+    ///
+    /// When `tensor` holds no floats, before anything is registered.
+    pub fn float_from_backend(tensor: FloatTensor<B>) -> FloatTensor<Self> {
+        let dtype = tensor.dtype();
+        assert!(
+            dtype.is_float(),
+            "a float tensor holds floats, not {dtype:?}"
+        );
+        registered::<B, _>(tensor, B::float_tensor_handle)
+    }
+
+    /// [`float_from_backend`](Self::float_from_backend) for a tensor of integers.
+    ///
+    /// # Assumptions
+    ///
+    /// - `tensor` holds integers.
+    /// - Those of [`float_from_backend`](Self::float_from_backend) on its clones.
+    ///
+    /// # Panics
+    ///
+    /// When `tensor` holds no integers, before anything is registered.
+    pub fn int_from_backend(tensor: IntTensor<B>) -> IntTensor<Self> {
+        let dtype = tensor.dtype();
+        assert!(
+            dtype.is_int() || dtype.is_uint(),
+            "an int tensor holds integers, not {dtype:?}"
+        );
+        registered::<B, _>(tensor, B::int_tensor_handle)
+    }
+
+    /// [`float_from_backend`](Self::float_from_backend) for a tensor of booleans.
+    ///
+    /// # Assumptions
+    ///
+    /// - `tensor` holds booleans.
+    /// - Those of [`float_from_backend`](Self::float_from_backend) on its clones.
+    ///
+    /// # Panics
+    ///
+    /// When `tensor` holds no booleans, before anything is registered.
+    pub fn bool_from_backend(tensor: BoolTensor<B>) -> BoolTensor<Self> {
+        let dtype = tensor.dtype();
+        assert!(
+            dtype.is_bool(),
+            "a bool tensor holds booleans, not {dtype:?}"
+        );
+        registered::<B, _>(tensor, B::bool_tensor_handle)
+    }
+}
+
+/// `tensor` of the backend fusion runs on, its handle taken by `handle`, as a tensor of its
+/// device's fusion client on the current stream.
+pub(crate) fn registered<B: FusionBackend, T>(
+    tensor: T,
+    handle: impl FnOnce(T) -> B::Handle,
+) -> FusionTensor<B::FusionRuntime>
+where
+    T: TensorMetadata<Device = Device<B>>,
+{
+    let client = get_client::<B>(&tensor.device());
+    let (shape, dtype) = (tensor.shape(), tensor.dtype());
+    let id = client.register_tensor_handle(handle(tensor));
+    FusionTensor::new(id, shape, dtype, client, crate::stream::StreamId::current())
 }
 
 impl<B: FusionBackend> BackendTypes for Fusion<B> {
@@ -307,12 +385,25 @@ impl<B: FusionBackend> Backend for Fusion<B> {
         B::measure_peaks(device, keys)
     }
 
+    /// As [`measure_peaks`](Self::measure_peaks), on the backend directly.
+    fn measure_device_peaks(device: &Self::Device) {
+        B::measure_device_peaks(device)
+    }
+
     fn measure_link(
         from: &Self::Device,
         to: &Self::Device,
         sizes: &[u64],
     ) -> Vec<Result<Peak, PeakError>> {
         B::measure_link(from, to, sizes)
+    }
+
+    fn measure_host_link(
+        device: &Self::Device,
+        transfer: HostTransfer,
+        sizes: &[u64],
+    ) -> Vec<Result<Peak, PeakError>> {
+        B::measure_host_link(device, transfer, sizes)
     }
 
     fn staging<'a, Iter>(data: Iter, device: &Self::Device)
@@ -345,9 +436,26 @@ impl<B: FusionBackend> Backend for Fusion<B> {
     fn graph_prepare(device: &Self::Device) -> Result<(), ExecutionError> {
         let client = GlobalFusionClient::<B::FusionRuntime>::load(device);
         let device = device.clone();
-        // `client.sync` drains the lazy queue and runs the closure without a
-        // device sync — the inner backend then arms persistent allocation.
+        // `client.sync` drains the lazy queue first, so the operations before the planning run
+        // as they are and the planning run starts from the next one.
         client.sync(move || B::graph_prepare(&device))
+    }
+
+    fn graph_end_run(device: &Self::Device) -> Result<bool, ExecutionError> {
+        let client = GlobalFusionClient::<B::FusionRuntime>::load(device);
+        let device = device.clone();
+        // Drain the run's fused operations first: they launch, and release the handles they
+        // consumed, only when the queue drains, and a temporary still held when the run ends
+        // would be taken for an output.
+        client.sync(move || B::graph_end_run(&device))
+    }
+
+    fn graph_start_run(device: &Self::Device) -> Result<(), ExecutionError> {
+        let client = GlobalFusionClient::<B::FusionRuntime>::load(device);
+        let device = device.clone();
+        // Drain the operations registered between the runs first, so they run as they are and
+        // the next planning run starts from the operation after them.
+        client.sync(move || B::graph_start_run(&device))
     }
 
     fn graph_start_capture(device: &Self::Device) -> Result<(), ExecutionError> {

@@ -1,6 +1,11 @@
 use burn_backend::{
-    Backend, BoolDType, Scalar, Shape, Slice, TensorData,
-    ops::{ActivationOps, AttentionModuleOptions, DimSplit, FloatTensorOps, IntTensorOps},
+    Backend, BoolDType, DType, FloatDType, IntDType, Scalar, Shape, Slice, TensorData,
+    TensorMetadata,
+    ops::{
+        ActivationOps, AttentionModuleOptions, ConvOptions, ConvTransposeOptions,
+        CoordinateTransformMode, DimSplit, FloatTensorOps, GridSampleOptions, IntTensorOps,
+        InterpolateMode, InterpolateOptions, ModuleOps, UnfoldOptions,
+    },
     tensor::{FloatTensor, IntTensor},
 };
 use burn_flex::{Flex, FlexDevice};
@@ -10,7 +15,7 @@ use burn_shard::{
     Sharding::{self, PartialSum, Replicated, ReplicatedSplit, Split},
     Shards,
 };
-use burn_std::future::block_on;
+use burn_std::{IndexingUpdateOp, PadMode, future::block_on};
 
 type Shard = ShardBackend;
 
@@ -102,6 +107,10 @@ fn elementwise_ops_match_one_device_for_every_sharding() {
         check_unary!(num_members, &input, |B, a| B::relu(a));
         check_unary!(num_members, &input, |B, a| B::gelu(a));
         check_unary!(num_members, &input, |B, a| B::sigmoid(a));
+        check_unary!(num_members, &input, |B, a| {
+            let ones = B::float_ones(a.shape(), &a.device(), FloatDType::F32);
+            B::float_add(a, ones)
+        });
     }
 }
 
@@ -170,7 +179,273 @@ fn ops_along_a_dim_match_one_device_for_every_sharding() {
             check_unary!(num_members, &input, [dim: usize] |B, a| B::float_cumsum(a, dim));
             check_unary!(num_members, &input, [dim: usize] |B, a| B::float_topk(a, dim, 2));
             check_unary!(num_members, &input, [dim: usize] |B, a| B::float_repeat_dim(a, dim, 2));
+            check_unary!(num_members, &input, [dim: usize] |B, a| {
+                let indices = B::int_from_data(TensorData::from([2i64, 0, 2]), &a.device());
+                B::float_select(a, dim, indices)
+            });
+            check_unary!(num_members, &input, [dim: usize] |B, a| {
+                let indices = B::int_from_data(TensorData::from([2i64, 0]), &a.device());
+                let value = B::float_select(a.clone(), dim, indices.clone());
+                B::float_select_assign(a, dim, indices, value, IndexingUpdateOp::Add)
+            });
+            check_unary!(num_members, &input, [dim: usize] |B, a| {
+                let indices = B::int_from_data(indices_along(&a.shape(), dim), &a.device());
+                B::float_gather(dim, a, indices)
+            });
+            check_unary!(num_members, &input, [dim: usize] |B, a| {
+                let indices = B::int_from_data(indices_along(&a.shape(), dim), &a.device());
+                B::float_scatter(dim, a.clone(), indices, a, IndexingUpdateOp::Add)
+            });
+            check_unary!(num_members, &input, [dim: usize] |B, a| B::float_unfold(a, dim, 2, 1));
+            check_unary!(num_members, &input, [dim: usize] |B, a| {
+                let mut padding = [(0, 0); 3];
+                padding[dim] = (1, 2);
+                B::float_pad(a, &padding, PadMode::Constant(0.5))
+            });
+            check_unary!(num_members, &input, [dim: usize] |B, a| {
+                let (values, indices) = B::float_sort_with_indices(a, dim, true, IntDType::I64);
+                B::float_add(values, B::int_into_float(indices, FloatDType::F32))
+            });
+            check_unary!(num_members, &input, [dim: usize] |B, a| {
+                let (values, indices) = B::float_topk_with_indices(a, dim, 2, IntDType::I64);
+                B::float_add(values, B::int_into_float(indices, FloatDType::F32))
+            });
+            check_unary!(num_members, &input, [dim: usize] |B, a| {
+                let (values, indices) = B::float_max_dim_with_indices(a, dim, IntDType::I64);
+                B::float_add(values, B::int_into_float(indices, FloatDType::F32))
+            });
         }
+        check_unary!(num_members, &input, |B, a| {
+            let indices = B::int_from_data(TensorData::new(vec![3i64, 0], [1, 2, 1]), &a.device());
+            B::float_gather_nd(a, indices)
+        });
+        check_unary!(num_members, &input, |B, a| {
+            let indices = B::int_from_data(TensorData::new(vec![3i64, 0], [1, 2, 1]), &a.device());
+            let values = B::float_gather_nd(a.clone(), indices.clone());
+            B::float_scatter_nd(a, indices, values, IndexingUpdateOp::Add)
+        });
+        check_binary!(num_members, &input, &data([4, 3, 5], 2), |B, a, b| {
+            B::float_cross(a, b, 1)
+        });
+        let (image, grid) = (data([2, 4, 3, 5], 3), data([2, 3, 4, 2], 4));
+        check_binary!(num_members, &image, &grid, |B, a, b| {
+            B::float_grid_sample_2d(a, b, GridSampleOptions::default())
+        });
+    }
+}
+
+/// Pools, interpolation and norms read batch and channels independently; gradients take their
+/// output's gradient from the forward op on the same input.
+#[test]
+fn module_ops_match_one_device_for_every_sharding() {
+    for num_members in 1..=4 {
+        let image = data([4, 4, 5, 6], 1);
+        check_unary!(num_members, &image, |B, a| B::avg_pool2d(
+            a,
+            [2, 2],
+            [1, 1],
+            [0, 0],
+            [1, 1],
+            true,
+            false
+        ));
+        check_unary!(num_members, &image, |B, a| {
+            let grad = B::avg_pool2d(a.clone(), [2, 2], [1, 1], [0, 0], [1, 1], true, false);
+            B::avg_pool2d_backward(a, grad, [2, 2], [1, 1], [0, 0], [1, 1], true, false)
+        });
+        check_unary!(num_members, &image, |B, a| B::adaptive_avg_pool2d(
+            a,
+            [2, 3]
+        ));
+        check_unary!(num_members, &image, |B, a| {
+            let grad = B::adaptive_avg_pool2d(a.clone(), [2, 3]);
+            B::adaptive_avg_pool2d_backward(a, grad)
+        });
+        check_unary!(num_members, &image, |B, a| B::max_pool2d(
+            a,
+            [2, 2],
+            [1, 1],
+            [0, 0],
+            [1, 1],
+            false
+        ));
+        check_unary!(num_members, &image, |B, a| {
+            let pooled =
+                B::max_pool2d_with_indices(a, [2, 2], [1, 1], [0, 0], [1, 1], false, IntDType::I64);
+            B::float_add(
+                pooled.output,
+                B::int_into_float(pooled.indices, FloatDType::F32),
+            )
+        });
+        check_unary!(num_members, &image, |B, a| {
+            let pooled = B::max_pool2d_with_indices(
+                a.clone(),
+                [2, 2],
+                [1, 1],
+                [0, 0],
+                [1, 1],
+                false,
+                IntDType::I64,
+            );
+            B::max_pool2d_with_indices_backward(
+                a,
+                [2, 2],
+                [1, 1],
+                [0, 0],
+                [1, 1],
+                false,
+                pooled.output,
+                pooled.indices,
+            )
+            .x_grad
+        });
+        check_unary!(num_members, &image, |B, a| B::interpolate(
+            a,
+            [3, 8],
+            InterpolateOptions::new(InterpolateMode::Bilinear {
+                coordinate_transform: CoordinateTransformMode::HalfPixel,
+            })
+        ));
+        check_unary!(num_members, &image, |B, a| {
+            let options = InterpolateOptions::new(InterpolateMode::Bilinear {
+                coordinate_transform: CoordinateTransformMode::HalfPixel,
+            });
+            let grad = B::interpolate(a.clone(), [3, 8], options.clone());
+            B::interpolate_backward(a, grad, [3, 8], options)
+        });
+        check_unary!(num_members, &image, |B, a| B::unfold4d(
+            a,
+            [2, 2],
+            UnfoldOptions::new([1, 1], [0, 0], [1, 1])
+        ));
+        check_unary!(num_members, &image, |B, a| {
+            let device = a.device();
+            let gamma = B::float_from_data(data([6], 5), &device);
+            let beta = B::float_from_data(data([6], 6), &device);
+            B::layer_norm(a, gamma, Some(beta), 1e-5)
+        });
+        check_unary!(num_members, &image, |B, a| {
+            let device = a.device();
+            let channel = |seed| B::float_from_data(data([4], seed), &device);
+            let variance = B::float_from_data(positive(data([4], 9)), &device);
+            B::batch_norm(a, channel(6), channel(7), channel(8), variance, 1e-5)
+        });
+        check_unary!(num_members, &data([7, 6], 1), |B, a| {
+            let indices = TensorData::new(vec![3i64, 0, 6, 3, 1, 2], [2, 3]);
+            let indices = B::int_from_data(indices, &a.device());
+            B::embedding(a, indices)
+        });
+        check_unary!(num_members, &data([2, 4, 6], 1), |B, a| {
+            let device = a.device();
+            let indices = TensorData::new(vec![3i64, 0, 6, 3, 1, 2, 3, 5], [2, 4]);
+            let table = B::float_from_data(data([7, 6], 2), &device);
+            B::embedding_backward(table, a, B::int_from_data(indices, &device))
+        });
+    }
+}
+
+/// Every sharding of the input and the weight, which also gives the bias, the output's gradient
+/// and their shardings.
+#[test]
+fn convolutions_match_one_device_for_every_sharding() {
+    let options = ConvOptions::new([1, 1], [1, 1], [1, 1], 1);
+    let transposed = ConvTransposeOptions::new([1, 1], [1, 1], [0, 0], [1, 1], 1);
+    for num_members in 1..=4 {
+        let (image, weight) = (data([4, 4, 5, 6], 1), data([6, 4, 3, 3], 2));
+        check_binary!(num_members, &image, &weight, [options: ConvOptions<2>] |B, x, w| {
+            B::conv2d(x, w, None, options)
+        });
+        check_binary!(num_members, &image, &weight, [options: ConvOptions<2>] |B, x, w| {
+            let bias = bias_of::<B>(w.clone());
+            B::conv2d(x, w, Some(bias), options)
+        });
+        check_binary!(num_members, &image, &weight, [options: ConvOptions<2>] |B, x, w| {
+            let grad = B::conv2d(x.clone(), w.clone(), None, options.clone());
+            B::conv2d_x_backward(x, w, grad, options)
+        });
+        check_binary!(num_members, &image, &weight, [options: ConvOptions<2>] |B, x, w| {
+            let grad = B::conv2d(x.clone(), w.clone(), None, options.clone());
+            B::conv2d_weight_backward(x, w, grad, options)
+        });
+        check_binary!(num_members, &image, &weight, [options: ConvOptions<2>] |B, x, w| {
+            let grad = B::conv2d(x.clone(), w.clone(), None, options);
+            B::conv2d_bias_backward(x, bias_of::<B>(w), grad)
+        });
+        check_binary!(num_members, &image, &data([6, 2, 3, 3], 3), |B, x, w| {
+            B::conv2d(x, w, None, ConvOptions::new([1, 1], [1, 1], [1, 1], 2))
+        });
+        check_binary!(
+            num_members,
+            &data([4, 4, 6], 4),
+            &data([6, 4, 3], 5),
+            |B, x, w| B::conv1d(x, w, None, ConvOptions::new([1], [1], [1], 1))
+        );
+        let weight = data([4, 6, 3, 3], 6);
+        check_binary!(num_members, &image, &weight, [transposed: ConvTransposeOptions<2>] |B, x, w| {
+            B::conv_transpose2d(x, w, None, transposed)
+        });
+        check_binary!(num_members, &image, &weight, [transposed: ConvTransposeOptions<2>] |B, x, w| {
+            let grad = B::conv_transpose2d(x.clone(), w.clone(), None, transposed.clone());
+            B::conv_transpose2d_weight_backward(x, w, grad, transposed)
+        });
+    }
+}
+
+#[test]
+fn low_precision_convolution_keeps_the_full_channel_sum() {
+    let device = sharded_compute(2);
+    let options = ConvOptions::new([1; 2], [0; 2], [1; 2], 1);
+    for (dtype, channels, weight) in [
+        (DType::BF16, vec![256., 1., -256., 0.], 1.0f32),
+        (
+            DType::F16,
+            vec![100., 100., 100., 100., -100., -100., -100., -100.],
+            200.,
+        ),
+    ] {
+        let len = channels.len();
+        let values = channels.into_iter().flat_map(|v: f32| [v, v]).collect();
+        let x = TensorData::new(values, [1, len, 1, 2]).convert_dtype(dtype);
+        let w = TensorData::new(vec![weight; len * 2], [2, len, 1, 1]).convert_dtype(dtype);
+        let actual = Shard::conv2d(
+            float_on_members(&x, &device, Split { dim: 1 }),
+            float_on_members(&w, &device, Replicated),
+            None,
+            options.clone(),
+        );
+        let expected = Flex::conv2d(
+            Flex::float_from_data(x, &FlexDevice),
+            Flex::float_from_data(w, &FlexDevice),
+            None,
+            options.clone(),
+        );
+        assert_eq!(read::<Shard>(actual), read::<Flex>(expected), "{dtype:?}");
+    }
+}
+
+#[test]
+fn low_precision_embedding_gradient_keeps_the_full_row_sum() {
+    let device = sharded_compute(2);
+    let indices = TensorData::new(vec![0i64; 4], [2, 2]);
+    for (dtype, rows) in [
+        (DType::BF16, vec![256., -256., 1., 0.]),
+        (DType::F16, vec![40000., -40000., 40000., -40000.]),
+    ] {
+        let rows = TensorData::new(rows, [2, 2, 1]).convert_dtype(dtype);
+        let table = TensorData::new(vec![0f32], [1, 1]).convert_dtype(dtype);
+        let actual = Shard::embedding_backward(
+            float_on_members(&table, &device, Replicated),
+            float_on_members(&rows, &device, Split { dim: 1 }),
+            made_on_members(&indices, &device, Split { dim: 1 }, |data| {
+                HandleKind::Int(Flex::int_from_data(data, &FlexDevice))
+            }),
+        );
+        let expected = Flex::embedding_backward(
+            Flex::float_from_data(table, &FlexDevice),
+            Flex::float_from_data(rows, &FlexDevice),
+            Flex::int_from_data(indices.clone(), &FlexDevice),
+        );
+        assert_eq!(read::<Shard>(actual), read::<Flex>(expected), "{dtype:?}");
     }
 }
 
@@ -183,6 +458,7 @@ fn layout_ops_match_one_device_for_every_sharding() {
         let input = data([4, 3, 5], 1);
         check_unary!(num_members, &input, |B, a| B::float_swap_dims(a, 0, 2));
         check_unary!(num_members, &input, |B, a| B::float_permute(a, &[2, 0, 1]));
+        check_unary!(num_members, &input, |B, a| B::float_flip(a, &[0, 2]));
         check_unary!(num_members, &data([4, 1, 5], 2), |B, a| B::float_expand(
             a,
             Shape::new([2, 4, 3, 5])
@@ -251,7 +527,119 @@ fn split_tensors_stay_split_where_megatron_keeps_them() {
         sharding_of(&Shard::float_repeat_dim(x.clone(), 0, 3)),
         Split { dim: 1 }
     );
-    assert_eq!(sharding_of(&Shard::softmax(x, 0)), Split { dim: 1 });
+    // Split indices too: each member must select with all of them.
+    let rows = made_on_members(
+        &TensorData::new(vec![3i64, 0], [2]),
+        &device,
+        Split { dim: 0 },
+        |data| HandleKind::Int(Flex::int_from_data(data, &FlexDevice)),
+    );
+    let picked = Shard::float_select(x.clone(), 0, rows);
+    assert_eq!(sharding_of(&picked), Split { dim: 1 });
+    let whole = Flex::float_from_data(data([4, 6], 1), &FlexDevice);
+    let expected = Flex::float_select(
+        whole,
+        0,
+        Flex::int_from_data(TensorData::from([3i64, 0]), &FlexDevice),
+    );
+    assert_close(read::<Shard>(picked), read::<Flex>(expected), "select");
+    assert_eq!(sharding_of(&Shard::softmax(x.clone(), 0)), Split { dim: 1 });
+    assert_eq!(
+        sharding_of(&Shard::float_flip(x.clone(), &[0])),
+        Split { dim: 1 }
+    );
+    let (values, indices) = Shard::float_sort_with_indices(x.clone(), 0, false, IntDType::I64);
+    assert_eq!(
+        [sharding_of(&values), sharding_of(&indices)],
+        [Split { dim: 1 }; 2]
+    );
+    // Split indices over a whole input: each member gathers its own columns.
+    let columns = made_on_members(
+        &indices_along(&Shape::new([4, 6]), 0),
+        &device,
+        Split { dim: 1 },
+        |data| HandleKind::Int(Flex::int_from_data(data, &FlexDevice)),
+    );
+    let whole = float_on_members(&data([4, 6], 1), &device, Replicated);
+    let gathered = Shard::float_gather(0, whole, columns);
+    assert_eq!(sharding_of(&gathered), Split { dim: 1 });
+    let expected = Flex::float_gather(
+        0,
+        Flex::float_from_data(data([4, 6], 1), &FlexDevice),
+        Flex::int_from_data(indices_along(&Shape::new([4, 6]), 0), &FlexDevice),
+    );
+    assert_close(read::<Shard>(gathered), read::<Flex>(expected), "gather");
+    let tuples = Shard::int_from_data(TensorData::new(vec![3i64, 0], [1, 2, 1]), &device);
+    assert_eq!(
+        sharding_of(&Shard::float_gather_nd(x, tuples)),
+        Split { dim: 2 }
+    );
+}
+
+#[test]
+fn split_tensors_stay_split_through_module_ops() {
+    let device = sharded_compute(2);
+    let image = float_on_members(&data([4, 4, 5, 6], 1), &device, Split { dim: 1 });
+    let pooled = Shard::max_pool2d(image.clone(), [2, 2], [1, 1], [0, 0], [1, 1], false);
+    assert_eq!(sharding_of(&pooled), Split { dim: 1 });
+    let channel = |seed| float_on_members(&data([4], seed), &device, Replicated);
+    let variance = float_on_members(&positive(data([4], 9)), &device, Replicated);
+    let normed = Shard::batch_norm(image, channel(6), channel(7), channel(8), variance, 1e-5);
+    assert_eq!(sharding_of(&normed), Split { dim: 1 });
+    let batch = float_on_members(&data([4, 4, 5, 6], 1), &device, Split { dim: 0 });
+    let options = UnfoldOptions::new([1, 1], [0, 0], [1, 1]);
+    let unfolded = Shard::unfold4d(batch.clone(), [2, 2], options);
+    assert_eq!(sharding_of(&unfolded), Split { dim: 0 });
+    let last = |seed| float_on_members(&data([6], seed), &device, Replicated);
+    let normed = Shard::layer_norm(batch, last(5), Some(last(6)), 1e-5);
+    assert_eq!(sharding_of(&normed), Split { dim: 0 });
+
+    let x = float_on_members(&data([4, 4, 5, 6], 1), &device, Replicated);
+    let weight = float_on_members(&data([6, 4, 3, 3], 2), &device, Split { dim: 0 });
+    let options = ConvOptions::new([1, 1], [1, 1], [1, 1], 1);
+    let columns = Shard::conv2d(x, weight, None, options.clone());
+    assert_eq!(sharding_of(&columns), Split { dim: 1 });
+    let x = float_on_members(&data([4, 4, 5, 6], 1), &device, Split { dim: 1 });
+    let weight = float_on_members(&data([6, 4, 3, 3], 2), &device, Split { dim: 1 });
+    assert_eq!(
+        sharding_of(&Shard::conv2d(x, weight, None, options)),
+        PartialSum
+    );
+
+    let indices = TensorData::new(vec![3i64, 0, 6, 3, 1, 2, 3, 5], [2, 4]);
+    let split_indices = made_on_members(&indices, &device, Split { dim: 1 }, |data| {
+        HandleKind::Int(Flex::int_from_data(data, &FlexDevice))
+    });
+    let table = float_on_members(&data([7, 6], 2), &device, Replicated);
+    let rows = Shard::embedding(table, split_indices);
+    assert_eq!(sharding_of(&rows), Split { dim: 1 });
+    let expected = Flex::embedding(
+        Flex::float_from_data(data([7, 6], 2), &FlexDevice),
+        Flex::int_from_data(indices.clone(), &FlexDevice),
+    );
+    assert_close(read::<Shard>(rows), read::<Flex>(expected), "embedding");
+    let split_indices = made_on_members(&indices, &device, Split { dim: 1 }, |data| {
+        HandleKind::Int(Flex::int_from_data(data, &FlexDevice))
+    });
+    let table = float_on_members(&data([7, 6], 2), &device, Replicated);
+    let rows = float_on_members(&data([2, 4, 6], 3), &device, Split { dim: 1 });
+    assert_eq!(
+        sharding_of(&Shard::embedding_backward(table, rows, split_indices)),
+        PartialSum
+    );
+    let columns = float_on_members(&data([7, 6], 2), &device, Split { dim: 1 });
+    let whole_indices = Shard::int_from_data(indices, &device);
+    assert_eq!(
+        sharding_of(&Shard::embedding(columns, whole_indices)),
+        Split { dim: 2 }
+    );
+}
+
+/// A conv weight's per-channel sums, split alike when the weight's output channels are.
+fn bias_of<B: Backend>(weight: FloatTensor<B>) -> FloatTensor<B> {
+    let num_channels = weight.shape()[0];
+    let summed = (1..weight.shape().num_dims()).fold(weight, |sum, dim| B::float_sum_dim(sum, dim));
+    B::float_reshape(summed, Shape::new([num_channels]))
 }
 
 fn assert_unary_matches(
@@ -469,6 +857,15 @@ fn data<S: Into<Shape>>(shape: S, seed: usize) -> TensorData {
         .map(|i| ((i * 7 + seed * 13) as f32 * 0.37).sin())
         .collect();
     TensorData::new(values, shape)
+}
+
+/// Indices of the shape that point along `dim` in another order than its own.
+fn indices_along(shape: &Shape, dim: usize) -> TensorData {
+    let len = shape[dim];
+    let indices: Vec<i64> = (0..shape.num_elements())
+        .map(|i| ((i * 7 + 1) % len) as i64)
+        .collect();
+    TensorData::new(indices, shape.clone())
 }
 
 fn positive(data: TensorData) -> TensorData {

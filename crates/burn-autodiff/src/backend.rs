@@ -11,9 +11,9 @@ use burn_backend::{
     backend::{
         AutodiffBackend, Backend, BackendTypes, DeviceDescription, DeviceTelemetry,
         EnvironmentBundle, EnvironmentError, EnvironmentId, EnvironmentOrigin, EnvironmentSummary,
-        ExecutionError, ExecutionMode, ExecutionModeToken, ExecutionStatistics, MemoryReport, Peak,
-        PeakError, PeakKey, ProfileDuration, ProfileOptions, ProfileToken, PruneOptions, Pruned,
-        SaveOptions,
+        ExecutionError, ExecutionMode, ExecutionModeToken, ExecutionStatistics, HostTransfer,
+        MemoryReport, Peak, PeakError, PeakKey, ProfileDuration, ProfileOptions, ProfileToken,
+        PruneOptions, Pruned, SaveOptions,
     },
     tensor::{BoolTensor, IntTensor, QuantizedTensor},
 };
@@ -194,12 +194,24 @@ impl<B: Backend, C: CheckpointStrategy> Backend for Autodiff<B, C> {
         B::measure_peaks(device, keys)
     }
 
+    fn measure_device_peaks(device: &Self::Device) {
+        B::measure_device_peaks(device)
+    }
+
     fn measure_link(
         from: &Self::Device,
         to: &Self::Device,
         sizes: &[u64],
     ) -> Vec<Result<Peak, PeakError>> {
         B::measure_link(from, to, sizes)
+    }
+
+    fn measure_host_link(
+        device: &Self::Device,
+        transfer: HostTransfer,
+        sizes: &[u64],
+    ) -> Vec<Result<Peak, PeakError>> {
+        B::measure_host_link(device, transfer, sizes)
     }
 
     fn staging<'a, Iter>(data: Iter, device: &Self::Device)

@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use burn_backend::RandomKey;
 use burn_backend::{
-    BoolDType, ExecutionError, FloatDType, IntDType, Scalar, Shape, Slice, TensorData,
+    BoolDType, FloatDType, IntDType, Scalar, Shape, Slice, TensorData,
     ops::{FloatTensorOps, PadMode},
     tensor::{BoolTensor, FloatTensor, IndexingUpdateOp, IntTensor},
 };
@@ -36,10 +36,10 @@ impl FloatTensorOps<Self> for Dispatch {
         B::float_random(shape, distribution, device, dtype, key)
     }
 
-    // Reading the value strips every autodiff level and reads the concrete tensor. Routing this
-    // through `Autodiff<Dispatch>` would make the returned future recursively contain itself.
+    // Submit the read on the concrete backend before returning its future.
     #[backend_dispatch(skip)]
-    async fn float_into_data(tensor: FloatTensor<Self>) -> Result<TensorData, ExecutionError> {
+    #[allow(refining_impl_trait)]
+    fn float_into_data(tensor: FloatTensor<Self>) -> crate::backend::BoxedRead<TensorData> {
         backend_list!(float_into_data_arms, tensor)
     }
 

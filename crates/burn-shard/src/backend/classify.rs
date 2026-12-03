@@ -7,7 +7,7 @@ use burn_ir::{
     NumericOperationIr, OperationIr, ReduceDimOpIr, ReduceOpIr, ScalarOpIr, TensorIr, UnaryOpIr,
 };
 
-use crate::{Linearity, OpInputs, OpKind, ReducedDims, ReductionKind};
+use crate::{ConvPass, Linearity, OpInputs, OpKind, OpOutputs, ReducedDims, ReductionKind};
 
 /// How the planner reads an op: by its kind and the tensors it reads, or not at all.
 #[derive(Debug, PartialEq)]
@@ -15,7 +15,8 @@ pub enum OpClass<'a> {
     Kind {
         kind: OpKind<'a>,
         inputs: OpInputs<&'a TensorIr>,
-        out: &'a TensorIr,
+        /// Values, then their indices if the op has them, all of one shape.
+        outputs: OpOutputs<&'a TensorIr>,
     },
     /// A custom op, which its rule classifies.
     Custom(&'a CustomOpIr),
@@ -70,7 +71,7 @@ impl<'a> OpClass<'a> {
             BaseOperationIr::Cat(desc) => Self::Kind {
                 kind: OpKind::Concat { dim: desc.dim },
                 inputs: desc.tensors.iter().collect(),
-                out: &desc.out,
+                outputs: [&desc.out].into_iter().collect(),
             },
             BaseOperationIr::Slice(desc) => Self::of_kind(
                 OpKind::Slice {
@@ -117,17 +118,43 @@ impl<'a> OpClass<'a> {
                 [&desc.tensor],
                 &desc.out,
             ),
-            BaseOperationIr::Flip(_)
-            | BaseOperationIr::Unfold(_)
-            | BaseOperationIr::Select(_)
-            | BaseOperationIr::SelectAssign(_)
-            | BaseOperationIr::Gather(_)
-            | BaseOperationIr::Scatter(_)
-            | BaseOperationIr::ScatterNd(_)
-            | BaseOperationIr::GatherNd(_)
-            | BaseOperationIr::Empty(_)
-            | BaseOperationIr::Ones(_)
-            | BaseOperationIr::Zeros(_) => Self::Gathered,
+            BaseOperationIr::Select(desc) => Self::of_kind(
+                OpKind::Select { dim: desc.dim },
+                [&desc.tensor, &desc.indices],
+                &desc.out,
+            ),
+            BaseOperationIr::SelectAssign(desc) => Self::of_kind(
+                OpKind::SelectAssign { dim: desc.dim },
+                [&desc.tensor, &desc.indices, &desc.value],
+                &desc.out,
+            ),
+            BaseOperationIr::Gather(desc) => Self::of_kind(
+                OpKind::Index { dim: desc.dim },
+                [&desc.tensor, &desc.indices],
+                &desc.out,
+            ),
+            BaseOperationIr::Scatter(desc) => Self::of_kind(
+                OpKind::Index { dim: desc.dim },
+                [&desc.tensor, &desc.indices, &desc.value],
+                &desc.out,
+            ),
+            BaseOperationIr::GatherNd(desc) => {
+                Self::of_kind(OpKind::GatherNd, [&desc.data, &desc.indices], &desc.out)
+            }
+            BaseOperationIr::ScatterNd(desc) => Self::of_kind(
+                OpKind::ScatterNd,
+                [&desc.data, &desc.indices, &desc.values],
+                &desc.out,
+            ),
+            BaseOperationIr::Flip(desc) => {
+                Self::of_kind(OpKind::Flip { axes: &desc.axes }, [&desc.input], &desc.out)
+            }
+            BaseOperationIr::Unfold(desc) => {
+                Self::of_kind(OpKind::AlongDim { dim: desc.dim }, [&desc.input], &desc.out)
+            }
+            BaseOperationIr::Empty(desc)
+            | BaseOperationIr::Ones(desc)
+            | BaseOperationIr::Zeros(desc) => Self::of_kind(OpKind::Creation, [], &desc.out),
         }
     }
 
@@ -220,12 +247,33 @@ impl<'a> OpClass<'a> {
                 Self::of_kind(OpKind::AlongDim { dim: desc.dim }, [&desc.input], &desc.out)
             }
             NumericOperationIr::IntRandom(desc) => Self::of_kind(OpKind::Random, [], &desc.out),
-            NumericOperationIr::Full(_)
-            | NumericOperationIr::TopKWithIndices(_)
-            | NumericOperationIr::MaxDimWithIndices(_)
-            | NumericOperationIr::MinDimWithIndices(_)
-            | NumericOperationIr::SortWithIndices(_)
-            | NumericOperationIr::Pad(_) => Self::Gathered,
+            NumericOperationIr::Full(desc) => Self::of_kind(OpKind::Creation, [], &desc.out),
+            NumericOperationIr::TopKWithIndices(desc) => Self::with_indices(
+                OpKind::AlongDim { dim: desc.dim },
+                &desc.tensor,
+                [&desc.out, &desc.out_indices],
+            ),
+            NumericOperationIr::SortWithIndices(desc) => Self::with_indices(
+                OpKind::AlongDim { dim: desc.dim },
+                &desc.input,
+                [&desc.out, &desc.out_indices],
+            ),
+            NumericOperationIr::MaxDimWithIndices(desc)
+            | NumericOperationIr::MinDimWithIndices(desc) => Self::with_indices(
+                OpKind::Reduction {
+                    dims: ReducedDims::Dims(slice::from_ref(&desc.dim)),
+                    kind: ReductionKind::Nonlinear,
+                },
+                &desc.tensor,
+                [&desc.out, &desc.out_indices],
+            ),
+            NumericOperationIr::Pad(desc) => Self::of_kind(
+                OpKind::Pad {
+                    padding: &desc.padding,
+                },
+                [&desc.input],
+                &desc.out,
+            ),
         }
     }
 
@@ -271,9 +319,22 @@ impl<'a> OpClass<'a> {
                 [&desc.input],
                 &desc.out,
             ),
-            FloatOperationIr::Cross(_)
-            | FloatOperationIr::Quantize(_)
-            | FloatOperationIr::GridSample2d(_) => Self::Gathered,
+            FloatOperationIr::Cross(desc) => Self::of_kind(
+                OpKind::AlongDim { dim: desc.dim },
+                [&desc.lhs, &desc.rhs],
+                &desc.out,
+            ),
+            FloatOperationIr::GridSample2d(desc) => {
+                Self::of_kind(OpKind::GridSample, [&desc.tensor, &desc.grid], &desc.out)
+            }
+            FloatOperationIr::Quantize(desc) => Self::Kind {
+                kind: OpKind::Quantize,
+                inputs: [&desc.tensor, &desc.qparams.scales]
+                    .into_iter()
+                    .chain(desc.qparams.coarser.as_ref())
+                    .collect(),
+                outputs: [&desc.out].into_iter().collect(),
+            },
         }
     }
 
@@ -344,8 +405,257 @@ impl<'a> OpClass<'a> {
                 Self::CachedAttention(desc)
             }
             ModuleOperationIr::Attention(desc) => Self::attention(desc),
+            ModuleOperationIr::AvgPool1d(desc) => Self::spatial([&desc.x], &desc.out),
+            ModuleOperationIr::AvgPool2d(desc) => Self::spatial([&desc.x], &desc.out),
+            ModuleOperationIr::AvgPool3d(desc) => Self::spatial([&desc.x], &desc.out),
+            ModuleOperationIr::AvgPool1dBackward(desc) => {
+                Self::spatial([&desc.x, &desc.grad], &desc.out)
+            }
+            ModuleOperationIr::AvgPool2dBackward(desc) => {
+                Self::spatial([&desc.x, &desc.grad], &desc.out)
+            }
+            ModuleOperationIr::AvgPool3dBackward(desc) => {
+                Self::spatial([&desc.x, &desc.grad], &desc.out)
+            }
+            ModuleOperationIr::AdaptiveAvgPool1d(desc) => Self::spatial([&desc.x], &desc.out),
+            ModuleOperationIr::AdaptiveAvgPool2d(desc) => Self::spatial([&desc.x], &desc.out),
+            ModuleOperationIr::AdaptiveAvgPool3d(desc) => Self::spatial([&desc.x], &desc.out),
+            ModuleOperationIr::AdaptiveAvgPool1dBackward(desc) => {
+                Self::spatial([&desc.x, &desc.grad], &desc.out)
+            }
+            ModuleOperationIr::AdaptiveAvgPool2dBackward(desc) => {
+                Self::spatial([&desc.x, &desc.grad], &desc.out)
+            }
+            ModuleOperationIr::AdaptiveAvgPool3dBackward(desc) => {
+                Self::spatial([&desc.x, &desc.grad], &desc.out)
+            }
+            ModuleOperationIr::MaxPool1d(desc) => Self::spatial([&desc.x], &desc.out),
+            ModuleOperationIr::MaxPool2d(desc) => Self::spatial([&desc.x], &desc.out),
+            ModuleOperationIr::MaxPool3d(desc) => Self::spatial([&desc.x], &desc.out),
+            ModuleOperationIr::MaxPool1dWithIndices(desc) => Self::with_indices(
+                OpKind::Spatial { leading: 2 },
+                &desc.x,
+                [&desc.out, &desc.out_indices],
+            ),
+            ModuleOperationIr::MaxPool2dWithIndices(desc) => Self::with_indices(
+                OpKind::Spatial { leading: 2 },
+                &desc.x,
+                [&desc.out, &desc.out_indices],
+            ),
+            ModuleOperationIr::MaxPool3dWithIndices(desc) => Self::with_indices(
+                OpKind::Spatial { leading: 2 },
+                &desc.x,
+                [&desc.out, &desc.out_indices],
+            ),
+            ModuleOperationIr::MaxPool1dWithIndicesBackward(desc) => {
+                Self::spatial([&desc.x, &desc.grad, &desc.indices], &desc.out)
+            }
+            ModuleOperationIr::MaxPool2dWithIndicesBackward(desc) => {
+                Self::spatial([&desc.x, &desc.grad, &desc.indices], &desc.out)
+            }
+            ModuleOperationIr::MaxPool3dWithIndicesBackward(desc) => {
+                Self::spatial([&desc.x, &desc.grad, &desc.indices], &desc.out)
+            }
+            ModuleOperationIr::Interpolate(desc) => Self::spatial([&desc.x], &desc.out),
+            ModuleOperationIr::InterpolateBackward(desc) => {
+                Self::spatial([&desc.x, &desc.grad], &desc.out)
+            }
+            // Its output's channels are the input's times the kernel's positions, which a split of
+            // the channels would cut elsewhere than the input's.
+            ModuleOperationIr::Unfold4d(desc) => {
+                Self::of_kind(OpKind::Spatial { leading: 1 }, [&desc.x], &desc.out)
+            }
+            ModuleOperationIr::LayerNorm(desc) => Self::Kind {
+                kind: OpKind::AlongDim {
+                    dim: desc.input.shape.num_dims() - 1,
+                },
+                inputs: [&desc.input, &desc.gamma]
+                    .into_iter()
+                    .chain(desc.beta.as_ref())
+                    .collect(),
+                outputs: [&desc.out].into_iter().collect(),
+            },
+            ModuleOperationIr::BatchNorm(desc) => Self::of_kind(
+                OpKind::PerChannel,
+                [&desc.x, &desc.gamma, &desc.beta, &desc.mean, &desc.variance],
+                &desc.out,
+            ),
+            ModuleOperationIr::Embedding(desc) => {
+                Self::of_kind(OpKind::Embedding, [&desc.weights, &desc.indices], &desc.out)
+            }
+            ModuleOperationIr::EmbeddingBackward(desc) => Self::of_kind(
+                OpKind::EmbeddingBackward,
+                [&desc.weights, &desc.out_grad, &desc.indices],
+                &desc.out,
+            ),
+            ModuleOperationIr::Conv1d(desc) => Self::conv_forward(
+                [&desc.x, &desc.weight],
+                desc.bias.as_ref(),
+                desc.options.groups,
+                false,
+                &desc.out,
+            ),
+            ModuleOperationIr::Conv2d(desc) => Self::conv_forward(
+                [&desc.x, &desc.weight],
+                desc.bias.as_ref(),
+                desc.options.groups,
+                false,
+                &desc.out,
+            ),
+            ModuleOperationIr::Conv3d(desc) => Self::conv_forward(
+                [&desc.x, &desc.weight],
+                desc.bias.as_ref(),
+                desc.options.groups,
+                false,
+                &desc.out,
+            ),
+            ModuleOperationIr::ConvTranspose1d(desc) => Self::conv_forward(
+                [&desc.x, &desc.weight],
+                desc.bias.as_ref(),
+                desc.options.groups,
+                true,
+                &desc.out,
+            ),
+            ModuleOperationIr::ConvTranspose2d(desc) => Self::conv_forward(
+                [&desc.x, &desc.weight],
+                desc.bias.as_ref(),
+                desc.options.groups,
+                true,
+                &desc.out,
+            ),
+            ModuleOperationIr::ConvTranspose3d(desc) => Self::conv_forward(
+                [&desc.x, &desc.weight],
+                desc.bias.as_ref(),
+                desc.options.groups,
+                true,
+                &desc.out,
+            ),
+            ModuleOperationIr::Conv1dXBackward(desc) => Self::conv_grad(
+                ConvPass::InputGrad,
+                [&desc.x, &desc.weight, &desc.output_grad],
+                desc.options.groups,
+                false,
+                &desc.out,
+            ),
+            ModuleOperationIr::Conv2dXBackward(desc) => Self::conv_grad(
+                ConvPass::InputGrad,
+                [&desc.x, &desc.weight, &desc.output_grad],
+                desc.options.groups,
+                false,
+                &desc.out,
+            ),
+            ModuleOperationIr::Conv3dXBackward(desc) => Self::conv_grad(
+                ConvPass::InputGrad,
+                [&desc.x, &desc.weight, &desc.output_grad],
+                desc.options.groups,
+                false,
+                &desc.out,
+            ),
+            ModuleOperationIr::Conv1dWeightBackward(desc) => Self::conv_grad(
+                ConvPass::WeightGrad,
+                [&desc.x, &desc.weight, &desc.output_grad],
+                desc.options.groups,
+                false,
+                &desc.out,
+            ),
+            ModuleOperationIr::Conv2dWeightBackward(desc) => Self::conv_grad(
+                ConvPass::WeightGrad,
+                [&desc.x, &desc.weight, &desc.output_grad],
+                desc.options.groups,
+                false,
+                &desc.out,
+            ),
+            ModuleOperationIr::Conv3dWeightBackward(desc) => Self::conv_grad(
+                ConvPass::WeightGrad,
+                [&desc.x, &desc.weight, &desc.output_grad],
+                desc.options.groups,
+                false,
+                &desc.out,
+            ),
+            ModuleOperationIr::ConvTranspose1dWeightBackward(desc) => Self::conv_grad(
+                ConvPass::WeightGrad,
+                [&desc.x, &desc.weight, &desc.output_grad],
+                desc.options.groups,
+                true,
+                &desc.out,
+            ),
+            ModuleOperationIr::ConvTranspose2dWeightBackward(desc) => Self::conv_grad(
+                ConvPass::WeightGrad,
+                [&desc.x, &desc.weight, &desc.output_grad],
+                desc.options.groups,
+                true,
+                &desc.out,
+            ),
+            ModuleOperationIr::ConvTranspose3dWeightBackward(desc) => Self::conv_grad(
+                ConvPass::WeightGrad,
+                [&desc.x, &desc.weight, &desc.output_grad],
+                desc.options.groups,
+                true,
+                &desc.out,
+            ),
+            ModuleOperationIr::Conv1dBiasBackward(desc) => {
+                Self::conv_bias_grad([&desc.x, &desc.bias, &desc.output_grad], &desc.out)
+            }
+            ModuleOperationIr::Conv2dBiasBackward(desc) => {
+                Self::conv_bias_grad([&desc.x, &desc.bias, &desc.output_grad], &desc.out)
+            }
+            ModuleOperationIr::Conv3dBiasBackward(desc) => {
+                Self::conv_bias_grad([&desc.x, &desc.bias, &desc.output_grad], &desc.out)
+            }
+            ModuleOperationIr::ConvTranspose1dBiasBackward(desc) => {
+                Self::conv_bias_grad([&desc.x, &desc.bias, &desc.output_grad], &desc.out)
+            }
+            ModuleOperationIr::ConvTranspose2dBiasBackward(desc) => {
+                Self::conv_bias_grad([&desc.x, &desc.bias, &desc.output_grad], &desc.out)
+            }
+            ModuleOperationIr::ConvTranspose3dBiasBackward(desc) => {
+                Self::conv_bias_grad([&desc.x, &desc.bias, &desc.output_grad], &desc.out)
+            }
             _ => Self::Gathered,
         }
+    }
+
+    /// Over batch and channels.
+    fn spatial<const N: usize>(inputs: [&'a TensorIr; N], out: &'a TensorIr) -> Self {
+        Self::of_kind(OpKind::Spatial { leading: 2 }, inputs, out)
+    }
+
+    fn conv_forward(
+        [x, weight]: [&'a TensorIr; 2],
+        bias: Option<&'a TensorIr>,
+        groups: usize,
+        transposed: bool,
+        out: &'a TensorIr,
+    ) -> Self {
+        Self::Kind {
+            kind: OpKind::Conv {
+                pass: ConvPass::Forward,
+                groups,
+                transposed,
+            },
+            inputs: [x, weight].into_iter().chain(bias).collect(),
+            outputs: [out].into_iter().collect(),
+        }
+    }
+
+    fn conv_grad(
+        pass: ConvPass,
+        inputs: [&'a TensorIr; 3],
+        groups: usize,
+        transposed: bool,
+        out: &'a TensorIr,
+    ) -> Self {
+        let kind = OpKind::Conv {
+            pass,
+            groups,
+            transposed,
+        };
+        Self::of_kind(kind, inputs, out)
+    }
+
+    /// A bias's gradient reads neither the weight nor its layout.
+    fn conv_bias_grad(inputs: [&'a TensorIr; 3], out: &'a TensorIr) -> Self {
+        Self::conv_grad(ConvPass::BiasGrad, inputs, 1, false, out)
     }
 
     fn unary(linearity: Linearity, desc: &'a UnaryOpIr) -> Self {
@@ -402,7 +712,7 @@ impl<'a> OpClass<'a> {
         Self::Kind {
             kind: OpKind::Attention,
             inputs,
-            out: &desc.out,
+            outputs: [&desc.out].into_iter().collect(),
         }
     }
 
@@ -414,7 +724,15 @@ impl<'a> OpClass<'a> {
         Self::Kind {
             kind,
             inputs: inputs.into_iter().collect(),
-            out,
+            outputs: [out].into_iter().collect(),
+        }
+    }
+
+    fn with_indices(kind: OpKind<'a>, input: &'a TensorIr, outputs: [&'a TensorIr; 2]) -> Self {
+        Self::Kind {
+            kind,
+            inputs: [input].into_iter().collect(),
+            outputs: outputs.into_iter().collect(),
         }
     }
 }

@@ -6,10 +6,12 @@ use crate::devices::*;
 #[cfg(feature = "capture")]
 use burn_capture::CaptureDevice;
 #[cfg(feature = "shard")]
-use burn_shard::{ShardCustomOps, ShardError, ShardedComputeDevice};
+use burn_shard::{ShardCustomOps, ShardError, ShardedComputeDevice, SplitGathers};
 
 #[cfg(feature = "autodiff")]
 use alloc::boxed::Box;
+#[cfg(cube_backend)]
+use alloc::string::ToString;
 use alloc::vec::Vec;
 
 // The capabilities come from `burn-backend` (which takes them from cubecl), so
@@ -72,9 +74,9 @@ pub const CAPABILITIES_QUERY: &str = "burn.cubecl.capabilities";
 #[cfg(feature = "cubecl")]
 impl DispatchDevice {
     /// What the cubecl device behind this one can do, opening it: its features, limits, memory,
-    /// identity and compile target. An autodiff device answers for the device it wraps, a remote
-    /// device with what its server's device reports. `None` for a device on no cubecl runtime,
-    /// and for a server that does not answer.
+    /// identity, hardware and compile target. An autodiff device answers for the device it wraps,
+    /// a remote device with what its server's device reports. `None` for a device on no cubecl
+    /// runtime, and for a server that does not answer.
     pub fn capabilities(&self) -> Option<CubeCapabilities> {
         match self {
             #[cfg(cube_backend)]
@@ -82,6 +84,7 @@ impl DispatchDevice {
                 let client = device.client();
                 Some(CubeCapabilities {
                     properties: client.properties().clone(),
+                    hardware: client.hardware_identity().to_string(),
                     target: client.target_properties().clone(),
                 })
             }
@@ -392,7 +395,8 @@ impl DispatchDevice {
     /// rest of the process.
     ///
     /// Each of its default dtypes is the first of the members' configured ones, in member order,
-    /// that every member supports. Every member runs the handlers of `custom_ops`.
+    /// that every member supports. Every member runs the handlers of `custom_ops`, and gathers a
+    /// split input as `split_gathers` says.
     ///
     /// # Errors
     ///
@@ -405,9 +409,11 @@ impl DispatchDevice {
     ///
     /// When the process already has 65,536 sharded compute devices.
     #[cfg(feature = "shard")]
+    #[cfg_attr(not(any(cube_backend, feature = "flex")), allow(unused_variables))]
     pub fn shard(
         devices: alloc::vec::Vec<DispatchDevice>,
         custom_ops: ShardCustomOps,
+        split_gathers: SplitGathers,
     ) -> Result<Self, ShardError> {
         if let Some(error) = devices.iter().find_map(Self::refused_as_member) {
             return Err(error);
@@ -417,14 +423,18 @@ impl DispatchDevice {
             Some(Self::Cube(_)) => {
                 let members = shard_members!(devices, Cube)?;
                 ShardedComputeDevice::with_member_settings::<crate::backends::Cube>(
-                    &members, custom_ops,
+                    &members,
+                    custom_ops,
+                    split_gathers,
                 )
             }
             #[cfg(feature = "flex")]
             Some(Self::Flex(_)) => {
                 let members = shard_members!(devices, Flex)?;
                 ShardedComputeDevice::with_member_settings::<crate::backends::Flex>(
-                    &members, custom_ops,
+                    &members,
+                    custom_ops,
+                    split_gathers,
                 )
             }
             Some(other) => unreachable!("{other:?} was refused as a member"),
@@ -453,6 +463,20 @@ impl DispatchDevice {
             }
             #[cfg(feature = "autodiff")]
             Self::Autodiff(device) => device.inner.shard_members(),
+            #[allow(unreachable_patterns)]
+            _ => None,
+        }
+    }
+
+    /// Every resharding an op asked for that sends part of its input between the members of this
+    /// sharded compute device, as [`ShardedComputeDevice::reshardings`] tallies them, or `None`
+    /// when it is not one.
+    #[cfg(feature = "shard")]
+    pub fn shard_reshardings(&self) -> Option<Vec<burn_shard::ReshardingTally>> {
+        match self {
+            Self::ShardedCompute(device) => Some(device.reshardings()),
+            #[cfg(feature = "autodiff")]
+            Self::Autodiff(device) => device.inner.shard_reshardings(),
             #[allow(unreachable_patterns)]
             _ => None,
         }
@@ -494,23 +518,44 @@ impl DispatchDevice {
         DispatchDevice::Autodiff(AutodiffDevice::new(device, checkpointing))
     }
 
-    /// The ids of this sharded compute device's cubecl members, in member order, and none for
-    /// any other device. Each is the cubecl device's id, as [`fusion_workers`](Self::fusion_workers)
-    /// gives it. An autodiff device answers for the device it wraps.
-    pub fn shard_member_ids(&self) -> Vec<DeviceId> {
-        match self {
-            #[cfg(all(cube_backend, feature = "shard"))]
-            DispatchDevice::ShardedCompute(device) => device
-                .members::<crate::backends::Cube>()
-                .unwrap_or_default()
-                .iter()
-                .map(|member| member.to_id())
-                .collect(),
-            #[cfg(feature = "autodiff")]
-            DispatchDevice::Autodiff(device) => device.inner.shard_member_ids(),
-            #[allow(unreachable_patterns)]
-            _ => Vec::new(),
+    /// The ids of the cubecl devices this device runs its kernels on: its own for a cubecl device,
+    /// its members' for a sharded compute device, and none for any other device. Each is the
+    /// cubecl device's id, as [`fusion_workers`](Self::fusion_workers) gives it. An autodiff
+    /// device answers for the device it wraps.
+    ///
+    /// # Guarantees
+    ///
+    /// A sharded compute device's members come in member order.
+    pub fn member_ids(&self) -> impl Iterator<Item = DeviceId> + use<> {
+        #[allow(unused_mut)]
+        let mut device = self;
+        #[cfg(feature = "autodiff")]
+        while let DispatchDevice::Autodiff(wrapped) = device {
+            device = wrapped.inner.as_ref();
         }
+        #[cfg(cube_backend)]
+        let ids = {
+            let (own, members): (Option<DeviceId>, Vec<CubeDevice>) = match device {
+                DispatchDevice::Cube(device) => (Some(device.to_id()), Vec::new()),
+                #[cfg(feature = "shard")]
+                DispatchDevice::ShardedCompute(device) => (
+                    None,
+                    device
+                        .members::<crate::backends::Cube>()
+                        .unwrap_or_default(),
+                ),
+                #[allow(unreachable_patterns)]
+                _ => (None, Vec::new()),
+            };
+            own.into_iter()
+                .chain(members.into_iter().map(|member| member.to_id()))
+        };
+        #[cfg(not(cube_backend))]
+        let ids = {
+            let _ = device;
+            core::iter::empty()
+        };
+        ids
     }
 
     /// The ids of the workers this device's fusion servers run on: one for a fused device, one per
@@ -531,7 +576,7 @@ impl DispatchDevice {
                 .collect(),
             #[cfg(all(cube_backend, feature = "shard"))]
             DispatchDevice::ShardedCompute(_) => match burn_cubecl::FUSED {
-                true => self.shard_member_ids(),
+                true => self.member_ids().collect(),
                 false => Vec::new(),
             },
             #[cfg(feature = "autodiff")]

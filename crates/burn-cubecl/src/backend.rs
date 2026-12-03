@@ -11,6 +11,7 @@ use burn_backend::{
     MemoryPoolUsage, MemoryReport, Peak, PeakError, PeakKey, ProfileDuration, ProfileOptions,
     ProfileToken, SlicedPoolReport, TensorData, profile_with_tokens,
 };
+use burn_std::quantization::inner_level;
 burn_std::native_persistence! {
     use burn_backend::{
         EnvironmentBundle, EnvironmentError, EnvironmentId, EnvironmentOrigin, EnvironmentSummary,
@@ -43,7 +44,7 @@ fn qfloat_params_usable(client: &Client, dtype: DType) -> bool {
     quantizable(&scheme)
         && client
             .properties()
-            .type_usage(ElemType::from_scale_dtype(scheme.scale_dtype()))
+            .type_usage(ElemType::from_scale_dtype(inner_level(&scheme).dtype))
             .is_superset(TypeUsage::Buffer | TypeUsage::Conversion)
 }
 
@@ -314,6 +315,16 @@ impl Backend for CubeBackend {
         client.graph_prepare().map_err(graph_err)
     }
 
+    fn graph_end_run(device: &Self::Device) -> Result<bool, ExecutionError> {
+        let client = device.client();
+        client.graph_end_run().map_err(graph_err)
+    }
+
+    fn graph_start_run(device: &Self::Device) -> Result<(), ExecutionError> {
+        let client = device.client();
+        client.graph_start_run().map_err(graph_err)
+    }
+
     fn graph_start_capture(device: &Self::Device) -> Result<(), ExecutionError> {
         let client = device.client();
         client.start_capture().map_err(graph_err)
@@ -414,18 +425,18 @@ impl Backend for CubeBackend {
                 };
                 Some(SlicedPoolReport {
                     page_size,
-                    pages: pool.pages,
-                    pages_peak: pool.pages_peak,
-                    largest_alloc: pool.largest_alloc,
+                    pages: pool.page_count,
+                    pages_peak: pool.peak_page_count,
+                    largest_alloc: pool.largest_alloc_bytes,
                 })
             })
             .collect();
         Some(MemoryReport {
             usage: MemoryPoolUsage {
-                number_allocs: usage.number_allocs,
-                bytes_in_use: usage.bytes_in_use,
-                bytes_padding: usage.bytes_padding,
-                bytes_reserved: usage.bytes_reserved,
+                number_allocs: usage.allocation_count,
+                bytes_in_use: usage.in_use_bytes,
+                bytes_padding: usage.padding_bytes,
+                bytes_reserved: usage.reserved_bytes,
             },
             pools,
         })
@@ -446,6 +457,12 @@ impl Backend for CubeBackend {
                 Ok(Peak { per_second })
             })
             .collect()
+    }
+
+    /// Runs cubecl's probe of every peak its estimates read, each kept in cubecl's throughput
+    /// cache.
+    fn measure_device_peaks(device: &Self::Device) {
+        burn_backend::cubecl::measure_device_peaks(&device.client());
     }
 
     /// Runs cubecl's link probe over the route a transfer between the two takes.

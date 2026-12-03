@@ -59,9 +59,58 @@ conflicts with it (E0119); delete the handwritten one.
   so each member runs the op's own handler on its shards: an op that runs per head, or has
   several outputs, stays split without a collective handler. `ShardedComputeDevice::num_members`
   counts its members whichever backend they run.
+  ([#6404](https://github.com/tracel-ai/burn/pull/6404))
 
 - `cat` along a dim its inputs are not split on keeps their split on a sharded compute device, and
   partial sums stay partial, instead of gathering every input.
+  ([#6404](https://github.com/tracel-ai/burn/pull/6404))
+
+- `select` along a dim its input is not split on keeps the split on a sharded compute device,
+  instead of gathering the input.
+  ([#6572](https://github.com/tracel-ai/burn/pull/6572),
+  [#6577](https://github.com/tracel-ai/burn/pull/6577))
+
+- On a sharded compute device, `flip`, `pad`, `unfold`, `cross`, `grid_sample_2d` and the sort,
+  top-k and max/min-dim ops that return indices keep their first input's split of a dim they do
+  not read whole, instead of gathering their inputs. `gather` and `scatter` keep a split of any
+  input along a dim they do not index, where every input has the same length, and `select_assign`
+  one of its tensor or values. `gather_nd` and `scatter_nd` keep a split of a dim the index tuples
+  do not address.
+  ([#6576](https://github.com/tracel-ai/burn/pull/6576))
+
+- On a sharded compute device, a quantized tensor whose scales are all per block stays split
+  through `reshape`, `swap_dims`, `permute`, `flip`, `gather`, `select`, `slice` and `expand`
+  wherever the split gives each member whole blocks and packed words, instead of landing whole.
+  `quantize` keeps its input's split when its scales have exactly the block grid's shape, each
+  member quantizing its own blocks. Those ops still land a tensor with a per-tensor or global
+  scale whole, as do other ops with a quantized output.
+  ([#6577](https://github.com/tracel-ai/burn/pull/6577))
+
+- A sharded compute device logs at debug level each op that sends part of an input between
+  members. `ShardOptions::with_strict_gathers` fails an op that would gather a split input, so a
+  test or benchmark catches an op that lost its split.
+  ([#6612](https://github.com/tracel-ai/burn/pull/6612))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+
+- **Breaking (experimental):** `ShardedComputeDevice::with_member_settings` and
+  `DispatchDevice::shard` take a `SplitGathers`: pass `SplitGathers::Allowed` to gather as before.
+  `ShardingError` has a new `SplitGathered` variant.
+  ([#6612](https://github.com/tracel-ai/burn/pull/6612))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+
+- On a sharded compute device, pools, `interpolate`, convolutions and their gradients keep a split
+  of the batch or the channels instead of gathering their inputs, and `unfold4d` one of the batch.
+  `batch_norm` keeps any split of its input, and `layer_norm` one of any dim it does not normalize.
+  A convolution can split its output channels. Without a bias it can also sum over split input
+  channels.
+  FP16 and BF16 convolutions and their gradients keep the dimension they sum over whole.
+  Grouped convolutions split only along the batch.
+  `embedding` and its gradient keep a split of the indices or of the table's columns. An FP16 or
+  BF16 gradient gathers a split of the indices. Splits of spatial dims still gather, as do
+  deformable convolutions and CTC loss.
+  Exhaustive matches on `burn_shard::OpKind` must handle `Spatial`, `PerChannel`, `Embedding`,
+  `EmbeddingBackward` and `Conv`.
+  ([#6601](https://github.com/tracel-ai/burn/pull/6601))
 
 - **Breaking for backend extensions:** `#[backend_extension(Autodiff, ..)]` now routes the autodiff
   arm through `Autodiff<Dispatch, C>`. Implement the extension trait generically over the backend
@@ -75,6 +124,12 @@ conflicts with it (E0119); delete the handwritten one.
 
 - Include the preceding `CompileOnly` pass's statistics in the following
   `CompileAndAutotune` pass on CubeCL backends, so deferred completions appear in its snapshot.
+
+- CubeCL autotuning orders its candidates by the time each kernel's estimate predicts on the
+  device's measured peaks, and stops a race once ten candidates were measured and twenty more in a
+  row failed to beat the fastest, so large tables such as matmul and attention measure a fraction
+  of their candidates. Saved autotuning results are tuned again once.
+  ([#6644](https://github.com/tracel-ai/burn/pull/6644))
 
 - Compile autotuning candidates in parallel, including CUDA binary assembly, to reduce startup time.
   ([#5996](https://github.com/tracel-ai/burn/pull/5996),
@@ -129,12 +184,25 @@ and saved on any device that reaches its storage, a remote server's included.
   servers must be upgraded together (protocol version 14).
   ([#6485](https://github.com/tracel-ai/burn/pull/6485),
   [CubeCL #2144](https://github.com/tracel-ai/cubecl/pull/2144))
+- `Device::hardware_identities` names the hardware a device's tunes hold for, as its autotune tables
+  are named: every member's on a sharded compute device, and the server's on a remote one.
+  **Breaking:** `CubeCapabilities` gains `hardware`. Remote clients and servers must be upgraded
+  together (protocol version 17).
+  ([#6667](https://github.com/tracel-ai/burn/pull/6667))
+- `ComputeEnvironment::save_used_tunes` saves only the tunes the executable's work used, as their
+  tables store them, with no kernel and no record: another environment brings them in with
+  `merge_bundle`, and the same work on the same hardware there loads their picks instead of
+  measuring them. A save where the work used none fails with `EnvironmentError::NoTunesUsed`.
+  `PruneOptions::tunes` with `TunePruning::KeepUsed` also removes the tunes the work did not use
+  (`TunePruning::KeepAll` by default).
+  ([#6667](https://github.com/tracel-ai/burn/pull/6667),
+  [CubeCL #2351](https://github.com/tracel-ai/cubecl/pull/2351))
 
 #### CubeK tile kernels
 
 - Run matmul, fused matmul and attention on CubeCL backends through CubeK's tile routines, chosen
-  by CubeK's autotune or, without the `autotune` feature, by its rules. Quantized matmul inputs are
-  read packed where the routines can, and dequantized first elsewhere. Attention takes a bool mask,
+  by Burn's CubeCL backend autotuners or, without the `autotune` feature, by CubeK's rules. Quantized
+  matmul inputs are read packed where the routines can, and dequantized first elsewhere. Attention takes a bool mask,
   a custom scale and both causal alignments; an additive bias or a softcap runs the decomposed
   attention. Without `autotune`, a fused matmul runs its matmul and element-wise block as separate
   kernels. The multi-level matmul and flash attention paths are removed with the experimental
@@ -185,6 +253,13 @@ with `measure_memory`, and may implement `device_description`, `measure_telemetr
   one server run their backend's link probe there; between two servers, the target times its
   downloads from the source. `PeakError::Transfer` reports a transfer the probe lost.
   ([#6551](https://github.com/tracel-ai/burn/pull/6551))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+
+- `Device::measure_host_link(transfer, &sizes)` measures the peak throughput of the link between
+  the calling process and a device for each transfer size, as a `HostTransfer::Upload` or a
+  `HostTransfer::Download`. A remote device's client times it over the network, until the server
+  holds an upload on its device; local backends report it unsupported for now.
+  ([#6560](https://github.com/tracel-ai/burn/pull/6560))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
 #### Device transfers
@@ -256,9 +331,37 @@ Reports also include the measured cost of a kernel launch.
 - `PerMember::collectives` counts the collectives a sharded compute device ran, by operation, path
   and size, with each member's part time and exposed time (`CollectiveTime`). Kernels are placed on
   the member whose device ran them, so a sharded compute device whose members do not fuse is timed
-  per member too; `DispatchDevice::shard_member_ids` names the members' devices. Measurement files
-  are version 6.
+  per member too; `DispatchDevice::member_ids` names the members' devices.
   ([#6527](https://github.com/tracel-ai/burn/pull/6527))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+
+- `Instrument::for_devices` times work that runs on several devices in turn, such as a model split
+  by layers, with each device a member of `Breakdown::per_member`. `PerMember::schedule` says
+  whether members worked at once or in turn, and the report sums members in turn.
+  `DispatchDevice::shard_member_ids` is replaced by `member_ids`, which also yields a cubecl
+  device's own id.
+  ([#6632](https://github.com/tracel-ai/burn/pull/6632))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+
+- A sharded compute device is measured at its lead, its first member, on the assumption that its
+  members are one hardware: `Peaks::new` probes the lead, and `Kernel::members` and
+  `Kernel::member_launches` keep each member's part of a kernel's time and launches.
+  `#[compute(bounds = ...)]` is priced for the lead's share too, where `tensor_dims` and
+  `tensor_bytes` read the lead's shards (`pricing_lead` says which share is priced), and
+  `Tensor::shard_dims` reads every member's. A report times each component on the lead and holds it
+  to its lead's floor; one whose bounds read no shape through `tensor_dims` and never call
+  `pricing_lead` is left unscored there.
+  `tensor_bytes` counts a quantized tensor as its layout stores it, padded words and every scale
+  included.
+  ([#6651](https://github.com/tracel-ai/burn/pull/6651))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+
+- `Breakdown::reshardings` names the ops behind a run's collectives on a sharded compute device:
+  each op that asked for an input in another sharding, with the two shardings, how many times and
+  the bytes.
+  **Breaking:** Add `reshardings: Vec::new()` to existing `Breakdown` struct literals. Rerun
+  measurements saved with version 8 or earlier to read them with the version 9 reader.
+  ([#6612](https://github.com/tracel-ai/burn/pull/6612))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
 #### Flex SIMD operations
@@ -281,6 +384,10 @@ Reports also include the measured cost of a kernel launch.
   [#6353](https://github.com/tracel-ai/burn/pull/6353),
   [#6354](https://github.com/tracel-ai/burn/pull/6354)) [@antimora](https://github.com/antimora)
 
+- Speed up Flex CPU F32 `erf`, GELU, and GELU backward on SIMD targets with hardware fused
+  multiply-add. ([#6676](https://github.com/tracel-ai/burn/pull/6676))
+  [@Kostyanikov](https://github.com/Kostyanikov)
+
 - Speed up Flex CPU `clamp` and `sign` by letting their loops vectorize, and run F32/F64 `powi`
   with integer exponents other than 0, ±1 and ±2 with SIMD, matching the scalar results bit for
   bit. ([#6351](https://github.com/tracel-ai/burn/pull/6351)) [@antimora](https://github.com/antimora)
@@ -292,6 +399,17 @@ Reports also include the measured cost of a kernel launch.
 
 #### Fusion
 
+- `Fusion::float_from_backend`, `int_from_backend` and `bool_from_backend` wrap a tensor of the
+  backend fusion runs on as a fusion tensor, for storage a backend extension builds outside its
+  tensor operations.
+  ([#6697](https://github.com/tracel-ai/burn/pull/6697))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+
+- Speed up fused concatenation on CubeCL backends by selecting inputs from precomputed segment
+  boundaries and reading aligned output vectors from a single input.
+  ([#6618](https://github.com/tracel-ai/burn/pull/6618)) [@laggui](https://github.com/laggui),
+  [@EthanAlmloff](https://github.com/EthanAlmloff).
+
 - Reduce fusion's CPU overhead by skipping unnecessary reduction-fuser resets.
   ([#6036](https://github.com/tracel-ai/burn/pull/6036)) [@louisfd](https://github.com/louisfd)
 
@@ -302,10 +420,23 @@ Reports also include the measured cost of a kernel launch.
   [#6091](https://github.com/tracel-ai/burn/pull/6091),
   [#6076](https://github.com/tracel-ai/burn/pull/6076))
 
+- Fix a kernel compilation failure in fused reductions over the last dimension of channels-last
+  tensors whose spatial dimensions have size one, such as the output of global pooling.
+  ([#6556](https://github.com/tracel-ai/burn/pull/6556)) [@kongxinjun](https://github.com/kongxinjun)
+
 - Fix fusion failures when tensors are dropped on another thread, and report failed transaction
   reads as errors instead of panicking. ([#6086](https://github.com/tracel-ai/burn/pull/6086),
   [#5970](https://github.com/tracel-ai/burn/pull/5970),
   [#5986](https://github.com/tracel-ai/burn/pull/5986))
+
+- Fix a fused segment running entirely unfused when its chunks formed an ordering cycle through a
+  re-optimized hole: the repair now opens composed chunks and keeps only fused optimizations whole.
+  ([#6570](https://github.com/tracel-ai/burn/pull/6570))
+
+- Fix operations after the first fused run of a segment executing unfused when the segment ends at
+  a sync (a read, or a collective on a sharded device): the rest of the segment is now searched for
+  fusions too.
+  ([#6646](https://github.com/tracel-ai/burn/pull/6646))
 
 - Fusion autotune copies only the handles of the tensors its queue maps, not every live tensor's, so
   a launch that is not yet tuned no longer costs a pass over every live handle.
@@ -321,13 +452,27 @@ Reports also include the measured cost of a kernel launch.
 
 - `capture` on a remote device records and replays the graph on the server's device. One session
   captures per server device at a time. A replay that fails is the error of the next read or sync
-  on its stream. ([#6308](https://github.com/tracel-ai/burn/pull/6308))
+  on its stream, and a read after a replay returns what that replay wrote.
+  ([#6308](https://github.com/tracel-ai/burn/pull/6308))
 
 - `capture` works on a sharded compute device: each member records its own graph, collectives
   included, and a replay launches every member's at once. ([#6429](https://github.com/tracel-ai/burn/pull/6429))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
+- A capture no longer falls back to re-running its closure when an op wrote in place in one run
+  and not the next: CubeCL writes nothing in place while a capture plans or records.
+  ([#6579](https://github.com/tracel-ai/burn/pull/6579))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+
 #### Matrix multiplication
+
+- Flex matrix multiplication now preserves empty batch dimensions when broadcasting against a batch
+  of size one.
+
+- Fix CubeCL matrix multiplication of one matrix by a batch of single columns, `[1, m, k] @
+  [b, k, 1]`, writing the batches over each other. The right-hand side's gradient of such a product
+  had the same problem. ([#6643](https://github.com/tracel-ai/burn/pull/6643),
+  [#6607](https://github.com/tracel-ai/burn/pull/6607))
 
 - Enable CUDA tensor-core acceleration on Blackwell and Blackwell Ultra GPUs, including B300.
   ([#6161](https://github.com/tracel-ai/burn/pull/6161))
@@ -491,6 +636,23 @@ included.
   `no entry found for key`. ([#6405](https://github.com/tracel-ai/burn/pull/6405))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
+- A remote server queues a read in order with the work before it and takes its next request
+  without waiting for the copy, so a replayed graph queued after a read starts while the read is in
+  flight. A read after a replay returns what that replay wrote.
+  ([#6598](https://github.com/tracel-ai/burn/pull/6598))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+
+- A backend panic while a router or remote server submits a read fails that read instead of ending
+  the session. ([#6598](https://github.com/tracel-ai/burn/pull/6598))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+
+- Iroh endpoints send segmentation-offloaded (GSO) batches again, now that Iroh 1.6 stops sending
+  them after the kernel refuses one. **Breaking:** `RemoteConfig::iroh_segmentation_offload` is
+  removed; drop it from code that builds a `RemoteConfig` field by field. An
+  `iroh_segmentation_offload` key under `[remote]` in `burn.toml` is ignored.
+  ([#6721](https://github.com/tracel-ai/burn/pull/6721))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+
 #### Sharded compute devices
 
 Experimental: with the `shard` feature, `Device::shard_options(&devices).init()` makes one device
@@ -592,11 +754,38 @@ whose tensors are split over `devices` (crate `burn-shard`).
   [#6062](https://github.com/tracel-ai/burn/pull/6062),
   [#6069](https://github.com/tracel-ai/burn/pull/6069))
 
+- Fix a dtype mismatch that caused `sort`, `sort_with_indices`, `argsort`, and their descending
+  variants to panic on `Flex32` tensors when using the host fallback. Sorted values retain the
+  `Flex32` dtype. ([#6624](https://github.com/tracel-ai/burn/pull/6624)) [@tandede](https://github.com/tandede)
+
+- On CubeCL backends, casting between `F32` and `Flex32` now returns the requested dtype in both
+  directions. ([#6647](https://github.com/tracel-ai/burn/pull/6647))
+  [@laggui](https://github.com/laggui)
+
+#### Grid sampling
+
+- Fix bilinear `grid_sample_2d` on CubeCL backends reading the wrong y coordinates when the grid's
+  last dimension is not contiguous, such as a `[N, 2, H, W]` flow field permuted to `[N, H, W, 2]`.
+
 #### Integer arithmetic overflow
 
-- Wrap `i64` and `u64` `add`, `sub` and `mul` (and their scalar forms) on overflow on Flex, as
-  release builds and CubeCL backends already did. Debug builds used to panic.
-  ([#6455](https://github.com/tracel-ai/burn/pull/6455))
+- Wrap integer arithmetic on overflow on Flex, as release builds and CubeCL backends already did.
+  Debug builds used to panic. This covers `i64` and `u64` `add`, `sub` and `mul` (and their scalar
+  forms), `sum`, `sum_dim`, `prod`, `prod_dim` and `mean_dim`; `i64` `mean`, since Flex's `mean`
+  accepts only signed integer types; and `cumsum` and `cumprod` for every integer type.
+  ([#6455](https://github.com/tracel-ai/burn/pull/6455), [#6481](https://github.com/tracel-ai/burn/pull/6481))
+
+#### Mask filling
+
+- Fix `mask_fill` gradients not being reduced to the input shape when the input is broadcast to a
+  larger mask.
+
+#### Pairwise extrema
+
+- `max_pair` and `min_pair` propagate NaN from either operand, including quantized values that
+  dequantize to NaN. CubeCL fusion can evaluate each pairwise operation in a single kernel.
+  ([#6279](https://github.com/tracel-ai/burn/pull/6279),
+  [@b84330808](https://github.com/b84330808))
 
 #### Quantization
 
@@ -619,6 +808,33 @@ whose tensors are split over `devices` (crate `burn-shard`).
   implementations through device dispatch instead of dequantizing first.
   ([#6383](https://github.com/tracel-ai/burn/pull/6383))
 
+- Fix `quantize` on CubeCL backends reading flat scales along the wrong axes when the scheme's grid
+  of blocks has more than one axis, such as one scale per row: each row now quantizes under its own
+  scale. ([#6649](https://github.com/tracel-ai/burn/pull/6649))
+
+- A two-level scheme's coarser level may be any block, not only one scale for the whole tensor,
+  such as one `f32` scale a row over MXFP4's `ue8m0` block scales
+  (`QuantScheme::mxfp4_row_factored`). Quantizing, dequantizing, saving, loading, transposing,
+  reshaping and splitting a quantized tensor carry its grid of coarser scales.
+  **Breaking:** the second level of `QuantizationParameters` and of the parameter types behind
+  it is renamed `global` to `coarser`, and holds that grid. ([#6668](https://github.com/tracel-ai/burn/pull/6668))
+
+- **Breaking:** a `QuantScheme` states its scale levels in four slots, the innermost first
+  (`levels`), and is built with `with_levels([..])`, every level at once:
+  `.per_block(size, dtype).per_tensor(F32)` becomes
+  `.with_levels([BlockScale::per_block(size, dtype), BlockScale::per_tensor(F32)])`. `per_block`,
+  `per_tensor`, `coarser_per_block` and `finest()` are gone; `inner_level` reads the level a
+  quantized tensor's scales lie beside. `QuantMode` is gone too: a lookup scheme is an index
+  format of its value (`QuantValue::Index4`), and `QuantValue` also names `F32`, `F16` and
+  `BF16`, which no quantized tensor holds (`quantizable` refuses them). Saved schemes read back
+  unchanged. ([#6668](https://github.com/tracel-ai/burn/pull/6668))
+
+- Add `TensorData::from_quantized_parts` and `QuantizedBytes::from_parts`, which build quantized
+data from codes and scales already in their stored encoding, without decoding them.
+
+- **Breaking:** `DataError` has a new `QuantizedParts` variant; an exhaustive `match` on
+  `DataError` needs an arm for it.
+
 #### Random operation keys
 
 Random operations now reserve a `RandomKey` when requested, before shard, fusion, or remote queues
@@ -637,6 +853,15 @@ Remote clients reserve keys locally without waiting for queued service work.
 Capture preserves explicit backend keys. Implicit random operations (`Tensor::random` and
 `random_like`) during capture are unsupported and panic; capture does not allocate seeds or
 own a random generator.
+
+#### Sorting
+
+- Integer `argsort` and `sort_with_indices` return indices in the device's configured integer dtype,
+  matching float sorts. Sorts that return indices, `argtopk`, and `topk_with_indices` now panic if
+  that dtype cannot represent every index along the selected axis. Configure a wider integer dtype
+  for longer axes. **Breaking for third-party backends:** Accept an `indices_dtype: IntDType`
+  argument in `IntTensorOps::int_argsort` and `int_sort_with_indices` and return indices of that
+  dtype. Upgrade remote clients and servers together for protocol version 18.
 
 #### Tensor chunking
 
@@ -691,6 +916,10 @@ own a random generator.
 
 - Fix f16 min/max and top-k operations with indices failing during autotuning on CubeCL backends.
   ([#6428](https://github.com/tracel-ai/burn/pull/6428)) [@laggui](https://github.com/laggui)
+
+- Add `nan_max`, `nan_min`, `nan_max_dim` and `nan_min_dim` for float tensors. They ignore NaN and
+  return NaN only for all-NaN inputs, like NumPy's `nanmax` and `nanmin`.
+  ([#6278](https://github.com/tracel-ai/burn/pull/6278)) [@HarpeLm](https://github.com/HarpeLm)
 
 #### Tensor remainder
 
@@ -806,6 +1035,12 @@ backends do). Autodiff composes it from tensor operations.
 `lengths` and `pages`, so remote clients and servers must be upgraded together (protocol
 version 14).
 
+#### Batch normalization without `std`
+
+- Training a `BatchNorm` no longer panics on no_std targets ("Current thread id is not
+  available"); without `std`, running statistics assume a single thread.
+  ([#6508](https://github.com/tracel-ai/burn/pull/6508)) [@HarpeLm](https://github.com/HarpeLm)
+
 #### Config derivation
 
 - Add opt-in `#[config(into)]` fields to accept convertible values in generated constructors and
@@ -818,6 +1053,10 @@ version 14).
   single-pass accumulation for FP16/BF16 to avoid intermediate overflow.
   ([#6173](https://github.com/tracel-ai/burn/pull/6173))
   [@EthanAlmloff](https://github.com/EthanAlmloff)
+
+- Extend CubeCL FP32 bias-gradient autotuning to 1D, 3D, and transposed convolutions, including
+  with fusion. Lower-precision gradients use a single reduction to avoid intermediate overflow.
+  ([#6394](https://github.com/tracel-ai/burn/pull/6394)) [@EthanAlmloff](https://github.com/EthanAlmloff)
 
 - Speed up CubeCL `conv_transpose3d` and reduce Flex `conv2d` memory use and layout conversions.
   ([#5793](https://github.com/tracel-ai/burn/pull/5793),
@@ -889,6 +1128,11 @@ for configuration and backend limitations.
   `lazy_shape` and `lazy_device`: the default for its kind on the device it will initialize on,
   which `Param::uninitialized` now documents its initializer creates the value at.
   `Parameter` gains `dtype` and `default_dtype`.
+
+#### Linear layer initialization
+
+- Column-major linear layers now use the same Kaiming initialization scale as row-major layers,
+  based on `d_input` in fan-in mode and `d_output` in fan-out mode.
 
 #### Linear-algebra layers behind `linalg`
 
@@ -1058,6 +1302,30 @@ and parameter group, including partial accumulation windows. Custom strategies m
 Use `OnOptimizerStep::with(...)` to register standard metrics for optimizer updates.
 See [optimizer-step metrics](./building-blocks/metric.md#optimizer-step-metrics).
 
+#### Optimizers
+
+- **Breaking:** Configure gradient clipping on `ModuleOptimizer` after `init()`. Replace
+  `with_grad_clipping(Some(GradientClippingConfig::Norm(limit))).init()` with
+  `init().with_grad_clipping(GradientClipping::Norm(limit))`. SGD's old setter was
+  `with_gradient_clipping`. For saved configs, move `grad_clipping` (`gradient_clipping` for SGD)
+  out of the optimizer config and apply it at initialization. Old nested JSON fields are ignored.
+
+- Optimizer checkpoints restore each state tensor in its saved numeric dtype, so training can
+  resume when an optimizer's accumulator precision differs from the device default.
+
+- Add `GradientClipping::GlobalNorm(max_norm)` to limit the joint L2 norm of accumulated
+  floating-point gradients across all parameter groups before optimizer updates. When using
+  `GlobalNorm`, pass `None` for clipping in each `with_group` call.
+  **Breaking:** `GradientClipping` and `GradientClippingConfig` are now non-exhaustive.
+  Add a wildcard arm to downstream matches and handle `GlobalNorm(_)` explicitly when needed.
+
+- Custom optimizer and scheduler states can now derive `burn::optim::RecordState` in crates
+  that depend only on `burn` with the `optim` feature enabled.
+
+- Build `burn-optim` without the `std` feature again. `ModuleOptimizer` no longer depends on the
+  standard-library-only learning-rate scheduler module, so fixed learning rates work in `no_std`.
+  ([#6475](https://github.com/tracel-ai/burn/issues/6475))
+
 #### Regression metrics
 
 - Add regression evaluation metrics (`MseMetric`, `MaeMetric`, `R2ScoreMetric`) to
@@ -1066,6 +1334,18 @@ See [optimizer-step metrics](./building-blocks/metric.md#optimizer-step-metrics)
   ([#6390](https://github.com/tracel-ai/burn/pull/6390),
   [#6042](https://github.com/tracel-ai/burn/pull/6042))
   [@divakantpandey](https://github.com/divakantpandey), [@Infinty-ux](https://github.com/Infinty-ux)
+
+#### System metrics
+
+- Fix `burn-train` failing to build with systemstat 0.2.8, which new projects resolve to, and the
+  `CpuTemperature` metric reading NaN after its first reading with that version.
+
+#### Terminal metrics chart
+
+- The full-history chart draws separate lines for successive validation runs, including when a
+  metric is recorded only during validation. Downsampling preserves these breaks, and training curves
+  stay connected across epochs.
+  ([#6614](https://github.com/tracel-ai/burn/pull/6614))
 
 #### Text generation metrics
 
@@ -1114,11 +1394,20 @@ let pack_tensor = tensor.into_pack();
 - Add `PytorchReader::from_bytes` for loading checkpoints from memory.
   ([#5755](https://github.com/tracel-ai/burn/pull/5755))
 
+- Fix loading ZIP64 checkpoints affected by ZIP archive offset detection.
+
 #### SafeTensors loading
 
 - Avoid repeated SafeTensors header parsing when loading models with many tensors.
   ([#6269](https://github.com/tracel-ai/burn/pull/6269))
   [@Arc000007](https://github.com/Arc000007)
+
+- Load quantized checkpoints that store each weight's codes and block scales as separate entries
+  (`<p>.weight` beside `<p>.scale`): `SafetensorsStore::with_grouping` takes a `TensorGrouping`
+  that names, for each file, the entries forming one quantized tensor and its `QuantScheme`, and the
+  store reads each group as one `QFloat` tensor without decoding it. The default, `NoGrouping`,
+  groups nothing. An entry at a dtype Burn has no plain tensor for (`F8_E4M3`, `F8_E8M0`, `F4`) now
+  fails naming the tensor, instead of failing the whole file.
 
 ### Extensions
 
@@ -1151,6 +1440,13 @@ Complex inverse FFT (`ifft`) is also available.
 ([#5840](https://github.com/tracel-ai/burn/pull/5840),
 [#5757](https://github.com/tracel-ai/burn/pull/5757))
 
+##### Inverse STFT length
+
+- Fix `istft` with `center = true` filling the end of the signal with zeros when `length` reaches
+  past the trimmed overlap-add output, as happens when the signal length is not a multiple of
+  `hop_length`. Those samples are now reconstructed, matching `torch.istft`.
+  ([#6532](https://github.com/tracel-ai/burn/pull/6532))
+
 #### Vision (`burn-vision`)
 
 ##### Connected components
@@ -1167,6 +1463,11 @@ Complex inverse FFT (`ifft`) is also available.
   specify `Tensor::<4>` on float constructors if their kind was previously inferred from these calls.
   ([#6219](https://github.com/tracel-ai/burn/pull/6219))
   [@Mikyx-1](https://github.com/Mikyx-1)
+
+##### Morphology
+
+- Prevent CPU morphology from reading or writing past row buffers when processing 64-bit tensors
+  with scalar dispatch. ([#6411](https://github.com/tracel-ai/burn/issues/6411))
 
 ##### Non-maximum suppression
 

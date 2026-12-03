@@ -1,10 +1,11 @@
+use super::ReadFuture;
 use super::cat::cat_with_slice_assign;
 use super::repeat_dim::repeat_with_slice_assign;
 use super::sort::{argsort, sort, sort_with_indices};
 use crate::RandomKey;
 use crate::tensor::{BoolTensor, Device, FloatTensor, IntTensor};
 use crate::{Backend, Distribution, TensorData, TensorMetadata};
-use crate::{ExecutionError, Scalar, get_or_init_device_settings};
+use crate::{Scalar, get_or_init_device_settings};
 use alloc::vec::Vec;
 use burn_std::reader::try_read_sync;
 use burn_std::{BoolDType, FloatDType, IndexingUpdateOp, IntDType, PadMode, Shape, Slice};
@@ -30,6 +31,9 @@ pub trait IntTensorOps<B: Backend> {
 
     /// Converts the tensor to a data structure.
     ///
+    /// Reads the tensor's value as of this call. The caller may queue more work on the same
+    /// stream before awaiting the result.
+    ///
     /// # Arguments
     ///
     /// * `tensor` - The tensor.
@@ -37,9 +41,7 @@ pub trait IntTensorOps<B: Backend> {
     /// # Returns
     ///
     /// The data structure with the tensor's data.
-    fn int_into_data(
-        tensor: IntTensor<B>,
-    ) -> impl Future<Output = Result<TensorData, ExecutionError>> + Send;
+    fn int_into_data(tensor: IntTensor<B>) -> impl ReadFuture<TensorData>;
 
     /// Creates a tensor from the data structure.
     ///
@@ -970,7 +972,7 @@ pub trait IntTensorOps<B: Backend> {
         let device = &tensor.device();
         let dtype = get_or_init_device_settings::<B>(device).int_dtype;
         let k_indices = B::int_arange(0..k as i64, device, dtype);
-        Self::int_select(Self::int_argsort(tensor, dim, true), dim, k_indices)
+        Self::int_select(Self::int_argsort(tensor, dim, true, dtype), dim, k_indices)
     }
 
     /// Gets the values of the k maximum elements along a dimension.
@@ -1015,7 +1017,7 @@ pub trait IntTensorOps<B: Backend> {
         let device = tensor.device();
         let dtype = get_or_init_device_settings::<B>(&device).int_dtype;
         let k_indices = Self::int_arange(0..k as i64, &device, dtype);
-        let (values, indices) = Self::int_sort_with_indices(tensor, dim, true);
+        let (values, indices) = Self::int_sort_with_indices(tensor, dim, true, dtype);
 
         (
             Self::int_select(values, dim, k_indices.clone()),
@@ -1428,6 +1430,8 @@ pub trait IntTensorOps<B: Backend> {
     ///
     /// * `tensor` - The input tensor.
     /// * `dim` - The axis along which to sort.
+    /// * `descending` - The sorting order.
+    /// * `indices_dtype` - The dtype of the returned indices. It must represent every index along `dim`.
     ///
     /// # Returns
     ///
@@ -1437,14 +1441,14 @@ pub trait IntTensorOps<B: Backend> {
         tensor: IntTensor<B>,
         dim: usize,
         descending: bool,
+        indices_dtype: IntDType,
     ) -> (IntTensor<B>, IntTensor<B>) {
-        let dtype = tensor.dtype();
         let device = tensor.device();
         sort_with_indices::<B, _, _, _>(
             tensor,
             dim,
             descending,
-            dtype.into(),
+            indices_dtype,
             device,
             |tensor| {
                 let msg = "Failed to synchronously read tensor data. This operation is not supported until this backend has a GPU sorting implementation.";
@@ -1466,14 +1470,19 @@ pub trait IntTensorOps<B: Backend> {
     /// * `tensor` - The input tensor.
     /// * `dim` - The axis along which to sort.
     /// * `descending` - The sorting order.
+    /// * `indices_dtype` - The dtype of the returned indices. It must represent every index along `dim`.
     ///
     /// # Returns
     ///
     /// A tensor with the same shape as the input tensor the indices map back to the original input tensor.
-    fn int_argsort(tensor: IntTensor<B>, dim: usize, descending: bool) -> IntTensor<B> {
-        let dtype = tensor.dtype();
+    fn int_argsort(
+        tensor: IntTensor<B>,
+        dim: usize,
+        descending: bool,
+        indices_dtype: IntDType,
+    ) -> IntTensor<B> {
         let device = tensor.device();
-        argsort::<B, _, _>(tensor, dim, descending, dtype.into(), device, |tensor| {
+        argsort::<B, _, _>(tensor, dim, descending, indices_dtype, device, |tensor| {
             let msg = "Failed to synchronously read tensor data. This operation is not supported until this backend has a GPU sorting implementation.";
             try_read_sync(B::int_into_data(tensor))
                 .expect(msg)

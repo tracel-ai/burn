@@ -14,16 +14,16 @@ let optimizer = AdamConfig::new().init();
 let learner = Learner::new(model, optimizer, learning_rate);
 ```
 
-Configuration builders expose optimizer-specific options such as momentum, weight decay, AMSGrad,
-and gradient clipping. For example:
+Set weight decay and other algorithm options on the optimizer config. Set gradient clipping
+on the resulting `ModuleOptimizer`.
 
 ```rust, ignore
-use burn::optim::{AdamWConfig, grad_clipping::GradientClippingConfig};
+use burn::optim::{AdamWConfig, grad_clipping::GradientClipping};
 
 let optimizer = AdamWConfig::new()
     .with_weight_decay(5e-5)
-    .with_grad_clipping(Some(GradientClippingConfig::Norm(1.0)))
-    .init();
+    .init()
+    .with_grad_clipping(GradientClipping::Norm(1.0));
 ```
 
 Adafactor saves memory by storing row and column second moments for matrices and higher-rank
@@ -42,7 +42,6 @@ defaults are:
 | `relative_step` | `true` |
 | `scale_parameter` | `true` |
 | `weight_decay` | `0.0` |
-| `grad_clipping` | `None` |
 
 For an absolute learning rate controlled by an external scheduler, disable both options:
 
@@ -135,8 +134,76 @@ parameter, the last group takes precedence. Adding a group after optimization ha
 existing state of parameters matched by that group, because their state may belong to a different
 optimizer type.
 
+Set `GlobalNorm` on the module optimizer to limit the L2 norm of the whole model's gradient.
+
+```rust, ignore
+use burn::optim::grad_clipping::GradientClipping;
+
+let optimizer = optimizer.with_grad_clipping(GradientClipping::GlobalNorm(1.0));
+```
+
+Both `step` and `step_multi` compute one scale from the accumulated gradients across all groups.
+If the joint norm exceeds the limit, every gradient is multiplied once by `limit / joint_norm`
+before the optimizer update. Pass `None` for clipping in each `with_group` call when using `GlobalNorm`.
+Combining it with explicit group clipping panics during configuration in either builder order.
+
+For per-parameter clipping, `Norm` limits each gradient tensor's norm independently and `Value`
+clips its individual elements. Set these with `with_grad_clipping` for the fallback group or
+with `with_group` for a specific group.
+
+`GlobalNorm` accepts floating-point gradients, including adapter gradients when fine-tuning a
+frozen quantized model. A manually supplied quantized gradient causes the step to panic.
+For `step_multi`, each parameter's running sum must fit in F32 (F64 for F64 gradients).
+
 Learning-rate schedulers support the same grouping model, so optimizer choice and learning-rate
 policy can be assigned independently. See [Learner](./learner.md#parameter-groups).
+
+### Saving gradient clipping in a training config
+
+For example, an AdamW training run clips each gradient tensor to an L2 norm of `1.0`.
+Move the same value from inside `optimizer` to a sibling field on the training config.
+For SGD, the old nested key was `gradient_clipping`.
+
+```diff
+ {
++  "grad_clipping": { "Norm": 1.0 },
+   "optimizer": {
+-    "grad_clipping": { "Norm": 1.0 },
+     "beta_1": 0.9,
+     "beta_2": 0.999,
+     "epsilon": 0.00001,
+     "weight_decay": 0.01,
+     "cautious_weight_decay": false,
+     "amsgrad": false
+   }
+ }
+```
+
+Declare the field on your training config and apply it when building the optimizer.
+
+```rust
+use burn::config::Config;
+use burn::optim::{AdamWConfig, ModuleOptimizer, grad_clipping::GradientClippingConfig};
+
+#[derive(Config, Debug)]
+struct TrainingConfig {
+    optimizer: AdamWConfig,
+    grad_clipping: Option<GradientClippingConfig>,
+}
+
+impl TrainingConfig {
+    fn init_optimizer(&self) -> ModuleOptimizer {
+        let optimizer = self.optimizer.init();
+        match &self.grad_clipping {
+            Some(clipping) => optimizer.with_grad_clipping(clipping.init()),
+            None => optimizer,
+        }
+    }
+}
+```
+
+A missing or `null` top-level value disables clipping. The optimizer config ignores the old
+nested key, so move it before resuming training. Optimizer state checkpoints require no conversion.
 
 ## Optimizer State and Records
 
@@ -155,6 +222,9 @@ An optimizer record is keyed by `ParamId`. It contains named tensor leaves, type
 tensor rank, and the parameter path used to restore parameter-group routing. State tensors are moved
 to the corresponding parameter device on the next step, so loading does not require a device
 argument. The `Learner` handles optimizer checkpoints automatically when checkpointers are enabled.
+
+Optimizer checkpoints restore numeric state tensors in their saved dtype. The load device and
+the training device must support that dtype.
 
 See [Record](./record.md) for the common save, load, and in-memory byte APIs.
 

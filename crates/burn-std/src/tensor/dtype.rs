@@ -55,13 +55,22 @@ impl DType {
             },
             DType::QFloat(scheme) => match scheme.store {
                 QuantStore::Native => match scheme.value {
-                    QuantValue::Q8F | QuantValue::Q8S => core::mem::size_of::<i8>(),
+                    QuantValue::Q8F | QuantValue::Q8S | QuantValue::Index8 => {
+                        core::mem::size_of::<i8>()
+                    }
+                    QuantValue::F32 => core::mem::size_of::<f32>(),
+                    QuantValue::F16 | QuantValue::BF16 => core::mem::size_of::<u16>(),
                     // e2m1 native is automatically packed by the kernels, so the actual storage is
                     // 8 bits wide.
                     QuantValue::E4M3 | QuantValue::E5M2 | QuantValue::E2M1 => {
                         core::mem::size_of::<u8>()
                     }
-                    QuantValue::Q4F | QuantValue::Q4S | QuantValue::Q2F | QuantValue::Q2S => {
+                    QuantValue::Q4F
+                    | QuantValue::Q4S
+                    | QuantValue::Q2F
+                    | QuantValue::Q2S
+                    | QuantValue::Index4
+                    | QuantValue::Index2 => {
                         // Sub-byte values have fractional size
                         0
                     }
@@ -240,6 +249,23 @@ pub enum IntDType {
     U32,
     U16,
     U8,
+}
+
+impl IntDType {
+    /// Whether every zero-based index along an axis of this length fits in this dtype.
+    pub fn can_index_axis(self, axis_len: usize) -> bool {
+        let max_index = axis_len.saturating_sub(1);
+        match self {
+            Self::I8 => i8::try_from(max_index).is_ok(),
+            Self::I16 => i16::try_from(max_index).is_ok(),
+            Self::I32 => i32::try_from(max_index).is_ok(),
+            Self::I64 => i64::try_from(max_index).is_ok(),
+            Self::U8 => u8::try_from(max_index).is_ok(),
+            Self::U16 => u16::try_from(max_index).is_ok(),
+            Self::U32 => u32::try_from(max_index).is_ok(),
+            Self::U64 => true,
+        }
+    }
 }
 
 impl From<DType> for IntDType {

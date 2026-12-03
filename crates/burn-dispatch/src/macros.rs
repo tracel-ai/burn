@@ -431,7 +431,7 @@ macro_rules! float_into_data_arms {
             $(
                 #[cfg($cfg)]
                 $crate::DispatchTensorKind::$Backend(inner) => {
-                    $crate::backends::$Backend::float_into_data(inner.float()).await
+                    alloc::boxed::Box::pin($crate::backends::$Backend::float_into_data(inner.float()))
                 }
             )*
             #[allow(unreachable_patterns)]
@@ -459,7 +459,9 @@ macro_rules! transaction_op_arms {
                     // Not supported
                     let qfloats = $tx.read_qfloats.into_iter().map(|_t| todo!("Quantization not supported yet")).collect();
 
-                    B::tr_execute(TransactionPrimitive::new(floats, qfloats, ints, bools)).await
+                    let read: $crate::backend::BoxedRead<TransactionPrimitiveData> =
+                        alloc::boxed::Box::pin(B::tr_execute(TransactionPrimitive::new(floats, qfloats, ints, bools)));
+                    read
                 }
             )*
             #[allow(unreachable_patterns)]

@@ -20,7 +20,7 @@ use burn_std::id::ParamId;
 use burn_tensor::{
     Bool, DType, Device, DeviceType, Distribution, Int, Tensor, TensorData, Tolerance, Transaction,
     distributed::{DistributedConfig, DistributedContext},
-    quantization::ScaleDtype,
+    quantization::{BlockScale, ScaleDtype},
     remote::RemoteHost,
     server::RemoteServer,
 };
@@ -481,6 +481,33 @@ fn a_link_between_two_servers_is_timed_at_each_size_asked() {
 }
 
 #[test]
+fn a_remote_devices_host_link_is_timed_by_its_client() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_io()
+        .build()
+        .unwrap();
+    let host = serve(&rt, BackendServer::<Flex>::new(vec![Default::default()]));
+    let device = Device::remote_options(&host).init().unwrap();
+
+    let uploads =
+        device.measure_host_link(burn_tensor::HostTransfer::Upload, &[1 << 20, 0, u64::MAX]);
+    let downloads = device.measure_host_link(burn_tensor::HostTransfer::Download, &[4096]);
+
+    assert!(
+        uploads[0].is_ok_and(|peak| peak.per_second > 0.0),
+        "{uploads:?}"
+    );
+    assert_eq!(uploads[1], Err(burn_tensor::PeakError::Unsupported));
+    assert_eq!(uploads[2], Err(burn_tensor::PeakError::Unsupported));
+    assert!(
+        downloads[0].is_ok_and(|peak| peak.per_second > 0.0),
+        "{downloads:?}"
+    );
+
+    rt.shutdown_background();
+}
+
+#[test]
 fn a_link_within_a_server_is_its_backends_to_answer() {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_io()
@@ -921,7 +948,7 @@ fn ddp_releases_no_device_until_every_backward_ended() {
     let _context = DistributedContext::init(devices.clone(), config);
     let param = ParamId::new();
 
-    let gradients = with_deadlock_watchdog(HANG_LIMIT, move || {
+    let gradients = with_deadlock_watchdog(CONCURRENT_LIMIT, move || {
         std::thread::scope(|scope| {
             let peers: Vec<_> = devices
                 .iter()
@@ -1215,7 +1242,7 @@ fn a_block_quantized_transpose_reads_and_moves_as_it_does_locally() {
     let host_2 = serve(&rt, BackendServer::<Flex>::new(vec![Default::default()]));
     let device_1 = Device::remote_options(&host_1).init().unwrap();
     let device_2 = Device::remote_options(&host_2).init().unwrap();
-    let scheme = int8_scheme(&device_1).per_block([32], ScaleDtype::F32);
+    let scheme = int8_scheme(&device_1).with_levels([BlockScale::per_block([32], ScaleDtype::F32)]);
 
     let expected = Tensor::<2>::from_data(wire_floats(), &Device::flex())
         .quantize_dynamic(&scheme)

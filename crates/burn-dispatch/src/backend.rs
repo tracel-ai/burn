@@ -16,8 +16,8 @@ use burn_backend::{
     AutodiffBackend, Backend, BackendGraph, BackendTypes, DType, DeviceDescription,
     DeviceTelemetry, EnvironmentBundle, EnvironmentError, EnvironmentId, EnvironmentOrigin,
     EnvironmentSummary, ExecutionError, ExecutionMode, ExecutionModeToken, ExecutionStatistics,
-    MemoryReport, Peak, PeakError, PeakKey, ProfileDuration, ProfileOptions, ProfileToken,
-    PruneOptions, Pruned, SaveOptions,
+    HostTransfer, MemoryReport, Peak, PeakError, PeakKey, ProfileDuration, ProfileOptions,
+    ProfileToken, PruneOptions, Pruned, SaveOptions,
 };
 
 /// A captured graph from one of the dispatched backends (see
@@ -295,6 +295,14 @@ impl Backend for Dispatch {
         dispatch_device!(device, |device| B::graph_prepare(device))
     }
 
+    fn graph_end_run(device: &Self::Device) -> Result<bool, ExecutionError> {
+        dispatch_device!(device, |device| B::graph_end_run(device))
+    }
+
+    fn graph_start_run(device: &Self::Device) -> Result<(), ExecutionError> {
+        dispatch_device!(device, |device| B::graph_start_run(device))
+    }
+
     fn graph_start_capture(device: &Self::Device) -> Result<(), ExecutionError> {
         dispatch_device!(device, |device| B::graph_start_capture(device))
     }
@@ -374,6 +382,10 @@ impl Backend for Dispatch {
         dispatch_device!(device, |device| B::measure_peaks(device, keys))
     }
 
+    fn measure_device_peaks(device: &Self::Device) {
+        dispatch_device!(device, |device| B::measure_device_peaks(device))
+    }
+
     /// Unsupported between devices of two backends: no backend moves data across that link.
     fn measure_link(
         from: &Self::Device,
@@ -386,6 +398,16 @@ impl Backend for Dispatch {
             |from, to| B::measure_link(from, to, sizes),
             sizes.iter().map(|_| Err(PeakError::Unsupported)).collect()
         )
+    }
+
+    fn measure_host_link(
+        device: &Self::Device,
+        transfer: HostTransfer,
+        sizes: &[u64],
+    ) -> Vec<Result<Peak, PeakError>> {
+        dispatch_device!(device, |device| B::measure_host_link(
+            device, transfer, sizes
+        ))
     }
 
     fn staging<'a, Iter>(data: Iter, device: &Self::Device)
@@ -1285,3 +1307,7 @@ fn measured(device: &DispatchDevice) -> &DispatchDevice {
         other => other,
     }
 }
+
+/// A read of whichever backend a tensor is on: each backend's read future, as one type.
+pub(crate) type BoxedRead<T> =
+    core::pin::Pin<alloc::boxed::Box<dyn burn_backend::ops::ReadFuture<T>>>;

@@ -9,7 +9,7 @@ use crate::check::TensorCheck;
 use crate::check::unwrap_dim_index;
 use crate::kind::FloatMath;
 use crate::ops::{BridgeKind, BridgeTensor};
-use crate::quantization::{QuantScheme, QuantizationParameters, global_scale_dtype};
+use crate::quantization::{QuantScheme, QuantizationParameters, coarser_shape};
 use crate::tensor::stats;
 use crate::tensor::{Distribution, TensorData};
 use crate::{Bool, Float, Int, TensorPrimitive};
@@ -453,35 +453,40 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     ///
     /// The quantized tensor.
     pub fn quantize(self, scheme: &QuantScheme, qparams: QuantizationParameters) -> Tensor<D> {
+        let grid = coarser_shape(&self.shape(), scheme);
         assert_eq!(
-            global_scale_dtype(scheme).is_some(),
-            qparams.global.is_some(),
-            "{scheme:?} does not match a per-tensor scale of {:?}",
-            qparams.global,
+            grid.is_some(),
+            qparams.coarser.is_some(),
+            "{scheme:?} does not match coarser scales of {:?}",
+            qparams.coarser,
         );
-        if let Some(global) = &qparams.global {
+        if let (Some(coarser), Some(grid)) = (&qparams.coarser, grid) {
             assert_eq!(
-                global.dims()[0],
-                1,
-                "the per-tensor scale must have exactly one element, got {:?}",
-                global.dims()
+                coarser.shape().num_elements(),
+                grid.num_elements(),
+                "{scheme:?} takes one coarser scale for each of {grid:?} blocks, got {:?}",
+                coarser.shape()
             );
             assert_eq!(
-                global.dtype(),
+                coarser.dtype(),
                 DType::F32,
-                "the per-tensor scale must be an f32 tensor, got {:?}",
-                global.dtype()
+                "the coarser scales must be an f32 tensor, got {:?}",
+                coarser.dtype()
             );
         }
         Tensor::new(quantize_impl(
             self.primitive,
             scheme,
             qparams.scales.primitive,
-            qparams.global.map(|global| global.primitive),
+            qparams.coarser.map(|coarser| coarser.primitive),
         ))
     }
 
     /// Dynamically convert the tensor to a lower precision data type based on the quantization scheme.
+    ///
+    /// A tensor already quantized moves to `scheme` as it is under the same scheme, exactly where
+    /// `scheme` adds a coarser level over the same power-of-two block scales, and otherwise is
+    /// decoded and quantized again.
     ///
     /// # Arguments
     ///
@@ -653,6 +658,106 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     /// ```
     pub fn contains_nan(self) -> Tensor<1, Bool> {
         self.is_nan().any()
+    }
+
+    /// Find the maximum value, ignoring NaN.
+    ///
+    /// The result is NaN only if every element is NaN, like NumPy's `nanmax`. Use
+    /// [`max`](Tensor::max) to propagate NaN instead.
+    ///
+    /// # Panics
+    ///
+    /// If the tensor is empty.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use burn_tensor::Tensor;
+    ///
+    /// let device = Default::default();
+    /// let tensor = Tensor::<2>::from_data([[1.0, f64::NAN, 3.0], [5.0, 9.0, f64::NAN]], &device);
+    /// let tensor = tensor.nan_max();
+    /// println!("{tensor}");
+    /// // [9.0]
+    /// ```
+    pub fn nan_max(self) -> Tensor<1> {
+        self.flatten::<1>(0, D - 1).nan_max_dim(0)
+    }
+
+    /// Find the maximum value along the given dimension, ignoring NaN.
+    ///
+    /// The reduced dimension has size 1 in the output. A slice is NaN only if all its elements
+    /// are NaN, like NumPy's `nanmax`. Use [`max_dim`](Tensor::max_dim) to propagate NaN instead.
+    ///
+    /// # Panics
+    ///
+    /// If `dim` is out of range or the reduced dimension is empty. Empty dimensions other than
+    /// `dim` are allowed and give an empty output.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use burn_tensor::Tensor;
+    ///
+    /// let device = Default::default();
+    /// let tensor = Tensor::<2>::from_data([[1.0, f64::NAN, 3.0], [f64::NAN, f64::NAN, f64::NAN]], &device);
+    /// let tensor = tensor.nan_max_dim(1);
+    /// println!("{tensor}");
+    /// // [[3.0], [NaN]]
+    /// ```
+    pub fn nan_max_dim<I: AsIndex>(self, dim: I) -> Self {
+        let dim = unwrap_dim_index(dim.try_dim_index(D), "Nan Max Dim");
+        nan_reduce_dim(self, dim, f64::NEG_INFINITY, Tensor::max_dim)
+    }
+
+    /// Find the minimum value, ignoring NaN.
+    ///
+    /// The result is NaN only if every element is NaN, like NumPy's `nanmin`. Use
+    /// [`min`](Tensor::min) to propagate NaN instead.
+    ///
+    /// # Panics
+    ///
+    /// If the tensor is empty.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use burn_tensor::Tensor;
+    ///
+    /// let device = Default::default();
+    /// let tensor = Tensor::<2>::from_data([[1.0, f64::NAN, 3.0], [5.0, -9.0, f64::NAN]], &device);
+    /// let tensor = tensor.nan_min();
+    /// println!("{tensor}");
+    /// // [-9.0]
+    /// ```
+    pub fn nan_min(self) -> Tensor<1> {
+        self.flatten::<1>(0, D - 1).nan_min_dim(0)
+    }
+
+    /// Find the minimum value along the given dimension, ignoring NaN.
+    ///
+    /// The reduced dimension has size 1 in the output. A slice is NaN only if all its elements
+    /// are NaN, like NumPy's `nanmin`. Use [`min_dim`](Tensor::min_dim) to propagate NaN instead.
+    ///
+    /// # Panics
+    ///
+    /// If `dim` is out of range or the reduced dimension is empty. Empty dimensions other than
+    /// `dim` are allowed and give an empty output.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use burn_tensor::Tensor;
+    ///
+    /// let device = Default::default();
+    /// let tensor = Tensor::<2>::from_data([[1.0, f64::NAN, 3.0], [f64::NAN, f64::NAN, f64::NAN]], &device);
+    /// let tensor = tensor.nan_min_dim(1);
+    /// println!("{tensor}");
+    /// // [[1.0], [NaN]]
+    /// ```
+    pub fn nan_min_dim<I: AsIndex>(self, dim: I) -> Self {
+        let dim = unwrap_dim_index(dim.try_dim_index(D), "Nan Min Dim");
+        nan_reduce_dim(self, dim, f64::INFINITY, Tensor::min_dim)
     }
 
     /// Returns a new tensor with boolean elements indicating whether each element of the input is infinite (either +INF or -INF).
@@ -1253,20 +1358,25 @@ fn quantize_impl(
     p: BridgeTensor,
     scheme: &QuantScheme,
     scales: BridgeTensor,
-    global: Option<BridgeTensor>,
+    coarser: Option<BridgeTensor>,
 ) -> BridgeTensor {
     BridgeTensor::qfloat(Dispatch::quantize(
         p.into_float(),
         scheme,
         QuantizationParametersPrimitive {
             scales: scales.into_float(),
-            global: global.map(|global| global.into_float()),
+            coarser: coarser.map(|coarser| coarser.into_float()),
         },
     ))
 }
 
 fn quantize_dynamic_impl(p: BridgeTensor, scheme: &QuantScheme) -> BridgeTensor {
-    BridgeTensor::qfloat(Dispatch::quantize_dynamic(p.into_float(), scheme))
+    match p.kind() {
+        BridgeKind::QFloat => {
+            BridgeTensor::qfloat(Dispatch::q_quantize_dynamic(p.into_parts().1, scheme))
+        }
+        _ => BridgeTensor::qfloat(Dispatch::quantize_dynamic(p.into_float(), scheme)),
+    }
 }
 
 fn dequantize_impl(p: BridgeTensor) -> BridgeTensor {
@@ -1281,6 +1391,27 @@ fn is_nan_impl(p: BridgeTensor) -> BridgeTensor {
 fn is_inf_impl(p: BridgeTensor) -> BridgeTensor {
     let bool_dtype = p.device_settings().bool_dtype;
     BridgeTensor::bool(Dispatch::float_is_inf(p.into_float(), bool_dtype))
+}
+
+/// Reduces `dim` with NaN replaced by `identity`, then puts NaN back in the slices that held
+/// only NaN.
+fn nan_reduce_dim<const D: usize>(
+    tensor: Tensor<D>,
+    dim: usize,
+    identity: f64,
+    reduce: fn(Tensor<D>, usize) -> Tensor<D>,
+) -> Tensor<D> {
+    // Dequantize before the empty-tensor check so empty and nonempty outputs have the same dtype.
+    let tensor = tensor.dequantize();
+    // Nothing to mask: a zero-sized tensor either has an empty output or an empty reduced axis,
+    // which `reduce` already handles (and rejects) the same way as the NaN-propagating version.
+    if tensor.shape().num_elements() == 0 {
+        return reduce(tensor, dim);
+    }
+
+    let nan = tensor.clone().is_nan();
+    let all_nan = nan.clone().all_dim(dim);
+    reduce(tensor.mask_fill(nan, identity), dim).mask_fill(all_nan, f64::NAN)
 }
 
 fn grid_sample_2d_impl(

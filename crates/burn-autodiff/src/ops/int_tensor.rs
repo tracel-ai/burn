@@ -1,9 +1,10 @@
 use crate::{Autodiff, checkpoint::strategy::CheckpointStrategy, tensor::AutodiffTensor};
 use alloc::vec::Vec;
 use burn_backend::RandomKey;
+use burn_backend::ops::ReadFuture;
 
 use burn_backend::{
-    Backend, Distribution, ExecutionError, Scalar, TensorData,
+    Backend, Distribution, Scalar, TensorData,
     ops::IntTensorOps,
     tensor::{BoolTensor, Device, FloatTensor, IntTensor},
 };
@@ -14,8 +15,8 @@ impl<B: Backend, C: CheckpointStrategy> IntTensorOps<Self> for Autodiff<B, C> {
         B::int_from_data(data, device)
     }
 
-    async fn int_into_data(tensor: IntTensor<B>) -> Result<TensorData, ExecutionError> {
-        B::int_into_data(tensor).await
+    fn int_into_data(tensor: IntTensor<B>) -> impl ReadFuture<TensorData> {
+        B::int_into_data(tensor)
     }
 
     fn int_to_device(tensor: IntTensor<B>, device: &Device<Self>) -> IntTensor<B> {
@@ -357,12 +358,18 @@ impl<B: Backend, C: CheckpointStrategy> IntTensorOps<Self> for Autodiff<B, C> {
         tensor: IntTensor<Self>,
         dim: usize,
         descending: bool,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Self>, IntTensor<Self>) {
-        B::int_sort_with_indices(tensor, dim, descending)
+        B::int_sort_with_indices(tensor, dim, descending, indices_dtype)
     }
 
-    fn int_argsort(tensor: IntTensor<Self>, dim: usize, descending: bool) -> IntTensor<Self> {
-        B::int_argsort(tensor, dim, descending)
+    fn int_argsort(
+        tensor: IntTensor<Self>,
+        dim: usize,
+        descending: bool,
+        indices_dtype: IntDType,
+    ) -> IntTensor<Self> {
+        B::int_argsort(tensor, dim, descending, indices_dtype)
     }
 
     fn bitwise_and(lhs: IntTensor<Self>, rhs: IntTensor<Self>) -> IntTensor<Self> {

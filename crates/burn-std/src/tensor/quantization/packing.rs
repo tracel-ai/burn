@@ -1,6 +1,7 @@
 use alloc::{vec, vec::Vec};
 
-use super::{QuantScheme, QuantStore, QuantValue, params_shape};
+use super::inner_level;
+use super::{BlockScale, BlockSize, QuantScheme, QuantStore, QuantValue, level_shape};
 use crate::Shape;
 
 /// How [`QuantizedBytes`](super::QuantizedBytes) lays out the values of a scheme.
@@ -32,10 +33,19 @@ impl ValueLayout {
     /// The order the block scales of a tensor of `shape` are stored in under `scheme`, when that
     /// is not row-major: blocks of values packed along an outer axis.
     pub fn block_scale_order(&self, shape: &Shape, scheme: &QuantScheme) -> Option<PackedOrder> {
+        self.level_order(shape, &inner_level(scheme))
+    }
+
+    /// The order the scales of `level` over a tensor of `shape` are stored in, when that is not
+    /// row-major: a grid of blocks over values packed along an outer axis lies as the values do,
+    /// that axis innermost.
+    pub fn level_order(&self, shape: &Shape, level: &BlockScale) -> Option<PackedOrder> {
         match *self {
-            Self::Packed { packed_dim, .. } if packed_dim != 0 && scheme.block_size().is_some() => {
+            Self::Packed { packed_dim, .. }
+                if packed_dim != 0 && level.size != BlockSize::TENSOR =>
+            {
                 Some(PackedOrder::new(
-                    params_shape(shape, scheme).as_slice(),
+                    level_shape(shape, level).as_slice(),
                     packed_dim,
                 ))
             }
@@ -275,7 +285,7 @@ mod tests {
         let scheme = QuantScheme::default()
             .with_value(QuantValue::Q8S)
             .with_store(QuantStore::PackedU32(1))
-            .per_block([2, 4], ScaleDtype::F32);
+            .with_levels([BlockScale::per_block([2, 4], ScaleDtype::F32)]);
         let scales = [1.0f32, 2.0, 3.0, 4.0];
 
         let bytes = QuantizedBytes::new(vec![0i8; 32], [4, 8], scheme, &scales, None);
