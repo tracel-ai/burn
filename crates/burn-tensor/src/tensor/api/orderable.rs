@@ -1,6 +1,6 @@
 use alloc::{boxed::Box, vec::Vec};
 use burn_backend::{ElementConversion, Scalar};
-use burn_std::{AsIndex, IndexingUpdateOp};
+use burn_std::{AsIndex, IndexingUpdateOp, IntDType};
 
 use crate::check::unwrap_dim_index;
 use crate::kind::Ordered;
@@ -77,7 +77,7 @@ where
     }
 
     /// Sort the elements by value in ascending order along a given dimension.
-    /// Also returns the indices.
+    /// Also returns the indices in the device's configured integer dtype.
     ///
     /// This sort is unstable (i.e., may reorder equal elements).
     ///
@@ -89,6 +89,10 @@ where
     /// # Returns
     ///
     /// A tuple containing the sorted tensor and the indices tensor.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the device's configured integer dtype cannot represent every index along `dim`.
     ///
     /// # Example
     ///
@@ -104,14 +108,18 @@ where
     /// // [[1, 0, 0], [0, 1, 1]]
     /// ```
     pub fn sort_with_indices<I: AsIndex>(self, dim: I) -> (Self, Tensor<D, Int>) {
-        let dim = unwrap_dim_index(dim.try_dim_index(D), "Sort With Indices");
-        let (values, indices) =
-            K::sort_with_indices(self.primitive, dim, /*descending*/ false);
+        let (dim, indices_dtype) = self.checked_index_dim(dim, "Sort With Indices");
+        let (values, indices) = K::sort_with_indices(
+            self.primitive,
+            dim,
+            /*descending*/ false,
+            indices_dtype,
+        );
         (Tensor::new(values), Tensor::new(indices))
     }
 
     /// Sort the elements by value in descending order along a given dimension.
-    /// Also returns the indices.
+    /// Also returns the indices in the device's configured integer dtype.
     ///
     /// This sort is unstable (i.e., may reorder equal elements).
     ///
@@ -119,6 +127,10 @@ where
     ///
     /// * `dim` - The dimension to sort along.
     ///   Negative dimensions are supported and count from the end.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the device's configured integer dtype cannot represent every index along `dim`.
     ///
     /// # Example
     ///
@@ -134,12 +146,14 @@ where
     /// // [[0, 1, 1], [1, 0, 0]]
     /// ```
     pub fn sort_descending_with_indices<I: AsIndex>(self, dim: I) -> (Self, Tensor<D, Int>) {
-        let dim = unwrap_dim_index(dim.try_dim_index(D), "Sort Descending With Indices");
-        let (values, indices) = K::sort_with_indices(self.primitive, dim, /*descending*/ true);
+        let (dim, indices_dtype) = self.checked_index_dim(dim, "Sort Descending With Indices");
+        let (values, indices) =
+            K::sort_with_indices(self.primitive, dim, /*descending*/ true, indices_dtype);
         (Tensor::new(values), Tensor::new(indices))
     }
 
     /// Returns the indices that sort the elements by value in ascending order along a given dimension.
+    /// The indices use the device's configured integer dtype.
     ///
     /// This sort is unstable (i.e., may reorder equal elements).
     ///
@@ -147,6 +161,10 @@ where
     ///
     /// * `dim` - The dimension to sort along.
     ///   Negative dimensions are supported and count from the end.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the device's configured integer dtype cannot represent every index along `dim`.
     ///
     /// # Example
     ///
@@ -160,11 +178,17 @@ where
     /// // [[1, 0, 0], [0, 1, 1]]
     /// ```
     pub fn argsort<I: AsIndex>(self, dim: I) -> Tensor<D, Int> {
-        let dim = unwrap_dim_index(dim.try_dim_index(D), "Argsort");
-        Tensor::new(K::argsort(self.primitive, dim, /*descending*/ false))
+        let (dim, indices_dtype) = self.checked_index_dim(dim, "Argsort");
+        Tensor::new(K::argsort(
+            self.primitive,
+            dim,
+            /*descending*/ false,
+            indices_dtype,
+        ))
     }
 
     /// Returns the indices that sort the elements by value in descending order along a given dimension.
+    /// The indices use the device's configured integer dtype.
     ///
     /// This sort is unstable (i.e., may reorder equal elements).
     ///
@@ -172,6 +196,10 @@ where
     ///
     /// * `dim` - The dimension to sort along.
     ///   Negative dimensions are supported and count from the end.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the device's configured integer dtype cannot represent every index along `dim`.
     ///
     /// # Example
     ///
@@ -188,8 +216,20 @@ where
     /// // [[0, 2, 1], [2, 0, 1]]
     /// ```
     pub fn argsort_descending<I: AsIndex>(self, dim: I) -> Tensor<D, Int> {
-        let dim = unwrap_dim_index(dim.try_dim_index(D), "Argsort Descending");
-        Tensor::new(K::argsort(self.primitive, dim, /*descending*/ true))
+        let (dim, indices_dtype) = self.checked_index_dim(dim, "Argsort Descending");
+        Tensor::new(K::argsort(
+            self.primitive,
+            dim,
+            /*descending*/ true,
+            indices_dtype,
+        ))
+    }
+
+    fn checked_index_dim<I: AsIndex>(&self, dim: I, op: &str) -> (usize, IntDType) {
+        let dim = unwrap_dim_index(dim.try_dim_index(D), op);
+        let dtype = self.primitive.device_settings().int_dtype;
+        check!(TensorCheck::index_dtype(op, dim, self.shape()[dim], dtype));
+        (dim, dtype)
     }
 
     /// Returns the `k` largest elements of the given input tensor along a given dimension.
@@ -240,6 +280,10 @@ where
     /// With autodiff, gradients from the returned values are propagated to the input positions
     /// identified by the returned indices. All other input positions receive zero gradient.
     ///
+    /// # Panics
+    ///
+    /// Panics if the device's configured integer dtype cannot represent every index along `dim`.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -259,7 +303,7 @@ where
     /// // [[0], [2]]
     /// ```
     pub fn topk_with_indices<I: AsIndex>(self, k: usize, dim: I) -> (Self, Tensor<D, Int>) {
-        let dim = unwrap_dim_index(dim.try_dim_index(D), "Top K With Indices");
+        let (dim, _) = self.checked_index_dim(dim, "Top K With Indices");
         check!(TensorCheck::topk(
             "Top K With Indices",
             k,
@@ -644,6 +688,10 @@ where
     /// * `dim` - The dimension along which to find the largest values.
     ///   Negative dimensions are supported and count from the end.
     ///
+    /// # Panics
+    ///
+    /// Panics if the device's configured integer dtype cannot represent every index along `dim`.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -655,7 +703,7 @@ where
     /// println!("{:?}", tensor.shape());
     /// ```
     pub fn argtopk(self, k: usize, dim: impl AsIndex) -> Tensor<D, Int> {
-        let dim = unwrap_dim_index(dim.try_dim_index(D), "Argtopk");
+        let (dim, _) = self.checked_index_dim(dim, "Argtopk");
         assert!(self.shape()[dim] > k);
         Tensor::new(K::argtopk(self.primitive, dim, k))
     }

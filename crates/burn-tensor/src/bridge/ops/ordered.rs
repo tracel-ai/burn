@@ -1,4 +1,4 @@
-use burn_backend::Scalar;
+use burn_backend::{IntDType, Scalar};
 
 use crate::{bridge::Numeric, ops::BridgeTensor};
 
@@ -62,6 +62,7 @@ pub(crate) trait Ordered: Numeric {
         tensor: BridgeTensor,
         dim: usize,
         descending: bool,
+        indices_dtype: IntDType,
     ) -> (BridgeTensor, BridgeTensor);
 
     /// Returns the indices that sort the elements of the input `tensor` by value along a given dimension.
@@ -85,7 +86,12 @@ pub(crate) trait Ordered: Numeric {
     ///
     /// Users should prefer the [`Tensor::argsort`](crate::Tensor::argsort)
     /// function, which is more high-level and designed for public use.
-    fn argsort(tensor: BridgeTensor, dim: usize, descending: bool) -> BridgeTensor;
+    fn argsort(
+        tensor: BridgeTensor,
+        dim: usize,
+        descending: bool,
+        indices_dtype: IntDType,
+    ) -> BridgeTensor;
 
     /// Computes the cumulative minimum of elements along a dimension.
     ///

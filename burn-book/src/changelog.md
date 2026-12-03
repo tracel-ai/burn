@@ -832,6 +832,15 @@ Capture preserves explicit backend keys. Implicit random operations (`Tensor::ra
 `random_like`) during capture are unsupported and panic; capture does not allocate seeds or
 own a random generator.
 
+#### Sorting
+
+- Integer `argsort` and `sort_with_indices` return indices in the device's configured integer dtype,
+  matching float sorts. Sorts that return indices, `argtopk`, and `topk_with_indices` now panic if
+  that dtype cannot represent every index along the selected axis. Configure a wider integer dtype
+  for longer axes. **Breaking for third-party backends:** Accept an `indices_dtype: IntDType`
+  argument in `IntTensorOps::int_argsort` and `int_sort_with_indices` and return indices of that
+  dtype. Upgrade remote clients and servers together for protocol version 18.
+
 #### Tensor chunking
 
 - Fix `chunk` panicking when the requested number of chunks cannot all be filled. It now returns

@@ -1351,14 +1351,19 @@ impl<B: BackendIr> TensorInterpreter<B> {
                 }
                 NumericOperationIr::SortWithIndices(desc) => {
                     let tensor = handles.get_int_tensor::<B>(&desc.input);
-                    let (values, indices) =
-                        B::int_sort_with_indices(tensor, desc.dim, desc.descending);
+                    let (values, indices) = B::int_sort_with_indices(
+                        tensor,
+                        desc.dim,
+                        desc.descending,
+                        desc.out_indices.dtype.into(),
+                    );
                     handles.register_int_tensor::<B>(&desc.out.id, values);
                     handles.register_int_tensor::<B>(&desc.out_indices.id, indices);
                 }
                 NumericOperationIr::ArgSort(desc) => {
                     let tensor = handles.get_int_tensor::<B>(&desc.input);
-                    let output = B::int_argsort(tensor, desc.dim, desc.descending);
+                    let output =
+                        B::int_argsort(tensor, desc.dim, desc.descending, desc.out.dtype.into());
                     handles.register_int_tensor::<B>(&desc.out.id, output);
                 }
             },
@@ -2771,7 +2776,7 @@ mod tests {
     use super::*;
     use burn_backend::quantization::{QuantScheme, QuantStore, QuantValue};
     use burn_flex::Flex;
-    use burn_ir::{CastOpIr, MatmulOpIr};
+    use burn_ir::{CastOpIr, MatmulOpIr, SortOpIr, SortWithIndicesOpIr};
 
     #[cfg(feature = "std")]
     #[test]
@@ -2953,6 +2958,40 @@ mod tests {
             .expect("flex reads synchronously")
             .unwrap();
         data.assert_eq(&TensorData::from([1i64, -2, 3]), true);
+    }
+
+    #[test]
+    fn integer_sort_indices_use_the_dtype_the_client_recorded() {
+        let mut interpreter = TensorInterpreter::<Flex>::new(Default::default());
+        let mut input = interpreter.register_tensor_data_desc(TensorData::from([4i8, -2, 3]));
+        input.status = TensorStatus::ReadOnly;
+        let argsort = SortOpIr::create_arg(input.clone(), 0, false, DType::I16, || {
+            interpreter.context.create_empty_handle()
+        });
+        let sort = SortWithIndicesOpIr::create(input, 0, false, DType::I16, || {
+            interpreter.context.create_empty_handle()
+        });
+        let outputs = [argsort.out.clone(), sort.out_indices.clone()];
+        let sorted = sort.out.clone();
+        interpreter.register_op(OperationIr::NumericInt(
+            DType::I8,
+            NumericOperationIr::ArgSort(argsort),
+        ));
+        interpreter.register_op(OperationIr::NumericInt(
+            DType::I8,
+            NumericOperationIr::SortWithIndices(sort),
+        ));
+
+        let expected = TensorData::from([1i16, 2, 0]);
+        for output in outputs {
+            read(&mut interpreter, &output)
+                .unwrap()
+                .assert_eq(&expected, true);
+        }
+        let expected = TensorData::from([-2i8, 3, 4]);
+        read(&mut interpreter, &sorted)
+            .unwrap()
+            .assert_eq(&expected, true);
     }
 
     fn read(
