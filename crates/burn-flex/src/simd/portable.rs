@@ -2990,14 +2990,29 @@ mod tests {
         check_odd_saturating_specials(Erf);
     }
 
+    fn assert_erf_nondecreasing(input: [f32; 2]) {
+        let output = map_to_vec(&input, Erf);
+        assert!(
+            output[0] <= output[1],
+            "erf decreased at {input:?}: {output:?}"
+        );
+    }
+
     #[test]
-    fn erf_f32_is_monotone_at_adjacent_inputs() {
-        // Adjacent floats in the lower polynomial, at the region switch and near saturation.
-        for bits in [0x3f72_78d7, 1.0f32.to_bits() - 1, 0x4077_f671] {
-            let x = [f32::from_bits(bits), f32::from_bits(bits + 1)];
-            let y = map_to_vec(&x, Erf);
-            assert!(y[0] <= y[1], "erf decreased at {x:?}: {y:?}");
-        }
+    fn erf_f32_is_monotone_in_the_lower_polynomial() {
+        let x = f32::from_bits(0x3f72_78d7);
+        assert_erf_nondecreasing([x, x.next_up()]);
+    }
+
+    #[test]
+    fn erf_f32_is_monotone_across_one() {
+        assert_erf_nondecreasing([1.0f32.next_down(), 1.0]);
+    }
+
+    #[test]
+    fn erf_f32_is_monotone_near_saturation() {
+        let x = f32::from_bits(0x4077_f671);
+        assert_erf_nondecreasing([x, x.next_up()]);
     }
 
     // GELU and its derivative cancel where `1 + erf` nears 0 and where the
