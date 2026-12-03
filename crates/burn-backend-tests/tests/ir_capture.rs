@@ -1,6 +1,6 @@
 //! Tests for capturing operation graphs and declaring their inputs and outputs.
 
-use burn_tensor::{CaptureError, Device, Tensor};
+use burn_tensor::{CaptureError, DType, Device, DeviceConfig, Int, IntDType, Tensor};
 
 #[test]
 fn test_capture_scope_boundary_helpers_single_io() {
@@ -60,6 +60,26 @@ fn test_capture_scope_inner_tensor_as_input_fails() {
         Err(CaptureError::InvalidInput { .. }) => (),
         other => panic!("Expected Err(CaptureError::InvalidInput), got {other:?}"),
     }
+}
+
+#[test]
+fn integer_sort_records_the_configured_index_dtype() {
+    let device = Device::capture();
+    device
+        .capture_scope(|scope| {
+            device
+                .clone()
+                .configure(DeviceConfig::default().int_dtype(IntDType::I16))
+                .unwrap();
+            let input = Tensor::<1, Int>::zeros([3], (&device, DType::I32));
+            let argsort = input.clone().argsort(0);
+            let (values, indices) = input.sort_with_indices(0);
+            assert_eq!(values.dtype(), DType::I32);
+            assert_eq!(argsort.dtype(), DType::I16);
+            assert_eq!(indices.dtype(), DType::I16);
+            scope.complete_with([&argsort, &values, &indices])
+        })
+        .unwrap();
 }
 
 #[cfg(feature = "flex")]

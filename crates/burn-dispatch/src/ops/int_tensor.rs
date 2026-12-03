@@ -557,11 +557,17 @@ impl IntTensorOps<Self> for Dispatch {
         tensor: IntTensor<Self>,
         dim: usize,
         descending: bool,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Self>, IntTensor<Self>) {
-        B::int_sort_with_indices(tensor, dim, descending)
+        B::int_sort_with_indices(tensor, dim, descending, indices_dtype)
     }
 
-    fn int_argsort(tensor: IntTensor<Self>, dim: usize, descending: bool) -> IntTensor<Self> {
-        B::int_argsort(tensor, dim, descending)
+    fn int_argsort(
+        tensor: IntTensor<Self>,
+        dim: usize,
+        descending: bool,
+        indices_dtype: IntDType,
+    ) -> IntTensor<Self> {
+        B::int_argsort(tensor, dim, descending, indices_dtype)
     }
 }

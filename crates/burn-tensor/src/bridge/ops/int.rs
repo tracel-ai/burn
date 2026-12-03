@@ -418,12 +418,15 @@ impl Ordered for Int {
         dim: usize,
         descending: bool,
     ) -> (BridgeTensor, BridgeTensor) {
-        let (values, indices) = Dispatch::int_sort_with_indices(tensor.into(), dim, descending);
+        let dtype = tensor.device_settings().int_dtype;
+        let (values, indices) =
+            Dispatch::int_sort_with_indices(tensor.into(), dim, descending, dtype);
         (BridgeTensor::int(values), BridgeTensor::int(indices))
     }
 
     fn argsort(tensor: BridgeTensor, dim: usize, descending: bool) -> BridgeTensor {
-        BridgeTensor::int(Dispatch::int_argsort(tensor.into(), dim, descending))
+        let dtype = tensor.device_settings().int_dtype;
+        BridgeTensor::int(Dispatch::int_argsort(tensor.into(), dim, descending, dtype))
     }
 
     fn cummin(tensor: BridgeTensor, dim: usize) -> BridgeTensor {

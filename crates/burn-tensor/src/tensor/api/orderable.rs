@@ -77,7 +77,7 @@ where
     }
 
     /// Sort the elements by value in ascending order along a given dimension.
-    /// Also returns the indices.
+    /// Also returns the indices in the device's configured integer dtype.
     ///
     /// This sort is unstable (i.e., may reorder equal elements).
     ///
@@ -111,7 +111,7 @@ where
     }
 
     /// Sort the elements by value in descending order along a given dimension.
-    /// Also returns the indices.
+    /// Also returns the indices in the device's configured integer dtype.
     ///
     /// This sort is unstable (i.e., may reorder equal elements).
     ///
@@ -140,6 +140,7 @@ where
     }
 
     /// Returns the indices that sort the elements by value in ascending order along a given dimension.
+    /// The indices use the device's configured integer dtype.
     ///
     /// This sort is unstable (i.e., may reorder equal elements).
     ///
@@ -165,6 +166,7 @@ where
     }
 
     /// Returns the indices that sort the elements by value in descending order along a given dimension.
+    /// The indices use the device's configured integer dtype.
     ///
     /// This sort is unstable (i.e., may reorder equal elements).
     ///

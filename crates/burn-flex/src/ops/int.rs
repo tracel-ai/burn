@@ -1394,12 +1394,18 @@ impl IntTensorOps<Flex> for Flex {
         tensor: IntTensor<Flex>,
         dim: usize,
         descending: bool,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Flex>, IntTensor<Flex>) {
-        crate::ops::sort::sort_with_indices(tensor, dim, descending)
+        crate::ops::sort::sort_with_indices(tensor, dim, descending, indices_dtype)
     }
 
-    fn int_argsort(tensor: IntTensor<Flex>, dim: usize, descending: bool) -> IntTensor<Flex> {
-        crate::ops::sort::argsort(tensor, dim, descending)
+    fn int_argsort(
+        tensor: IntTensor<Flex>,
+        dim: usize,
+        descending: bool,
+        indices_dtype: IntDType,
+    ) -> IntTensor<Flex> {
+        crate::ops::sort::argsort(tensor, dim, descending, indices_dtype)
     }
 
     fn int_powi_scalar(lhs: IntTensor<Flex>, rhs: burn_backend::Scalar) -> IntTensor<Flex> {

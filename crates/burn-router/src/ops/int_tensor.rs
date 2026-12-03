@@ -1319,12 +1319,16 @@ impl<R: RouterChannel> IntTensorOps<Self> for BackendRouter<R> {
         tensor: IntTensor<Self>,
         dim: usize,
         descending: bool,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Self>, IntTensor<Self>) {
         let client = tensor.client.clone();
-        let dtype = tensor.dtype;
-        let desc = SortWithIndicesOpIr::create(tensor.into_ir(), dim, descending, dtype, || {
-            client.create_empty_handle()
-        });
+        let desc = SortWithIndicesOpIr::create(
+            tensor.into_ir(),
+            dim,
+            descending,
+            indices_dtype.into(),
+            || client.create_empty_handle(),
+        );
         client
             .register(OperationIr::NumericInt(
                 desc.out.dtype,
@@ -1334,12 +1338,21 @@ impl<R: RouterChannel> IntTensorOps<Self> for BackendRouter<R> {
             .into()
     }
 
-    fn int_argsort(tensor: IntTensor<Self>, dim: usize, descending: bool) -> IntTensor<Self> {
+    fn int_argsort(
+        tensor: IntTensor<Self>,
+        dim: usize,
+        descending: bool,
+        indices_dtype: IntDType,
+    ) -> IntTensor<Self> {
         let client = tensor.client.clone();
         let dtype = tensor.dtype;
-        let desc = SortOpIr::create_arg(tensor.into_ir(), dim, descending, dtype, || {
-            client.create_empty_handle()
-        });
+        let desc = SortOpIr::create_arg(
+            tensor.into_ir(),
+            dim,
+            descending,
+            indices_dtype.into(),
+            || client.create_empty_handle(),
+        );
         client
             .register(OperationIr::NumericInt(
                 dtype,
