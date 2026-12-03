@@ -29,7 +29,6 @@ impl<B: Backend, C: CheckpointStrategy> DistributedOps<Self> for Autodiff<B, C> 
     }
 
     fn submit_gradient_sync(
-        _loss_device: &B::Device,
         _tensor: FloatTensor<Self>,
         _params: DistributedParams,
         _complete: GradientCallback<Self>,

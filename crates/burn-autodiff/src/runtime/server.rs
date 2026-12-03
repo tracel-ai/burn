@@ -84,9 +84,6 @@ impl AutodiffServer {
                 );
                 let ctx = distributed.get_or_insert_with(Default::default);
                 ctx.distributed_params.insert(id, params);
-                if id == node_id {
-                    ctx.n_required_map.insert(id, 1); // The backward seed.
-                }
             }
         };
         #[cfg(not(feature = "std"))]

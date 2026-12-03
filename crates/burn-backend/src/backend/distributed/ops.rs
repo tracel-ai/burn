@@ -90,23 +90,22 @@ pub trait DistributedOps<B: Backend> {
         core::any::TypeId::of::<B>()
     }
 
-    /// Queues an owned gradient and delivers its replacement before the collective completes.
-    /// With no active server, or when either the loss or gradient device is outside the group,
-    /// the callback receives the input.
-    /// A callback must return without waiting for the collective.
+    /// Queues an owned gradient and delivers its reduced value to the callback.
+    /// With no active server or a gradient outside the group, the callback receives the input.
+    /// For a participating backward, each queued callback must finish before the loss device's
+    /// `submit_sync_collective` returns. Callbacks must return without waiting for the collective.
     fn submit_gradient_sync(
-        loss_device: &B::Device,
         tensor: FloatTensor<B>,
         distributed_params: DistributedParams,
         complete: GradientCallback<B>,
     ) {
         #[cfg(feature = "std")]
         if let Some(client) = get_distributed_sync_client::<B>() {
-            client.submit_gradient_sync(loss_device.clone(), tensor, distributed_params, complete);
+            client.submit_gradient_sync(tensor, distributed_params, complete);
             return;
         }
         #[cfg(not(feature = "std"))]
-        let _ = (loss_device, distributed_params);
+        let _ = distributed_params;
         complete(tensor)
     }
 }

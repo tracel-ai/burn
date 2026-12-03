@@ -56,7 +56,6 @@ impl<B: Backend> DistributedRegistration for DistributedGradientRegistration<B> 
                 let reduced = self.reduced.clone();
                 let id = id.value;
                 B::submit_gradient_sync(
-                    &self.device,
                     gradient,
                     sharded_params.clone(),
                     Box::new(move |gradient| {
@@ -72,26 +71,5 @@ impl<B: Backend> DistributedRegistration for DistributedGradientRegistration<B> 
         for (id, gradient) in self.reduced.lock().unwrap().drain(..) {
             container.register::<TensorPrimitive<B>>(id, TensorPrimitive::Float(gradient));
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use burn_backend::{TensorData, distributed::DistributedParamId, ops::FloatTensorOps};
-    use burn_flex::{Flex, FlexDevice};
-
-    #[test]
-    fn distributed_leaf_receives_backward_seed() {
-        let x = crate::tensor::AutodiffTensor::<Flex>::new(Flex::float_from_data(
-            TensorData::from([2.0f32]),
-            &FlexDevice,
-        ))
-        .require_grad()
-        .grad_distributed(DistributedParamId::new());
-        let grads = x.clone().backward();
-        let grad = x.grad(&grads).unwrap();
-        burn_backend::read_sync(Flex::float_into_data(grad))
-            .unwrap()
-            .assert_eq(&TensorData::from([1.0f32]), false);
     }
 }

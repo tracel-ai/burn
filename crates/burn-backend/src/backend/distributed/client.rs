@@ -16,7 +16,6 @@ pub(crate) enum DistributedSyncMessage<B: Backend> {
     RegisterSyncParameters((Device<B>, Vec<DistributedParams>)),
     TensorSync(
         (
-            Device<B>,
             crate::tensor::FloatTensor<B>,
             DistributedParams,
             GradientCallback<B>,
@@ -59,14 +58,13 @@ impl<B: Backend> DistributedSyncClient<B> {
 
     pub fn submit_gradient_sync(
         &self,
-        loss_device: Device<B>,
         tensor: crate::tensor::FloatTensor<B>,
         params: DistributedParams,
         complete: GradientCallback<B>,
     ) {
         self.sender
             .send(ActionMessage::Message(DistributedSyncMessage::TensorSync(
-                (loss_device, tensor, params, complete),
+                (tensor, params, complete),
             )))
             .unwrap();
     }

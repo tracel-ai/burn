@@ -45,8 +45,8 @@ impl<B: Backend> DistributedSyncServer<B> {
             DistributedSyncMessage::RegisterSyncParameters((device, params)) => {
                 self.register_sync_params(device, params)
             }
-            DistributedSyncMessage::TensorSync((loss_device, tensor, params, complete)) => {
-                self.register_tensor(loss_device, tensor, params, complete)
+            DistributedSyncMessage::TensorSync((tensor, params, complete)) => {
+                self.register_tensor(tensor, params, complete)
             }
             DistributedSyncMessage::CollectiveSync((device, callback)) => {
                 self.collective_sync(device, callback)
@@ -74,12 +74,11 @@ impl<B: Backend> DistributedSyncServer<B> {
     /// Called on registration of a gradient. Calls the all_reduce operation for any parameter that is no longer required in the autodiff graph.
     fn register_tensor(
         &mut self,
-        loss_device: Device<B>,
         tensor: FloatTensor<B>,
         sharded_params: DistributedParams,
         complete: GradientCallback<B>,
     ) {
-        if !self.is_member(&loss_device) || !self.is_member(&tensor.device()) {
+        if !self.is_member(&tensor.device()) {
             complete(tensor);
             return;
         }
@@ -93,28 +92,29 @@ impl<B: Backend> DistributedSyncServer<B> {
 
     fn collective_sync(&mut self, device: Device<B>, callback: oneshot::Sender<()>) {
         if !self.is_member(&device) {
-            let _ = callback.send(());
+            callback.send(()).expect("Can send callback");
             return;
         }
         self.callbacks.push(callback);
-        if self.callbacks.len() == self.devices.len() {
-            // All member submissions precede their barrier messages. A parameter can live
-            // outside the group even when its loss participates, so only in-group tensors reduce.
-            for (_, queue) in self.all_reduce_ops_queue.drain() {
-                Self::reduce(queue, self.config.all_reduce_op);
-            }
-            self.devices_registered = 0;
-            self.param_required_map.clear();
-            for callback in self.callbacks.drain(..) {
-                let _ = callback.send(());
-            }
-        }
+        self.try_launch_sync();
     }
 
-    /// Whether `device` is in the group. Another device's backward syncs nothing here: none of
-    /// its gradients are queued, so it is released at once.
+    /// Whether this device belongs to the synchronization group.
     fn is_member(&self, device: &Device<B>) -> bool {
         self.devices.contains(&device.id())
+    }
+
+    fn try_launch_sync(&mut self) {
+        // All at once: a device released early registers its next backward before this reset.
+        let devices_missing = self.callbacks.len() < self.devices.len();
+        if devices_missing || !self.all_reduce_ops_queue.is_empty() {
+            return;
+        }
+        self.devices_registered = 0;
+        self.param_required_map.clear();
+        for callback in self.callbacks.drain(..) {
+            callback.send(()).expect("Can send callback");
+        }
     }
 
     fn reduce(queue: GradientQueue<B>, op: crate::distributed::ReduceOperation) {
@@ -133,14 +133,13 @@ impl<B: Backend> DistributedSyncServer<B> {
     fn launch_ops(&mut self) {
         if self.devices_registered == self.devices.len() {
             for (param_id, num_tensors) in self.param_required_map.clone() {
-                if self
-                    .all_reduce_ops_queue
-                    .get(&param_id)
-                    .is_some_and(|queue| queue.len() == num_tensors)
-                {
+                let queued = self.all_reduce_ops_queue.entry(param_id).or_default();
+
+                if num_tensors == queued.len() {
                     let queue = self.all_reduce_ops_queue.remove(&param_id).unwrap();
                     Self::reduce(queue, self.config.all_reduce_op);
                     self.param_required_map.remove(&param_id).unwrap();
+                    self.try_launch_sync();
                 }
             }
         }

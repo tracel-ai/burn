@@ -103,16 +103,14 @@ macro_rules! dispatch_distributed_devices_arms {
 
 /// Submits a gradient for synchronization on the backend that owns it.
 macro_rules! submit_gradient_sync_arms {
-    ($device:expr, $tensor:expr, $params:expr, $complete:expr; $([$Backend:ident, $cfg:meta]),*) => {
+    ($tensor:expr, $params:expr, $complete:expr; $([$Backend:ident, $cfg:meta]),*) => {
         match $tensor.kind {
             #[cfg(feature = "autodiff")]
             $crate::DispatchTensorKind::Autodiff(_) => panic!("Distributed backward does not support nested autodiff"),
             $(
                 #[cfg($cfg)]
                 $crate::DispatchTensorKind::$Backend($crate::BackendTensor::Float(tensor)) => {
-                    #[allow(irrefutable_let_patterns)]
-                    let DispatchDevice::$Backend(loss_device) = $device else { panic!("Gradient and loss require the same backend") };
-                    $crate::backends::$Backend::submit_gradient_sync(loss_device, tensor, $params, Box::new(move |reduced| {
+                    $crate::backends::$Backend::submit_gradient_sync(tensor, $params, Box::new(move |reduced| {
                         $complete(DispatchTensor {
                             kind: $crate::DispatchTensorKind::$Backend($crate::BackendTensor::Float(reduced)), autodiff: $tensor.autodiff
                         })
@@ -190,17 +188,10 @@ impl DistributedOps<Self> for Dispatch {
     }
 
     fn submit_gradient_sync(
-        loss_device: &DispatchDevice,
         tensor: FloatTensor<Self>,
         params: DistributedParams,
         complete: GradientCallback<Self>,
     ) {
-        distributed_backend_list!(
-            submit_gradient_sync_arms,
-            loss_device,
-            tensor,
-            params,
-            complete
-        )
+        distributed_backend_list!(submit_gradient_sync_arms, tensor, params, complete)
     }
 }
