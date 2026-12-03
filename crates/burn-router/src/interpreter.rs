@@ -12,6 +12,7 @@ use alloc::{
     vec::Vec,
 };
 use burn_backend::ops::ReadFuture;
+use burn_backend::tensor::IntTensor;
 use burn_backend::{
     Backend, BackendGraph, DType, DeviceDescription, DeviceOps, DeviceTelemetry, EnvironmentBundle,
     EnvironmentError, EnvironmentId, EnvironmentOrigin, EnvironmentSummary, ExecutionError,
@@ -36,6 +37,19 @@ macro_rules! float_or_quantized {
             TensorPrimitive::QFloat($tensor) => TensorPrimitive::QFloat($quantized),
         }
     };
+}
+
+fn cast_widened_sort_indices<B: BackendIr>(
+    indices: IntTensor<B>,
+    input_dtype: DType,
+    expected_dtype: DType,
+) -> IntTensor<B> {
+    // A captured graph can specialize later operations using the widened index dtype.
+    if expected_dtype != input_dtype && indices.dtype() != expected_dtype {
+        B::int_cast(indices, expected_dtype.into())
+    } else {
+        indices
+    }
 }
 
 /// An interpreter's context contains a [handle container](HandleContainer) to manage
@@ -1353,12 +1367,19 @@ impl<B: BackendIr> TensorInterpreter<B> {
                     let tensor = handles.get_int_tensor::<B>(&desc.input);
                     let (values, indices) =
                         B::int_sort_with_indices(tensor, desc.dim, desc.descending);
+                    let indices = cast_widened_sort_indices::<B>(
+                        indices,
+                        desc.input.dtype,
+                        desc.out_indices.dtype,
+                    );
                     handles.register_int_tensor::<B>(&desc.out.id, values);
                     handles.register_int_tensor::<B>(&desc.out_indices.id, indices);
                 }
                 NumericOperationIr::ArgSort(desc) => {
                     let tensor = handles.get_int_tensor::<B>(&desc.input);
                     let output = B::int_argsort(tensor, desc.dim, desc.descending);
+                    let output =
+                        cast_widened_sort_indices::<B>(output, desc.input.dtype, desc.out.dtype);
                     handles.register_int_tensor::<B>(&desc.out.id, output);
                 }
             },
@@ -2771,7 +2792,7 @@ mod tests {
     use super::*;
     use burn_backend::quantization::{QuantScheme, QuantStore, QuantValue};
     use burn_flex::Flex;
-    use burn_ir::{CastOpIr, MatmulOpIr};
+    use burn_ir::{CastOpIr, MatmulOpIr, SortOpIr, SortWithIndicesOpIr};
 
     #[cfg(feature = "std")]
     #[test]
@@ -2953,6 +2974,41 @@ mod tests {
             .expect("flex reads synchronously")
             .unwrap();
         data.assert_eq(&TensorData::from([1i64, -2, 3]), true);
+    }
+
+    #[test]
+    fn widened_sort_indices_use_the_dtype_the_client_recorded() {
+        let mut interpreter = TensorInterpreter::<Flex>::new(Default::default());
+        let values: Vec<i8> = (i8::MIN..=0).rev().collect();
+        let mut input = interpreter.register_tensor_data_desc(TensorData::new(values, [129]));
+        input.status = TensorStatus::ReadOnly;
+        let argsort = SortOpIr::create_arg(input.clone(), 0, false, DType::I32, || {
+            interpreter.context.create_empty_handle()
+        });
+        let sort = SortWithIndicesOpIr::create(input, 0, false, DType::I32, || {
+            interpreter.context.create_empty_handle()
+        });
+        let outputs = [argsort.out.clone(), sort.out_indices.clone()];
+        let sorted = sort.out.clone();
+        interpreter.register_op(OperationIr::NumericInt(
+            DType::I8,
+            NumericOperationIr::ArgSort(argsort),
+        ));
+        interpreter.register_op(OperationIr::NumericInt(
+            DType::I8,
+            NumericOperationIr::SortWithIndices(sort),
+        ));
+
+        let expected = TensorData::new((0..129_i32).rev().collect::<Vec<_>>(), [129]);
+        for output in outputs {
+            read(&mut interpreter, &output)
+                .unwrap()
+                .assert_eq(&expected, true);
+        }
+        let expected = TensorData::new((i8::MIN..=0).collect::<Vec<_>>(), [129]);
+        read(&mut interpreter, &sorted)
+            .unwrap()
+            .assert_eq(&expected, true);
     }
 
     fn read(

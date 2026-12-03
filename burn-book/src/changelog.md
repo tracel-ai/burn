@@ -821,6 +821,12 @@ Capture preserves explicit backend keys. Implicit random operations (`Tensor::ra
 `random_like`) during capture are unsupported and panic; capture does not allocate seeds or
 own a random generator.
 
+#### Sorting
+
+- Use wider indices for narrow integer tensors when the input dtype cannot represent every index
+  along the sort axis. This lets CubeCL's host fallback sort longer axes. Captured sorts also use
+  the widened type for these indices.
+
 #### Tensor chunking
 
 - Fix `chunk` panicking when the requested number of chunks cannot all be filled. It now returns

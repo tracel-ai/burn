@@ -34,6 +34,30 @@ fn test_argsort_1d_int() {
 }
 
 #[test]
+fn narrow_input_can_use_indices_beyond_its_range() {
+    let device = burn_tensor::Device::default();
+    let dtype = burn_tensor::DType::I8;
+    if !device.supports_dtype(dtype) {
+        return;
+    }
+
+    let values: Vec<i8> = (i8::MIN..=0).rev().collect();
+    let tensor = TestTensorInt::<1>::from_data(TensorData::new(values, [129]), (&device, dtype));
+    let expected_indices = TensorData::new((0..129_i64).rev().collect::<Vec<_>>(), [129]);
+    tensor
+        .clone()
+        .argsort(0)
+        .into_data()
+        .assert_eq(&expected_indices, false);
+
+    let (sorted, indices) = tensor.sort_with_indices(0);
+    assert_eq!(sorted.dtype(), dtype);
+    let expected_values = TensorData::new((i8::MIN..=0).collect::<Vec<_>>(), [129]);
+    sorted.into_data().assert_eq(&expected_values, true);
+    indices.into_data().assert_eq(&expected_indices, false);
+}
+
+#[test]
 fn test_sort_with_indices_descending_int() {
     // Skip with u8
     if (IntElem::MAX as u32) >= 1000u32 {

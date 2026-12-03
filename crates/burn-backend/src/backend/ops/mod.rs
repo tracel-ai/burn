@@ -23,5 +23,7 @@ pub use modules::*;
 pub use pad::validate_padding;
 pub use qtensor::*;
 pub use read::ReadFuture;
+#[doc(hidden)]
+pub use sort::sort_index_dtype;
 pub use tensor::*;
 pub use transaction::*;

@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 use burn_backend::RandomKey;
-use burn_backend::ops::ReadFuture;
+use burn_backend::ops::{ReadFuture, sort_index_dtype};
 use burn_std::{BoolDType, FloatDType};
 
 use crate::{BackendRouter, RouterChannel, RouterClient, get_client};
@@ -1321,10 +1321,14 @@ impl<R: RouterChannel> IntTensorOps<Self> for BackendRouter<R> {
         descending: bool,
     ) -> (IntTensor<Self>, IntTensor<Self>) {
         let client = tensor.client.clone();
-        let dtype = tensor.dtype;
-        let desc = SortWithIndicesOpIr::create(tensor.into_ir(), dim, descending, dtype, || {
-            client.create_empty_handle()
-        });
+        let indices_dtype = sort_index_dtype(tensor.dtype.into(), tensor.shape[dim]);
+        let desc = SortWithIndicesOpIr::create(
+            tensor.into_ir(),
+            dim,
+            descending,
+            indices_dtype.into(),
+            || client.create_empty_handle(),
+        );
         client
             .register(OperationIr::NumericInt(
                 desc.out.dtype,
@@ -1337,9 +1341,14 @@ impl<R: RouterChannel> IntTensorOps<Self> for BackendRouter<R> {
     fn int_argsort(tensor: IntTensor<Self>, dim: usize, descending: bool) -> IntTensor<Self> {
         let client = tensor.client.clone();
         let dtype = tensor.dtype;
-        let desc = SortOpIr::create_arg(tensor.into_ir(), dim, descending, dtype, || {
-            client.create_empty_handle()
-        });
+        let indices_dtype = sort_index_dtype(dtype.into(), tensor.shape[dim]);
+        let desc = SortOpIr::create_arg(
+            tensor.into_ir(),
+            dim,
+            descending,
+            indices_dtype.into(),
+            || client.create_empty_handle(),
+        );
         client
             .register(OperationIr::NumericInt(
                 dtype,

@@ -1,6 +1,6 @@
 //! Tests for capturing operation graphs and declaring their inputs and outputs.
 
-use burn_tensor::{CaptureError, Device, Tensor};
+use burn_tensor::{CaptureError, DType, Device, Int, IntDType, Tensor, TensorData};
 
 #[test]
 fn test_capture_scope_boundary_helpers_single_io() {
@@ -60,6 +60,29 @@ fn test_capture_scope_inner_tensor_as_input_fails() {
         Err(CaptureError::InvalidInput { .. }) => (),
         other => panic!("Expected Err(CaptureError::InvalidInput), got {other:?}"),
     }
+}
+
+#[test]
+fn test_capture_uses_widened_dtype_for_narrow_sort_indices() {
+    let device = Device::capture();
+    device
+        .capture_scope(|scope| {
+            let input = Tensor::<1, Int>::from_data(
+                TensorData::new(vec![0i8; 129], [129]),
+                (&device, DType::I8),
+            );
+            let argsort = input.clone().argsort(0);
+            let (sorted, indices) = input.sort_with_indices(0);
+            assert_eq!(sorted.dtype(), DType::I8);
+            assert_eq!(argsort.dtype(), DType::I32);
+            assert_eq!(indices.dtype(), DType::I32);
+
+            let narrowed = argsort.clone().cast(IntDType::I8);
+            assert_eq!(narrowed.dtype(), DType::I8);
+            assert_ne!(narrowed.capture_id(), argsort.capture_id());
+            scope.complete_with([&argsort, &sorted, &indices, &narrowed])
+        })
+        .expect("Capture should succeed");
 }
 
 #[cfg(feature = "flex")]

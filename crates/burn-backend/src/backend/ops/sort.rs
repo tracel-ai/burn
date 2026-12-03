@@ -268,6 +268,29 @@ where
     B::int_from_data(data, &device)
 }
 
+/// Choose a sort index dtype, promoting narrow integer types as needed for the axis length.
+pub fn sort_index_dtype(dtype: IntDType, axis_size: usize) -> IntDType {
+    let max_index = axis_size.saturating_sub(1);
+    let limit = match dtype {
+        IntDType::I8 => i8::MAX as usize,
+        IntDType::I16 => i16::MAX as usize,
+        IntDType::I32 => i32::MAX as usize,
+        IntDType::I64 => i64::MAX as usize,
+        IntDType::U8 => u8::MAX as usize,
+        IntDType::U16 => u16::MAX as usize,
+        IntDType::U32 => u32::MAX as usize,
+        IntDType::U64 => u64::MAX as usize,
+    };
+
+    if max_index <= limit {
+        dtype
+    } else if max_index <= i32::MAX as usize {
+        IntDType::I32
+    } else {
+        IntDType::I64
+    }
+}
+
 fn argsort_data<E: ElementOrdered, I: Element>(
     mut data: TensorData,
     dim: usize,

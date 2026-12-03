@@ -80,6 +80,7 @@ where
     /// Also returns the indices.
     ///
     /// This sort is unstable (i.e., may reorder equal elements).
+    /// The integer dtype of the indices depends on the backend and can depend on the input.
     ///
     /// # Arguments
     ///
@@ -142,6 +143,8 @@ where
     /// Returns the indices that sort the elements by value in ascending order along a given dimension.
     ///
     /// This sort is unstable (i.e., may reorder equal elements).
+    /// The integer dtype of the indices depends on the backend and can depend on the input.
+    /// Use [`Tensor::into_data_as`] to read them back in a specific integer dtype.
     ///
     /// # Arguments
     ///
