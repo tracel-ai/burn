@@ -290,12 +290,17 @@ impl IntTensorOps<Self> for Dispatch {
         B::int_cummax(tensor, dim)
     }
 
-    fn int_argmax(tensor: IntTensor<Self>, dim: usize) -> IntTensor<Self> {
-        B::int_argmax(tensor, dim)
+    fn int_argmax(tensor: IntTensor<Self>, dim: usize, indices_dtype: IntDType) -> IntTensor<Self> {
+        B::int_argmax(tensor, dim, indices_dtype)
     }
 
-    fn int_argtopk(tensor: IntTensor<Self>, dim: usize, k: usize) -> IntTensor<Self> {
-        B::int_argtopk(tensor, dim, k)
+    fn int_argtopk(
+        tensor: IntTensor<Self>,
+        dim: usize,
+        k: usize,
+        indices_dtype: IntDType,
+    ) -> IntTensor<Self> {
+        B::int_argtopk(tensor, dim, k, indices_dtype)
     }
 
     fn int_topk(tensor: IntTensor<Self>, dim: usize, k: usize) -> IntTensor<Self> {
@@ -306,12 +311,13 @@ impl IntTensorOps<Self> for Dispatch {
         tensor: IntTensor<Self>,
         dim: usize,
         k: usize,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Self>, IntTensor<Self>) {
-        B::int_topk_with_indices(tensor, dim, k)
+        B::int_topk_with_indices(tensor, dim, k, indices_dtype)
     }
 
-    fn int_argmin(tensor: IntTensor<Self>, dim: usize) -> IntTensor<Self> {
-        B::int_argmin(tensor, dim)
+    fn int_argmin(tensor: IntTensor<Self>, dim: usize, indices_dtype: IntDType) -> IntTensor<Self> {
+        B::int_argmin(tensor, dim, indices_dtype)
     }
 
     fn int_abs(tensor: IntTensor<Self>) -> IntTensor<Self> {
@@ -481,8 +487,9 @@ impl IntTensorOps<Self> for Dispatch {
     fn int_max_dim_with_indices(
         tensor: IntTensor<Self>,
         dim: usize,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Self>, IntTensor<Self>) {
-        B::int_max_dim_with_indices(tensor, dim)
+        B::int_max_dim_with_indices(tensor, dim, indices_dtype)
     }
 
     fn int_max_abs(tensor: IntTensor<Self>) -> IntTensor<Self> {
@@ -504,8 +511,9 @@ impl IntTensorOps<Self> for Dispatch {
     fn int_min_dim_with_indices(
         tensor: IntTensor<Self>,
         dim: usize,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Self>, IntTensor<Self>) {
-        B::int_min_dim_with_indices(tensor, dim)
+        B::int_min_dim_with_indices(tensor, dim, indices_dtype)
     }
 
     fn int_transpose(tensor: IntTensor<Self>) -> IntTensor<Self> {

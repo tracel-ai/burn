@@ -145,6 +145,64 @@ fn topk_with_indices_rejects_index_overflow() {
     capture_indices_on_long_axis(|x| x.topk_with_indices(1, 0).1);
 }
 
+#[test]
+#[should_panic(
+    expected = "Index dtype I8 cannot represent index 128 along dimension 0 of length 129"
+)]
+fn argmax_rejects_index_overflow() {
+    capture_indices_on_long_axis(|x| x.argmax(0));
+}
+
+#[test]
+#[should_panic(
+    expected = "Index dtype I8 cannot represent index 128 along dimension 0 of length 129"
+)]
+fn argmin_rejects_index_overflow() {
+    capture_indices_on_long_axis(|x| x.argmin(0));
+}
+
+#[test]
+#[should_panic(
+    expected = "Index dtype I8 cannot represent index 128 along dimension 0 of length 129"
+)]
+fn max_dim_with_indices_rejects_index_overflow() {
+    capture_indices_on_long_axis(|x| x.max_dim_with_indices(0).1);
+}
+
+#[test]
+#[should_panic(
+    expected = "Index dtype I8 cannot represent index 128 along dimension 0 of length 129"
+)]
+fn min_dim_with_indices_rejects_index_overflow() {
+    capture_indices_on_long_axis(|x| x.min_dim_with_indices(0).1);
+}
+
+#[test]
+fn integer_reductions_record_the_configured_index_dtype() {
+    let device = Device::capture();
+    device
+        .capture_scope(|scope| {
+            device
+                .clone()
+                .configure(DeviceConfig::default().int_dtype(IntDType::I16))
+                .unwrap();
+            let input = Tensor::<1, Int>::zeros([129], (&device, DType::I8));
+            let indices = [
+                input.clone().argmax(0),
+                input.clone().argmin(0),
+                input.clone().argtopk(2, 0),
+                input.clone().max_dim_with_indices(0).1,
+                input.clone().min_dim_with_indices(0).1,
+                input.topk_with_indices(2, 0).1,
+            ];
+            for index in &indices {
+                assert_eq!(index.dtype(), DType::I16);
+            }
+            scope.complete_with(indices.each_ref())
+        })
+        .unwrap();
+}
+
 #[cfg(feature = "flex")]
 mod flex_capture_tests {
     use super::*;

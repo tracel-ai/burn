@@ -947,12 +947,14 @@ impl IntTensorOps<Flex> for Flex {
         }
     }
 
-    fn int_argmax(tensor: IntTensor<Flex>, dim: usize) -> IntTensor<Flex> {
-        crate::ops::reduce::argmax(tensor, dim)
+    fn int_argmax(tensor: IntTensor<Flex>, dim: usize, indices_dtype: IntDType) -> IntTensor<Flex> {
+        let indices = crate::ops::reduce::argmax(tensor, dim);
+        Flex::int_cast(indices, indices_dtype)
     }
 
-    fn int_argmin(tensor: IntTensor<Flex>, dim: usize) -> IntTensor<Flex> {
-        crate::ops::reduce::argmin(tensor, dim)
+    fn int_argmin(tensor: IntTensor<Flex>, dim: usize, indices_dtype: IntDType) -> IntTensor<Flex> {
+        let indices = crate::ops::reduce::argmin(tensor, dim);
+        Flex::int_cast(indices, indices_dtype)
     }
 
     fn int_abs(tensor: IntTensor<Flex>) -> IntTensor<Flex> {
@@ -1273,15 +1275,19 @@ impl IntTensorOps<Flex> for Flex {
     fn int_max_dim_with_indices(
         tensor: IntTensor<Flex>,
         dim: usize,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Flex>, IntTensor<Flex>) {
-        crate::ops::reduce::max_dim_with_indices(tensor, dim)
+        let (values, indices) = crate::ops::reduce::max_dim_with_indices(tensor, dim);
+        (values, Flex::int_cast(indices, indices_dtype))
     }
 
     fn int_min_dim_with_indices(
         tensor: IntTensor<Flex>,
         dim: usize,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Flex>, IntTensor<Flex>) {
-        crate::ops::reduce::min_dim_with_indices(tensor, dim)
+        let (values, indices) = crate::ops::reduce::min_dim_with_indices(tensor, dim);
+        (values, Flex::int_cast(indices, indices_dtype))
     }
 
     fn int_any(tensor: IntTensor<Flex>, out_dtype: burn_std::BoolDType) -> BoolTensor<Flex> {

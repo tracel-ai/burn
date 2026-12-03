@@ -137,6 +137,31 @@ pub fn get_or_init_device_settings<B: Backend>(device: &B::Device) -> DeviceSett
     DeviceSettingsRegistry::get_or_insert(device, || device.defaults())
 }
 
+/// Returns a supported integer dtype for indices used internally along an axis.
+/// Prefers the configured dtype when it can represent every position.
+///
+/// # Panics
+///
+/// Panics if no supported integer dtype can represent every position.
+pub fn internal_index_dtype<B: Backend>(device: &B::Device, axis_len: usize) -> IntDType {
+    let configured = get_or_init_device_settings::<B>(device).int_dtype;
+    if configured.can_index_axis(axis_len) {
+        return configured;
+    }
+    [
+        IntDType::I32,
+        IntDType::U32,
+        IntDType::I64,
+        IntDType::U64,
+        IntDType::I16,
+        IntDType::U16,
+        IntDType::U8,
+    ]
+    .into_iter()
+    .find(|&dtype| dtype.can_index_axis(axis_len) && B::supports_dtype(device, dtype.into()))
+    .unwrap_or_else(|| panic!("No supported integer dtype can index an axis of length {axis_len}"))
+}
+
 /// Returns the configured settings, or backend defaults without initializing them.
 ///
 /// Before initialization, this is a snapshot: subsequent configuration may change the settings.

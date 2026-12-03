@@ -1225,15 +1225,24 @@ impl<B: BackendIr> TensorInterpreter<B> {
                 }
                 NumericOperationIr::ArgMax(desc) => {
                     reduce_int_dim_ops!(handles, desc, |tensor, axis, _| B::int_argmax(
-                        tensor, axis
+                        tensor,
+                        axis,
+                        desc.out.dtype.into()
                     ))
                 }
                 NumericOperationIr::ArgTopK(desc) => {
-                    reduce_int_dim_ops!(handles, desc, B::int_argtopk)
+                    reduce_int_dim_ops!(handles, desc, |tensor, axis, k| B::int_argtopk(
+                        tensor,
+                        axis,
+                        k,
+                        desc.out.dtype.into()
+                    ))
                 }
                 NumericOperationIr::ArgMin(desc) => {
                     reduce_int_dim_ops!(handles, desc, |tensor, axis, _| B::int_argmin(
-                        tensor, axis
+                        tensor,
+                        axis,
+                        desc.out.dtype.into()
                     ))
                 }
                 NumericOperationIr::Max(desc) => {
@@ -1242,21 +1251,34 @@ impl<B: BackendIr> TensorInterpreter<B> {
                 NumericOperationIr::MaxDimWithIndices(desc) => {
                     let tensor = handles.get_int_tensor::<B>(&desc.tensor);
 
-                    let (output, output_idx) = B::int_max_dim_with_indices(tensor, desc.dim);
+                    let (output, output_idx) = B::int_max_dim_with_indices(
+                        tensor,
+                        desc.dim,
+                        desc.out_indices.dtype.into(),
+                    );
                     handles.register_int_tensor::<B>(&desc.out.id, output);
                     handles.register_int_tensor::<B>(&desc.out_indices.id, output_idx);
                 }
                 NumericOperationIr::TopKWithIndices(desc) => {
                     let tensor = handles.get_int_tensor::<B>(&desc.tensor);
 
-                    let (output, output_idx) = B::int_topk_with_indices(tensor, desc.dim, desc.k);
+                    let (output, output_idx) = B::int_topk_with_indices(
+                        tensor,
+                        desc.dim,
+                        desc.k,
+                        desc.out_indices.dtype.into(),
+                    );
                     handles.register_int_tensor::<B>(&desc.out.id, output);
                     handles.register_int_tensor::<B>(&desc.out_indices.id, output_idx);
                 }
                 NumericOperationIr::MinDimWithIndices(desc) => {
                     let tensor = handles.get_int_tensor::<B>(&desc.tensor);
 
-                    let (output, output_idx) = B::int_min_dim_with_indices(tensor, desc.dim);
+                    let (output, output_idx) = B::int_min_dim_with_indices(
+                        tensor,
+                        desc.dim,
+                        desc.out_indices.dtype.into(),
+                    );
                     handles.register_int_tensor::<B>(&desc.out.id, output);
                     handles.register_int_tensor::<B>(&desc.out_indices.id, output_idx);
                 }
@@ -2992,6 +3014,53 @@ mod tests {
         read(&mut interpreter, &sorted)
             .unwrap()
             .assert_eq(&expected, true);
+    }
+
+    #[test]
+    fn integer_reductions_replay_the_recorded_index_dtype() {
+        use burn_ir::{ReduceDimOpIr, ReduceDimWithIndicesOpIr, TopKWithIndicesOpIr};
+
+        let mut interpreter = TensorInterpreter::<Flex>::new(Default::default());
+        let mut input = interpreter.register_tensor_data_desc(TensorData::from([4i8, -2, 7]));
+        input.status = TensorStatus::ReadOnly;
+        let mut new_id = || interpreter.context.create_empty_handle();
+        let mut arg = |k| ReduceDimOpIr::create_arg(input.clone(), 0, k, DType::I16, &mut new_id);
+        let argmax = arg(1);
+        let argmin = arg(1);
+        let argtopk = arg(2);
+        let mut extremum =
+            || ReduceDimWithIndicesOpIr::create(input.clone(), 0, DType::I16, &mut new_id);
+        let max = extremum();
+        let min = extremum();
+        let topk = TopKWithIndicesOpIr::create(input, 0, 2, DType::I16, new_id);
+
+        for (op, expected) in [
+            (NumericOperationIr::ArgMax(argmax), TensorData::from([2i16])),
+            (NumericOperationIr::ArgMin(argmin), TensorData::from([1i16])),
+            (
+                NumericOperationIr::ArgTopK(argtopk),
+                TensorData::from([2i16, 0]),
+            ),
+            (
+                NumericOperationIr::MaxDimWithIndices(max),
+                TensorData::from([2i16]),
+            ),
+            (
+                NumericOperationIr::MinDimWithIndices(min),
+                TensorData::from([1i16]),
+            ),
+            (
+                NumericOperationIr::TopKWithIndices(topk),
+                TensorData::from([2i16, 0]),
+            ),
+        ] {
+            let op = OperationIr::NumericInt(DType::I8, op);
+            let indices = op.outputs().last().unwrap().clone();
+            interpreter.register_op(op);
+            read(&mut interpreter, &indices)
+                .unwrap()
+                .assert_eq(&expected, true);
+        }
     }
 
     fn read(

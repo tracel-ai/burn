@@ -22,7 +22,7 @@ use crate::{
 };
 
 use burn_backend::{
-    Backend, TensorData, TensorMetadata, get_or_init_device_settings,
+    Backend, TensorData, TensorMetadata, get_or_init_device_settings, internal_index_dtype,
     ops::FloatTensorOps,
     tensor::{BoolTensor, Device, FloatTensor, IntTensor},
 };
@@ -3152,9 +3152,10 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
         {
             OpsKind::Tracked(prep) => {
                 let shape = tensor.primitive.shape();
-                let settings = get_or_init_device_settings::<B>(&tensor.primitive.device());
+                let indices_dtype =
+                    internal_index_dtype::<B>(&tensor.primitive.device(), shape[dim]);
                 let (tensor, indices) =
-                    B::float_topk_with_indices(tensor.primitive, dim, k, settings.int_dtype);
+                    B::float_topk_with_indices(tensor.primitive, dim, k, indices_dtype);
                 prep.finish((indices, shape, dim), tensor)
             }
             OpsKind::UnTracked(prep) => prep.finish(B::float_topk(tensor.primitive, dim, k)),
@@ -4305,9 +4306,10 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
         {
             OpsKind::Tracked(prep) => {
                 let shape = tensor.primitive.shape();
-                let settings = get_or_init_device_settings::<B>(&tensor.primitive.device());
+                let indices_dtype =
+                    internal_index_dtype::<B>(&tensor.primitive.device(), shape[dim]);
                 let (tensor, index) =
-                    B::float_max_dim_with_indices(tensor.primitive, dim, settings.int_dtype);
+                    B::float_max_dim_with_indices(tensor.primitive, dim, indices_dtype);
                 prep.finish((index, shape, dim), tensor)
             }
             OpsKind::UnTracked(prep) => prep.finish(B::float_max_dim(tensor.primitive, dim)),
@@ -4349,9 +4351,10 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
         {
             OpsKind::Tracked(prep) => {
                 let shape = tensor.primitive.shape();
-                let settings = get_or_init_device_settings::<B>(&tensor.primitive.device());
+                let indices_dtype =
+                    internal_index_dtype::<B>(&tensor.primitive.device(), shape[dim]);
                 let (tensor, index) =
-                    B::float_min_dim_with_indices(tensor.primitive, dim, settings.int_dtype);
+                    B::float_min_dim_with_indices(tensor.primitive, dim, indices_dtype);
                 prep.finish((index, shape, dim), tensor)
             }
             OpsKind::UnTracked(prep) => prep.finish(B::float_min_dim(tensor.primitive, dim)),
