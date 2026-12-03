@@ -1,3 +1,4 @@
+use super::kept_arrivals;
 #[cfg(feature = "autotune")]
 use super::{autotune_reduce_dims_plan, launch_tuned};
 use crate::CubeDevice;
@@ -10,7 +11,6 @@ use burn_backend::cubecl::{dtype_to_elem_type, dtype_to_storage_type, elem_type_
 use burn_backend::{DType, TensorMetadata};
 use burn_std::{BoolDType, Metadata};
 use burn_std::{Shape, Strides};
-use cubecl::bytes::Bytes;
 use cubecl::client::Client;
 use cubecl::prelude::InputScalar;
 use cubek::reduce::{
@@ -569,11 +569,16 @@ fn reduce_workspace(
     );
     // A runtime may refuse an empty allocation: every buffer holds at least one counter.
     let at_least_one = |bytes: u64| (bytes as usize).max(size_of::<u32>());
-    let counters = at_least_one(bytes.arrivals_bytes) / size_of::<u32>();
+    let arrivals = if bytes.arrivals_bytes == 0 {
+        client.empty(size_of::<u32>())
+    } else {
+        let counters = (bytes.arrivals_bytes as usize).div_ceil(size_of::<u32>());
+        kept_arrivals(client, &input.device, counters)
+    };
     ReduceWorkspace {
         partials: client.empty(at_least_one(bytes.partials_bytes)),
         partial_indices: client.empty(at_least_one(bytes.partial_indices_bytes)),
-        arrivals: client.create(Bytes::from_elems(vec![0u32; counters])),
+        arrivals,
     }
 }
 
