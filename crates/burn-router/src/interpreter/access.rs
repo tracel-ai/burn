@@ -1,12 +1,12 @@
 use super::InterpreterContext;
 use burn_backend::{TensorPrimitive, quantization::QuantizationParametersPrimitive};
-use burn_ir::{BackendIr, Handle, QuantizationParametersIr, TensorId, TensorIr};
+use burn_ir::{BackendIr, Handle, HandleContainer, QuantizationParametersIr, TensorId, TensorIr};
 
 macro_rules! tensor_access {
     ($get:ident, $register:ident, $primitive:ty) => {
         #[inline]
         fn $get<T: BackendIr<Handle = B::Handle>>(&mut self, tensor: &TensorIr) -> $primitive {
-            self.access(|ctx| ctx.handles.$get::<T>(tensor))
+            self.access(|handles| handles.$get::<T>(tensor))
         }
 
         #[inline]
@@ -15,15 +15,22 @@ macro_rules! tensor_access {
             id: &TensorId,
             value: $primitive,
         ) {
-            self.access(|ctx| ctx.handles.$register::<T>(id, value))
+            self.access(|handles| handles.$register::<T>(id, value))
         }
     };
 }
 
-/// Resolves native inputs and publishes outputs. Built-in operations execute between accesses.
-/// Custom handlers borrow the handle container for the duration of their call.
+/// Resolves native inputs and publishes outputs for one interpreter.
+///
+/// # Assumptions
+/// The caller orders dependent operations so that each producer publishes its outputs before a
+/// consumer checks its inputs. Built-in operations may take several accesses to read and write.
+///
+/// # Guarantees
+/// Every access borrows the same handle table exclusively for the duration of its closure.
+/// Built-in operations execute between accesses. Custom handlers borrow the table for their call.
 pub(super) trait InterpreterAccess<B: BackendIr> {
-    fn access<T>(&mut self, f: impl FnOnce(&mut InterpreterContext<B>) -> T) -> T;
+    fn access<T>(&mut self, f: impl FnOnce(&mut HandleContainer<B::Handle>) -> T) -> T;
 
     tensor_access!(
         get_bool_tensor,
@@ -51,17 +58,17 @@ pub(super) trait InterpreterAccess<B: BackendIr> {
         &mut self,
         params: &QuantizationParametersIr,
     ) -> QuantizationParametersPrimitive<T> {
-        self.access(|ctx| ctx.handles.get_quantization_parameters::<T>(params))
+        self.access(|handles| handles.get_quantization_parameters::<T>(params))
     }
 
     fn remove_handle(&mut self, id: TensorId) -> Option<Handle<B::Handle>> {
-        self.access(|ctx| ctx.handles.remove_handle(id))
+        self.access(|handles| handles.remove_handle(id))
     }
 }
 
 impl<B: BackendIr> InterpreterAccess<B> for InterpreterContext<B> {
     #[inline]
-    fn access<T>(&mut self, f: impl FnOnce(&mut InterpreterContext<B>) -> T) -> T {
-        f(self)
+    fn access<T>(&mut self, f: impl FnOnce(&mut HandleContainer<B::Handle>) -> T) -> T {
+        f(&mut self.handles)
     }
 }

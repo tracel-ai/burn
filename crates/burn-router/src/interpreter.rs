@@ -46,9 +46,6 @@ macro_rules! float_or_quantized {
 pub struct InterpreterContext<B: BackendIr> {
     /// Handle container to retrieve tensors based on their intermediate representation.
     handles: HandleContainer<B::Handle>,
-    /// Handlers for [custom operations](OperationIr::Custom), keyed by id. Shared read-only across
-    /// every session, so executing a custom op is a map lookup plus a call.
-    custom_ops: CustomOpRegistry<B>,
 }
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -69,6 +66,8 @@ impl<B: BackendIr> InterpreterContext<B> {
 pub struct TensorInterpreter<B: BackendIr> {
     context: InterpreterContext<B>,
     device: B::Device,
+    /// Handlers for [custom operations](OperationIr::Custom), keyed by id.
+    custom_ops: CustomOpRegistry<B>,
 }
 
 impl<B: BackendIr> core::fmt::Debug for TensorInterpreter<B> {
@@ -90,9 +89,9 @@ impl<B: BackendIr> TensorInterpreter<B> {
         Self {
             context: InterpreterContext {
                 handles: HandleContainer::new(),
-                custom_ops,
             },
             device,
+            custom_ops,
         }
     }
 
@@ -269,17 +268,22 @@ impl<B: BackendIr> TensorInterpreter<B> {
     /// the failure runs as usual. A backend reports its failures as errors; one
     /// that panics is not caught here.
     pub fn register_op(&mut self, op: OperationIr) {
-        Self::execute_op(&self.device, &mut self.context, &op)
+        Self::execute_op(&self.device, &self.custom_ops, &mut self.context, &op)
     }
 
-    fn execute_op(device: &B::Device, handles: &mut impl InterpreterAccess<B>, op: &OperationIr) {
-        let skipped = handles.access(|ctx| {
-            let Some(error) = ctx.handles.input_error(op) else {
+    fn execute_op(
+        device: &B::Device,
+        custom_ops: &CustomOpRegistry<B>,
+        handles: &mut impl InterpreterAccess<B>,
+        op: &OperationIr,
+    ) {
+        let skipped = handles.access(|handles| {
+            let Some(error) = handles.input_error(op) else {
                 return false;
             };
             let error = error.propagated();
-            ctx.handles.free_inputs(op);
-            ctx.handles.set_output_errors(op, &error);
+            handles.free_inputs(op);
+            handles.set_output_errors(op, &error);
             true
         });
         if skipped {
@@ -2386,21 +2390,20 @@ impl<B: BackendIr> TensorInterpreter<B> {
                     handles.register_float_tensor::<B>(&desc.out.id, result);
                 }
             },
-            OperationIr::Custom(desc) => handles.access(|ctx| {
-                let handles = &mut ctx.handles;
-                match ctx.custom_ops.get(&desc.id) {
-                    Some(handler) => handler(handles, desc, device),
-                    None => {
-                        let error = TensorError::new(ExecutionError::with_context(format!(
-                            "No custom-op handler registered for `{}`. Register one in the \
+            OperationIr::Custom(desc) => match custom_ops.get(&desc.id) {
+                Some(handler) => handles.access(|handles| handler(handles, desc, device)),
+                None => {
+                    let error = TensorError::new(ExecutionError::with_context(format!(
+                        "No custom-op handler registered for `{}`. Register one in the \
                          `CustomOpRegistry` the server or sharded compute device is made with.",
-                            desc.id
-                        )));
+                        desc.id
+                    )));
+                    handles.access(|handles| {
                         handles.free_inputs(op);
                         handles.set_output_errors(op, &error);
-                    }
+                    });
                 }
-            }),
+            },
             OperationIr::Init(_) => {
                 // Nothing to do.
             }
@@ -2792,6 +2795,17 @@ mod tests {
     use burn_backend::quantization::{QuantScheme, QuantStore, QuantValue};
     use burn_flex::Flex;
     use burn_ir::{CastOpIr, MatmulOpIr, SortOpIr, SortWithIndicesOpIr};
+    use core::panic::{RefUnwindSafe, UnwindSafe};
+
+    // Compile-time check for the public context's conditional auto traits.
+    fn _context_preserves_unwind_safety<B: BackendIr>(
+        context: InterpreterContext<B>,
+    ) -> impl RefUnwindSafe + UnwindSafe
+    where
+        HandleContainer<B::Handle>: RefUnwindSafe + UnwindSafe,
+    {
+        context
+    }
 
     #[cfg(feature = "std")]
     #[test]
