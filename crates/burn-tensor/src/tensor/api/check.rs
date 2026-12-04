@@ -1924,23 +1924,14 @@ pub(crate) mod macros {
 }
 
 #[track_caller]
-pub(crate) fn arange_endpoint<T: num_traits::PrimInt + core::fmt::Debug>(value: T) -> i64 {
-    value.to_i64().unwrap_or_else(|| {
-        macros::check!(TensorCheck::Ok.register(
-            "Arange",
-            TensorError::new(format!("Range endpoint {value:?} does not fit in i64.")),
-        ));
-        unreachable!()
-    })
+pub(crate) fn unwrap_dim_index<E: core::fmt::Display>(result: Result<usize, E>, op: &str) -> usize {
+    unwrap_checked(result, op)
 }
 
 #[track_caller]
-pub(crate) fn unwrap_dim_index<E>(result: Result<usize, E>, op: &str) -> usize
-where
-    E: core::fmt::Display,
-{
+pub(crate) fn unwrap_checked<T, E: core::fmt::Display>(result: Result<T, E>, op: &str) -> T {
     match result {
-        Ok(dim) => dim,
+        Ok(value) => value,
         Err(error) => {
             macros::check!({ TensorCheck::Ok.register(op, TensorError::new(error.to_string())) });
             unreachable!()

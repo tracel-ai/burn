@@ -7,7 +7,8 @@ use crate::{
 };
 
 use super::arange::IntRange;
-use crate::{check, check::TensorCheck};
+use crate::check;
+use crate::check::{TensorCheck, unwrap_checked};
 
 impl Tensor<1, Int> {
     /// Creates a one-dimensional integer tensor from a bounded range.
@@ -19,8 +20,12 @@ impl Tensor<1, Int> {
     /// # Panics
     ///
     /// Panics if either endpoint cannot be represented as an `i64`.
-    pub fn arange(range: impl Into<IntRange>, options: impl Into<TensorCreationOptions>) -> Self {
-        arange_impl(range.into(), 1, options.into())
+    pub fn arange(
+        range: impl TryInto<IntRange, Error: core::fmt::Display>,
+        options: impl Into<TensorCreationOptions>,
+    ) -> Self {
+        let range = unwrap_checked(range.try_into(), "Arange");
+        arange_impl(range, 1, options.into())
     }
 
     /// Creates a one-dimensional integer tensor from a bounded range with a positive step.
@@ -32,12 +37,13 @@ impl Tensor<1, Int> {
     ///
     /// Panics if `step` is zero or either endpoint cannot be represented as an `i64`.
     pub fn arange_step(
-        range: impl Into<IntRange>,
+        range: impl TryInto<IntRange, Error: core::fmt::Display>,
         step: usize,
         options: impl Into<TensorCreationOptions>,
     ) -> Self {
         check!(TensorCheck::arange_step(step));
-        arange_impl(range.into(), step, options.into())
+        let range = unwrap_checked(range.try_into(), "Arange Step");
+        arange_impl(range, step, options.into())
     }
 }
 

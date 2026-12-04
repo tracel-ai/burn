@@ -768,7 +768,8 @@ whose tensors are split over `devices` (crate `burn-shard`).
 #### Integer ranges
 
 - `Tensor::arange` and `Tensor::arange_step` accept both `start..end` and `start..=end`,
-  including `usize` endpoints taken directly from tensor dimensions.
+  including `usize` endpoints taken directly from tensor dimensions. Use `IntRange::try_from`
+  to check that both endpoints fit in `i64` before creating a tensor.
   **Breaking:** Previously, these methods inferred `i64` for unsuffixed literals. Add a type suffix
   such as `3_000_000_000i64` for literals outside the `i32` range when no other use sets their type.
 
