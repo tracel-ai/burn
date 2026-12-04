@@ -145,12 +145,12 @@ impl OperationFuser<CubeOptimization> for MatmulFuser {
 
         if self.matmul.is_none() {
             if let OperationIr::Float(_, FloatOperationIr::Matmul(op)) = operation
-                && op.out.dtype.is_float()
+                && !matches!(op.out.dtype, DType::QFloat(_))
                 && [&op.lhs, &op.rhs]
                     .iter()
                     .all(|input| !input.dtype.is_float() || input.dtype == op.out.dtype)
             {
-                // The fused kernel writes a float product and reads float inputs in their stored dtype.
+                // The fused kernel reads float inputs in their stored dtype.
                 let lhs = self.matmul_arg(&op.lhs, op.out.dtype);
                 let rhs = self.matmul_arg(&op.rhs, op.out.dtype);
 
@@ -232,5 +232,29 @@ impl OperationFuser<CubeOptimization> for MatmulFuser {
 
     fn clone_dyn(&self) -> Box<dyn OperationFuser<CubeOptimization>> {
         Box::new(self.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use burn_ir::{MatmulOpIr, TensorId};
+
+    #[test]
+    fn i32_matmul_keeps_the_fuser_open_for_its_tail() {
+        let input = |id| TensorIr {
+            id: TensorId::new(id),
+            shape: [2, 2].into(),
+            status: TensorStatus::ReadOnly,
+            dtype: DType::I32,
+        };
+        let op = MatmulOpIr::create(input(0), input(1), || TensorId::new(2));
+        let mut fuser = MatmulFuser::new(cubecl::test_device());
+        fuser.fuse(&OperationIr::Float(
+            DType::I32,
+            FloatOperationIr::Matmul(op),
+        ));
+
+        assert_eq!(fuser.status(), FuserStatus::Open);
     }
 }
