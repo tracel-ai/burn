@@ -1822,8 +1822,8 @@ impl TensorCheck {
         axis_len: usize,
         dtype: burn_std::IntDType,
     ) -> Self {
-        if !dtype.can_index_axis(axis_len) {
-            let max_index = axis_len - 1;
+        let max_index = axis_len.saturating_sub(1) as u64;
+        if max_index > dtype.max_value() {
             return Self::Ok.register(op, TensorError::new(format!(
                 "Index dtype {dtype:?} cannot represent index {max_index} along dimension {dim} of length {axis_len}."
             )));

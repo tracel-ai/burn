@@ -467,6 +467,11 @@ Reports also include the measured cost of a kernel launch.
   ([#6579](https://github.com/tracel-ai/burn/pull/6579))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
+#### IR backend handles
+
+Backend authors can now derive `burn_ir::IrBackend` when their tensor primitives retain their shape.
+Existing `BackendIr` implementations and imports continue to work.
+
 #### Matrix multiplication
 
 - Flex matrix multiplication now preserves empty batch dimensions when broadcasting against a batch
@@ -487,6 +492,13 @@ Reports also include the measured cost of a kernel launch.
   [@Charles23R](https://github.com/Charles23R)
 
 #### Matrix multiplication precision
+
+**Breaking:** Backend implementations and direct callers of `QTensorOps::q_matmul` must now take
+an `out_dtype: DType` argument. Pass a floating dtype for a float product or `DType::QFloat(scheme)`
+for a quantized product. Routed and fused execution honor the dtype recorded by the caller.
+`Tensor::matmul` keeps its existing signature. When propagation is enabled and both operands are
+quantized, the right operand supplies the output scheme.
+([#6738](https://github.com/tracel-ai/burn/pull/6738))
 
 Matrix multiplication precision is now configurable through `[cubek.matmul].allow_tf32` in
 `burn.toml`. Set it to `false` to disable automatic F32-to-TF32 conversion; the default is `true`.
@@ -908,6 +920,16 @@ own a random generator.
 
 #### Tensor reductions
 
+- Integer `argmax`, `argmin`, `argtopk`, `max_dim_with_indices`, `min_dim_with_indices`, and
+  `topk_with_indices` return indices in the device's configured integer dtype. Paired values keep
+  the input dtype. Index-returning reductions panic if the configured dtype cannot represent every
+  position along the reduced axis, including for float and quantized inputs. Configure a wider
+  integer dtype for longer axes. CubeCL indexed reductions support axis lengths up to `u32::MAX`.
+
+- **Breaking for third-party backends:** Add a final `indices_dtype: IntDType` argument to the six
+  corresponding `IntTensorOps` methods and return indices of that dtype. Upgrade remote clients
+  and servers together for protocol version 19.
+
 - Autotune CubeCL `sum_dims` between folded reductions and a copy followed by one reduction,
   including the copy cost. Tuning anchors shapes and strides to reuse plan choices across nearby
   workloads; Full autotuning keeps exact shapes and strides.
@@ -962,6 +984,10 @@ own a random generator.
 - Allow more CubeCL slices to share their source buffer, avoiding copies of KV-cache prefixes.
   ([#6136](https://github.com/tracel-ai/burn/pull/6136))
   [@ssoj13](https://github.com/ssoj13) [@laggui](https://github.com/laggui)
+
+#### Tensor transpose
+
+- `Tensor::transpose` preserves the shape and values of a one-dimensional tensor on every backend.
 
 #### Tensor type diagnostics
 
@@ -1218,6 +1244,19 @@ loading those checkpoints by filtering to `linear_inner` and `linear_outer`.
 
 - Default the F-beta metric to F1 and require a finite, positive beta.
   ([#5965](https://github.com/tracel-ai/burn/pull/5965))
+
+#### Cross-entropy loss
+
+- Add `CrossEntropyLossConfig::ignore_index` to exclude positions by target value, including
+  negative sentinels such as PyTorch's `-100`, from both the loss and its normalizer.
+  Both `ignore_index` and `pad_tokens` can designate values outside the class range.
+  Values outside the target dtype's range match no positions.
+  **Breaking:** Add `ignore_index: None` to existing `CrossEntropyLossConfig` and
+  `CrossEntropyLoss` struct literals to retain their behavior.
+  [@dundysm](https://github.com/dundysm)
+
+- Accumulate masked and weighted cross-entropy means in `f32` for low-precision inputs so
+  that large loss sums or valid counts can yield a finite mean in the input dtype.
 
 #### CTC loss
 

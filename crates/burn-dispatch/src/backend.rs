@@ -907,6 +907,7 @@ mod autodiff_context_tests {
         let _ = Dispatch::q_matmul(
             TensorPrimitive::QFloat(balanced),
             TensorPrimitive::QFloat(disabled),
+            DType::F32,
         );
     }
 
@@ -924,6 +925,7 @@ mod autodiff_context_tests {
         let output = Dispatch::q_matmul(
             TensorPrimitive::QFloat(disabled),
             TensorPrimitive::QFloat(enabled),
+            DType::F32,
         );
         let TensorPrimitive::Float(output) = output else {
             panic!("Flex returns a float matmul output")
@@ -943,10 +945,11 @@ mod autodiff_context_tests {
         let float = TensorPrimitive::Float(float);
         let quantized = TensorPrimitive::QFloat(quantized);
         for (lhs, rhs) in [(float.clone(), quantized.clone()), (quantized, float)] {
-            let TensorPrimitive::Float(result) = Dispatch::q_matmul(lhs, rhs) else {
+            let TensorPrimitive::Float(result) = Dispatch::q_matmul(lhs, rhs, DType::F64) else {
                 panic!("expected float matmul output")
             };
             assert_enabled_float(&result, strategy);
+            assert_eq!(result.dtype(), DType::F64);
             assert_eq!(
                 Dispatch::inner(result).autodiff,
                 DispatchAutodiffContext::Disabled

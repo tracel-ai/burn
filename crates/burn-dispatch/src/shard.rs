@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 #[cfg(any(cube_backend, feature = "flex"))]
 use burn_backend::{DType, TensorMetadata};
 #[cfg(any(cube_backend, feature = "flex"))]
-use burn_ir::{BackendIr, HandleKind};
+use burn_ir::{HandleKind, IrBackend};
 use burn_shard::{Sharding, Shards, ShardsError};
 
 use crate::{
@@ -88,7 +88,7 @@ impl DispatchTensor {
 #[cfg(any(cube_backend, feature = "flex"))]
 impl BackendTensor<ShardedCompute> {
     /// The tensor of the sharded compute device `shards` of the members' backend `B` make up.
-    fn from_member_shards<B: BackendIr>(
+    fn from_member_shards<B: IrBackend>(
         Shards { shards, sharding }: Shards<DispatchTensor>,
         device: &burn_shard::ShardedComputeDevice,
     ) -> Result<Self, ShardsError>
@@ -118,7 +118,7 @@ impl BackendTensor<ShardedCompute> {
     }
 
     /// Each member's shard of the tensor, whose members run `B`.
-    fn into_member_shards<B: BackendIr>(self) -> Shards<DispatchTensor>
+    fn into_member_shards<B: IrBackend>(self) -> Shards<DispatchTensor>
     where
         DispatchTensor: DispatchKindConversion<B>,
     {
@@ -141,7 +141,7 @@ impl BackendTensor<ShardedCompute> {
 }
 
 #[cfg(any(cube_backend, feature = "flex"))]
-impl<B: BackendIr> BackendTensor<B> {
+impl<B: IrBackend> BackendTensor<B> {
     /// The tensor as its member's handle, or `None` for a tracked one, which no member holds.
     fn into_member_handle(self) -> Option<HandleKind<B>> {
         Some(match self {
@@ -154,7 +154,7 @@ impl<B: BackendIr> BackendTensor<B> {
 }
 
 #[cfg(any(cube_backend, feature = "flex"))]
-impl<B: BackendIr> From<HandleKind<B>> for BackendTensor<B> {
+impl<B: IrBackend> From<HandleKind<B>> for BackendTensor<B> {
     fn from(handle: HandleKind<B>) -> Self {
         match handle {
             HandleKind::Float(tensor) => Self::Float(tensor),

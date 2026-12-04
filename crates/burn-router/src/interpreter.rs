@@ -15,14 +15,14 @@ use burn_backend::ops::ReadFuture;
 use burn_backend::{
     Backend, BackendGraph, DType, DeviceDescription, DeviceOps, DeviceTelemetry, EnvironmentBundle,
     EnvironmentError, EnvironmentId, EnvironmentOrigin, EnvironmentSummary, ExecutionError,
-    ExecutionMode, ExecutionModeToken, ExecutionStatistics, FloatDType, MemoryReport, Peak,
-    PeakError, PeakKey, ProfileDuration, ProfileOptions, ProfileToken, PruneOptions, Pruned,
-    SaveOptions, Shape, TensorData, TensorMetadata, TensorPrimitive, ops::TransactionPrimitive,
+    ExecutionMode, ExecutionModeToken, ExecutionStatistics, MemoryReport, Peak, PeakError, PeakKey,
+    ProfileDuration, ProfileOptions, ProfileToken, PruneOptions, Pruned, SaveOptions, Shape,
+    TensorData, TensorMetadata, TensorPrimitive, ops::TransactionPrimitive,
 };
 use burn_ir::{
-    ActivationOperationIr, BackendIr, BaseOperationIr, BoolOperationIr, FloatOperationIr,
-    HandleContainer, HandleKind, IntOperationIr, ModuleOperationIr, NumericOperationIr,
-    OperationIr, TensorError, TensorId, TensorIr, TensorStatus,
+    ActivationOperationIr, BaseOperationIr, BoolOperationIr, FloatOperationIr, HandleContainer,
+    HandleKind, IntOperationIr, IrBackend, ModuleOperationIr, NumericOperationIr, OperationIr,
+    TensorError, TensorId, TensorIr, TensorStatus,
 };
 use burn_std::{DeviceSettings, future::DynFut};
 use portable_atomic::{AtomicU64, Ordering};
@@ -40,14 +40,14 @@ macro_rules! float_or_quantized {
 
 /// An interpreter's context contains a [handle container](HandleContainer) to manage
 /// (i.e., fetch and update) existing tensors.
-pub struct InterpreterContext<B: BackendIr> {
+pub struct InterpreterContext<B: IrBackend> {
     /// Handle container to retrieve tensors based on their intermediate representation.
     handles: HandleContainer<B::Handle>,
 }
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-impl<B: BackendIr> InterpreterContext<B> {
+impl<B: IrBackend> InterpreterContext<B> {
     /// Create a new (uninitialized) empty tensor and returns its corresponding [tensor id](TensorId).
     fn create_empty_handle(&mut self) -> TensorId {
         let value = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -55,12 +55,12 @@ impl<B: BackendIr> InterpreterContext<B> {
     }
 }
 
-/// A tensor interpreter is responsible for executing tensor operations for a given [intermediate backend](BackendIr).
+/// Executes tensor operations on an [IR backend](trait@IrBackend).
 ///
 /// Single-owner and **not** `Clone`: the interpreter is driven by exactly one thread (the remote
 /// server's per-session worker), so the handle container is owned directly rather than behind a
 /// lock — every op takes `&mut self`, with no per-op `Mutex` on the hot path.
-pub struct TensorInterpreter<B: BackendIr> {
+pub struct TensorInterpreter<B: IrBackend> {
     context: InterpreterContext<B>,
     device: B::Device,
     /// Handlers for [custom operations](OperationIr::Custom), keyed by id. Shared read-only across
@@ -68,7 +68,7 @@ pub struct TensorInterpreter<B: BackendIr> {
     custom_ops: CustomOpRegistry<B>,
 }
 
-impl<B: BackendIr> core::fmt::Debug for TensorInterpreter<B> {
+impl<B: IrBackend> core::fmt::Debug for TensorInterpreter<B> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("TensorInterpreter")
             .field("device", &self.device)
@@ -76,7 +76,7 @@ impl<B: BackendIr> core::fmt::Debug for TensorInterpreter<B> {
     }
 }
 
-impl<B: BackendIr> TensorInterpreter<B> {
+impl<B: IrBackend> TensorInterpreter<B> {
     /// Create a new interpreter without any custom operation handlers.
     pub fn new(device: B::Device) -> Self {
         Self::with_custom_ops(device, CustomOpRegistry::default())
@@ -264,7 +264,7 @@ impl<B: BackendIr> TensorInterpreter<B> {
     }
 }
 
-impl<B: BackendIr> TensorInterpreter<B> {
+impl<B: IrBackend> TensorInterpreter<B> {
     /// Execute a tensor operation.
     ///
     /// Failures are deferred to the tensors the operation was going to write,
@@ -1225,15 +1225,24 @@ impl<B: BackendIr> TensorInterpreter<B> {
                 }
                 NumericOperationIr::ArgMax(desc) => {
                     reduce_int_dim_ops!(handles, desc, |tensor, axis, _| B::int_argmax(
-                        tensor, axis
+                        tensor,
+                        axis,
+                        desc.out.dtype.into()
                     ))
                 }
                 NumericOperationIr::ArgTopK(desc) => {
-                    reduce_int_dim_ops!(handles, desc, B::int_argtopk)
+                    reduce_int_dim_ops!(handles, desc, |tensor, axis, k| B::int_argtopk(
+                        tensor,
+                        axis,
+                        k,
+                        desc.out.dtype.into()
+                    ))
                 }
                 NumericOperationIr::ArgMin(desc) => {
                     reduce_int_dim_ops!(handles, desc, |tensor, axis, _| B::int_argmin(
-                        tensor, axis
+                        tensor,
+                        axis,
+                        desc.out.dtype.into()
                     ))
                 }
                 NumericOperationIr::Max(desc) => {
@@ -1242,21 +1251,34 @@ impl<B: BackendIr> TensorInterpreter<B> {
                 NumericOperationIr::MaxDimWithIndices(desc) => {
                     let tensor = handles.get_int_tensor::<B>(&desc.tensor);
 
-                    let (output, output_idx) = B::int_max_dim_with_indices(tensor, desc.dim);
+                    let (output, output_idx) = B::int_max_dim_with_indices(
+                        tensor,
+                        desc.dim,
+                        desc.out_indices.dtype.into(),
+                    );
                     handles.register_int_tensor::<B>(&desc.out.id, output);
                     handles.register_int_tensor::<B>(&desc.out_indices.id, output_idx);
                 }
                 NumericOperationIr::TopKWithIndices(desc) => {
                     let tensor = handles.get_int_tensor::<B>(&desc.tensor);
 
-                    let (output, output_idx) = B::int_topk_with_indices(tensor, desc.dim, desc.k);
+                    let (output, output_idx) = B::int_topk_with_indices(
+                        tensor,
+                        desc.dim,
+                        desc.k,
+                        desc.out_indices.dtype.into(),
+                    );
                     handles.register_int_tensor::<B>(&desc.out.id, output);
                     handles.register_int_tensor::<B>(&desc.out_indices.id, output_idx);
                 }
                 NumericOperationIr::MinDimWithIndices(desc) => {
                     let tensor = handles.get_int_tensor::<B>(&desc.tensor);
 
-                    let (output, output_idx) = B::int_min_dim_with_indices(tensor, desc.dim);
+                    let (output, output_idx) = B::int_min_dim_with_indices(
+                        tensor,
+                        desc.dim,
+                        desc.out_indices.dtype.into(),
+                    );
                     handles.register_int_tensor::<B>(&desc.out.id, output);
                     handles.register_int_tensor::<B>(&desc.out_indices.id, output_idx);
                 }
@@ -1511,7 +1533,7 @@ impl<B: BackendIr> TensorInterpreter<B> {
                     let lhs = handles.get_float_primitive::<B>(&desc.lhs);
                     let rhs = handles.get_float_primitive::<B>(&desc.rhs);
 
-                    let output = Self::as_recorded(B::q_matmul(lhs, rhs), desc.out.dtype);
+                    let output = B::q_matmul(lhs, rhs, desc.out.dtype);
                     handles.register_float_primitive::<B>(&desc.out.id, output);
                 }
                 FloatOperationIr::Matmul(desc) => {
@@ -2456,22 +2478,6 @@ impl<B: BackendIr> TensorInterpreter<B> {
         }
     }
 
-    /// `output` in the dtype the client recorded for it, which a backend picking a quantized
-    /// matmul's output from its own settings may not have produced.
-    fn as_recorded(output: TensorPrimitive<B>, dtype: DType) -> TensorPrimitive<B> {
-        if output.dtype() == dtype {
-            return output;
-        }
-        let output = match output {
-            TensorPrimitive::Float(tensor) => tensor,
-            TensorPrimitive::QFloat(tensor) => B::dequantize(tensor, FloatDType::F32),
-        };
-        match dtype {
-            DType::QFloat(scheme) => TensorPrimitive::QFloat(B::quantize_dynamic(output, &scheme)),
-            dtype => TensorPrimitive::Float(B::float_cast(output, dtype.into())),
-        }
-    }
-
     /// The device this interpreter executes on.
     pub fn device(&self) -> B::Device {
         self.device.clone()
@@ -2817,6 +2823,34 @@ mod tests {
         assert_eq!(data.dtype(), DType::F16);
     }
 
+    #[test]
+    fn fully_quantized_matmul_computes_in_the_recorded_float_precision() {
+        let mut interpreter = TensorInterpreter::<Flex>::new(Default::default());
+        let scheme = QuantScheme::default()
+            .with_value(QuantValue::Q8S)
+            .with_store(QuantStore::Native);
+        let data = TensorData::quantized(vec![1i8], [1, 1], scheme, &[4097.0], None);
+        let lhs = interpreter.register_tensor_data_desc(data.clone());
+        let rhs = interpreter.register_tensor_data_desc(data);
+        let mut out = TensorIr::uninit(TensorId::new(u64::MAX), Shape::new([1, 1]), DType::F64);
+
+        interpreter.register_op(OperationIr::Float(
+            DType::F64,
+            FloatOperationIr::Matmul(MatmulOpIr {
+                lhs,
+                rhs,
+                out: out.clone(),
+            }),
+        ));
+        out.status = TensorStatus::ReadWrite;
+        let data = burn_std::reader::try_read_sync(interpreter.read_tensor_async(out))
+            .expect("Flex reads synchronously")
+            .unwrap();
+
+        // 4097² is odd and exceeds the consecutive integers representable in f32.
+        assert_eq!(data.as_slice::<f64>().unwrap(), &[16_785_409.0]);
+    }
+
     /// A tensor a failure claimed reads as that failure, rather than panicking the worker that
     /// serves the read, and a read-write read releases it as it would release a handle.
     #[test]
@@ -2992,6 +3026,53 @@ mod tests {
         read(&mut interpreter, &sorted)
             .unwrap()
             .assert_eq(&expected, true);
+    }
+
+    #[test]
+    fn integer_reductions_replay_the_recorded_index_dtype() {
+        use burn_ir::{ReduceDimOpIr, ReduceDimWithIndicesOpIr, TopKWithIndicesOpIr};
+
+        let mut interpreter = TensorInterpreter::<Flex>::new(Default::default());
+        let mut input = interpreter.register_tensor_data_desc(TensorData::from([4i8, -2, 7]));
+        input.status = TensorStatus::ReadOnly;
+        let mut new_id = || interpreter.context.create_empty_handle();
+        let mut arg = |k| ReduceDimOpIr::create_arg(input.clone(), 0, k, DType::I16, &mut new_id);
+        let argmax = arg(1);
+        let argmin = arg(1);
+        let argtopk = arg(2);
+        let mut extremum =
+            || ReduceDimWithIndicesOpIr::create(input.clone(), 0, DType::I16, &mut new_id);
+        let max = extremum();
+        let min = extremum();
+        let topk = TopKWithIndicesOpIr::create(input, 0, 2, DType::I16, new_id);
+
+        for (op, expected) in [
+            (NumericOperationIr::ArgMax(argmax), TensorData::from([2i16])),
+            (NumericOperationIr::ArgMin(argmin), TensorData::from([1i16])),
+            (
+                NumericOperationIr::ArgTopK(argtopk),
+                TensorData::from([2i16, 0]),
+            ),
+            (
+                NumericOperationIr::MaxDimWithIndices(max),
+                TensorData::from([2i16]),
+            ),
+            (
+                NumericOperationIr::MinDimWithIndices(min),
+                TensorData::from([1i16]),
+            ),
+            (
+                NumericOperationIr::TopKWithIndices(topk),
+                TensorData::from([2i16, 0]),
+            ),
+        ] {
+            let op = OperationIr::NumericInt(DType::I8, op);
+            let indices = op.outputs().last().unwrap().clone();
+            interpreter.register_op(op);
+            read(&mut interpreter, &indices)
+                .unwrap()
+                .assert_eq(&expected, true);
+        }
     }
 
     fn read(

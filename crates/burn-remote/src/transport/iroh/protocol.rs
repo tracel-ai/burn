@@ -2,7 +2,7 @@
 
 use std::{fmt, sync::Arc};
 
-use burn_ir::BackendIr;
+use burn_ir::IrBackend;
 use iroh::{
     EndpointId,
     endpoint::{Connection, RecvStream, SendStream},
@@ -24,7 +24,7 @@ use super::{
 };
 
 /// Serves Burn Remote's compute and tensor-transfer streams on an Iroh endpoint.
-pub(crate) struct IrohRemoteProtocol<B: BackendIr> {
+pub(crate) struct IrohRemoteProtocol<B: IrBackend> {
     node: RemoteNode,
     sessions: Arc<SessionManager<B, IrohTransfer<B>>>,
     transfer: Arc<IrohTransfer<B>>,
@@ -34,13 +34,13 @@ pub(crate) struct IrohRemoteProtocol<B: BackendIr> {
 
 /// A router dropped without `shutdown` drops its handlers, and the sessions they spawned would
 /// otherwise outlive it.
-impl<B: BackendIr> Drop for IrohRemoteProtocol<B> {
+impl<B: IrBackend> Drop for IrohRemoteProtocol<B> {
     fn drop(&mut self) {
         self.shutdown.cancel();
     }
 }
 
-impl<B: BackendIr> fmt::Debug for IrohRemoteProtocol<B> {
+impl<B: IrBackend> fmt::Debug for IrohRemoteProtocol<B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IrohRemoteProtocol")
             .field("endpoint_id", &self.node.id())
@@ -48,7 +48,7 @@ impl<B: BackendIr> fmt::Debug for IrohRemoteProtocol<B> {
     }
 }
 
-impl<B: BackendIr> IrohRemoteProtocol<B> {
+impl<B: IrBackend> IrohRemoteProtocol<B> {
     pub(crate) fn new(node: RemoteNode, setup: SessionSetup<B>) -> Self {
         let transfer = Arc::new(IrohTransfer::new(node.clone()));
         Self {
@@ -110,7 +110,7 @@ impl From<RemoteProtocol> for Box<dyn DynProtocolHandler> {
     }
 }
 
-impl<B: BackendIr> ProtocolHandler for IrohRemoteProtocol<B> {
+impl<B: IrBackend> ProtocolHandler for IrohRemoteProtocol<B> {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let client_id = connection.remote_id();
         loop {

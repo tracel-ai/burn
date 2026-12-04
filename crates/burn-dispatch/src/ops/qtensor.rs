@@ -1,5 +1,5 @@
 use burn_backend::{
-    FloatDType, IntDType, Shape, Slice, TensorData, TensorPrimitive,
+    DType, FloatDType, IntDType, Shape, Slice, TensorData, TensorPrimitive,
     ops::QTensorOps,
     quantization::{QuantScheme, QuantizationParametersPrimitive},
     tensor::{FloatTensor, IntTensor, QuantizedTensor},
@@ -61,7 +61,7 @@ macro_rules! wrap_q_matmul_autodiff {
 }
 
 macro_rules! q_matmul_qq_arms {
-    ($lhs:expr, $rhs:expr, $autodiff:expr; $([$Backend:ident, $cfg:meta]),*) => {{
+    ($lhs:expr, $rhs:expr, $autodiff:expr, $out_dtype:expr; $([$Backend:ident, $cfg:meta]),*) => {{
         match ($lhs.kind, $rhs.kind) {
             $(
                 #[cfg($cfg)]
@@ -70,6 +70,7 @@ macro_rules! q_matmul_qq_arms {
                     let output = B::q_matmul(
                         TensorPrimitive::QFloat(lhs.quantized()),
                         TensorPrimitive::QFloat(rhs.quantized()),
+                        $out_dtype,
                     );
                     wrap_q_matmul_concrete!($Backend, output, $autodiff)
                 }
@@ -81,7 +82,7 @@ macro_rules! q_matmul_qq_arms {
 }
 
 macro_rules! q_matmul_fq_arms {
-    ($lhs:expr, $rhs:expr; $([$Backend:ident, $cfg:meta]),*) => {{
+    ($lhs:expr, $rhs:expr, $out_dtype:expr; $([$Backend:ident, $cfg:meta]),*) => {{
         match ($lhs.kind, $rhs.kind) {
             $(
                 #[cfg($cfg)]
@@ -90,6 +91,7 @@ macro_rules! q_matmul_fq_arms {
                     let output = B::q_matmul(
                         TensorPrimitive::Float(lhs.float()),
                         TensorPrimitive::QFloat(rhs.quantized()),
+                        $out_dtype,
                     );
                     wrap_q_matmul_concrete!($Backend, output, DispatchAutodiffContext::Disabled)
                 }
@@ -101,7 +103,7 @@ macro_rules! q_matmul_fq_arms {
 }
 
 macro_rules! q_matmul_qf_arms {
-    ($lhs:expr, $rhs:expr; $([$Backend:ident, $cfg:meta]),*) => {{
+    ($lhs:expr, $rhs:expr, $out_dtype:expr; $([$Backend:ident, $cfg:meta]),*) => {{
         match ($lhs.kind, $rhs.kind) {
             $(
                 #[cfg($cfg)]
@@ -110,6 +112,7 @@ macro_rules! q_matmul_qf_arms {
                     let output = B::q_matmul(
                         TensorPrimitive::QFloat(lhs.quantized()),
                         TensorPrimitive::Float(rhs.float()),
+                        $out_dtype,
                     );
                     wrap_q_matmul_concrete!($Backend, output, DispatchAutodiffContext::Disabled)
                 }
@@ -220,17 +223,21 @@ impl QTensorOps<Self> for Dispatch {
     }
 
     #[backend_dispatch(skip)]
-    fn q_matmul(lhs: TensorPrimitive<Self>, rhs: TensorPrimitive<Self>) -> TensorPrimitive<Self> {
+    fn q_matmul(
+        lhs: TensorPrimitive<Self>,
+        rhs: TensorPrimitive<Self>,
+        out_dtype: DType,
+    ) -> TensorPrimitive<Self> {
         match (lhs, rhs) {
             (TensorPrimitive::QFloat(lhs), TensorPrimitive::QFloat(rhs)) => {
                 let autodiff = lhs.autodiff.merge(rhs.autodiff);
                 // With no float input, the first tensor is the routing tensor.
-                backend_list!(q_matmul_qq_arms, lhs, rhs, autodiff)
+                backend_list!(q_matmul_qq_arms, lhs, rhs, autodiff, out_dtype)
             }
             (TensorPrimitive::Float(lhs), TensorPrimitive::QFloat(rhs)) => {
                 match lhs.autodiff.merge(rhs.autodiff) {
                     DispatchAutodiffContext::Disabled => {
-                        backend_list!(q_matmul_fq_arms, lhs, rhs)
+                        backend_list!(q_matmul_fq_arms, lhs, rhs, out_dtype)
                     }
                     #[cfg(feature = "autodiff")]
                     DispatchAutodiffContext::Enabled(strategy) => {
@@ -240,6 +247,7 @@ impl QTensorOps<Self> for Dispatch {
                             let output = AD::q_matmul(
                                 TensorPrimitive::Float(lhs),
                                 TensorPrimitive::QFloat(rhs),
+                                out_dtype,
                             );
                             wrap_q_matmul_autodiff!(output, strategy)
                         })
@@ -253,7 +261,7 @@ impl QTensorOps<Self> for Dispatch {
             (TensorPrimitive::QFloat(lhs), TensorPrimitive::Float(rhs)) => {
                 match lhs.autodiff.merge(rhs.autodiff) {
                     DispatchAutodiffContext::Disabled => {
-                        backend_list!(q_matmul_qf_arms, lhs, rhs)
+                        backend_list!(q_matmul_qf_arms, lhs, rhs, out_dtype)
                     }
                     #[cfg(feature = "autodiff")]
                     DispatchAutodiffContext::Enabled(strategy) => {
@@ -263,6 +271,7 @@ impl QTensorOps<Self> for Dispatch {
                             let output = AD::q_matmul(
                                 TensorPrimitive::QFloat(lhs),
                                 TensorPrimitive::Float(rhs),
+                                out_dtype,
                             );
                             wrap_q_matmul_autodiff!(output, strategy)
                         })

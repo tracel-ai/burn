@@ -1506,8 +1506,7 @@ pub trait FloatTensorOps<B: Backend> {
         out_dtype: IntDType,
     ) -> IntTensor<B> {
         let device = tensor.device();
-        let dtype = get_or_init_device_settings::<B>(&device).int_dtype;
-        let k_indices = B::int_arange(0..k as i64, &device, dtype);
+        let k_indices = B::int_arange(0..k as i64, &device, out_dtype);
         B::int_select(
             Self::float_argsort(tensor, dim, true, out_dtype),
             dim,
@@ -1529,7 +1528,7 @@ pub trait FloatTensorOps<B: Backend> {
     /// A tensor with the values of the maximum elements of `tensor` along `dim`.
     fn float_topk(tensor: FloatTensor<B>, dim: usize, k: usize) -> FloatTensor<B> {
         let device = tensor.device();
-        let dtype = get_or_init_device_settings::<B>(&device).int_dtype;
+        let dtype = crate::internal_index_dtype::<B>(&device, k);
         let k_indices = B::int_arange(0..k as i64, &device, dtype);
         Self::float_select(Self::float_sort(tensor, dim, true), dim, k_indices)
     }
@@ -1560,8 +1559,7 @@ pub trait FloatTensorOps<B: Backend> {
         out_dtype: IntDType,
     ) -> (FloatTensor<B>, IntTensor<B>) {
         let device = tensor.device();
-        let dtype = get_or_init_device_settings::<B>(&device).int_dtype;
-        let k_indices = B::int_arange(0..k as i64, &device, dtype);
+        let k_indices = B::int_arange(0..k as i64, &device, out_dtype);
         let (values, indices) = Self::float_sort_with_indices(tensor, dim, true, out_dtype);
 
         (
@@ -1610,7 +1608,7 @@ pub trait FloatTensorOps<B: Backend> {
     ///
     /// A tensor with the maximum elements of `tensor` along `dim`.
     fn float_max_dim(tensor: FloatTensor<B>, dim: usize) -> FloatTensor<B> {
-        let dtype = get_or_init_device_settings::<B>(&tensor.device()).int_dtype;
+        let dtype = crate::internal_index_dtype::<B>(&tensor.device(), tensor.shape()[dim]);
         let index = B::float_argmax(tensor.clone(), dim, dtype);
 
         B::float_gather(dim, tensor, index)
@@ -1665,7 +1663,7 @@ pub trait FloatTensorOps<B: Backend> {
     ///
     /// A tensor with the minimum elements of `tensor` along `dim`.
     fn float_min_dim(tensor: FloatTensor<B>, dim: usize) -> FloatTensor<B> {
-        let dtype = get_or_init_device_settings::<B>(&tensor.device()).int_dtype;
+        let dtype = crate::internal_index_dtype::<B>(&tensor.device(), tensor.shape()[dim]);
         let index = B::float_argmin(tensor.clone(), dim, dtype);
 
         B::float_gather(dim, tensor, index)
