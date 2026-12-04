@@ -898,6 +898,9 @@ loading those checkpoints by filtering to `linear_inner` and `linear_outer`.
   `CrossEntropyLoss` struct literals to retain their behavior.
   [@dundysm](https://github.com/dundysm)
 
+- Accumulate masked and weighted cross-entropy means in `f32` for low-precision inputs so
+  that large loss sums or valid counts can yield a finite mean in the input dtype.
+
 #### CTC loss
 
 - Improve half-precision CTC loss accuracy. Fix CTC execution through router and remote backends

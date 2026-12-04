@@ -6,7 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use burn::module::{Content, DisplaySettings, ModuleDisplay};
 use burn::tensor::activation::log_softmax;
-use burn::tensor::{Bool, Device, Int, IntDType, Tensor, assert_shape};
+use burn::tensor::{Bool, DType, Device, FloatDType, Int, IntDType, Tensor, assert_shape};
 use burn::{config::Config, module::Module};
 
 #[cfg(not(feature = "std"))]
@@ -279,6 +279,14 @@ impl CrossEntropyLoss {
         let normalizer = weights.unwrap_or_else(|| tensor.ones_like());
         let tensor = Self::apply_mask(tensor, mask.clone());
         let normalizer = Self::apply_mask(normalizer, mask);
+
+        // Either sum can overflow in low precision even when their ratio is finite.
+        let dtype = tensor.dtype();
+        if matches!(dtype, DType::F16 | DType::BF16 | DType::Flex32) {
+            let numerator = tensor.cast(FloatDType::F32).sum().neg();
+            let denominator = normalizer.cast(FloatDType::F32).sum();
+            return (numerator / denominator).cast(dtype);
+        }
 
         tensor.sum().neg() / normalizer.sum()
     }
@@ -811,6 +819,23 @@ mod tests {
 
         loss.into_data()
             .assert_approx_eq::<FT>(&TensorData::from([1.126_928_f32]), Tolerance::default());
+    }
+
+    #[test]
+    fn masked_f16_mean_preserves_large_loss_sums_and_valid_counts() {
+        let device = Default::default();
+        let num_targets = 65_536;
+        let probs = Tensor::<2>::from_data([[0.25, 0.75]], (&device, DType::F16))
+            .repeat_dim(0, num_targets);
+        let targets = Tensor::<1, Int>::zeros([num_targets], &device);
+        let loss = CrossEntropyLossConfig::new()
+            .with_logits(false)
+            .with_ignore_index(Some(-100))
+            .init(&device)
+            .forward(probs, targets);
+
+        assert_eq!(loss.dtype(), DType::F16);
+        assert!((loss.into_scalar::<f32>() - core::f32::consts::LN_2 * 2.0).abs() < 1e-3);
     }
 
     #[test]
