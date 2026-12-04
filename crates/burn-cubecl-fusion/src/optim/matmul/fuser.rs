@@ -144,8 +144,13 @@ impl OperationFuser<CubeOptimization> for MatmulFuser {
         }
 
         if self.matmul.is_none() {
-            if let OperationIr::Float(_, FloatOperationIr::Matmul(op)) = operation {
-                // Precision shouldn't be hardcoded but I don't know how to get float precision of the backend
+            if let OperationIr::Float(_, FloatOperationIr::Matmul(op)) = operation
+                && op.out.dtype.is_float()
+                && [&op.lhs, &op.rhs]
+                    .iter()
+                    .all(|input| !input.dtype.is_float() || input.dtype == op.out.dtype)
+            {
+                // The fused kernel writes a float product and reads float inputs in their stored dtype.
                 let lhs = self.matmul_arg(&op.lhs, op.out.dtype);
                 let rhs = self.matmul_arg(&op.rhs, op.out.dtype);
 

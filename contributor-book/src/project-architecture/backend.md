@@ -24,6 +24,11 @@ for configuration and per-tensor dtype examples.
 Do not assume every backend supports every precision. Backend kernels should handle the dtypes they
 advertise, and shared tests use the test target's `FloatElem` and `IntElem` aliases.
 
+For quantized matrix multiplication, the tensor bridge resolves the output dtype before dispatch.
+Backend implementations of `QTensorOps::q_matmul(lhs, rhs, out_dtype)` receive either a floating
+dtype for the product or `DType::QFloat(scheme)` for a quantized result. The backend can operate on
+packed inputs in either case. Router and fusion replay pass the output dtype stored in the IR.
+
 ## Operations
 
 Backend operations are associated functions taking and returning primitives. Backends may enqueue

@@ -15,9 +15,9 @@ use burn_backend::ops::ReadFuture;
 use burn_backend::{
     Backend, BackendGraph, DType, DeviceDescription, DeviceOps, DeviceTelemetry, EnvironmentBundle,
     EnvironmentError, EnvironmentId, EnvironmentOrigin, EnvironmentSummary, ExecutionError,
-    ExecutionMode, ExecutionModeToken, ExecutionStatistics, FloatDType, MemoryReport, Peak,
-    PeakError, PeakKey, ProfileDuration, ProfileOptions, ProfileToken, PruneOptions, Pruned,
-    SaveOptions, Shape, TensorData, TensorMetadata, TensorPrimitive, ops::TransactionPrimitive,
+    ExecutionMode, ExecutionModeToken, ExecutionStatistics, MemoryReport, Peak, PeakError, PeakKey,
+    ProfileDuration, ProfileOptions, ProfileToken, PruneOptions, Pruned, SaveOptions, Shape,
+    TensorData, TensorMetadata, TensorPrimitive, ops::TransactionPrimitive,
 };
 use burn_ir::{
     ActivationOperationIr, BackendIr, BaseOperationIr, BoolOperationIr, FloatOperationIr,
@@ -1533,7 +1533,7 @@ impl<B: BackendIr> TensorInterpreter<B> {
                     let lhs = handles.get_float_primitive::<B>(&desc.lhs);
                     let rhs = handles.get_float_primitive::<B>(&desc.rhs);
 
-                    let output = Self::quantized_matmul(lhs, rhs, desc.out.dtype);
+                    let output = B::q_matmul(lhs, rhs, desc.out.dtype);
                     handles.register_float_primitive::<B>(&desc.out.id, output);
                 }
                 FloatOperationIr::Matmul(desc) => {
@@ -2475,47 +2475,6 @@ impl<B: BackendIr> TensorInterpreter<B> {
             }
             dtype if dtype.is_bool() => ReadPrimitive::Bool(handles.get_bool_tensor::<B>(tensor)),
             dtype => unreachable!("{dtype:?} is neither float, int, bool nor quantized"),
-        }
-    }
-
-    fn quantized_matmul(
-        lhs: TensorPrimitive<B>,
-        rhs: TensorPrimitive<B>,
-        dtype: DType,
-    ) -> TensorPrimitive<B> {
-        match (lhs, rhs) {
-            (TensorPrimitive::QFloat(lhs), TensorPrimitive::QFloat(rhs))
-                if dtype.is_float()
-                    && dtype
-                        != burn_backend::get_or_init_device_settings::<B>(&lhs.device())
-                            .float_dtype
-                            .into() =>
-            {
-                // A fully quantized native matmul picks its output precision from the native
-                // device. Casting afterward cannot recover a result rounded in that precision.
-                let dtype = dtype.into();
-                TensorPrimitive::Float(B::float_matmul(
-                    B::dequantize(lhs, dtype),
-                    B::dequantize(rhs, dtype),
-                ))
-            }
-            (lhs, rhs) => Self::as_recorded(B::q_matmul(lhs, rhs), dtype),
-        }
-    }
-
-    /// `output` in the dtype the client recorded for it, which a backend picking a quantized
-    /// matmul's output from its own settings may not have produced.
-    fn as_recorded(output: TensorPrimitive<B>, dtype: DType) -> TensorPrimitive<B> {
-        if output.dtype() == dtype {
-            return output;
-        }
-        let output = match output {
-            TensorPrimitive::Float(tensor) => tensor,
-            TensorPrimitive::QFloat(tensor) => B::dequantize(tensor, FloatDType::F32),
-        };
-        match dtype {
-            DType::QFloat(scheme) => TensorPrimitive::QFloat(B::quantize_dynamic(output, &scheme)),
-            dtype => TensorPrimitive::Float(B::float_cast(output, dtype.into())),
         }
     }
 
