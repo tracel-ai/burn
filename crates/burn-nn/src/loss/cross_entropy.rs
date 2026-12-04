@@ -803,7 +803,7 @@ mod tests {
     }
 
     #[rstest::rstest]
-    #[case::negative_sentinel_on_unsigned_targets(IntDType::U8, -100)]
+    #[case::negative_sentinel_on_unsigned_targets(IntDType::U32, -100)]
     #[case::sentinel_would_wrap_to_class_zero(IntDType::I32, 1_i64 << 32)]
     fn unrepresentable_ignore_index_matches_no_targets(
         #[case] dtype: IntDType,
