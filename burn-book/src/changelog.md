@@ -419,6 +419,12 @@ Reports also include the measured cost of a kernel launch.
 - Fusion autotune copies only the handles of the tensors its queue maps, not every live tensor's, so
   a launch that is not yet tuned no longer costs a pass over every live handle.
 
+- Fix `memory_cleanup` on fusion keeping the memory of tensors dropped while their stream still
+  had work queued: fusion now drains every stream, those of other threads included, before the
+  backend cleans up.
+  ([#6745](https://github.com/tracel-ai/burn/pull/6745))
+  [@Charles23R](https://github.com/Charles23R)
+
 #### Graph capture
 
 - Add `CaptureScope::input`, `CaptureScope::complete_with`, and `Tensor::capture_id` helpers for
