@@ -450,10 +450,9 @@ where
 
     /// Transpose the tensor.
     ///
-    /// Transposing a 1D tensor returns the original tensor.
-    /// For a 2D tensor, this is the standard matrix transpose. For `D > 2`, the transpose is
-    /// applied on the last two dimensions. For example, the transpose of a tensor with shape
-    /// `[1, 2, 3, 4]` will have shape `[1, 2, 4, 3]`.
+    /// For a 2D tensor, this is the standard matrix transpose. For `D > 2`, it swaps the last
+    /// two dimensions. For example, a tensor with shape `[1, 2, 3, 4]` becomes `[1, 2, 4, 3]`.
+    /// For a 1D tensor, the transpose is the identity.
     ///
     /// See also [`permute`](Tensor::permute).
     ///
