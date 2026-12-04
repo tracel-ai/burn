@@ -2782,7 +2782,7 @@ mod tests {
     use core::panic::{RefUnwindSafe, UnwindSafe};
 
     // Compile-time check for the public context's conditional auto traits.
-    fn _context_preserves_unwind_safety<B: BackendIr>(
+    fn _context_preserves_unwind_safety<B: IrBackend>(
         context: InterpreterContext<B>,
     ) -> impl RefUnwindSafe + UnwindSafe
     where
