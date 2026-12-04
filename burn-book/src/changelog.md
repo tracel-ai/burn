@@ -463,6 +463,9 @@ Reports also include the measured cost of a kernel launch.
 
 #### Matrix multiplication precision
 
+The router now computes a fully quantized matrix product in the recorded floating-point precision
+when it differs from the backend device default.
+
 Matrix multiplication precision is now configurable through `[cubek.matmul].allow_tf32` in
 `burn.toml`. Set it to `false` to disable automatic F32-to-TF32 conversion; the default is `true`.
 ([#6170](https://github.com/tracel-ai/burn/pull/6170))
