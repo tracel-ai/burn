@@ -1451,12 +1451,13 @@ impl<B: FusionBackend> IntTensorOps<Self> for Fusion<B> {
             return Self::int_full(Shape::new([0]), 0i64.into(), device, dtype);
         }
 
-        let count = ((range.end - range.start) as usize).div_ceil(step);
+        let count = usize::try_from(range.end.abs_diff(range.start).div_ceil(step as u64))
+            .expect("arange length exceeds usize");
         // `ones.cumsum` is `[1, 2, ..., count]`; map the 1-based index `k` to `start + (k - 1) * step`.
         let ones = Self::int_full(Shape::new([count]), 1i64.into(), device, dtype);
         let counting = Self::int_cumsum(ones, 0);
         let scaled = Self::int_mul_scalar(counting, (step as i64).into());
-        Self::int_add_scalar(scaled, (range.start - step as i64).into())
+        Self::int_add_scalar(scaled, range.start.wrapping_sub(step as i64).into())
     }
 
     fn int_cumprod(tensor: IntTensor<Self>, dim: usize) -> IntTensor<Self> {

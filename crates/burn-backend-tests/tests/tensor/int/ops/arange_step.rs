@@ -42,3 +42,42 @@ fn should_panic_when_step_is_zero() {
     // Test that arange_step panics when the step is 0
     let _tensor = TestTensorInt::<1>::arange_step(0..3, 0, &device);
 }
+
+#[test]
+fn arange_step_inclusive() {
+    let device = Default::default();
+    for end in [5usize, 6] {
+        TestTensorInt::<1>::arange_step(1..=end, 2, &device)
+            .into_data()
+            .assert_eq(&TensorData::from([1, 3, 5]), false);
+    }
+}
+
+#[test]
+fn arange_step_inclusive_i64_max() {
+    let device = burn_tensor::Device::default();
+    let dtype = burn_tensor::DType::I64;
+    if !device.supports_dtype(dtype) {
+        return;
+    }
+    let max = i64::MAX;
+    TestTensorInt::<1>::arange_step(max - 2..=max, 2, (&device, dtype))
+        .into_data()
+        .assert_eq(&TensorData::from([max - 2, max]), true);
+    TestTensorInt::<1>::arange_step(max - 1..=max, 2, (&device, dtype))
+        .into_data()
+        .assert_eq(&TensorData::from([max - 1]), true);
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn arange_step_span_larger_than_i64_max() {
+    let device = burn_tensor::Device::default();
+    let dtype = burn_tensor::DType::I64;
+    if !device.supports_dtype(dtype) {
+        return;
+    }
+    TestTensorInt::<1>::arange_step(i64::MIN..=-1, i64::MAX as usize, (&device, dtype))
+        .into_data()
+        .assert_eq(&TensorData::from([i64::MIN, -1]), true);
+}

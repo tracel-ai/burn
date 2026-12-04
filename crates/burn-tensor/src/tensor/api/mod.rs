@@ -1,5 +1,7 @@
 pub(crate) mod check;
 
+mod arange;
+pub use arange::IntRange;
 mod autodiff;
 mod base;
 mod bool;

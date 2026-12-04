@@ -58,6 +58,16 @@ impl TensorCheck {
             .binary_ops_ew_shape::<D>(ops, &lhs.shape(), &rhs.shape())
     }
 
+    pub(crate) fn arange_step(step: usize) -> Self {
+        if step == 0 {
+            return Self::Ok.register(
+                "Arange Step",
+                TensorError::new("Step must be positive, got 0."),
+            );
+        }
+        Self::Ok
+    }
+
     pub(crate) fn into_scalar<const D: usize>(shape: &Shape) -> Self {
         let mut check = Self::Ok;
 
@@ -1911,6 +1921,17 @@ pub(crate) mod macros {
         };
     }
     pub(crate) use check;
+}
+
+#[track_caller]
+pub(crate) fn arange_endpoint<T: num_traits::PrimInt + core::fmt::Debug>(value: T) -> i64 {
+    value.to_i64().unwrap_or_else(|| {
+        macros::check!(TensorCheck::Ok.register(
+            "Arange",
+            TensorError::new(format!("Range endpoint {value:?} does not fit in i64.")),
+        ));
+        unreachable!()
+    })
 }
 
 #[track_caller]

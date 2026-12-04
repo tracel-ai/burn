@@ -765,6 +765,13 @@ whose tensors are split over `devices` (crate `burn-shard`).
   accepts only signed integer types; and `cumsum` and `cumprod` for every integer type.
   ([#6455](https://github.com/tracel-ai/burn/pull/6455), [#6481](https://github.com/tracel-ai/burn/pull/6481))
 
+#### Integer ranges
+
+- `Tensor::arange` and `Tensor::arange_step` accept both `start..end` and `start..=end`,
+  including `usize` endpoints taken directly from tensor dimensions.
+  **Breaking:** Previously, these methods inferred `i64` for unsuffixed literals. Add a type suffix
+  such as `3_000_000_000i64` for literals outside the `i32` range when no other use sets their type.
+
 #### Mask filling
 
 - Fix `mask_fill` gradients not being reduced to the input shape when the input is broadcast to a
