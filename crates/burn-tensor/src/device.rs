@@ -802,6 +802,18 @@ impl Device {
         Dispatch::memory_cleanup(self.as_dispatch());
     }
 
+    /// Release what the process holds on this device, its memory, compiled kernels and driver
+    /// context included. The next use of the device starts it again: what was compiled and
+    /// tuned is read back from the caches on disk, not redone.
+    ///
+    /// # Assumptions
+    ///
+    /// No tensor of the device is alive. While one is, the release waits for it up to a
+    /// timeout, then gives up and leaves the device as it was.
+    pub fn release(&self) {
+        Dispatch::release_device(self.as_dispatch());
+    }
+
     /// What this device is, as its driver states it, without opening it: its name, the sort of
     /// hardware, the memory it can use, the architecture its kernels compile for and the
     /// driver's version. Cheap enough to describe every device a machine has. A remote device is

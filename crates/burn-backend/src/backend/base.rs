@@ -163,6 +163,16 @@ pub trait Backend:
     #[allow(unused_variables)]
     fn memory_cleanup(device: &Self::Device) {}
 
+    /// Release what the process holds on `device`, its memory, compiled kernels and driver
+    /// context included. The next use of the device starts it again.
+    ///
+    /// # Assumptions
+    ///
+    /// No tensor of the device is alive. While one is, the release waits for it up to a
+    /// timeout, then gives up and leaves the device as it was.
+    #[allow(unused_variables)]
+    fn release_device(device: &Self::Device) {}
+
     /// What `device` is, as its driver states it, without opening it: cheap
     /// enough to describe every device a machine has. `None` from a backend
     /// whose driver states nothing.
