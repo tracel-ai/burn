@@ -70,7 +70,8 @@ impl<const D: usize> Tensor<D> {
     /// has already consumed this tensor's step, or any required intermediate step has been
     /// consumed. Consumed ancestry is rejected before any additional steps are consumed, leaving
     /// fresh branches available for backward. Distributed backward also panics if a distributed
-    /// parameter uses a different backend than the loss.
+    /// parameter uses a different backend than the loss or if synchronization ends before all
+    /// submitted gradients are returned.
     pub fn backward(&self) -> Gradients {
         assert!(
             self.is_tracked(),

@@ -16,6 +16,7 @@ pub(crate) struct DistributedGradientRegistration<B: Backend> {
     n_required_map: HashMap<NodeId, usize>,
     sharded_parameters_map: HashMap<NodeId, DistributedParams>,
     device: B::Device,
+    submitted: usize,
     reduced: Arc<Mutex<ReducedGradients<B>>>,
 }
 
@@ -47,6 +48,7 @@ impl<B: Backend> DistributedGradientRegistration<B> {
         Some(Self {
             n_required_map,
             sharded_parameters_map,
+            submitted: 0,
             reduced: Default::default(),
             device,
         })
@@ -66,6 +68,7 @@ impl<B: Backend> DistributedRegistration for DistributedGradientRegistration<B> 
                     .tensor();
                 let reduced = self.reduced.clone();
                 let id = id.value;
+                self.submitted += 1;
                 B::submit_gradient_sync(
                     gradient,
                     sharded_params.clone(),
@@ -79,7 +82,13 @@ impl<B: Backend> DistributedRegistration for DistributedGradientRegistration<B> 
 
     fn finish(self: Box<Self>, container: &mut TensorContainer<GradID>) {
         B::submit_sync_collective(&self.device);
-        for (id, gradient) in self.reduced.lock().unwrap().drain(..) {
+        let reduced = core::mem::take(&mut *self.reduced.lock().unwrap());
+        assert_eq!(
+            reduced.len(),
+            self.submitted,
+            "Distributed backward ended before all submitted gradients were returned"
+        );
+        for (id, gradient) in reduced {
             container.register::<TensorPrimitive<B>>(id, TensorPrimitive::Float(gradient));
         }
     }
@@ -101,6 +110,7 @@ mod tests {
             n_required_map: HashMap::from([(id, 1)]),
             sharded_parameters_map: HashMap::from([(id, params)]),
             device: FlexDevice,
+            submitted: 0,
             reduced: Default::default(),
         });
         let mut container = TensorContainer::new();
