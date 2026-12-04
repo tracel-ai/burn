@@ -42,9 +42,9 @@ pub trait Step: Send + core::fmt::Debug {
         None
     }
 
-    /// Backend owning this step's distributed parameter, when present.
+    /// Backend and device owning this step's distributed parameter, when present.
     #[cfg(feature = "std")]
-    fn distributed_backend(&self) -> Option<DistributedBackend> {
+    fn distributed_location(&self) -> Option<(DistributedBackend, burn_backend::DeviceId)> {
         None
     }
 }

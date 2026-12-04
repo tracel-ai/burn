@@ -106,12 +106,13 @@ impl Step for RootStep {
     }
 }
 
-/// Keeps backend identity on distributed roots.
+/// Records where a distributed parameter will receive its gradient.
 #[cfg(feature = "std")]
 #[derive(Debug)]
 struct DistributedRootStep {
     root: RootStep,
     backend: crate::graph::DistributedBackend,
+    device: burn_backend::DeviceId,
 }
 
 #[cfg(feature = "std")]
@@ -132,8 +133,10 @@ impl Step for DistributedRootStep {
         self.root.distributed_params()
     }
 
-    fn distributed_backend(&self) -> Option<crate::graph::DistributedBackend> {
-        Some(self.backend)
+    fn distributed_location(
+        &self,
+    ) -> Option<(crate::graph::DistributedBackend, burn_backend::DeviceId)> {
+        Some((self.backend, self.device))
     }
 }
 
@@ -144,6 +147,7 @@ impl<B: Backend> AutodiffTensor<B> {
         if self.node.distributed_params.is_some() {
             let step = DistributedRootStep {
                 root,
+                device: burn_backend::DeviceOps::id(&self.primitive.device()),
                 backend: crate::graph::DistributedBackend::for_tensor::<B>(&self.primitive),
             };
             return self.register_step(step, CheckpointerBuilder::default());

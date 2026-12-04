@@ -20,7 +20,7 @@ pub type GradID = u64;
 #[derive(Default)]
 pub(crate) struct GradSyncContext {
     pub n_required_map: HashMap<NodeId, usize>,
-    pub distributed_params: HashMap<NodeId, DistributedParams>,
+    pub distributed_params: HashMap<NodeId, (burn_backend::DeviceId, DistributedParams)>,
 }
 
 /// Trait for registering distributed gradients.

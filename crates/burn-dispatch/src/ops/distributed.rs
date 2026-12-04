@@ -169,6 +169,16 @@ impl DistributedOps<Self> for Dispatch {
         })
     }
 
+    fn gradient_sync_devices(device: &DispatchDevice) -> Vec<burn_backend::DeviceId> {
+        dispatch_device!(@distributed device, |inner| {
+            let mut members = B::gradient_sync_devices(inner);
+            for member in &mut members {
+                member.type_id = device.encode_type_id(member.type_id);
+            }
+            members
+        })
+    }
+
     fn register_sync_parameters(
         device: &DispatchDevice,
         sharded_param_ids: Vec<DistributedParams>,

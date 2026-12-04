@@ -1,7 +1,10 @@
 use std::sync::{Arc, Mutex};
 
 use crate::{collections::HashMap, grads::DistributedRegistration};
-use burn_backend::{Backend, TensorPrimitive, distributed::DistributedParams, tensor::FloatTensor};
+use burn_backend::{
+    Backend, DeviceId, DeviceOps, TensorPrimitive, distributed::DistributedParams,
+    tensor::FloatTensor,
+};
 use burn_std::container::TensorContainer;
 
 use crate::{NodeId, grads::GradID};
@@ -21,24 +24,32 @@ impl<B: Backend> DistributedGradientRegistration<B> {
     /// with the sync server so it can coordinate gradient reductions across devices.
     pub(crate) fn new(
         n_required_map: HashMap<NodeId, usize>,
-        sharded_parameters_map: HashMap<NodeId, DistributedParams>,
+        parameters: HashMap<NodeId, (DeviceId, DistributedParams)>,
         device: B::Device,
-    ) -> Self {
-        // For DDP, we register the distributed parameters of the tensors' nodes used in the graph and the number of times they
-        // appear as nodes to know when to launch gradients reducing.
-        if !sharded_parameters_map.is_empty() {
-            B::register_sync_parameters(
-                &device,
-                sharded_parameters_map.values().cloned().collect(),
-            );
+    ) -> Option<Self> {
+        let members = B::gradient_sync_devices(&device);
+        if members.is_empty() {
+            return None;
         }
+        if !members.contains(&device.id()) {
+            // Preserve the server's once-per-device warning for backwards outside the group.
+            B::register_sync_parameters(&device, Vec::new());
+            return None;
+        }
+        let sharded_parameters_map: HashMap<_, _> = parameters
+            .into_iter()
+            .filter(|(_, (device, _))| members.contains(device))
+            .map(|(id, (_, params))| (id, params))
+            .collect();
+        // A member with no eligible parameters still counts toward the round.
+        B::register_sync_parameters(&device, sharded_parameters_map.values().cloned().collect());
 
-        Self {
+        Some(Self {
             n_required_map,
             sharded_parameters_map,
             reduced: Default::default(),
             device,
-        }
+        })
     }
 }
 
@@ -86,11 +97,12 @@ mod tests {
         let params = DistributedParams {
             param_id: Default::default(),
         };
-        let mut registration = Box::new(DistributedGradientRegistration::<Flex>::new(
-            HashMap::from([(id, 1)]),
-            HashMap::from([(id, params)]),
-            FlexDevice,
-        ));
+        let mut registration = Box::new(DistributedGradientRegistration::<Flex> {
+            n_required_map: HashMap::from([(id, 1)]),
+            sharded_parameters_map: HashMap::from([(id, params)]),
+            device: FlexDevice,
+            reduced: Default::default(),
+        });
         let mut container = TensorContainer::new();
         let data = TensorData::from([2.0f32, 3.0]);
         let gradient = Flex::float_from_data(data.clone(), &FlexDevice);

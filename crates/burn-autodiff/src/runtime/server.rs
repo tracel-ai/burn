@@ -75,15 +75,16 @@ impl AutodiffServer {
         #[cfg(feature = "std")]
         let visit = |id, step: &StepBoxed| {
             if let Some(params) = step.distributed_params() {
+                let (backend, device) = step
+                    .distributed_location()
+                    .expect("distributed parameter location");
                 assert_eq!(
-                    step.distributed_backend(),
-                    Some(crate::graph::DistributedBackend::for_tensor::<B>(
-                        &root_tensor
-                    )),
+                    backend,
+                    crate::graph::DistributedBackend::for_tensor::<B>(&root_tensor),
                     "Distributed backward requires all distributed parameters to use the same backend as the loss"
                 );
                 let ctx = distributed.get_or_insert_with(Default::default);
-                ctx.distributed_params.insert(id, params);
+                ctx.distributed_params.insert(id, (device, params));
             }
         };
         #[cfg(not(feature = "std"))]
@@ -106,16 +107,25 @@ impl AutodiffServer {
         );
 
         #[cfg(feature = "std")]
-        let grads = match (mode, tape_result.distributed) {
-            (BackwardMode::Distributed, Some(ctx)) => {
-                let reg = DistributedGradientRegistration::<B>::new(
-                    ctx.n_required_map,
-                    ctx.distributed_params,
-                    root_tensor.device(),
-                );
-                Gradients::new_distributed::<B>(root_node, root_tensor, alloc::boxed::Box::new(reg))
+        let grads = {
+            let registration = match (mode, tape_result.distributed) {
+                (BackwardMode::Distributed, Some(ctx)) => {
+                    DistributedGradientRegistration::<B>::new(
+                        ctx.n_required_map,
+                        ctx.distributed_params,
+                        root_tensor.device(),
+                    )
+                }
+                _ => None,
+            };
+            match registration {
+                Some(reg) => Gradients::new_distributed::<B>(
+                    root_node,
+                    root_tensor,
+                    alloc::boxed::Box::new(reg),
+                ),
+                None => Gradients::new::<B>(root_node, root_tensor),
             }
-            _ => Gradients::new::<B>(root_node, root_tensor),
         };
         #[cfg(not(feature = "std"))]
         let grads = {

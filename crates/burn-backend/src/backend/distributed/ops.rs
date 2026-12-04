@@ -48,6 +48,16 @@ pub trait DistributedOps<B: Backend> {
         close_distributed_sync_server::<B>();
     }
 
+    /// Devices in the gradient synchronization group for this backend, in its device ID space.
+    /// An empty group leaves the backward's gradients local.
+    fn gradient_sync_devices(_device: &B::Device) -> Vec<crate::DeviceId> {
+        #[cfg(feature = "std")]
+        if let Some(client) = get_distributed_sync_client::<B>() {
+            return client.devices().to_vec();
+        }
+        Vec::new()
+    }
+
     /// Register the parameters that will require gradient synchronization for the upcoming backward pass.
     ///
     /// This must be called before the backward pass on each device so the gradient sync server

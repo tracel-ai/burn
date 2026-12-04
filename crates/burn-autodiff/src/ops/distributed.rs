@@ -16,6 +16,10 @@ impl<B: Backend, C: CheckpointStrategy> DistributedOps<Self> for Autodiff<B, C> 
         B::close_communication_server(device);
     }
 
+    fn gradient_sync_devices(device: &B::Device) -> Vec<burn_backend::DeviceId> {
+        B::gradient_sync_devices(device)
+    }
+
     fn register_sync_parameters(device: &B::Device, distributed_params: Vec<DistributedParams>) {
         B::register_sync_parameters(device, distributed_params);
     }

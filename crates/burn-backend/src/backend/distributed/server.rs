@@ -17,7 +17,7 @@ pub(crate) struct DistributedSyncServer<B: Backend> {
     config: DistributedConfig,
     all_reduce_ops_queue: HashMap<DistributedParamId, GradientQueue<B>>,
     param_required_map: HashMap<DistributedParamId, usize>,
-    devices: Vec<DeviceId>,
+    devices: std::sync::Arc<[DeviceId]>,
     devices_registered: usize,
     /// The backwards waiting to be released, one per member of `devices`, which may repeat one.
     callbacks: Vec<oneshot::Sender<()>>,
@@ -27,12 +27,12 @@ pub(crate) struct DistributedSyncServer<B: Backend> {
 
 impl<B: Backend> DistributedSyncServer<B> {
     /// Create a new gradient sync server instance.
-    pub(crate) fn new(devices: &[Device<B>], config: DistributedConfig) -> Self {
+    pub(crate) fn new(devices: std::sync::Arc<[DeviceId]>, config: DistributedConfig) -> Self {
         Self {
             config,
             all_reduce_ops_queue: HashMap::default(),
             param_required_map: HashMap::default(),
-            devices: devices.iter().map(DeviceOps::id).collect(),
+            devices,
             devices_registered: 0,
             callbacks: Vec::new(),
             warned_outsiders: HashSet::default(),
@@ -69,6 +69,8 @@ impl<B: Backend> DistributedSyncServer<B> {
             *self.param_required_map.entry(params.param_id).or_insert(0) += 1;
         });
         self.devices_registered += 1;
+        // A rank with no eligible parameters can register last, after its peers submitted theirs.
+        self.launch_ops();
     }
 
     /// Called on registration of a gradient. Calls the all_reduce operation for any parameter that is no longer required in the autodiff graph.

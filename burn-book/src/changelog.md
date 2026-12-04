@@ -21,7 +21,9 @@ See CONTRIBUTING.md#changelog for entry guidance. -->
   backward paths of the input backend. Implementations of `DistributedOps::submit_gradient_sync`
   now receive an owned gradient and must call the completion callback with its reduced value.
   Replace uses of `TensorRef`, `comm_device`, and `float_from_ref` with the owned primitive
-  and its `device()` method. Higher-order derivatives are follow-up work.
+  and its `device()` method. Backends with a custom gradient sync group must expose its device
+  IDs through `gradient_sync_devices`. When a transfer crosses the DDP group boundary, gradients
+  stay local if the loss or parameter is outside the group. Higher-order derivatives are follow-up work.
   ([#1942](https://github.com/tracel-ai/burn/issues/1942))
 
 #### Backend extensions
