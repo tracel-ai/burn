@@ -1,5 +1,7 @@
 #[cfg(feature = "instrument")]
 use alloc::boxed::Box;
+#[cfg(feature = "instrument")]
+use burn_autodiff::scope::ScopeCapturer;
 
 use crate::Bounds;
 
@@ -215,7 +217,11 @@ impl ComponentObservation {
     /// An observation started inside another replaces it until its guard drops, and the outer
     /// observer then sees the components again: each guard puts back what it replaced, so guards
     /// drop in the reverse order they were made, as scopes drop them.
+    ///
+    /// From then on, every backward run on any thread enters each of its steps at the path of the
+    /// component its operation was recorded in.
     pub fn new(observer: Box<dyn ComponentObserver>) -> Self {
+        crate::backward::ComponentScopeCapturer.install();
         Self::replace(Some(observer))
     }
 
@@ -255,14 +261,9 @@ impl Observing {
     /// where `#[compute]` priced them at the lead's share: an entry made by hand has no lead floor.
     #[inline]
     pub fn enter(self, declared: Declaration<'_>) -> Tag {
-        Self::with_observer(|observer| {
-            let lead_floor = take_lead_floor();
-            let bounds = (declared.bounds).filter(|_| lead_floor || !observer.prices_lead());
-            observer.enter(Declaration { bounds, ..declared })
-        });
-        Tag {
-            _thread: core::marker::PhantomData,
-        }
+        self.enter_keeping(declared, |observer| {
+            take_lead_floor() || !observer.prices_lead()
+        })
     }
 
     /// Whether the component being entered should evaluate its bounds. See
@@ -310,6 +311,41 @@ impl Observing {
             _thread: core::marker::PhantomData,
         }
     }
+}
+
+impl Observing {
+    /// Opens a tag for `declared` with its bounds kept as they are, the lead's share already
+    /// priced where the lead is: a backward's bounds, derived from its forward's.
+    #[cfg(feature = "instrument")]
+    pub(crate) fn enter_priced(self, declared: Declaration<'_>) -> Tag {
+        self.enter_keeping(declared, |_| true)
+    }
+
+    /// Opens a tag for `declared`, with its bounds where `keeps` says so of the observer.
+    fn enter_keeping(
+        self,
+        declared: Declaration<'_>,
+        keeps: impl FnOnce(&dyn ComponentObserver) -> bool,
+    ) -> Tag {
+        #[cfg(feature = "instrument")]
+        let mut opened = false;
+        Self::with_observer(|observer| {
+            let kept = keeps(observer);
+            let bounds = declared.bounds.filter(|_| kept);
+            observer.enter(Declaration { bounds, ..declared });
+            // After the observer, so an observer that panics leaves no component open.
+            #[cfg(feature = "instrument")]
+            {
+                crate::open::open(&declared, bounds);
+                opened = true;
+            }
+        });
+        Tag {
+            #[cfg(feature = "instrument")]
+            opened,
+            _thread: core::marker::PhantomData,
+        }
+    }
 
     #[cfg_attr(not(feature = "instrument"), allow(unused_variables))]
     fn with_observer(call: impl FnOnce(&dyn ComponentObserver)) {
@@ -328,11 +364,18 @@ impl Observing {
 /// observer of the thread that drops it, which has to be the thread that opened it.
 #[must_use = "a tag closes as soon as it is dropped, so it has to outlive the body"]
 pub struct Tag {
+    /// Whether entering it opened a component on this thread, which dropping it closes.
+    #[cfg(feature = "instrument")]
+    opened: bool,
     _thread: core::marker::PhantomData<*const ()>,
 }
 
 impl Drop for Tag {
     fn drop(&mut self) {
+        #[cfg(feature = "instrument")]
+        if self.opened {
+            crate::open::close_innermost();
+        }
         Observing::with_observer(|observer| observer.exit());
     }
 }

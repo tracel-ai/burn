@@ -1237,6 +1237,7 @@ dependencies = [
 name = "burn-instrument"
 version = "0.23.0-pre.3"
 dependencies = [
+ "burn-autodiff",
  "burn-fusion",
  "burn-instrument-macros",
  "burn-ir",
