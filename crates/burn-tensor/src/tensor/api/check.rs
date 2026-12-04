@@ -58,6 +58,16 @@ impl TensorCheck {
             .binary_ops_ew_shape::<D>(ops, &lhs.shape(), &rhs.shape())
     }
 
+    pub(crate) fn arange_step(step: usize) -> Self {
+        if step == 0 {
+            return Self::Ok.register(
+                "Arange Step",
+                TensorError::new("Step must be positive, got 0."),
+            );
+        }
+        Self::Ok
+    }
+
     pub(crate) fn into_scalar<const D: usize>(shape: &Shape) -> Self {
         let mut check = Self::Ok;
 
@@ -1914,12 +1924,14 @@ pub(crate) mod macros {
 }
 
 #[track_caller]
-pub(crate) fn unwrap_dim_index<E>(result: Result<usize, E>, op: &str) -> usize
-where
-    E: core::fmt::Display,
-{
+pub(crate) fn unwrap_dim_index<E: core::fmt::Display>(result: Result<usize, E>, op: &str) -> usize {
+    unwrap_checked(result, op)
+}
+
+#[track_caller]
+pub(crate) fn unwrap_checked<T, E: core::fmt::Display>(result: Result<T, E>, op: &str) -> T {
     match result {
-        Ok(dim) => dim,
+        Ok(value) => value,
         Err(error) => {
             macros::check!({ TensorCheck::Ok.register(op, TensorError::new(error.to_string())) });
             unreachable!()

@@ -6,35 +6,44 @@ use crate::{
     ops::BridgeTensor,
 };
 
-use core::ops::Range;
+use super::arange::IntRange;
+use crate::check;
+use crate::check::{TensorCheck, unwrap_checked};
 
 impl Tensor<1, Int> {
-    /// Returns a new integer tensor on the specified device.
+    /// Creates a one-dimensional integer tensor from a bounded range.
     ///
-    /// # Arguments
+    /// Both `start..end` and `start..=end` are accepted. Signed endpoints are literal
+    /// values, so `-2..=0` produces `[-2, -1, 0]`. Endpoints may also be `usize`,
+    /// for example `0..tensor.dims()[0]`. The creation options determine the output dtype.
     ///
-    /// * `range` - The range of values to generate.
-    /// * `device` - The device to create the tensor on.
-    pub fn arange(range: Range<i64>, options: impl Into<TensorCreationOptions>) -> Self {
-        let opt = options.into();
-        let dtype = opt.resolve_dtype::<Int>();
-        Tensor::new(arange_impl(range, opt.device, dtype))
+    /// # Panics
+    ///
+    /// Panics if either endpoint cannot be represented as an `i64`.
+    pub fn arange(
+        range: impl TryInto<IntRange, Error: core::fmt::Display>,
+        options: impl Into<TensorCreationOptions>,
+    ) -> Self {
+        let range = unwrap_checked(range.try_into(), "Arange");
+        arange_impl(range, 1, options.into())
     }
 
-    /// Returns a new integer tensor on the specified device.
+    /// Creates a one-dimensional integer tensor from a bounded range with a positive step.
     ///
-    /// # Arguments
+    /// Accepts the same ranges as [`arange`](Self::arange). For an inclusive range,
+    /// the end is emitted only if the sequence lands on it.
     ///
-    /// * `range` - The range of values to generate.
-    /// * `step` - The step between each value.
+    /// # Panics
+    ///
+    /// Panics if `step` is zero or either endpoint cannot be represented as an `i64`.
     pub fn arange_step(
-        range: Range<i64>,
+        range: impl TryInto<IntRange, Error: core::fmt::Display>,
         step: usize,
         options: impl Into<TensorCreationOptions>,
     ) -> Self {
-        let opt = options.into();
-        let dtype = opt.resolve_dtype::<Int>();
-        Tensor::new(arange_step_impl(range, step, opt.device, dtype))
+        check!(TensorCheck::arange_step(step));
+        let range = unwrap_checked(range.try_into(), "Arange Step");
+        arange_impl(range, step, options.into())
     }
 }
 
@@ -199,26 +208,21 @@ impl<const D: usize> Tensor<D, Int> {
 // See the crate-level docs for the rationale behind this pattern.
 // =========================================================================
 
-fn arange_impl(range: Range<i64>, device: Device, dtype: burn_std::DType) -> BridgeTensor {
-    BridgeTensor::int(Dispatch::int_arange(
-        range,
-        device.as_dispatch(),
-        dtype.into(),
-    ))
-}
-
-fn arange_step_impl(
-    range: Range<i64>,
-    step: usize,
-    device: Device,
-    dtype: burn_std::DType,
-) -> BridgeTensor {
-    BridgeTensor::int(Dispatch::int_arange_step(
-        range,
-        step,
-        device.as_dispatch(),
-        dtype.into(),
-    ))
+fn arange_impl(range: IntRange, step: usize, options: TensorCreationOptions) -> Tensor<1, Int> {
+    let (range, append_max) = range.into_backend_range(step);
+    let dtype = options.resolve_dtype::<Int>().into();
+    let device = options.device.as_dispatch();
+    let primitive = if step == 1 {
+        Dispatch::int_arange(range, device, dtype)
+    } else {
+        Dispatch::int_arange_step(range, step, device, dtype)
+    };
+    let tensor = Tensor::new(BridgeTensor::int(primitive));
+    if append_max {
+        let last = Tensor::full([1], i64::MAX, options);
+        return Tensor::cat(alloc::vec![tensor, last], 0);
+    }
+    tensor
 }
 
 fn int_to_float_impl(p: BridgeTensor, device: Device) -> BridgeTensor {
