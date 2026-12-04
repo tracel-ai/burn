@@ -192,6 +192,7 @@ jobs:
   publish-burn-ir:
     needs:
       - publish-burn-backend
+      - publish-burn-derive
     uses: tracel-ai/github-actions/.github/workflows/publish-crate.yml@v12
     with:
       crate: burn-ir

@@ -20,9 +20,9 @@ use burn_backend::{
     SaveOptions, Shape, TensorData, TensorMetadata, TensorPrimitive, ops::TransactionPrimitive,
 };
 use burn_ir::{
-    ActivationOperationIr, BackendIr, BaseOperationIr, BoolOperationIr, FloatOperationIr,
-    HandleContainer, HandleKind, IntOperationIr, ModuleOperationIr, NumericOperationIr,
-    OperationIr, TensorError, TensorId, TensorIr, TensorStatus,
+    ActivationOperationIr, BaseOperationIr, BoolOperationIr, FloatOperationIr, HandleContainer,
+    HandleKind, IntOperationIr, IrBackend, ModuleOperationIr, NumericOperationIr, OperationIr,
+    TensorError, TensorId, TensorIr, TensorStatus,
 };
 use burn_std::{DeviceSettings, future::DynFut};
 use portable_atomic::{AtomicU64, Ordering};
@@ -40,14 +40,14 @@ macro_rules! float_or_quantized {
 
 /// An interpreter's context contains a [handle container](HandleContainer) to manage
 /// (i.e., fetch and update) existing tensors.
-pub struct InterpreterContext<B: BackendIr> {
+pub struct InterpreterContext<B: IrBackend> {
     /// Handle container to retrieve tensors based on their intermediate representation.
     handles: HandleContainer<B::Handle>,
 }
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-impl<B: BackendIr> InterpreterContext<B> {
+impl<B: IrBackend> InterpreterContext<B> {
     /// Create a new (uninitialized) empty tensor and returns its corresponding [tensor id](TensorId).
     fn create_empty_handle(&mut self) -> TensorId {
         let value = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -55,12 +55,12 @@ impl<B: BackendIr> InterpreterContext<B> {
     }
 }
 
-/// A tensor interpreter is responsible for executing tensor operations for a given [intermediate backend](BackendIr).
+/// Executes tensor operations on an [IR backend](trait@IrBackend).
 ///
 /// Single-owner and **not** `Clone`: the interpreter is driven by exactly one thread (the remote
 /// server's per-session worker), so the handle container is owned directly rather than behind a
 /// lock — every op takes `&mut self`, with no per-op `Mutex` on the hot path.
-pub struct TensorInterpreter<B: BackendIr> {
+pub struct TensorInterpreter<B: IrBackend> {
     context: InterpreterContext<B>,
     device: B::Device,
     /// Handlers for [custom operations](OperationIr::Custom), keyed by id. Shared read-only across
@@ -68,7 +68,7 @@ pub struct TensorInterpreter<B: BackendIr> {
     custom_ops: CustomOpRegistry<B>,
 }
 
-impl<B: BackendIr> core::fmt::Debug for TensorInterpreter<B> {
+impl<B: IrBackend> core::fmt::Debug for TensorInterpreter<B> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("TensorInterpreter")
             .field("device", &self.device)
@@ -76,7 +76,7 @@ impl<B: BackendIr> core::fmt::Debug for TensorInterpreter<B> {
     }
 }
 
-impl<B: BackendIr> TensorInterpreter<B> {
+impl<B: IrBackend> TensorInterpreter<B> {
     /// Create a new interpreter without any custom operation handlers.
     pub fn new(device: B::Device) -> Self {
         Self::with_custom_ops(device, CustomOpRegistry::default())
@@ -264,7 +264,7 @@ impl<B: BackendIr> TensorInterpreter<B> {
     }
 }
 
-impl<B: BackendIr> TensorInterpreter<B> {
+impl<B: IrBackend> TensorInterpreter<B> {
     /// Execute a tensor operation.
     ///
     /// Failures are deferred to the tensors the operation was going to write,

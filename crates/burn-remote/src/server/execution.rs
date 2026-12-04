@@ -1,7 +1,7 @@
 use burn_backend::{
     ExecutionError, ExecutionMode, ExecutionModeToken, ExecutionStatistics, UnknownExecutionMode,
 };
-use burn_ir::BackendIr;
+use burn_ir::IrBackend;
 use burn_router::TensorInterpreter;
 use burn_std::id::StreamId;
 
@@ -23,7 +23,7 @@ pub struct SessionExecutionModes {
 
 impl SessionExecutionModes {
     /// Open `mode` after everything the session ran on `stream`.
-    pub fn open<B: BackendIr>(
+    pub fn open<B: IrBackend>(
         &mut self,
         runner: &TensorInterpreter<B>,
         stream: StreamId,
@@ -35,7 +35,7 @@ impl SessionExecutionModes {
     }
 
     /// What the work under the session's mode `token` has triggered so far.
-    pub fn statistics<B: BackendIr>(
+    pub fn statistics<B: IrBackend>(
         &self,
         runner: &TensorInterpreter<B>,
         token: ExecutionModeToken,
@@ -46,7 +46,7 @@ impl SessionExecutionModes {
 
     /// Close the session's mode `token` after everything the session ran on the stream it was
     /// opened on.
-    pub fn close<B: BackendIr>(
+    pub fn close<B: IrBackend>(
         &mut self,
         runner: &TensorInterpreter<B>,
         token: ExecutionModeToken,
@@ -66,7 +66,7 @@ impl SessionExecutionModes {
     }
 
     /// Close every mode the session still holds, as it ends.
-    pub fn close_all<B: BackendIr>(self, runner: &TensorInterpreter<B>) {
+    pub fn close_all<B: IrBackend>(self, runner: &TensorInterpreter<B>) {
         for token in self.open {
             let closed = token
                 .opened_on

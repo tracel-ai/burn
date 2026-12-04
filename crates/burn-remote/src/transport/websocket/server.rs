@@ -6,7 +6,7 @@ use burn_communication::{
     external_comm::{ExternalCommServer, ExternalCommService},
     websocket::{WebSocket, WsServer, WsServerChannel},
 };
-use burn_ir::BackendIr;
+use burn_ir::IrBackend;
 use tokio::net::TcpListener;
 
 use super::transfer::WebSocketTransfer;
@@ -64,7 +64,7 @@ pub(crate) struct WebSocketListener(TcpListener);
 
 impl WebSocketListener {
     /// Serve until `setup`'s shutdown is cancelled, or the returned future is dropped.
-    pub(crate) async fn serve<B: BackendIr>(
+    pub(crate) async fn serve<B: IrBackend>(
         self,
         setup: SessionSetup<B>,
     ) -> Result<(), ServeError> {
@@ -78,7 +78,7 @@ impl WebSocketListener {
 
 /// The compute node's routes: one full-duplex `/session` socket per session, driven by the shared
 /// [`drive_session`] pump, and the tensor transfers between servers.
-fn compute_server<B: BackendIr>(setup: SessionSetup<B>) -> WsServer {
+fn compute_server<B: IrBackend>(setup: SessionSetup<B>) -> WsServer {
     let external = Arc::new(ExternalCommService::<B, WebSocket>::new(
         setup.shutdown.clone(),
     ));
