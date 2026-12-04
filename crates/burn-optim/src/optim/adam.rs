@@ -1,6 +1,6 @@
 use burn_core as burn;
 
-use crate::RecordState;
+use crate::{RecordState, StateMappable};
 
 use burn::config::Config;
 use burn::tensor::Device;
@@ -47,11 +47,14 @@ pub struct Adam {
     weight_decay: Option<WeightDecay>,
 }
 
-/// Adam state.
-#[derive(RecordState, Clone, new)]
-pub struct AdamState<const D: usize> {
-    /// The current adaptive momentum.
-    pub momentum: AdaptiveMomentumState<D>,
+/// Adam state for a parameter of rank `D`.
+pub type AdamState<const D: usize> = AdamRecord<AdaptiveMomentumState<D>>;
+
+/// Adam checkpoint containing its adaptive momentum component in the chosen representation.
+#[derive(RecordState, Clone, new, StateMappable)]
+pub struct AdamRecord<Component: StateMappable> {
+    /// The adaptive momentum component.
+    pub momentum: Component,
 }
 
 impl Optimizer for Adam {
@@ -82,9 +85,8 @@ impl Optimizer for Adam {
         (tensor - delta, Some(state))
     }
 
-    fn to_device<const D: usize>(mut state: Self::State<D>, device: &Device) -> Self::State<D> {
-        state.momentum = state.momentum.to_device(device);
-        state
+    fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> {
+        super::precision::move_state(state, device)
     }
 }
 
@@ -115,18 +117,37 @@ impl AdamConfig {
     }
 }
 
-/// Adaptive momentum state.
-#[derive(RecordState, new, Clone)]
-pub struct AdaptiveMomentumState<const D: usize> {
+/// Adaptive momentum with floating-point tensor moments for a parameter of rank `D`.
+pub type AdaptiveMomentumState<const D: usize> = MomentRecord<Tensor<D>, Tensor<D>, Tensor<D>>;
+
+/// Adaptive momentum with independently represented first, second, and AMSGrad moments.
+#[derive(RecordState, new, Clone, StateMappable)]
+pub struct MomentRecord<First: StateMappable, Second: StateMappable, Maximum: StateMappable> {
     /// The number of iterations aggregated.
     pub time: usize,
     /// The first order momentum.
-    pub moment_1: Tensor<D>,
+    pub moment_1: First,
     /// The second order momentum.
-    pub moment_2: Tensor<D>,
-    /// Max of second  order momentum (for AMSGrad)
+    pub moment_2: Second,
+    /// Maximum second moment when AMSGrad is enabled.
     #[new(default)]
-    pub max_moment_2: Option<Tensor<D>>,
+    pub max_moment_2: Option<Maximum>,
+}
+
+impl<F: StateMappable, S: StateMappable, M: StateMappable> MomentRecord<F, S, M> {
+    pub(super) fn map<F2: StateMappable, S2: StateMappable, M2: StateMappable>(
+        self,
+        first: impl FnOnce(F) -> F2,
+        second: impl FnOnce(S) -> S2,
+        maximum: impl FnOnce(M) -> M2,
+    ) -> MomentRecord<F2, S2, M2> {
+        MomentRecord {
+            time: self.time,
+            moment_1: first(self.moment_1),
+            moment_2: second(self.moment_2),
+            max_moment_2: self.max_moment_2.map(maximum),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -213,11 +234,8 @@ impl<const D: usize> AdaptiveMomentumState<D> {
     /// # Returns
     ///
     /// Returns state moved to device.
-    pub fn to_device(mut self, device: &Device) -> Self {
-        self.moment_1 = self.moment_1.to_device(device);
-        self.moment_2 = self.moment_2.to_device(device);
-        self.max_moment_2 = self.max_moment_2.map(|tensor| tensor.to_device(device));
-        self
+    pub fn to_device(self, device: &Device) -> Self {
+        super::precision::move_state(self, device)
     }
 }
 
@@ -252,6 +270,27 @@ mod tests {
             || AdamConfig::new().with_amsgrad(true).init(),
             linear,
             LEARNING_RATE,
+        );
+    }
+
+    #[test]
+    fn checked_resume_detects_a_lost_amsgrad_maximum() {
+        let device = Device::default().autodiff();
+        let param = Param::from_tensor(Tensor::<1>::ones([1], &device));
+        let mut grads = GradientsParams::new();
+        grads.register(param.id, Tensor::<1>::ones([1], &device.inner()));
+        let config = AdamConfig::new().with_amsgrad(true);
+        let mut optimizer = config.init();
+        optimizer.step(LEARNING_RATE, param, grads);
+
+        let mut record = optimizer.to_record();
+        record
+            .tensors
+            .retain(|tensor| !tensor.name.ends_with(".max_moment_2"));
+        let error = config.init().try_load_record(record).err().unwrap();
+        assert!(
+            error.to_string().contains(".momentum.max_moment_2"),
+            "{error}"
         );
     }
 

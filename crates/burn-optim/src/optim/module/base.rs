@@ -1,12 +1,14 @@
 use alloc::sync::Arc;
 use core::any::Any;
 
-use crate::{RecordState, StateSink, StateSource};
+use crate::{
+    OptimizerPrecision, OptimizerStateStorage, RecordState, StateSink, StateSource, WeightStorage,
+};
 use burn_core as burn;
 use burn_core::tensor::kind::BridgeTensor;
 
 use crate::LearningRate;
-use burn::tensor::{Device, Tensor};
+use burn::tensor::{Device, FloatDType, Tensor};
 
 /// An opinionated trait to simplify the process of implementing an optimizer.
 ///
@@ -20,6 +22,24 @@ pub trait Optimizer: Send + Sync + Clone + 'static {
     /// decomposed into named tensors and scalars for the burnpack format.
     type State<const D: usize>: Clone + RecordState;
 
+    /// Apply a precision policy to this optimizer's parameter updates.
+    /// Pass the result to [`ModuleOptimizer::from`](crate::ModuleOptimizer) or
+    /// [`ModuleOptimizer::with_group`](crate::ModuleOptimizer::with_group).
+    fn with_precision<S, W>(self, precision: OptimizerPrecision<S, W>) -> impl Optimizer
+    where
+        S: OptimizerStateStorage<Self>,
+        W: WeightStorage,
+    {
+        precision.apply_to(self)
+    }
+
+    /// Select the gradient dtype for the update and per-parameter clipping.
+    /// Global norm clipping scales the accumulated gradient before rounding to this dtype.
+    /// The default preserves the input gradient dtype.
+    fn gradient_dtype(&self) -> Option<FloatDType> {
+        None
+    }
+
     /// The optimizer step is performed for one tensor at a time with its gradient and state.
     ///
     /// Note that the state is passed as parameter, so implementations don't have to handle
@@ -31,6 +51,12 @@ pub trait Optimizer: Send + Sync + Clone + 'static {
         grad: Tensor<D>,
         state: Option<Self::State<D>>,
     ) -> (Tensor<D>, Option<Self::State<D>>);
+
+    /// Give an explicit precision wrapper control of the operand dtypes.
+    /// Optimizers with a default promotion policy disable it here when wrapped.
+    fn without_default_precision(self) -> Self {
+        self
+    }
 
     /// Change the device of the state.
     ///
@@ -86,6 +112,9 @@ impl DynState {
 /// Dispatch a runtime `rank` to a body parameterized by a `const D: usize`.
 macro_rules! dispatch_rank {
     ($rank:expr, $d:ident => $body:block) => {
+        dispatch_rank!($rank, $d => $body, other => panic!("Unsupported tensor rank for optimizer state: {other}"))
+    };
+    ($rank:expr, $d:ident => $body:block, $other:pat => $fallback:expr) => {
         match $rank {
             0 => {
                 const $d: usize = 0;
@@ -123,7 +152,7 @@ macro_rules! dispatch_rank {
                 const $d: usize = 8;
                 $body
             }
-            other => panic!("Unsupported tensor rank for optimizer state: {other}"),
+            $other => $fallback,
         }
     };
 }
@@ -131,6 +160,11 @@ macro_rules! dispatch_rank {
 /// Object-safe view over an [`Optimizer`], allowing [`ModuleOptimizer`](crate::optim::ModuleOptimizer)
 /// to stay non-generic. Rank-generic operations are dispatched on a runtime rank.
 pub trait DynOptimizer: Send + Sync {
+    /// Gradient dtype used for the update, as in [`Optimizer::gradient_dtype`].
+    fn gradient_dtype_dyn(&self) -> Option<FloatDType> {
+        None
+    }
+
     /// Perform an optimizer step for a single parameter of the given `rank`.
     fn step_dyn(
         &self,
@@ -150,8 +184,7 @@ pub trait DynOptimizer: Send + Sync {
     /// Rebuild a state of the given `rank` from named tensors and scalars under `prefix`.
     ///
     /// Returns `None` when the record does not contain a reconstructable state for this parameter
-    /// (e.g. a truncated or foreign file); the caller leaves that parameter without state, so it is
-    /// re-initialized on the next step.
+    /// (e.g. a truncated or foreign file). Checked resume reports the incompatible parameter.
     fn state_unflatten(
         &self,
         rank: usize,
@@ -162,6 +195,10 @@ pub trait DynOptimizer: Send + Sync {
 }
 
 impl<O: Optimizer> DynOptimizer for O {
+    fn gradient_dtype_dyn(&self) -> Option<FloatDType> {
+        self.gradient_dtype()
+    }
+
     fn step_dyn(
         &self,
         rank: usize,
@@ -205,6 +242,6 @@ impl<O: Optimizer> DynOptimizer for O {
         dispatch_rank!(rank, D => {
             let state = <O::State<D> as RecordState>::state_unflatten(prefix, src, device)?;
             Some(DynState::create(state, D))
-        })
+        }, _ => None)
     }
 }

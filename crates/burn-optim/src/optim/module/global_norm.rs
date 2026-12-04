@@ -6,7 +6,7 @@ use crate::{
 use alloc::vec::Vec;
 use burn_core::{
     module::{Module, ModuleVisitor, Param, ParamId},
-    tensor::{DType, Device, Tensor},
+    tensor::{DType, Device, FloatDType, Tensor},
 };
 use hashbrown::HashMap;
 
@@ -119,17 +119,24 @@ impl GlobalNorm {
         id: ParamId,
         grad: Tensor<D>,
         device: &Device,
+        output_dtype: Option<FloatDType>,
     ) -> Tensor<D> {
         let (_, scale) = self
             .scales
             .iter()
             .find(|(d, _)| d == device)
             .expect("gradient device contributed a norm");
-        let dtype = self
-            .original_dtypes
-            .get(&id)
-            .copied()
-            .unwrap_or_else(|| grad.dtype());
-        scale_gradient(grad, scale.clone(), dtype)
+        let dtype = output_dtype.map(DType::from).unwrap_or_else(|| {
+            self.original_dtypes
+                .get(&id)
+                .copied()
+                .unwrap_or_else(|| grad.dtype())
+        });
+        let scale = if dtype == DType::F64 {
+            scale.clone().cast(FloatDType::F64)
+        } else {
+            scale.clone()
+        };
+        scale_gradient(grad, scale, dtype)
     }
 }
