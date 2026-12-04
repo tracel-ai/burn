@@ -58,6 +58,17 @@ where
             server: ServerHandle::new(device.to_id()),
         }
     }
+
+    /// Release the fusion server of `device`, with what its queues still hold. Device-wide: every
+    /// service started on the device's id goes.
+    ///
+    /// # Assumptions
+    ///
+    /// No tensor of the device is alive. While one is, the release waits for it up to a
+    /// timeout, then gives up and leaves the server running.
+    pub fn release(device: &FusionDevice<R>) {
+        ServerHandle::<R>::shutdown(device.to_id());
+    }
 }
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -648,6 +659,13 @@ impl<R: FusionRuntime> Clone for ServerHandle<R> {
 }
 
 impl<R: FusionRuntime + 'static> ServerHandle<R> {
+    /// Shut down every service on `device_id` once the drops deferred on this thread are
+    /// replayed, so no tensor's entry outlives its server.
+    fn shutdown(device_id: DeviceId) {
+        crate::tensor::deferred::flush();
+        DeviceHandle::<FusionServer<R>>::shutdown(device_id);
+    }
+
     fn new(device_id: DeviceId) -> Self {
         Self {
             handle: DeviceHandle::new(device_id),

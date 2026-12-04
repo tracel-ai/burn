@@ -366,6 +366,10 @@ impl Backend for Dispatch {
         dispatch_device!(device, |device| B::memory_cleanup(device))
     }
 
+    fn release_device(device: &Self::Device) {
+        dispatch_device!(device, |device| B::release_device(device))
+    }
+
     fn device_description(device: &Self::Device) -> Option<DeviceDescription> {
         dispatch_device!(device, |device| B::device_description(device))
     }

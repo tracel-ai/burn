@@ -361,6 +361,12 @@ impl<B: FusionBackend> Backend for Fusion<B> {
         B::memory_cleanup(device)
     }
 
+    /// The fusion server first, which holds the inner backend's tensors, then the inner backend.
+    fn release_device(device: &Self::Device) {
+        GlobalFusionClient::<B::FusionRuntime>::release(device);
+        B::release_device(device)
+    }
+
     fn device_description(device: &Self::Device) -> Option<DeviceDescription> {
         B::device_description(device)
     }
