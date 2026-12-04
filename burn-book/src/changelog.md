@@ -226,10 +226,12 @@ and saved on any device that reaches its storage, a remote server's included.
 
 **Breaking:** What a device is and what it measures are `Backend` methods in Burn's own types, so a
 remote device answers them from its server. `Device::description()` states what the driver says
-without opening the device; `measure_telemetry()`, `measure_memory()` and `measure_peaks(&keys)`
-run something — read the card's counters, look through the allocator, launch probes. A cubecl
-device's features, limits and compile target are `Device::capabilities()`, answered by the server
-for a remote device.
+without opening the device. `measure_telemetry()` reads the card's counters, `measure_memory()`
+reads the allocator, and `measure_peaks(&keys)` may launch probes. A CubeCL device's features,
+limits and compile target are `Device::capabilities()`, answered by the server for a remote device.
+
+On CubeCL backends, `CUBECL_THROUGHPUT_PROBE=off` disables new probes. `measure_peaks` and
+`measure_link` still return cached peaks and report `PeakError::Unsupported` on a cache miss.
 
 ```diff
 -device.memory_pool_usage()  /  device.memory_pool_report()
