@@ -948,6 +948,10 @@ own a random generator.
   ([#6136](https://github.com/tracel-ai/burn/pull/6136))
   [@ssoj13](https://github.com/ssoj13) [@laggui](https://github.com/laggui)
 
+#### Tensor transpose
+
+- `Tensor::transpose` preserves the shape and values of a one-dimensional tensor on every backend.
+
 #### Tensor type diagnostics
 
 - Clarify tensor type-mismatch panics with the requested type and guidance to check the rank,
