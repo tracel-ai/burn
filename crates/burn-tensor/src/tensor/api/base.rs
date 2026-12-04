@@ -450,6 +450,7 @@ where
 
     /// Transpose the tensor.
     ///
+    /// Transposing a 1D tensor returns the original tensor.
     /// For a 2D tensor, this is the standard matrix transpose. For `D > 2`, the transpose is
     /// applied on the last two dimensions. For example, the transpose of a tensor with shape
     /// `[1, 2, 3, 4]` will have shape `[1, 2, 4, 3]`.
@@ -480,6 +481,9 @@ where
     /// println!("{transposed}");
     /// ```
     pub fn transpose(self) -> Tensor<D, K> {
+        if D == 1 {
+            return self;
+        }
         Tensor::new(K::transpose(self.primitive))
     }
 
