@@ -32,7 +32,7 @@ use cubecl::{
 #[cfg(not(feature = "fusion"))]
 use burn_backend::tensor::{BoolTensor, FloatTensor, IntTensor, QuantizedTensor};
 #[cfg(not(feature = "fusion"))]
-use burn_ir::{BackendIr, TensorHandle};
+use burn_ir::{IrBackend, TensorHandle};
 
 /// Whether the runtime can hold a quantized dtype's scales, which `dtype_to_storage_type` misses
 /// because it doesn't see the scheme's scale levels. Non-quantized dtypes always pass.
@@ -459,6 +459,12 @@ impl Backend for CubeBackend {
             .collect()
     }
 
+    /// Runs cubecl's probe of every peak its estimates read, each kept in cubecl's throughput
+    /// cache.
+    fn measure_device_peaks(device: &Self::Device) {
+        burn_backend::cubecl::measure_device_peaks(&device.client());
+    }
+
     /// Runs cubecl's link probe over the route a transfer between the two takes.
     fn measure_link(
         from: &Self::Device,
@@ -582,7 +588,7 @@ impl Default for CubeBackend {
 }
 
 #[cfg(not(feature = "fusion"))]
-impl BackendIr for CubeBackend {
+impl IrBackend for CubeBackend {
     type Handle = CubeTensor;
 
     fn float_tensor(handle: TensorHandle<Self::Handle>) -> FloatTensor<Self> {

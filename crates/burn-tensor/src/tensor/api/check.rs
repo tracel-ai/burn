@@ -1816,6 +1816,21 @@ impl TensorCheck {
         check
     }
 
+    pub(crate) fn index_dtype(
+        op: &str,
+        dim: usize,
+        axis_len: usize,
+        dtype: burn_std::IntDType,
+    ) -> Self {
+        let max_index = axis_len.saturating_sub(1) as u64;
+        if max_index > dtype.max_value() {
+            return Self::Ok.register(op, TensorError::new(format!(
+                "Index dtype {dtype:?} cannot represent index {max_index} along dimension {dim} of length {axis_len}."
+            )));
+        }
+        Self::Ok
+    }
+
     pub(crate) fn topk(op: &str, k: usize, dim: usize, shape: &Shape) -> Self {
         let mut check = Self::Ok;
 

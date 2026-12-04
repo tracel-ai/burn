@@ -1,5 +1,5 @@
 use crate::{Backend, BackendTypes, DeviceOps, get_or_init_device_settings};
-use burn_std::{DType, QuantScheme, Shape};
+use burn_std::{DType, FloatDType, QuantScheme, Shape};
 
 #[derive(Debug, Clone)]
 /// A primitive tensor representation.
@@ -11,6 +11,21 @@ pub enum TensorPrimitive<B: BackendTypes> {
 }
 
 impl<B: Backend> TensorPrimitive<B> {
+    /// Floating dtype for a matmul implementation that produces a float product before
+    /// optionally quantizing it. For quantized output, prefer the float operand's dtype
+    /// in a mixed product and the device default when both operands are quantized.
+    pub fn matmul_float_dtype(&self, rhs: &Self, out_dtype: DType) -> FloatDType {
+        match (out_dtype, self, rhs) {
+            (DType::QFloat(_), Self::Float(t), _) | (DType::QFloat(_), _, Self::Float(t)) => {
+                t.dtype().into()
+            }
+            (DType::QFloat(_), Self::QFloat(lhs), Self::QFloat(_)) => {
+                get_or_init_device_settings::<B>(&lhs.device()).float_dtype
+            }
+            (dtype, _, _) => dtype.into(),
+        }
+    }
+
     /// Returns the full tensor representation.
     pub fn tensor(self) -> B::FloatTensorPrimitive {
         match self {

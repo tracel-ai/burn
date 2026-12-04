@@ -384,6 +384,10 @@ impl Backend for Dispatch {
         dispatch_device!(device, |device| B::measure_peaks(device, keys))
     }
 
+    fn measure_device_peaks(device: &Self::Device) {
+        dispatch_device!(device, |device| B::measure_device_peaks(device))
+    }
+
     /// Unsupported between devices of two backends: no backend moves data across that link.
     fn measure_link(
         from: &Self::Device,
@@ -1134,6 +1138,7 @@ mod autodiff_context_tests {
         let _ = Dispatch::q_matmul(
             TensorPrimitive::QFloat(balanced),
             TensorPrimitive::QFloat(disabled),
+            DType::F32,
         );
     }
 
@@ -1151,6 +1156,7 @@ mod autodiff_context_tests {
         let output = Dispatch::q_matmul(
             TensorPrimitive::QFloat(disabled),
             TensorPrimitive::QFloat(enabled),
+            DType::F32,
         );
         let output = match output {
             TensorPrimitive::QFloat(output) | TensorPrimitive::Float(output) => output,
