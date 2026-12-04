@@ -1,3 +1,5 @@
+mod access;
+
 use super::{RouterClient, RouterTensor};
 use crate::CustomOpRegistry;
 use crate::{
@@ -5,6 +7,7 @@ use crate::{
     reduce_float_dim_ops, reduce_float2int_dim_ops, reduce_int_dim_ops, scalar_float_cmp_ops,
     scalar_float_ops, scalar_int_cmp_ops, scalar_int_ops, unary_float_ops, unary_int_ops,
 };
+use access::InterpreterAccess;
 use alloc::{
     boxed::Box,
     format,
@@ -43,6 +46,9 @@ macro_rules! float_or_quantized {
 pub struct InterpreterContext<B: BackendIr> {
     /// Handle container to retrieve tensors based on their intermediate representation.
     handles: HandleContainer<B::Handle>,
+    /// Handlers for [custom operations](OperationIr::Custom), keyed by id. Shared read-only across
+    /// every session, so executing a custom op is a map lookup plus a call.
+    custom_ops: CustomOpRegistry<B>,
 }
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -63,9 +69,6 @@ impl<B: BackendIr> InterpreterContext<B> {
 pub struct TensorInterpreter<B: BackendIr> {
     context: InterpreterContext<B>,
     device: B::Device,
-    /// Handlers for [custom operations](OperationIr::Custom), keyed by id. Shared read-only across
-    /// every session, so executing a custom op is a map lookup plus a call.
-    custom_ops: CustomOpRegistry<B>,
 }
 
 impl<B: BackendIr> core::fmt::Debug for TensorInterpreter<B> {
@@ -87,9 +90,9 @@ impl<B: BackendIr> TensorInterpreter<B> {
         Self {
             context: InterpreterContext {
                 handles: HandleContainer::new(),
+                custom_ops,
             },
             device,
-            custom_ops,
         }
     }
 
@@ -219,26 +222,18 @@ impl<B: BackendIr> TensorInterpreter<B> {
 
     /// Register a tensor from its data and id.
     pub fn register_tensor_data_id(&mut self, id: TensorId, data: TensorData) {
-        let ctx = &mut self.context;
-        let dtype = data.dtype();
+        let handle = Self::handle_from_data(data, &self.device);
+        self.context.handles.register_handle(id, handle);
+    }
 
-        match dtype {
-            DType::QFloat(_) => {
-                let tensor = B::q_from_data(data, &self.device);
-                ctx.handles.register_quantized_tensor::<B>(&id, tensor)
-            }
-            dtype if dtype.is_float() => {
-                let tensor = B::float_from_data(data, &self.device);
-                ctx.handles.register_float_tensor::<B>(&id, tensor)
-            }
+    fn handle_from_data(data: TensorData, device: &B::Device) -> B::Handle {
+        match data.dtype() {
+            DType::QFloat(_) => B::quantized_tensor_handle(B::q_from_data(data, device)),
+            dtype if dtype.is_float() => B::float_tensor_handle(B::float_from_data(data, device)),
             dtype if dtype.is_int() || dtype.is_uint() => {
-                let tensor = B::int_from_data(data, &self.device);
-                ctx.handles.register_int_tensor::<B>(&id, tensor)
+                B::int_tensor_handle(B::int_from_data(data, device))
             }
-            dtype if dtype.is_bool() => {
-                let tensor = B::bool_from_data(data, &self.device);
-                ctx.handles.register_bool_tensor::<B>(&id, tensor)
-            }
+            dtype if dtype.is_bool() => B::bool_tensor_handle(B::bool_from_data(data, device)),
             dtype => unreachable!("{dtype:?} is neither float, int, bool nor quantized"),
         }
     }
@@ -274,19 +269,22 @@ impl<B: BackendIr> TensorInterpreter<B> {
     /// the failure runs as usual. A backend reports its failures as errors; one
     /// that panics is not caught here.
     pub fn register_op(&mut self, op: OperationIr) {
-        let handles = &mut self.context.handles;
-        if let Some(error) = handles.input_error(&op) {
-            let error = error.propagated();
-            handles.free_inputs(&op);
-            handles.set_output_errors(&op, &error);
-            return;
-        }
-
-        self.execute_op(&op);
+        Self::execute_op(&self.device, &mut self.context, &op)
     }
 
-    fn execute_op(&mut self, op: &OperationIr) {
-        let handles = &mut self.context.handles;
+    fn execute_op(device: &B::Device, handles: &mut impl InterpreterAccess<B>, op: &OperationIr) {
+        let skipped = handles.access(|ctx| {
+            let Some(error) = ctx.handles.input_error(op) else {
+                return false;
+            };
+            let error = error.propagated();
+            ctx.handles.free_inputs(op);
+            ctx.handles.set_output_errors(op, &error);
+            true
+        });
+        if skipped {
+            return;
+        }
         match op {
             // For every op: get the input(s), execute the operation and register the output(s)
             OperationIr::BaseFloat(op) => match op {
@@ -463,17 +461,17 @@ impl<B: BackendIr> TensorInterpreter<B> {
                 }
                 BaseOperationIr::Empty(desc) => {
                     let shape = desc.out.shape.clone();
-                    let output = B::float_empty(shape, &self.device, desc.out.dtype.into());
+                    let output = B::float_empty(shape, device, desc.out.dtype.into());
                     handles.register_float_tensor::<B>(&desc.out.id, output);
                 }
                 BaseOperationIr::Ones(desc) => {
                     let shape = desc.out.shape.clone();
-                    let output = B::float_ones(shape, &self.device, desc.out.dtype.into());
+                    let output = B::float_ones(shape, device, desc.out.dtype.into());
                     handles.register_float_tensor::<B>(&desc.out.id, output);
                 }
                 BaseOperationIr::Zeros(desc) => {
                     let shape = desc.out.shape.clone();
-                    let output = B::float_zeros(shape, &self.device, desc.out.dtype.into());
+                    let output = B::float_zeros(shape, device, desc.out.dtype.into());
                     handles.register_float_tensor::<B>(&desc.out.id, output);
                 }
                 BaseOperationIr::NotEqual(desc) => {
@@ -643,17 +641,17 @@ impl<B: BackendIr> TensorInterpreter<B> {
                 }
                 BaseOperationIr::Empty(desc) => {
                     let shape = desc.out.shape.clone();
-                    let output = B::int_empty(shape, &self.device, desc.out.dtype.into());
+                    let output = B::int_empty(shape, device, desc.out.dtype.into());
                     handles.register_int_tensor::<B>(&desc.out.id, output);
                 }
                 BaseOperationIr::Ones(desc) => {
                     let shape = desc.out.shape.clone();
-                    let output = B::int_ones(shape, &self.device, desc.out.dtype.into());
+                    let output = B::int_ones(shape, device, desc.out.dtype.into());
                     handles.register_int_tensor::<B>(&desc.out.id, output);
                 }
                 BaseOperationIr::Zeros(desc) => {
                     let shape = desc.out.shape.clone();
-                    let output = B::int_zeros(shape, &self.device, desc.out.dtype.into());
+                    let output = B::int_zeros(shape, device, desc.out.dtype.into());
                     handles.register_int_tensor::<B>(&desc.out.id, output);
                 }
                 BaseOperationIr::NotEqual(desc) => {
@@ -826,17 +824,17 @@ impl<B: BackendIr> TensorInterpreter<B> {
                 BaseOperationIr::Cast(_) => unreachable!(),
                 BaseOperationIr::Empty(desc) => {
                     let shape = desc.out.shape.clone();
-                    let output = B::bool_empty(shape, &self.device, desc.out.dtype.into());
+                    let output = B::bool_empty(shape, device, desc.out.dtype.into());
                     handles.register_bool_tensor::<B>(&desc.out.id, output);
                 }
                 BaseOperationIr::Zeros(desc) => {
                     let shape = desc.out.shape.clone();
-                    let output = B::bool_zeros(shape, &self.device, desc.out.dtype.into());
+                    let output = B::bool_zeros(shape, device, desc.out.dtype.into());
                     handles.register_bool_tensor::<B>(&desc.out.id, output);
                 }
                 BaseOperationIr::Ones(desc) => {
                     let shape = desc.out.shape.clone();
-                    let output = B::bool_ones(shape, &self.device, desc.out.dtype.into());
+                    let output = B::bool_ones(shape, device, desc.out.dtype.into());
                     handles.register_bool_tensor::<B>(&desc.out.id, output);
                 }
                 BaseOperationIr::NotEqual(desc) => {
@@ -912,12 +910,8 @@ impl<B: BackendIr> TensorInterpreter<B> {
                 }
                 NumericOperationIr::Full(desc) => {
                     let shape = desc.out.shape.clone();
-                    let output = B::float_full(
-                        shape,
-                        desc.value.into(),
-                        &self.device,
-                        desc.out.dtype.into(),
-                    );
+                    let output =
+                        B::float_full(shape, desc.value.into(), device, desc.out.dtype.into());
                     handles.register_float_tensor::<B>(&desc.out.id, output);
                 }
                 NumericOperationIr::MeanDim(desc) => {
@@ -1159,12 +1153,8 @@ impl<B: BackendIr> TensorInterpreter<B> {
                 }
                 NumericOperationIr::Full(desc) => {
                     let shape = desc.out.shape.clone();
-                    let output = B::int_full(
-                        shape,
-                        desc.value.into(),
-                        &self.device,
-                        desc.out.dtype.into(),
-                    );
+                    let output =
+                        B::int_full(shape, desc.value.into(), device, desc.out.dtype.into());
                     handles.register_int_tensor::<B>(&desc.out.id, output);
                 }
                 NumericOperationIr::MeanDim(desc) => {
@@ -1318,7 +1308,7 @@ impl<B: BackendIr> TensorInterpreter<B> {
                     let output = B::int_random(
                         shape,
                         desc.distribution,
-                        &self.device,
+                        device,
                         desc.out.dtype.into(),
                         desc.key(),
                     );
@@ -1551,7 +1541,7 @@ impl<B: BackendIr> TensorInterpreter<B> {
                     let output = B::float_random(
                         shape,
                         desc.distribution,
-                        &self.device,
+                        device,
                         desc.out.dtype.into(),
                         desc.key(),
                     );
@@ -2396,18 +2386,21 @@ impl<B: BackendIr> TensorInterpreter<B> {
                     handles.register_float_tensor::<B>(&desc.out.id, result);
                 }
             },
-            OperationIr::Custom(desc) => match self.custom_ops.get(&desc.id) {
-                Some(handler) => handler(handles, desc, &self.device),
-                None => {
-                    let error = TensorError::new(ExecutionError::with_context(format!(
-                        "No custom-op handler registered for `{}`. Register one in the \
+            OperationIr::Custom(desc) => handles.access(|ctx| {
+                let handles = &mut ctx.handles;
+                match ctx.custom_ops.get(&desc.id) {
+                    Some(handler) => handler(handles, desc, device),
+                    None => {
+                        let error = TensorError::new(ExecutionError::with_context(format!(
+                            "No custom-op handler registered for `{}`. Register one in the \
                          `CustomOpRegistry` the server or sharded compute device is made with.",
-                        desc.id
-                    )));
-                    handles.free_inputs(op);
-                    handles.set_output_errors(op, &error);
+                            desc.id
+                        )));
+                        handles.free_inputs(op);
+                        handles.set_output_errors(op, &error);
+                    }
                 }
-            },
+            }),
             OperationIr::Init(_) => {
                 // Nothing to do.
             }
