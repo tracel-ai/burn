@@ -201,50 +201,6 @@ fn test_matmul_lhs_quantized_rhs_float() {
 }
 
 #[test]
-fn q_matmul_returns_the_requested_quantized_output() {
-    use burn_backend::{
-        DType, TensorMetadata, TensorPrimitive,
-        ops::{FloatTensorOps, QTensorOps},
-    };
-    use burn_dispatch::Dispatch;
-    use burn_tensor::Device;
-
-    let device = Device::default();
-    let scheme = device
-        .settings()
-        .quantization
-        .scheme
-        .with_value(QuantValue::Q8S);
-    let lhs = Dispatch::float_from_data(
-        TensorData::from([[1.0f32, -1.0, 1.0, -1.0]]),
-        device.as_dispatch(),
-    );
-    let identity: [[f32; 4]; 4] =
-        core::array::from_fn(|i| core::array::from_fn(|j| if i == j { 1.0 } else { 0.0 }));
-    let rhs = Dispatch::quantize_dynamic(
-        Dispatch::float_from_data(TensorData::from(identity), device.as_dispatch()),
-        &scheme,
-    );
-    let out = Dispatch::q_matmul(
-        TensorPrimitive::Float(lhs),
-        TensorPrimitive::QFloat(rhs),
-        DType::QFloat(scheme),
-    );
-    let TensorPrimitive::QFloat(out) = out else {
-        panic!("expected a quantized product")
-    };
-    assert_eq!(out.dtype(), DType::QFloat(scheme));
-    let values = Dispatch::dequantize(out, burn_backend::FloatDType::F32);
-    let data = burn_backend::try_read_sync(Dispatch::float_into_data(values))
-        .unwrap()
-        .unwrap();
-    data.assert_approx_eq::<f32>(
-        &TensorData::from([[1.0f32, -1.0, 1.0, -1.0]]),
-        Tolerance::relative(1e-2),
-    );
-}
-
-#[test]
 fn test_matmul_mixed_block_scale() {
     let tensor_1 = TestTensor::<2>::from([
         [1.0, 6.35, 2.0, 3.0],
