@@ -206,6 +206,35 @@ where
         })
     }
 
+    /// Run `func` on the server once every stream's queue has drained, whichever thread queued
+    /// it, and answer what `func` returns.
+    ///
+    /// # Assumptions
+    ///
+    /// The device's fusion server runs, and `func` returns without panicking.
+    ///
+    /// # Guarantees
+    ///
+    /// Every operation a stream queued before the call, the drops of its tensors among them, has
+    /// run on the backend before `func` runs, and nothing runs on the server between the drain and
+    /// `func`.
+    ///
+    /// # Panics
+    ///
+    /// When either Assumption is broken: the server's panic, `func`'s among them, is re-raised so
+    /// that its cause is what the caller sees.
+    pub fn sync_every_stream<Re: Send + 'static>(
+        &self,
+        func: impl FnOnce() -> Re + Send + 'static,
+    ) -> Re {
+        self.server
+            .submit_blocking(move |server| {
+                server.drain_streams();
+                func()
+            })
+            .unwrap_or_resume()
+    }
+
     /// Executes what `stream` has queued so far without waiting for it: for an operation other
     /// devices wait on, such as one member's part of a collective, which the stream must not hold
     /// back for a later operation to fuse with.
