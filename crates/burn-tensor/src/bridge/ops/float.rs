@@ -7,6 +7,7 @@ use burn_backend::{
         BoolTensorOps, CollectiveOps, FloatTensorOps, IntTensorOps, QTensorOps,
         TransactionPrimitive,
     },
+    quantization::QuantPropagation,
 };
 use burn_dispatch::Dispatch;
 use burn_std::{DType, ExecutionError, IndexingUpdateOp, IntDType, PadMode, Shape, Slice};
@@ -22,6 +23,20 @@ fn from_q_primitive(prim: TensorPrimitive<Dispatch>) -> BridgeTensor {
         TensorPrimitive::Float(out) => BridgeTensor::float(out),
         TensorPrimitive::QFloat(out) => BridgeTensor::qfloat(out),
     }
+}
+
+fn quantized_matmul(
+    lhs: TensorPrimitive<Dispatch>,
+    rhs: TensorPrimitive<Dispatch>,
+) -> BridgeTensor {
+    let settings = burn_backend::get_or_init_device_settings::<Dispatch>(&lhs.device());
+    let out_dtype = match (settings.quantization.propagation, &lhs, &rhs) {
+        (QuantPropagation::Propagate, _, TensorPrimitive::QFloat(t))
+        | (QuantPropagation::Propagate, TensorPrimitive::QFloat(t), _) => t.dtype(),
+        (_, TensorPrimitive::Float(t), _) | (_, _, TensorPrimitive::Float(t)) => t.dtype(),
+        _ => settings.float_dtype.into(),
+    };
+    from_q_primitive(Dispatch::q_matmul(lhs, rhs, out_dtype))
 }
 
 macro_rules! q_bin_ops {
@@ -685,18 +700,15 @@ impl Numeric for Float {
             (BridgeKind::Float, BridgeKind::Float) => {
                 BridgeTensor::float(Dispatch::float_matmul(lhs, rhs))
             }
-            (BridgeKind::Float, BridgeKind::QFloat) => from_q_primitive(Dispatch::q_matmul(
-                TensorPrimitive::Float(lhs),
-                TensorPrimitive::QFloat(rhs),
-            )),
-            (BridgeKind::QFloat, BridgeKind::Float) => from_q_primitive(Dispatch::q_matmul(
-                TensorPrimitive::QFloat(lhs),
-                TensorPrimitive::Float(rhs),
-            )),
-            (BridgeKind::QFloat, BridgeKind::QFloat) => from_q_primitive(Dispatch::q_matmul(
-                TensorPrimitive::QFloat(lhs),
-                TensorPrimitive::QFloat(rhs),
-            )),
+            (BridgeKind::Float, BridgeKind::QFloat) => {
+                quantized_matmul(TensorPrimitive::Float(lhs), TensorPrimitive::QFloat(rhs))
+            }
+            (BridgeKind::QFloat, BridgeKind::Float) => {
+                quantized_matmul(TensorPrimitive::QFloat(lhs), TensorPrimitive::Float(rhs))
+            }
+            (BridgeKind::QFloat, BridgeKind::QFloat) => {
+                quantized_matmul(TensorPrimitive::QFloat(lhs), TensorPrimitive::QFloat(rhs))
+            }
             _ => panic!("Should be Float primitive kind"),
         }
     }

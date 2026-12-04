@@ -1138,6 +1138,7 @@ mod autodiff_context_tests {
         let _ = Dispatch::q_matmul(
             TensorPrimitive::QFloat(balanced),
             TensorPrimitive::QFloat(disabled),
+            DType::F32,
         );
     }
 
@@ -1155,6 +1156,7 @@ mod autodiff_context_tests {
         let output = Dispatch::q_matmul(
             TensorPrimitive::QFloat(disabled),
             TensorPrimitive::QFloat(enabled),
+            DType::F32,
         );
         let output = match output {
             TensorPrimitive::QFloat(output) | TensorPrimitive::Float(output) => output,

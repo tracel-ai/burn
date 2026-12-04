@@ -15,9 +15,9 @@ use burn_backend::ops::ReadFuture;
 use burn_backend::{
     Backend, BackendGraph, DType, DeviceDescription, DeviceOps, DeviceTelemetry, EnvironmentBundle,
     EnvironmentError, EnvironmentId, EnvironmentOrigin, EnvironmentSummary, ExecutionError,
-    ExecutionMode, ExecutionModeToken, ExecutionStatistics, FloatDType, MemoryReport, Peak,
-    PeakError, PeakKey, ProfileDuration, ProfileOptions, ProfileToken, PruneOptions, Pruned,
-    SaveOptions, Shape, TensorData, TensorMetadata, TensorPrimitive, ops::TransactionPrimitive,
+    ExecutionMode, ExecutionModeToken, ExecutionStatistics, MemoryReport, Peak, PeakError, PeakKey,
+    ProfileDuration, ProfileOptions, ProfileToken, PruneOptions, Pruned, SaveOptions, Shape,
+    TensorData, TensorMetadata, TensorPrimitive, ops::TransactionPrimitive,
 };
 use burn_ir::{
     ActivationOperationIr, BackendIr, BaseOperationIr, BoolOperationIr, FloatOperationIr,
@@ -1533,7 +1533,7 @@ impl<B: BackendIr> TensorInterpreter<B> {
                     let lhs = handles.get_float_primitive::<B>(&desc.lhs);
                     let rhs = handles.get_float_primitive::<B>(&desc.rhs);
 
-                    let output = Self::as_recorded(B::q_matmul(lhs, rhs), desc.out.dtype);
+                    let output = B::q_matmul(lhs, rhs, desc.out.dtype);
                     handles.register_float_primitive::<B>(&desc.out.id, output);
                 }
                 FloatOperationIr::Matmul(desc) => {
@@ -2478,22 +2478,6 @@ impl<B: BackendIr> TensorInterpreter<B> {
         }
     }
 
-    /// `output` in the dtype the client recorded for it, which a backend picking a quantized
-    /// matmul's output from its own settings may not have produced.
-    fn as_recorded(output: TensorPrimitive<B>, dtype: DType) -> TensorPrimitive<B> {
-        if output.dtype() == dtype {
-            return output;
-        }
-        let output = match output {
-            TensorPrimitive::Float(tensor) => tensor,
-            TensorPrimitive::QFloat(tensor) => B::dequantize(tensor, FloatDType::F32),
-        };
-        match dtype {
-            DType::QFloat(scheme) => TensorPrimitive::QFloat(B::quantize_dynamic(output, &scheme)),
-            dtype => TensorPrimitive::Float(B::float_cast(output, dtype.into())),
-        }
-    }
-
     /// The device this interpreter executes on.
     pub fn device(&self) -> B::Device {
         self.device.clone()
@@ -2837,6 +2821,34 @@ mod tests {
             .expect("flex reads synchronously")
             .unwrap();
         assert_eq!(data.dtype(), DType::F16);
+    }
+
+    #[test]
+    fn fully_quantized_matmul_computes_in_the_recorded_float_precision() {
+        let mut interpreter = TensorInterpreter::<Flex>::new(Default::default());
+        let scheme = QuantScheme::default()
+            .with_value(QuantValue::Q8S)
+            .with_store(QuantStore::Native);
+        let data = TensorData::quantized(vec![1i8], [1, 1], scheme, &[4097.0], None);
+        let lhs = interpreter.register_tensor_data_desc(data.clone());
+        let rhs = interpreter.register_tensor_data_desc(data);
+        let mut out = TensorIr::uninit(TensorId::new(u64::MAX), Shape::new([1, 1]), DType::F64);
+
+        interpreter.register_op(OperationIr::Float(
+            DType::F64,
+            FloatOperationIr::Matmul(MatmulOpIr {
+                lhs,
+                rhs,
+                out: out.clone(),
+            }),
+        ));
+        out.status = TensorStatus::ReadWrite;
+        let data = burn_std::reader::try_read_sync(interpreter.read_tensor_async(out))
+            .expect("Flex reads synchronously")
+            .unwrap();
+
+        // 4097² is odd and exceeds the consecutive integers representable in f32.
+        assert_eq!(data.as_slice::<f64>().unwrap(), &[16_785_409.0]);
     }
 
     /// A tensor a failure claimed reads as that failure, rather than panicking the worker that

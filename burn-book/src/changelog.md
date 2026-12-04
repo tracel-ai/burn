@@ -463,6 +463,13 @@ Reports also include the measured cost of a kernel launch.
 
 #### Matrix multiplication precision
 
+**Breaking:** Backend implementations and direct callers of `QTensorOps::q_matmul` must now take
+an `out_dtype: DType` argument. Pass a floating dtype for a float product or `DType::QFloat(scheme)`
+for a quantized product. Routed and fused execution honor the dtype recorded by the caller.
+`Tensor::matmul` keeps its existing signature. When propagation is enabled and both operands are
+quantized, the right operand supplies the output scheme.
+([#6738](https://github.com/tracel-ai/burn/pull/6738))
+
 Matrix multiplication precision is now configurable through `[cubek.matmul].allow_tf32` in
 `burn.toml`. Set it to `false` to disable automatic F32-to-TF32 conversion; the default is `true`.
 ([#6170](https://github.com/tracel-ai/burn/pull/6170))
