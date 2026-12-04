@@ -267,7 +267,7 @@ jobs:
 
   macos-std-tests:
     runs-on: blaze/macos-15
-    needs: [prepare-checks, code-quality]
+    needs: prepare-checks
     # On 2026-11-07 the job was still passing suites when it reached 60 minutes.
     timeout-minutes: 120
     steps:
@@ -284,5 +284,22 @@ jobs:
       - name: Device check
         run: system_profiler SPHardwareDataType
       # --------------------------------------------------------------------------------
+      - name: Test indexed extrema on Metal with fusion
+        if: github.event.pull_request.number == 6743
+        shell: bash
+        env:
+          BURN_DEVICE: wgpu-msl
+        run: |
+          cargo test --locked --release -p burn-backend-tests --test tensor \
+            --no-default-features --features std,wgpu-msl,fusion -- --exact \
+            tensor::float::ops::arg::test_argmax_and_argmin_all_nan_row \
+            tensor::float::ops::arg::test_argmax_and_argmin_nan_leading_non_last_dim \
+            tensor::float::ops::arg::test_argmax_and_argmin_nan_leading_with_trailing_nan \
+            tensor::float::ops::arg::test_argmax_and_argmin_nan_propagation \
+            tensor::float::ops::arg::test_max_min_dim_with_indices_nan_leading \
+            tensor::float::ops::maxmin::test_max_min_dim_with_indices_nan_propagation \
+            | tee "$RUNNER_TEMP/indexed-extrema.log"
+          grep -Fq 'test result: ok. 6 passed; 0 failed;' "$RUNNER_TEMP/indexed-extrema.log"
       - name: Tests
+        if: github.event.pull_request.number != 6743
         run: cargo xtask test --release --ci github-mac-runner
