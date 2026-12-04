@@ -18,7 +18,7 @@ use num_traits::Float;
 pub struct CrossEntropyLossConfig {
     /// Create padded cross entropy.
     ///
-    /// Prevents pad tokens from impacting loss calculation.
+    /// Positions matching a pad token are excluded, even if the token is outside the class range.
     ///
     /// An entirely padded batch returns NaN, since the mean has no valid samples.
     pub pad_tokens: Option<Vec<usize>>,
@@ -146,7 +146,11 @@ impl CrossEntropyLoss {
     pub fn forward(&self, logits: Tensor<2>, targets: Tensor<1, Int>) -> Tensor<1> {
         Self::assertions(logits.clone(), targets.clone());
         let mask = self.padding_mask(&targets);
-        let targets = self.remap_ignored(targets);
+        // Gather and scatter need an in-range class even for rows excluded from the mean.
+        let targets = match &mask {
+            Some(mask) => targets.mask_fill(mask.clone(), 0),
+            None => targets,
+        };
         match self.smoothing {
             Some(alpha) => self.forward_smoothed(logits, targets, mask, alpha),
             _ => self.forward_default(logits, targets, mask),
@@ -245,19 +249,6 @@ impl CrossEntropyLoss {
             .chain(self.ignore_index)
             .map(|value| targets.clone().equal_scalar(value))
             .reduce(|mask, value_mask| mask.bool_or(value_mask))
-    }
-
-    /// Replaces ignored targets with class 0 so they stay in bounds for `gather` and `scatter`.
-    ///
-    /// Their contribution is removed afterwards by the padding mask.
-    fn remap_ignored(&self, targets: Tensor<1, Int>) -> Tensor<1, Int> {
-        match self.ignore_index {
-            Some(ignore_index) => {
-                let ignored = targets.clone().equal_scalar(ignore_index);
-                targets.mask_fill(ignored, 0)
-            }
-            None => targets,
-        }
     }
 
     fn reduce_mean(
@@ -769,13 +760,13 @@ mod tests {
     fn ignore_index_and_pad_tokens_exclude_their_union() {
         let (logits, _, _) = setup!();
         let device = logits.device();
-        let targets = Tensor::<1, Int>::from_data(TensorData::from([2i64, -1, 4, 1]), &device);
+        let targets = Tensor::<1, Int>::from_data(TensorData::from([2i64, -1, 5, 1]), &device);
         let valid_indices = Tensor::<1, Int>::from_data(TensorData::from([0i64, 3]), &device);
         let valid_targets = Tensor::<1, Int>::from_data(TensorData::from([2i64, 1]), &device);
 
         let loss_1 = CrossEntropyLossConfig::new()
             .with_ignore_index(Some(-1))
-            .with_pad_tokens(Some(vec![4]))
+            .with_pad_tokens(Some(vec![5]))
             .init(&device)
             .forward(logits.clone(), targets);
         let loss_2 = CrossEntropyLossConfig::new()
