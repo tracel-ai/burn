@@ -939,6 +939,9 @@ own a random generator.
 - Return NaN for variance reductions over empty axes instead of panicking or returning zero.
   ([issue #6236](https://github.com/tracel-ai/burn/issues/6236))
 
+- On Metal, `argmax`, `argmin`, `max_dim_with_indices`, and `min_dim_with_indices` select the
+  first NaN along the reduced dimension when one is present.
+
 - Fix f16 min/max and top-k operations with indices failing during autotuning on CubeCL backends.
   ([#6428](https://github.com/tracel-ai/burn/pull/6428)) [@laggui](https://github.com/laggui)
 
