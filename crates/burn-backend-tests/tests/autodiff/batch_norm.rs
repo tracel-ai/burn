@@ -124,3 +124,75 @@ fn test_batch_norm_train_f16_input_gradient_with_large_reductions() {
             .assert_approx_eq::<f32>(&expected, Tolerance::absolute(1e-3));
     }
 }
+
+/// A channels-last input with a channels-first gradient, as a convolution and the elementwise
+/// backward after it hand them over, has the gradients that differentiating through the batch
+/// statistics computed out of tensor operations gives.
+#[test]
+fn test_batch_norm_train_gradients_of_a_channels_last_input() {
+    use burn_tensor::TensorData;
+
+    let device = AutodiffDevice::new();
+    let tolerance = Tolerance::relative(1e-4).set_half_precision_relative(1e-2);
+    let [batch, channels, height, width] = [2, 5, 3, 4];
+    let samples = batch * height * width;
+    let wave = |count: usize, phase: f32| -> Vec<f32> {
+        (0..count)
+            .map(|i| (i as f32 * 0.37 + phase).sin() * (1.0 + (i % 7) as f32 * 0.25))
+            .collect()
+    };
+    let count = batch * channels * height * width;
+    let weights = TestTensor::<4>::from_data(
+        TensorData::new(wave(count, 1.3), [batch, channels, height, width]),
+        &device,
+    );
+    let parameter = |phase| {
+        TestTensor::<1>::from_data(TensorData::new(wave(channels, phase), [channels]), &device)
+            .require_grad()
+    };
+    let (gamma, beta) = (parameter(2.1), parameter(0.4));
+    let (gamma_ref, beta_ref) = (parameter(2.1), parameter(0.4));
+
+    let x = TestTensor::<4>::from_data(
+        TensorData::new(wave(count, 0.0), [batch, height, width, channels]),
+        &device,
+    )
+    .permute([0, 3, 1, 2])
+    .require_grad();
+    let result = batch_norm_train(x.clone(), gamma.clone(), beta.clone(), 1e-5);
+    let grads = result.output.mul(weights.clone()).sum().backward();
+
+    let x_ref = TestTensor::<4>::from_data(x.clone().detach().into_data(), &device).require_grad();
+    let per_channel = |tensor: TestTensor<4>| {
+        tensor
+            .swap_dims(0, 1)
+            .reshape([channels, samples])
+            .mean_dim(1)
+            .reshape([1, channels, 1, 1])
+    };
+    let mean = per_channel(x_ref.clone());
+    let variance = per_channel(x_ref.clone().sub(mean.clone()).square());
+    let output_ref = batch_norm(
+        x_ref.clone(),
+        gamma_ref.clone(),
+        beta_ref.clone(),
+        mean.reshape([channels]),
+        variance.reshape([channels]),
+        1e-5,
+    );
+    let grads_ref = output_ref.mul(weights).sum().backward();
+
+    x.grad(&grads)
+        .unwrap()
+        .into_data()
+        .assert_approx_eq::<FloatElem>(&x_ref.grad(&grads_ref).unwrap().into_data(), tolerance);
+    gamma
+        .grad(&grads)
+        .unwrap()
+        .into_data()
+        .assert_approx_eq::<FloatElem>(&gamma_ref.grad(&grads_ref).unwrap().into_data(), tolerance);
+    beta.grad(&grads)
+        .unwrap()
+        .into_data()
+        .assert_approx_eq::<FloatElem>(&beta_ref.grad(&grads_ref).unwrap().into_data(), tolerance);
+}

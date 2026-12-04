@@ -4,10 +4,10 @@ use crate::{
 };
 use burn_backend::{
     ops::{
-        AttentionBackward, AttentionCache, AttentionModuleOptions, ConvOptions,
-        ConvTransposeOptions, DeformConv2dBackward, DeformConvOptions, InterpolateOptions,
-        MaxPool1dBackward, MaxPool1dWithIndices, MaxPool2dBackward, MaxPool2dWithIndices,
-        MaxPool3dBackward, MaxPool3dWithIndices, ModuleOps,
+        AttentionBackward, AttentionCache, AttentionModuleOptions, BatchNormTrainBackward,
+        ConvOptions, ConvTransposeOptions, DeformConv2dBackward, DeformConvOptions,
+        InterpolateOptions, MaxPool1dBackward, MaxPool1dWithIndices, MaxPool2dBackward,
+        MaxPool2dWithIndices, MaxPool3dBackward, MaxPool3dWithIndices, ModuleOps,
     },
     tensor::{FloatTensor, IntTensor},
 };
@@ -37,7 +37,86 @@ macro_rules! make_ops {
     };
 }
 
+/// The backward of batch normalization over the batch's statistics, run whole by the backend:
+/// decomposed here, its reductions over several axes would not fuse with its elementwise work.
+#[derive(new, Debug)]
+struct BatchNormTrainBackwardOps<B: FusionBackend> {
+    desc: CustomOpIr,
+    _b: PhantomData<B>,
+}
+
+impl<B: FusionBackend> Operation<B::FusionRuntime> for BatchNormTrainBackwardOps<B> {
+    fn execute(
+        &self,
+        handles: &mut HandleContainer<B::Handle>,
+    ) -> Result<(), crate::ExecutionError> {
+        let ([x, gamma, mean, variance, output_grad], [x_grad, gamma_grad, beta_grad]) =
+            self.desc.as_fixed();
+        let [ScalarIr::Float(epsilon)] = self.desc.scalars[..] else {
+            unreachable!("registered with its epsilon alone");
+        };
+        let backward = B::batch_norm_train_backward(
+            handles.get_float_tensor::<B>(x),
+            handles.get_float_tensor::<B>(gamma),
+            handles.get_float_tensor::<B>(mean),
+            handles.get_float_tensor::<B>(variance),
+            epsilon,
+            handles.get_float_tensor::<B>(output_grad),
+        );
+        handles.register_float_tensor::<B>(&x_grad.id, backward.x_grad);
+        handles.register_float_tensor::<B>(&gamma_grad.id, backward.gamma_grad);
+        handles.register_float_tensor::<B>(&beta_grad.id, backward.beta_grad);
+        Ok(())
+    }
+}
+
 impl<B: FusionBackend> ModuleOps<Fusion<B>> for Fusion<B> {
+    fn batch_norm_train_backward(
+        x: FloatTensor<Self>,
+        gamma: FloatTensor<Self>,
+        mean: FloatTensor<Self>,
+        variance: FloatTensor<Self>,
+        epsilon: f64,
+        output_grad: FloatTensor<Self>,
+    ) -> BatchNormTrainBackward<Self> {
+        let stream = StreamId::current();
+        let client = x.client.clone();
+        let outputs = [
+            TensorIr::uninit(client.create_empty_handle(), x.shape.clone(), x.dtype),
+            TensorIr::uninit(
+                client.create_empty_handle(),
+                gamma.shape.clone(),
+                gamma.dtype,
+            ),
+            TensorIr::uninit(
+                client.create_empty_handle(),
+                gamma.shape.clone(),
+                gamma.dtype,
+            ),
+        ];
+        let desc = CustomOpIr::with_scalars(
+            "batch_norm_train_backward",
+            &[
+                x.into_ir(),
+                gamma.into_ir(),
+                mean.into_ir(),
+                variance.into_ir(),
+                output_grad.into_ir(),
+            ],
+            &outputs,
+            vec![ScalarIr::Float(epsilon)],
+        );
+        let [x_grad, gamma_grad, beta_grad]: [_; 3] = client
+            .register(
+                stream,
+                OperationIr::Custom(desc.clone()),
+                BatchNormTrainBackwardOps::<B>::new(desc),
+            )
+            .try_into()
+            .expect("three gradients");
+        BatchNormTrainBackward::new(x_grad, gamma_grad, beta_grad)
+    }
+
     // linear and its backward ops fall back to the default ModuleOps impl,
     // which decomposes into matmul + add / matmul + sum. This preserves
     // downstream fusion in burn-cubecl-fusion, which matches on those
