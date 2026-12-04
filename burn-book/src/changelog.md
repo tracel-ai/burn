@@ -893,6 +893,7 @@ loading those checkpoints by filtering to `linear_inner` and `linear_outer`.
 - Add `CrossEntropyLossConfig::ignore_index` to exclude positions by target value, including
   negative sentinels such as PyTorch's `-100`, from both the loss and its normalizer.
   Both `ignore_index` and `pad_tokens` can designate values outside the class range.
+  Values outside the target dtype's range match no positions.
   **Breaking:** Add `ignore_index: None` to existing `CrossEntropyLossConfig` and
   `CrossEntropyLoss` struct literals to retain their behavior.
   [@dundysm](https://github.com/dundysm)

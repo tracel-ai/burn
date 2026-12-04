@@ -6,7 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use burn::module::{Content, DisplaySettings, ModuleDisplay};
 use burn::tensor::activation::log_softmax;
-use burn::tensor::{Bool, Device, Int, Tensor, assert_shape};
+use burn::tensor::{Bool, Device, Int, IntDType, Tensor, assert_shape};
 use burn::{config::Config, module::Module};
 
 #[cfg(not(feature = "std"))]
@@ -19,6 +19,7 @@ pub struct CrossEntropyLossConfig {
     /// Create padded cross entropy.
     ///
     /// Positions matching a pad token are excluded, even if the token is outside the class range.
+    /// A token outside the target dtype's range matches no positions.
     ///
     /// An entirely padded batch returns NaN, since the mean has no valid samples.
     pub pad_tokens: Option<Vec<usize>>,
@@ -27,6 +28,8 @@ pub struct CrossEntropyLossConfig {
     /// Positions whose target equals this value are excluded from both the loss and the
     /// normalizer, together with any `pad_tokens`. Unlike `pad_tokens` it may be negative, so the
     /// `-100` sentinel used by PyTorch and ONNX can be passed as is.
+    /// A value outside the target dtype's range matches no positions. For example,
+    /// `-100` matches no unsigned targets.
     ///
     /// Nothing is ignored by default: the sentinel must be set here for its positions to be
     /// excluded. Without it, a `-100` target is treated like any other out-of-range target, which
@@ -245,10 +248,23 @@ impl CrossEntropyLoss {
         self.pad_tokens
             .iter()
             .flatten()
-            .map(|token| *token as i64)
-            .chain(self.ignore_index)
-            .map(|value| targets.clone().equal_scalar(value))
+            .map(|&token| token as i128)
+            .chain(self.ignore_index.map(i128::from))
+            .filter_map(|value| Self::target_value_mask(targets.clone(), value))
             .reduce(|mask, value_mask| mask.bool_or(value_mask))
+    }
+
+    fn target_value_mask(targets: Tensor<1, Int>, value: i128) -> Option<Tensor<1, Bool>> {
+        Some(match IntDType::from(targets.dtype()) {
+            IntDType::I8 => targets.equal_scalar(i8::try_from(value).ok()?),
+            IntDType::I16 => targets.equal_scalar(i16::try_from(value).ok()?),
+            IntDType::I32 => targets.equal_scalar(i32::try_from(value).ok()?),
+            IntDType::I64 => targets.equal_scalar(i64::try_from(value).ok()?),
+            IntDType::U8 => targets.equal_scalar(u8::try_from(value).ok()?),
+            IntDType::U16 => targets.equal_scalar(u16::try_from(value).ok()?),
+            IntDType::U32 => targets.equal_scalar(u32::try_from(value).ok()?),
+            IntDType::U64 => targets.equal_scalar(u64::try_from(value).ok()?),
+        })
     }
 
     fn reduce_mean(
@@ -776,6 +792,25 @@ mod tests {
         loss_1
             .into_data()
             .assert_approx_eq::<FT>(&loss_2.into_data(), Tolerance::default());
+    }
+
+    #[rstest::rstest]
+    #[case::negative_sentinel_on_unsigned_targets(IntDType::U8, -100)]
+    #[case::sentinel_would_wrap_to_class_zero(IntDType::I32, 1_i64 << 32)]
+    fn unrepresentable_ignore_index_matches_no_targets(
+        #[case] dtype: IntDType,
+        #[case] value: i64,
+    ) {
+        let device = Default::default();
+        let logits = Tensor::<2>::from_data([[2.0, 0.0], [2.0, 0.0]], &device);
+        let targets = Tensor::<1, Int>::from_data([0, 1], (&device, dtype.into()));
+        let loss = CrossEntropyLossConfig::new()
+            .with_ignore_index(Some(value))
+            .init(&device)
+            .forward(logits, targets);
+
+        loss.into_data()
+            .assert_approx_eq::<FT>(&TensorData::from([1.126_928_f32]), Tolerance::default());
     }
 
     #[test]
