@@ -442,6 +442,11 @@ Reports also include the measured cost of a kernel launch.
   ([#6579](https://github.com/tracel-ai/burn/pull/6579))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
+#### IR backend handles
+
+Backend authors can now derive `burn_ir::IrBackend` when their tensor primitives retain their shape.
+Existing `BackendIr` implementations and imports continue to work.
+
 #### Matrix multiplication
 
 - Flex matrix multiplication now preserves empty batch dimensions when broadcasting against a batch

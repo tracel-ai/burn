@@ -44,6 +44,10 @@ Runtime dispatch uses a fixed backend catalog defined in
 `#[backend_extension]` extends the operations available on supported backends; it does not provide a
 mechanism for registering additional backends.
 
+Backends whose native tensor primitives retain their shape can derive `burn_ir::IrBackend` to
+convert float, integer, boolean, and quantized tensors to and from IR handles. Implement the trait
+manually when reconstructing a primitive requires the shape stored alongside its handle.
+
 ## Kernels and fusion
 
 `burn-cubecl` implements Burn's backend operations using local CubeCL kernels and reusable CubeK

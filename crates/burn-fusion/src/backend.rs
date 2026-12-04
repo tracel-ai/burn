@@ -12,7 +12,7 @@ use burn_backend::{
     PruneOptions, Pruned, SaveOptions, Shape, TensorMetadata, profile_with_tokens,
     tensor::{BoolTensor, Device, FloatTensor, IntTensor, QuantizedTensor},
 };
-use burn_ir::{BackendIr, HandleContainer, OperationIr, TensorHandle, TensorIr};
+use burn_ir::{HandleContainer, IrBackend, OperationIr, TensorHandle, TensorIr};
 use burn_std::device_handle::CallError;
 use serde::{Serialize, de::DeserializeOwned};
 use std::marker::PhantomData;
@@ -645,7 +645,7 @@ pub enum OperationRan {
 /// Trait that allows an existing [backend](Backend) to specify graph optimizations using
 /// [operation fuser](crate::OperationFuser).
 pub trait FusionBackend:
-    BackendIr<Handle = FusionHandle<Self::FusionRuntime>, Device = FusionDevice<Self::FusionRuntime>>
+    IrBackend<Handle = FusionHandle<Self::FusionRuntime>, Device = FusionDevice<Self::FusionRuntime>>
 {
     /// The runtime used for this backend.
     type FusionRuntime: FusionRuntime;
@@ -680,8 +680,8 @@ pub trait FusionBackend:
     ) -> Option<Vec<Box<dyn CollectivePart<Self>>>>;
 }
 
-// Fusion implements `BackendIr` to enable router backend usage.
-impl<B: FusionBackend> BackendIr for Fusion<B> {
+// Fusion implements `IrBackend` to enable router backend usage.
+impl<B: FusionBackend> IrBackend for Fusion<B> {
     type Handle = FusionTensor<B::FusionRuntime>;
 
     fn float_tensor(handle: TensorHandle<Self::Handle>) -> FloatTensor<Self> {

@@ -72,7 +72,7 @@ pub fn expand(model: &LazyTrait<'_>, gate: &TokenStream) -> TokenStream {
             /// methods given the same `#[fusion(id = ..)]` do.
             pub fn register<__B>(registry: &mut burn::backend::router_extension::CustomOpRegistry<__B>)
             where
-                __B: burn::backend::fusion::custom::BackendIr + #trait_name,
+                __B: burn::backend::fusion::custom::IrBackend + #trait_name,
             {
                 #(#registrations)*
             }
@@ -463,7 +463,7 @@ impl RemoteAdapterDerive {
         quote! {
             #gate
             #[allow(unused_variables)]
-            impl<#b: #support::BackendIr + #bounds> #support::RemoteValueAdapter<#b> for #name<#b> #where_clause {
+            impl<#b: #support::IrBackend + #bounds> #support::RemoteValueAdapter<#b> for #name<#b> #where_clause {
                 type Metadata = #metadata;
                 type Value = Self;
                 fn to_metadata(value: &Self) -> Self::Metadata { match value { #(#describe)* } }
