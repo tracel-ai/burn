@@ -1208,6 +1208,19 @@ loading those checkpoints by filtering to `linear_inner` and `linear_outer`.
 - Default the F-beta metric to F1 and require a finite, positive beta.
   ([#5965](https://github.com/tracel-ai/burn/pull/5965))
 
+#### Cross-entropy loss
+
+- Add `CrossEntropyLossConfig::ignore_index` to exclude positions by target value, including
+  negative sentinels such as PyTorch's `-100`, from both the loss and its normalizer.
+  Both `ignore_index` and `pad_tokens` can designate values outside the class range.
+  Values outside the target dtype's range match no positions.
+  **Breaking:** Add `ignore_index: None` to existing `CrossEntropyLossConfig` and
+  `CrossEntropyLoss` struct literals to retain their behavior.
+  [@dundysm](https://github.com/dundysm)
+
+- Accumulate masked and weighted cross-entropy means in `f32` for low-precision inputs so
+  that large loss sums or valid counts can yield a finite mean in the input dtype.
+
 #### CTC loss
 
 - Improve half-precision CTC loss accuracy. Fix CTC execution through router and remote backends
