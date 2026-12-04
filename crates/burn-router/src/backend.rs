@@ -202,6 +202,10 @@ impl<R: RouterChannel> Backend for BackendRouter<R> {
         get_client::<R>(device).measure_host_link(transfer, sizes)
     }
 
+    fn supports_dtype(device: &Self::Device, dtype: DType) -> bool {
+        get_client::<R>(device).supports_dtype(dtype)
+    }
+
     fn dtype_usage(device: &Self::Device, dtype: DType) -> burn_backend::DTypeUsageSet {
         let client = get_client::<R>(device);
         client.dtype_usage(dtype)

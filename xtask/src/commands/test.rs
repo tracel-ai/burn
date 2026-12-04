@@ -195,7 +195,7 @@ pub(crate) fn handle_backend_tests(
             "burn-backend-tests/flex,burn-backend-tests/cpu,burn-backend-tests/std",
             "burn-core/flex,burn-core/cpu,burn-core/std",
             "burn-dispatch/flex,burn-dispatch/cpu,burn-dispatch/std,burn-dispatch/autodiff",
-            "burn/flex,burn/cpu,burn/std,burn/autodiff,burn/extension,burn/optim",
+            "burn/flex,burn/cpu,burn/std,burn/autodiff,burn/extension,burn/external,burn/optim",
         ]
         .join(",");
         // Dispatch unit tests and transfer integration targets share the same CPU stack.

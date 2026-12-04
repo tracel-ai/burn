@@ -115,6 +115,36 @@ demonstrates a WGSL source kernel. The
 [macro reference source](https://github.com/tracel-ai/burn/blob/main/crates/burn-backend-extension/src/lib.rs)
 describes supported signatures, metadata validation, operation IDs, and scalar encodings.
 
+## Plug in an external backend
+
+Enable Burn's `external` feature and add the provider crate to your application's dependencies.
+Pass its backend type and native device to `Device::external`. For example, an application can
+select Flex through its own dependency on `burn-flex`:
+
+```rust,ignore
+use burn::tensor::{Device, Tensor};
+use burn_flex::{Flex, FlexDevice};
+
+let device = Device::external::<Flex>(FlexDevice)?;
+let x = Tensor::<1>::from_floats([1.0, 2.0], &device);
+let squares = x.clone() * x;
+```
+
+Each call to `Device::external` creates a distinct logical device, even for the same native
+device. Call `device.configure(...)` before creating tensors to set the default dtypes for that
+registration. The provider determines which dtypes it supports. Use `tensor.to_device(&device)`
+to move a tensor to it.
+With the `autodiff` feature enabled, use `device.autodiff()` to create a device for gradient
+tracking.
+
+A backend provider implements Burn's `Backend` and `burn_ir::IrBackend` traits. Eager backends
+like Flex can use `#[derive(burn_ir::IrBackend)]` when their tensor primitives carry their shapes.
+The derive stores each whole primitive in a `HandleKind<Self>`. CubeCL's `CubeBackend` implements
+the trait directly because its fusion runtime reconstructs a tensor from a `CubeFusionHandle`
+and the shape supplied by the IR.
+
+The external device interprets built-in operations locally as they are submitted.
+
 ## Remote
 
 Listing `Remote` beside `Fusion` runs the extension on Burn's remote backend without handwritten

@@ -37,7 +37,10 @@ facade names such as `Cuda` and `Wgpu` are aliases of `Cube`, not distinct exten
 Runtime dispatch uses a fixed backend catalog defined in
 `crates/burn-backend-extension/src/catalog.rs`, shared by generated and handwritten routing.
 `#[backend_extension]` extends the operations available on supported backends; it does not provide a
-mechanism for registering additional backends.
+mechanism for registering additional backends. Its `External` catalog entry routes operations
+from `Device::external::<B>` through a local `BackendRouter` to `TensorInterpreter<B>`. External
+providers implement `IrBackend`, which converts between the interpreter's handles and their native
+primitives. See [Plug in an external backend](https://burn.dev/books/burn/advanced/backend-extension/#plug-in-an-external-backend).
 
 ## Kernels and fusion
 

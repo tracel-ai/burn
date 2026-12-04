@@ -342,6 +342,16 @@ Reports also include the measured cost of a kernel launch.
   ([#6612](https://github.com/tracel-ai/burn/pull/6612))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
+#### External backends
+
+Enable `external` to run a backend from an ordinary Cargo dependency. Construct a device with
+`Device::external::<B>(device)?`. Each registration has its own dtype settings, including when two
+registrations use the same native device.
+
+Backend authors can derive `burn_ir::IrBackend` when their native primitives retain their shape.
+The existing `BackendIr` trait is now named `IrBackend`. Its old name remains available for
+existing implementations.
+
 #### Flex SIMD operations
 
 - Speed up Flex CPU F32 `exp`, `sigmoid`, and `softmax` with a SIMD `exp` within 2 ulp of libm, and

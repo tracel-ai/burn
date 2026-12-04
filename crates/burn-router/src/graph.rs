@@ -6,12 +6,12 @@
 //! client's cached optimization — it turns a recurring computation (e.g. a model block per step)
 //! into one registration plus cheap replays.
 
-use alloc::sync::Arc;
 use alloc::vec::Vec;
+use burn_std::sync::Arc;
 
 use burn_backend::Slice;
 use burn_ir::{
-    BackendIr, GraphBindings, GraphIr, IrVisitorMut, OperationIr, ScalarIr, TensorId, TensorIr,
+    GraphBindings, GraphIr, IrBackend, IrVisitorMut, OperationIr, ScalarIr, TensorId, TensorIr,
 };
 use hashbrown::HashMap;
 use portable_atomic::{AtomicU64, Ordering};
@@ -131,7 +131,7 @@ impl Graph {
     ///
     /// This is the executing counterpart of [`bind`](Self::bind): it hands
     /// each bound operation to [`TensorInterpreter::register_op`] in its original order.
-    pub fn replay<B: BackendIr>(
+    pub fn replay<B: IrBackend>(
         &self,
         interpreter: &mut TensorInterpreter<B>,
         bindings: GraphBindings,

@@ -1,0 +1,13 @@
+[package]
+name = "external-backend"
+edition.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+burn = { workspace = true, features = ["std", "external"] }
+# Use Flex as an ordinary backend dependency, selected by Device::external.
+burn-flex = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true
