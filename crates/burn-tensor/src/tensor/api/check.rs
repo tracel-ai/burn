@@ -1119,6 +1119,14 @@ impl TensorCheck {
         check
     }
 
+    pub(crate) fn mask_where<const D: usize>(tensor: &Shape, mask: &Shape, value: &Shape) -> Self {
+        let op = "Mask Where";
+        Self::Ok
+            .binary_ops_ew_shape::<D>(op, tensor, mask)
+            .binary_ops_ew_shape::<D>(op, tensor, value)
+            .binary_ops_ew_shape::<D>(op, mask, value)
+    }
+
     pub(crate) fn mask_select(shape: &Shape, shape_mask: &Shape) -> Self {
         let mut check = Self::Ok;
 
