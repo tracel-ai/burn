@@ -1,5 +1,5 @@
 use burn_backend::{DTypeUsageSet, tensor::Device};
-use burn_ir::BackendIr;
+use burn_ir::IrBackend;
 use burn_router::{CustomOpRegistry, TensorInterpreter};
 use std::{
     collections::HashMap,
@@ -40,7 +40,7 @@ const RESPONSE_CHANNEL_CAPACITY: usize = 64;
 /// stream is parked on a blocking op (a same-host transfer rendezvous or an all-reduce barrier).
 pub struct SessionManager<B, T>
 where
-    B: BackendIr,
+    B: IrBackend,
     T: TensorTransfer<B>,
 {
     /// All devices this server hosts, indexed by the device index the client selects at
@@ -60,7 +60,7 @@ where
 }
 
 /// A device this server hosts, with the lock its sessions' graph captures share.
-struct HostedDevice<B: BackendIr> {
+struct HostedDevice<B: IrBackend> {
     device: Device<B>,
     capture_lock: DeviceCaptureLock,
 }
@@ -73,7 +73,7 @@ struct Session {
 
 impl<B, T> SessionManager<B, T>
 where
-    B: BackendIr,
+    B: IrBackend,
     T: TensorTransfer<B>,
 {
     pub fn new(devices: Vec<Device<B>>, transfer: Arc<T>) -> Self {
@@ -191,7 +191,7 @@ where
 
 impl<B, T> SessionService for SessionManager<B, T>
 where
-    B: BackendIr,
+    B: IrBackend,
     T: TensorTransfer<B>,
 {
     /// One lock for both halves, so a `close` from another stream cannot land between them.

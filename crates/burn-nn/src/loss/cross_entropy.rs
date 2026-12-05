@@ -6,7 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use burn::module::{Content, DisplaySettings, ModuleDisplay};
 use burn::tensor::activation::log_softmax;
-use burn::tensor::{Bool, Device, Int, Tensor, assert_shape};
+use burn::tensor::{Bool, DType, Device, FloatDType, Int, IntDType, Tensor, assert_shape};
 use burn::{config::Config, module::Module};
 
 #[cfg(not(feature = "std"))]
@@ -18,17 +18,32 @@ use num_traits::Float;
 pub struct CrossEntropyLossConfig {
     /// Create padded cross entropy.
     ///
-    /// Prevents pad tokens from impacting loss calculation.
+    /// Positions matching a pad token are excluded, even if the token is outside the class range.
+    /// A token outside the target dtype's range matches no positions.
     ///
     /// An entirely padded batch returns NaN, since the mean has no valid samples.
     pub pad_tokens: Option<Vec<usize>>,
+    /// Target value that marks a position to ignore, like PyTorch's `ignore_index`.
+    ///
+    /// Positions whose target equals this value are excluded from both the loss and the
+    /// normalizer, together with any `pad_tokens`. Unlike `pad_tokens` it may be negative, so the
+    /// `-100` sentinel used by PyTorch and ONNX can be passed as is.
+    /// A value outside the target dtype's range matches no positions. For example,
+    /// `-100` matches no unsigned targets.
+    ///
+    /// Nothing is ignored by default: the sentinel must be set here for its positions to be
+    /// excluded. Without it, a `-100` target is treated like any other out-of-range target, which
+    /// is not validated.
+    ///
+    /// An entirely ignored batch returns NaN, since the mean has no valid samples.
+    pub ignore_index: Option<i64>,
     /// Create weighted cross-entropy.
     ///
     /// The loss of a specific sample will simply be given by: weight * log(p(x)) * 1,
     ///
     /// # Pre-conditions
     ///   - The order of the weight vector should correspond to the label integer assignment.
-    ///   - Targets assigned negative Int's will not be allowed.
+    ///   - Targets assigned negative Int's will not be allowed, except for `ignore_index`.
     pub weights: Option<Vec<f32>>,
 
     /// Create cross-entropy with label smoothing.
@@ -49,6 +64,7 @@ impl CrossEntropyLossConfig {
         self.assertions();
         CrossEntropyLoss {
             pad_tokens: self.pad_tokens.clone(),
+            ignore_index: self.ignore_index,
             weights: self
                 .weights
                 .as_ref()
@@ -82,6 +98,8 @@ impl CrossEntropyLossConfig {
 pub struct CrossEntropyLoss {
     /// Pad tokens to ignore in the loss calculation.
     pub pad_tokens: Option<Vec<usize>>,
+    /// Target value to ignore in the loss calculation.
+    pub ignore_index: Option<i64>,
     /// Weights for cross-entropy.
     pub weights: Option<Tensor<1>>,
     /// Label smoothing factor.
@@ -106,6 +124,7 @@ impl ModuleDisplay for CrossEntropyLoss {
 
         content
             .add("pad_tokens", &pad_tokens)
+            .add("ignore_index", &self.ignore_index)
             .add("weights", &self.weights)
             .add("smoothing", &self.smoothing)
             .add("logits", &self.logits)
@@ -129,9 +148,15 @@ impl CrossEntropyLoss {
     /// - targets: `[batch_size]`
     pub fn forward(&self, logits: Tensor<2>, targets: Tensor<1, Int>) -> Tensor<1> {
         Self::assertions(logits.clone(), targets.clone());
+        let mask = self.padding_mask(&targets);
+        // Gather and scatter need an in-range class even for rows excluded from the mean.
+        let targets = match &mask {
+            Some(mask) => targets.mask_fill(mask.clone(), 0),
+            None => targets,
+        };
         match self.smoothing {
-            Some(alpha) => self.forward_smoothed(logits, targets, alpha),
-            _ => self.forward_default(logits, targets),
+            Some(alpha) => self.forward_smoothed(logits, targets, mask, alpha),
+            _ => self.forward_default(logits, targets, mask),
         }
     }
 
@@ -139,9 +164,9 @@ impl CrossEntropyLoss {
         &self,
         logits: Tensor<2>,
         targets: Tensor<1, Int>,
+        mask: Option<Tensor<1, Bool>>,
         alpha: f32,
     ) -> Tensor<1> {
-        let mask = self.padding_mask(&targets);
         let tensor = if self.logits {
             log_softmax(logits, 1)
         } else {
@@ -168,10 +193,14 @@ impl CrossEntropyLoss {
         Self::reduce_mean(tensor, weights, mask)
     }
 
-    fn forward_default(&self, logits: Tensor<2>, targets: Tensor<1, Int>) -> Tensor<1> {
+    fn forward_default(
+        &self,
+        logits: Tensor<2>,
+        targets: Tensor<1, Int>,
+        mask: Option<Tensor<1, Bool>>,
+    ) -> Tensor<1> {
         let [batch_size] = targets.dims();
 
-        let mask = self.padding_mask(&targets);
         let target_indices = targets.clone().reshape([batch_size, 1]);
         let tensor = if self.logits {
             log_softmax(logits, 1).gather(1, target_indices)
@@ -216,11 +245,25 @@ impl CrossEntropyLoss {
     }
 
     fn padding_mask(&self, targets: &Tensor<1, Int>) -> Option<Tensor<1, Bool>> {
-        self.pad_tokens.as_ref().and_then(|pad_tokens| {
-            pad_tokens
-                .iter()
-                .map(|token| targets.clone().equal_scalar(*token as i64))
-                .reduce(|mask, token_mask| mask.bool_or(token_mask))
+        self.pad_tokens
+            .iter()
+            .flatten()
+            .map(|&token| token as i128)
+            .chain(self.ignore_index.map(i128::from))
+            .filter_map(|value| Self::target_value_mask(targets.clone(), value))
+            .reduce(|mask, value_mask| mask.bool_or(value_mask))
+    }
+
+    fn target_value_mask(targets: Tensor<1, Int>, value: i128) -> Option<Tensor<1, Bool>> {
+        Some(match IntDType::from(targets.dtype()) {
+            IntDType::I8 => targets.equal_scalar(i8::try_from(value).ok()?),
+            IntDType::I16 => targets.equal_scalar(i16::try_from(value).ok()?),
+            IntDType::I32 => targets.equal_scalar(i32::try_from(value).ok()?),
+            IntDType::I64 => targets.equal_scalar(i64::try_from(value).ok()?),
+            IntDType::U8 => targets.equal_scalar(u8::try_from(value).ok()?),
+            IntDType::U16 => targets.equal_scalar(u16::try_from(value).ok()?),
+            IntDType::U32 => targets.equal_scalar(u32::try_from(value).ok()?),
+            IntDType::U64 => targets.equal_scalar(u64::try_from(value).ok()?),
         })
     }
 
@@ -236,6 +279,14 @@ impl CrossEntropyLoss {
         let normalizer = weights.unwrap_or_else(|| tensor.ones_like());
         let tensor = Self::apply_mask(tensor, mask.clone());
         let normalizer = Self::apply_mask(normalizer, mask);
+
+        // Either sum can overflow in low precision even when their ratio is finite.
+        let dtype = tensor.dtype();
+        if matches!(dtype, DType::F16 | DType::BF16 | DType::Flex32) {
+            let numerator = tensor.cast(FloatDType::F32).sum().neg();
+            let denominator = normalizer.cast(FloatDType::F32).sum();
+            return (numerator / denominator).cast(dtype);
+        }
 
         tensor.sum().neg() / normalizer.sum()
     }
@@ -679,6 +730,156 @@ mod tests {
         assert!(loss.is_nan());
     }
 
+    #[test]
+    fn ignore_index_excludes_position_from_numerator_and_denominator() {
+        let device = Default::default();
+        let logits = Tensor::<2>::from_data(
+            TensorData::from([[0.0f32, 1.0, 0.5, 0.25], [2.0, 0.0, 0.0, 0.0]]),
+            &device,
+        );
+        let targets = Tensor::<1, Int>::from_data(TensorData::from([1i64, -100]), &device);
+
+        let loss = CrossEntropyLossConfig::new()
+            .with_ignore_index(Some(-100))
+            .init(&device)
+            .forward(logits, targets);
+
+        // Loss of the first row alone.
+        loss.into_data()
+            .assert_approx_eq::<FT>(&TensorData::from([0.894_771_5_f32]), Tolerance::default());
+    }
+
+    #[test]
+    fn ignore_index_matches_selecting_valid_rows() {
+        let (logits, _, _) = setup!();
+        let device = logits.device();
+        let targets = Tensor::<1, Int>::from_data(TensorData::from([2i64, -100, 4, 1]), &device);
+        let valid_indices = Tensor::<1, Int>::from_data(TensorData::from([0i64, 2, 3]), &device);
+        let valid_targets = Tensor::<1, Int>::from_data(TensorData::from([2i64, 4, 1]), &device);
+        let weights = vec![1.0, 2., 3., 4., 5.];
+
+        for smoothing in [None, Some(0.1)] {
+            for weights in [None, Some(weights.clone())] {
+                let config = CrossEntropyLossConfig::new()
+                    .with_smoothing(smoothing)
+                    .with_weights(weights);
+                let loss_1 = config
+                    .clone()
+                    .with_ignore_index(Some(-100))
+                    .init(&device)
+                    .forward(logits.clone(), targets.clone());
+                let loss_2 = config.init(&device).forward(
+                    logits.clone().select(0, valid_indices.clone()),
+                    valid_targets.clone(),
+                );
+
+                loss_1
+                    .into_data()
+                    .assert_approx_eq::<FT>(&loss_2.into_data(), Tolerance::default());
+            }
+        }
+    }
+
+    #[test]
+    fn ignore_index_and_pad_tokens_exclude_their_union() {
+        let (logits, _, _) = setup!();
+        let device = logits.device();
+        let targets = Tensor::<1, Int>::from_data(TensorData::from([2i64, -1, 5, 1]), &device);
+        let valid_indices = Tensor::<1, Int>::from_data(TensorData::from([0i64, 3]), &device);
+        let valid_targets = Tensor::<1, Int>::from_data(TensorData::from([2i64, 1]), &device);
+
+        let loss_1 = CrossEntropyLossConfig::new()
+            .with_ignore_index(Some(-1))
+            .with_pad_tokens(Some(vec![5]))
+            .init(&device)
+            .forward(logits.clone(), targets);
+        let loss_2 = CrossEntropyLossConfig::new()
+            .init(&device)
+            .forward(logits.select(0, valid_indices), valid_targets);
+
+        loss_1
+            .into_data()
+            .assert_approx_eq::<FT>(&loss_2.into_data(), Tolerance::default());
+    }
+
+    #[rstest::rstest]
+    #[case::negative_sentinel_on_unsigned_targets(IntDType::U32, -100)]
+    #[case::sentinel_would_wrap_to_class_zero(IntDType::I32, 1_i64 << 32)]
+    fn unrepresentable_ignore_index_matches_no_targets(
+        #[case] dtype: IntDType,
+        #[case] value: i64,
+    ) {
+        let device = Default::default();
+        let logits = Tensor::<2>::from_data([[2.0, 0.0], [2.0, 0.0]], &device);
+        let targets = Tensor::<1, Int>::from_data([0, 1], (&device, dtype.into()));
+        let loss = CrossEntropyLossConfig::new()
+            .with_ignore_index(Some(value))
+            .init(&device)
+            .forward(logits, targets);
+
+        loss.into_data()
+            .assert_approx_eq::<FT>(&TensorData::from([1.126_928_f32]), Tolerance::default());
+    }
+
+    #[test]
+    fn masked_f16_mean_preserves_large_loss_sums_and_valid_counts() {
+        let device = Default::default();
+        let num_targets = 65_536;
+        let probs = Tensor::<2>::from_data([[0.25, 0.75]], (&device, DType::F16))
+            .repeat_dim(0, num_targets);
+        let targets = Tensor::<1, Int>::zeros([num_targets], &device);
+        let loss = CrossEntropyLossConfig::new()
+            .with_logits(false)
+            .with_ignore_index(Some(-100))
+            .init(&device)
+            .forward(probs, targets);
+
+        assert_eq!(loss.dtype(), DType::F16);
+        assert!((loss.into_scalar::<f32>() - core::f32::consts::LN_2 * 2.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn entirely_ignored_batch_returns_nan() {
+        let device = Default::default();
+        let input = Tensor::<2>::from_data(
+            TensorData::from([[0.7f32, 0.2, 0.1], [0.1, 0.2, 0.7]]),
+            &device,
+        );
+        let targets = Tensor::<1, Int>::from_data(TensorData::from([-100i64, -100]), &device);
+
+        let loss = CrossEntropyLossConfig::new()
+            .with_ignore_index(Some(-100))
+            .init(&device)
+            .forward(input, targets)
+            .into_scalar::<FT>();
+
+        assert!(loss.is_nan());
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn ignored_targets_have_zero_gradient() {
+        let device = Device::default().autodiff();
+        let logits = Tensor::<2>::from_data(
+            TensorData::from([[2.0f32, 0.0, -1.0], [0.0, 0.0, 0.0]]),
+            &device,
+        )
+        .require_grad();
+        let targets = Tensor::<1, Int>::from_data(TensorData::from([0i64, -100]), &device);
+
+        let loss = CrossEntropyLossConfig::new()
+            .with_ignore_index(Some(-100))
+            .init(&device)
+            .forward(logits.clone(), targets);
+        let grads = loss.backward();
+        let grads_logits = logits.grad(&grads).unwrap();
+
+        let expected = TensorData::from([[-0.1562053f32, 0.1141952, 0.04201007], [0.0, 0.0, 0.0]]);
+        grads_logits
+            .into_data()
+            .assert_approx_eq::<FT>(&expected, Tolerance::relative(1e-4));
+    }
+
     #[cfg(feature = "std")]
     #[test]
     fn padded_targets_have_zero_gradient_without_scaling_valid_gradients() {
@@ -712,7 +913,7 @@ mod tests {
 
         assert_eq!(
             alloc::format!("{loss}"),
-            "CrossEntropyLoss {pad_tokens: None, weights: Tensor {rank: 1, shape: [3]}, smoothing: 0.5, logits: true}"
+            "CrossEntropyLoss {pad_tokens: None, ignore_index: None, weights: Tensor {rank: 1, shape: [3]}, smoothing: 0.5, logits: true}"
         );
     }
 }

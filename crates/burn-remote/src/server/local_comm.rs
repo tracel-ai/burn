@@ -19,7 +19,7 @@ use crate::shared::{
     LocalAllReducePart, LocalCollectiveId, LocalTransferId, SessionId, TransferCapability,
 };
 use burn_backend::tensor::{Device, FloatTensor};
-use burn_ir::{BackendIr, HandleKind, TensorError};
+use burn_ir::{HandleKind, IrBackend, TensorError};
 use burn_std::id::StreamId;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -27,7 +27,7 @@ use tokio::sync::{Mutex, Notify, oneshot};
 
 /// A primitive parked in the registry, tagged with the session that exposed it so the entry can
 /// be reclaimed if that session goes away before its target takes it.
-struct Pending<B: BackendIr> {
+struct Pending<B: IrBackend> {
     source: SessionId,
     tensor: Exposed<B>,
 }
@@ -37,19 +37,19 @@ struct Pending<B: BackendIr> {
 pub type Exposed<B> = Result<HandleKind<B>, TensorError>;
 
 /// A member that has handed its tensor to an all-reduce, waiting for its result.
-struct ArrivedMember<B: BackendIr> {
+struct ArrivedMember<B: IrBackend> {
     tensor: FloatTensor<B>,
     result: oneshot::Sender<Result<FloatTensor<B>, String>>,
 }
 
 /// The members of one all-reduce that have arrived, by member, with its members' sessions.
-struct Gathering<B: BackendIr> {
+struct Gathering<B: IrBackend> {
     sessions: Vec<SessionId>,
     arrived: Vec<Option<ArrivedMember<B>>>,
 }
 
 /// The all-reduces of this server's sessions that are gathering their members or failed.
-struct AllReduces<B: BackendIr> {
+struct AllReduces<B: IrBackend> {
     gathering: HashMap<LocalCollectiveId, Gathering<B>>,
     /// Kept for the server's lifetime: a member still to come can arrive at any time.
     failed: HashMap<LocalCollectiveId, String>,
@@ -57,7 +57,7 @@ struct AllReduces<B: BackendIr> {
     closed_sessions: HashSet<SessionId>,
 }
 
-impl<B: BackendIr> AllReduces<B> {
+impl<B: IrBackend> AllReduces<B> {
     /// Hand `member` over for `part`: every member once the last arrives, nothing while some are
     /// still to come.
     fn arrive(
@@ -142,7 +142,7 @@ impl<B: BackendIr> AllReduces<B> {
 }
 
 /// Rendezvous registry for same-host communication, keyed by [`LocalTransferId`].
-pub(crate) struct LocalCommService<B: BackendIr> {
+pub(crate) struct LocalCommService<B: IrBackend> {
     /// Primitives exposed by source sessions, waiting to be taken by their target.
     pending: Mutex<HashMap<LocalTransferId, Pending<B>>>,
     all_reduces: Mutex<AllReduces<B>>,
@@ -155,7 +155,7 @@ pub(crate) struct LocalCommService<B: BackendIr> {
     link_grants: Mutex<HashMap<TransferCapability, (SessionId, Device<B>)>>,
 }
 
-impl<B: BackendIr> LocalCommService<B> {
+impl<B: IrBackend> LocalCommService<B> {
     pub fn new(hosted_devices: usize) -> Self {
         Self {
             pending: Mutex::new(HashMap::new()),

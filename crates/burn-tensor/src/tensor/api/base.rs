@@ -450,9 +450,9 @@ where
 
     /// Transpose the tensor.
     ///
-    /// For a 2D tensor, this is the standard matrix transpose. For `D > 2`, the transpose is
-    /// applied on the last two dimensions. For example, the transpose of a tensor with shape
-    /// `[1, 2, 3, 4]` will have shape `[1, 2, 4, 3]`.
+    /// For a 2D tensor, this is the standard matrix transpose. For `D > 2`, it swaps the last
+    /// two dimensions. For example, a tensor with shape `[1, 2, 3, 4]` becomes `[1, 2, 4, 3]`.
+    /// For a 1D tensor, the transpose is the identity.
     ///
     /// See also [`permute`](Tensor::permute).
     ///
@@ -480,6 +480,9 @@ where
     /// println!("{transposed}");
     /// ```
     pub fn transpose(self) -> Tensor<D, K> {
+        if D == 1 {
+            return self;
+        }
         Tensor::new(K::transpose(self.primitive))
     }
 
@@ -3832,10 +3835,6 @@ impl<const D: usize, K: Basic> burn_capture::CaptureTensor for Tensor<D, K> {
                 burn_dispatch::BackendTensor::Int(tensor) => tensor.id(),
                 burn_dispatch::BackendTensor::Bool(tensor) => tensor.id(),
                 burn_dispatch::BackendTensor::Quantized(tensor) => tensor.id(),
-                #[cfg(feature = "autodiff")]
-                burn_dispatch::BackendTensor::Autodiff(_) => {
-                    panic!("Capture tensors do not support autodiff")
-                }
             },
             _ => panic!("Tensor is not allocated on CaptureBackend"),
         }

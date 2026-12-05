@@ -125,3 +125,29 @@ fn backward_rejects_an_untracked_transfer() {
     assert!(!moved.is_tracked());
     let _ = moved.backward();
 }
+
+#[test]
+#[should_panic(expected = "Gradient must use the tensor's inner backend")]
+fn grad_replace_rejects_a_different_concrete_backend() {
+    let x = Tensor::<1>::from_floats([2.0], &Device::cpu().autodiff()).require_grad();
+    let mut grads = (x.clone() * x.clone()).backward();
+    x.grad_replace(&mut grads, Tensor::from_floats([1.0], &Device::flex()));
+}
+
+#[test]
+fn distributed_parameter_must_use_the_loss_backend() {
+    let x = Tensor::<1>::from_floats([2.0], &Device::cpu().autodiff())
+        .require_grad()
+        .set_distributed(burn_backend::distributed::DistributedParamId::new());
+    let square = x.clone() * x.clone();
+    let moved = square.clone().to_device(&Device::flex().autodiff());
+    let invalid = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        (moved.clone() * moved).backward()
+    }));
+    assert!(invalid.is_err());
+    let grads = (square * x.clone()).backward();
+    x.grad(&grads)
+        .unwrap()
+        .into_data()
+        .assert_eq(&TensorData::from([12.0f32]), false);
+}
