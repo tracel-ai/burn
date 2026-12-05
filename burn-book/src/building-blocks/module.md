@@ -674,6 +674,7 @@ Interpolate2dConfig::new()
 | `MarginRankingLoss`      | `nn.MarginRankingLoss`            |
 | `MseLoss`                | `nn.MSELoss`                      |
 | `MultiMarginLoss`        | `nn.MultiMarginLoss`              |
+| `PinballLoss`            | _No direct equivalent_            |
 | `PoissonNllLoss`         | `nn.PoissonNLLLoss`               |
 | `RNNTLoss`               | `torchaudio.functional.rnnt_loss` |
 | `SmoothL1Loss`           | `nn.SmoothL1Loss`                 |
