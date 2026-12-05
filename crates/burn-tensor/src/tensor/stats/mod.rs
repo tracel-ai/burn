@@ -36,8 +36,10 @@ pub fn var_with_mean_n<const D: usize>(
 pub fn median<const D: usize>(tensor: Tensor<D>, dim: usize) -> Tensor<D> {
     let total_elem_numbers = tensor.dims()[dim];
     // `sort` orders NaN like any other value, so the middle element can be finite even when the
-    // slice contains NaN.
-    let has_nan = tensor.clone().is_nan().any_dim(dim);
+    // slice contains NaN. For such a slice, `max_dim` gives the first NaN, so the gradient flows
+    // to that element, as in `median_with_indices`.
+    let nan_values = tensor.clone().max_dim(dim);
+    let has_nan = nan_values.clone().is_nan();
     let sorted_tensor = tensor.sort(dim);
 
     // Following the PyTorch behavior:
@@ -50,7 +52,7 @@ pub fn median<const D: usize>(tensor: Tensor<D>, dim: usize) -> Tensor<D> {
     let median_index = (total_elem_numbers - 1) / 2;
     sorted_tensor
         .narrow(dim, median_index, 1)
-        .mask_fill(has_nan, f32::NAN)
+        .mask_where(has_nan, nan_values)
 }
 
 pub fn median_with_indices<const D: usize>(
