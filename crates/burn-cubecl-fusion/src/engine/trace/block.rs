@@ -516,22 +516,56 @@ impl LocalVariablePool {
     }
 
     fn create(&mut self, precision: FuseType, tensor_id: TensorId) -> FuseArg {
-        if let Some(indexes) = self.values.get_mut(&precision) {
-            let new_index = indexes.len();
-            indexes.insert(tensor_id, new_index);
-            return FuseArg::BlockLocal {
-                pos: new_index,
-                ty: precision,
-            };
-        }
-
-        let new_index = 0;
-        self.values
-            .insert(precision, BTreeMap::from_iter([(tensor_id, new_index)]));
-
+        // F32 and Flex32 have distinct declared types but share the l_f32 registry.
+        let other = match precision {
+            FuseType::F32 => self.values.get(&FuseType::Flex32),
+            FuseType::Flex32 => self.values.get(&FuseType::F32),
+            _ => None,
+        };
+        let shared = other.map_or(0, BTreeMap::len);
+        let indexes = self.values.entry(precision).or_default();
+        let next = shared + indexes.len();
         FuseArg::BlockLocal {
-            pos: new_index,
+            pos: *indexes.entry(tensor_id).or_insert(next),
             ty: precision,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn position(arg: FuseArg) -> (usize, FuseType) {
+        match arg {
+            FuseArg::BlockLocal { pos, ty } => (pos, ty),
+            other => panic!("expected a block local, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn f32_and_flex32_locals_never_share_a_position() {
+        let mut pool = LocalVariablePool::default();
+        for (i, ty) in [
+            FuseType::Flex32,
+            FuseType::F32,
+            FuseType::Flex32,
+            FuseType::F32,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = TensorId::new(i as u64);
+            assert_eq!(position(pool.create(ty, id)), (i, ty));
+            assert_eq!(pool.get(ty, id).map(position), Some((i, ty)));
+            assert_eq!(pool.get_any_precision(id).map(position), Some((i, ty)));
+        }
+        let id = TensorId::new(0);
+        assert!(pool.get(FuseType::F32, id).is_none());
+        assert_eq!(
+            position(pool.create(FuseType::Flex32, id)),
+            (0, FuseType::Flex32)
+        );
+        assert_eq!(position(pool.create(FuseType::I32, id)), (0, FuseType::I32));
     }
 }
