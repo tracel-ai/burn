@@ -1181,11 +1181,25 @@ binary_func!(fmod, fmod_vector::<C, N>, Float);
 /// `fmod(x, ±inf)` is `x` for a finite `x` and NaN for an infinite one. Targets disagree on `%`
 /// there: WGSL and Vulkan allow `x - y * trunc(x / y)`, which is NaN for a finite `x`, and NVPTX
 /// returns `x` even when `x` is infinite. So that case is handled explicitly.
+///
+/// That same expansion is one step low on some Intel Vulkan devices when `x / y` is an integer.
+/// Division rounds down by an ulp, so `|x % y|` equals `|y|` instead of `0`. A remainder whose
+/// magnitude is at least the divisor's is reduced by one divisor, keeping the remainder's sign.
 #[cube]
 fn fmod_vector<F: Float, N: Size>(lhs: Vector<F, N>, rhs: Vector<F, N>) -> Vector<F, N> {
     let nan = Vector::new(F::new(f64::NAN));
     let inf_divisor = select_many(Vector::is_inf(lhs), nan, lhs);
-    select_many(Vector::is_inf(rhs), inf_divisor, lhs % rhs)
+
+    let rem = lhs % rhs;
+    let abs_rem = Vector::abs(rem);
+    let abs_rhs = Vector::abs(rhs);
+    let zero = Vector::zero();
+    let negative = rem.less_than(&zero);
+    let reduced_mag = abs_rem - abs_rhs;
+    let reduced = select_many(negative, -reduced_mag, reduced_mag);
+    let in_range = select_many(abs_rem.greater_equal(&abs_rhs), reduced, rem);
+
+    select_many(Vector::is_inf(rhs), inf_divisor, in_range)
 }
 
 unary_func!(is_nan, Vector::<C, N>::is_nan, Float);

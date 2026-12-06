@@ -897,6 +897,13 @@ own a random generator.
   validation error. ([#6211](https://github.com/tracel-ai/burn/pull/6211))
   [@onenewcode](https://github.com/onenewcode)
 
+#### Tensor fmod
+
+- Fix `fmod` and `fmod_scalar` on Vulkan returning the divisor instead of zero when the dividend
+  is an exact multiple of the divisor. This showed up on Intel integrated GPUs.
+  ([issue #6740](https://github.com/tracel-ai/burn/issues/6740))
+  [@Gavinbombay](https://github.com/Gavinbombay)
+
 #### Tensor gathering and scattering
 
 - Allow `gather` and `scatter` indices smaller than the tensor on dimensions other than `dim`
