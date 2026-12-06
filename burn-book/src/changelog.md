@@ -1443,7 +1443,7 @@ let pack_tensor = tensor.into_pack();
 - Read a file holding a single tensor (`torch.save(tensor, path)`), or a top-level key holding
   one, as that tensor under the empty name `""` instead of rejecting it. A list or tuple of
   tensors is read with its tensors named by index (`0`, `1`, ...).
-  ([#6760](https://github.com/tracel-ai/burn/issues/6760))
+  ([#6761](https://github.com/tracel-ai/burn/pull/6761))
 
 #### SafeTensors loading
 
