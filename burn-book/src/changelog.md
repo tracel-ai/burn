@@ -1440,6 +1440,11 @@ let pack_tensor = tensor.into_pack();
 
 - Fix loading ZIP64 checkpoints affected by ZIP archive offset detection.
 
+- Read a file holding a single tensor (`torch.save(tensor, path)`), or a top-level key holding
+  one, as that tensor under the empty name `""` instead of rejecting it. A list or tuple of
+  tensors is read with its tensors named by index (`0`, `1`, ...).
+  ([#6760](https://github.com/tracel-ai/burn/issues/6760))
+
 #### SafeTensors loading
 
 - Avoid repeated SafeTensors header parsing when loading models with many tensors.

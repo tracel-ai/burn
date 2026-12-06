@@ -1397,7 +1397,7 @@ fn test_top_level_key_that_is_not_a_dict() {
     let err = PytorchReader::with_top_level_key(&path, "epoch").expect_err("epoch is an int");
     assert!(
         err.to_string()
-            .contains("does not hold a dictionary, found int"),
+            .contains("does not hold a dictionary, list, tuple or tensor, found int"),
         "unexpected error: {err}"
     );
 
@@ -1417,6 +1417,40 @@ fn test_root_that_is_not_a_dict() {
             .contains("at the root of the PyTorch file, found int"),
         "unexpected error: {err}"
     );
+}
+
+#[test]
+fn test_bare_tensor_at_root() {
+    // torch.save(tensor, path): the root is the tensor itself, read under the empty name.
+    let reader = PytorchReader::new(test_data_path("bare_tensor.pt")).unwrap();
+    assert_eq!(reader.keys(), [""]);
+    let tensor = reader.get("").unwrap();
+    assert_eq!(tensor.name, "");
+    assert_eq!(tensor.dtype(), DType::F32);
+    assert_eq!(tensor.shape(), [3, 1, 2]);
+    assert_eq!(read_as::<f32>(tensor), [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+}
+
+#[test]
+fn test_top_level_key_that_holds_a_tensor() {
+    // Selecting a key follows the same rule: the selected tensor is read under the empty name.
+    let reader = PytorchReader::with_top_level_key(test_data_path("float32.pt"), "tensor").unwrap();
+    assert_eq!(reader.keys(), [""]);
+    assert_eq!(
+        read_as::<f32>(reader.get("").unwrap()),
+        [1.0, 2.5, -3.7, 0.0]
+    );
+}
+
+#[test]
+fn test_tensor_list_at_root() {
+    // torch.save([a, b], path): the tensors are named by their index in the list.
+    let reader = PytorchReader::new(test_data_path("tensor_list.pt")).unwrap();
+    let mut keys = reader.keys();
+    keys.sort();
+    assert_eq!(keys, ["0", "1"]);
+    assert_eq!(read_as::<f32>(reader.get("0").unwrap()), [1.0, 2.0]);
+    assert_eq!(read_as::<f32>(reader.get("1").unwrap()), [3.0, 4.0, 5.0]);
 }
 
 /// `reader` holds the same tensors as `expected`: the same names, and for each the same
