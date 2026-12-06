@@ -2,23 +2,23 @@
 few-rows: 83 candidates, checksum 1382d4343aafe1d22cf6c0f696977d82
 many-rows: 428 candidates, checksum d57d85f78ceb4f61e5bc597baf7093c2
 block-scaled: 3 candidates, checksum e3dce45dd2181fc6478b228c4bb0646
-few-rows-block-scaled: 84 candidates, checksum d67ddf96e48698f4f8b6469336c397f3
+few-rows-block-scaled: 84 candidates, checksum bebd345bec25601d08f0b91e98ccb515
 
 # h100
 few-rows: 83 candidates, checksum 1382d4343aafe1d22cf6c0f696977d82
 many-rows: 442 candidates, checksum e5ea058f2604b4dfeb7d6301965f0e14
 block-scaled: 3 candidates, checksum e3dce45dd2181fc6478b228c4bb0646
-few-rows-block-scaled: 84 candidates, checksum d67ddf96e48698f4f8b6469336c397f3
+few-rows-block-scaled: 84 candidates, checksum bebd345bec25601d08f0b91e98ccb515
 
 # h100 with nvfp4
 few-rows: 83 candidates, checksum 1382d4343aafe1d22cf6c0f696977d82
 many-rows: 442 candidates, checksum e5ea058f2604b4dfeb7d6301965f0e14
 block-scaled: 21 candidates, checksum f0632a132408d62d57a9356c6c5528ce
-few-rows-block-scaled: 102 candidates, checksum aff9cccda34866af9e19cf9939f7fc78
+few-rows-block-scaled: 102 candidates, checksum ebd11d223d79114a0ba2bf9af857540c
 
 # wgpu without subgroups
 few-rows: 90 candidates, checksum d0f76cffbc9230aadda1dc29f620061b
 many-rows: 214 candidates, checksum e0f32f54ecde75d8fff091823618de6e
 block-scaled: 3 candidates, checksum e3dce45dd2181fc6478b228c4bb0646
-few-rows-block-scaled: 91 candidates, checksum 6724754b0e91b062e15a7eb9fa2b297a
+few-rows-block-scaled: 91 candidates, checksum 32ead74a8994fd51156881ab9b8ed232
 
