@@ -6,8 +6,8 @@ use core::time::Duration;
 use cubecl::{
     config::{CubeClRuntimeConfig, RuntimeConfig, autotune::AutotuneLevel},
     tune::{
-        AutotuneKey, BoundReach, Bounds, BoundsGenerator, OrderedSettings, Patience, Thresholds, TunableSet,
-        TuneGroup, TuneInputs,
+        AutotuneKey, BoundReach, Bounds, BoundsGenerator, OrderedSettings, Patience, Thresholds,
+        TunableSet, TuneGroup, TuneInputs,
     },
 };
 
