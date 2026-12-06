@@ -6,7 +6,7 @@ use core::time::Duration;
 use cubecl::{
     config::{CubeClRuntimeConfig, RuntimeConfig, autotune::AutotuneLevel},
     tune::{
-        AutotuneKey, Bounds, BoundsGenerator, OrderedSettings, Patience, Thresholds, TunableSet,
+        AutotuneKey, BoundReach, Bounds, BoundsGenerator, OrderedSettings, Patience, Thresholds, TunableSet,
         TuneGroup, TuneInputs,
     },
 };
@@ -25,6 +25,7 @@ pub fn raced_group<K: AutotuneKey>(name: &str) -> TuneGroup<K> {
         |_key| RACED_PRIORITY,
         OrderedSettings {
             patience: Patience::for_level(&CubeClRuntimeConfig::get().autotune.level),
+            bound_reach: BoundReach::Batch,
         },
     )
 }
