@@ -363,6 +363,7 @@ impl TensorData {
 
         let mut num_diff = 0;
         let max_num_diff = 5;
+        let mut largest_diff = None;
 
         for (i, (a, b)) in iter.enumerate() {
             //if they are both nan, then they are equally nan
@@ -376,9 +377,19 @@ impl TensorData {
             }
 
             if !tolerance.approx_eq(F::from(a).unwrap(), F::from(b).unwrap()) {
+                let (x, y) = (
+                    ToPrimitive::to_f64(&a).unwrap(),
+                    ToPrimitive::to_f64(&b).unwrap(),
+                );
+                let diff_abs = (x - y).abs();
+                // Halving the inputs distinguishes differences that overflow from true infinity.
+                let half_diff = diff_abs.is_infinite().then(|| (x * 0.5 - y * 0.5).abs());
+                let rank = (diff_abs, half_diff);
+                if !diff_abs.is_nan() && largest_diff.is_none_or(|(_, largest)| rank > largest) {
+                    largest_diff = Some((i, rank));
+                }
                 // Only print the first 5 different values.
                 if num_diff < max_num_diff {
-                    let diff_abs = ToPrimitive::to_f64(&(a - b).abs()).unwrap();
                     let max = F::max(a.abs(), b.abs());
                     let diff_rel = diff_abs / ToPrimitive::to_f64(&max).unwrap();
 
@@ -396,6 +407,15 @@ impl TensorData {
 
         if num_diff >= max_num_diff {
             message += format!("\n{} more errors...", num_diff - 5).as_str();
+        }
+        if let Some((i, (diff, half_diff))) = largest_diff {
+            let magnitude = if half_diff.is_some_and(f64::is_finite) {
+                String::from("greater than f64::MAX")
+            } else {
+                format!("{diff:.2e}")
+            };
+            message +=
+                format!("\n  => Largest absolute difference: {magnitude} at position {i}").as_str();
         }
 
         if !message.is_empty() {
@@ -518,6 +538,52 @@ mod tests {
         let data2 = TensorData::from([[3.031, 5.0, 6.0]]);
 
         data1.assert_approx_eq::<f32>(&data2, Tolerance::absolute(1e-2));
+    }
+
+    #[test]
+    fn should_report_largest_approx_mismatch_after_first_five() {
+        let actual = TensorData::from([f32::NAN, 1.0, 2.0, 3.0, 4.0, -9.0, 9.0]);
+        let expected = TensorData::from([0.0f32; 7]);
+        let message = actual
+            .check_approx_eq::<f32>(&expected, Tolerance::absolute(0.0))
+            .unwrap_err();
+
+        assert!(message.contains("Position 0: NaN"), "{message}");
+        assert!(message.contains("2 more errors"), "{message}");
+        assert!(
+            message.contains("Largest absolute difference: 9.00e0 at position 5"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn should_distinguish_overflowing_and_infinite_approx_mismatches() {
+        let actual = TensorData::from([f64::MAX, f64::MAX, f64::INFINITY]);
+        for (last, largest) in [
+            (f64::INFINITY, "greater than f64::MAX at position 1"),
+            (0.0, "inf at position 2"),
+        ] {
+            let expected = TensorData::from([-f64::MAX * 0.5, -f64::MAX, last]);
+            let message = actual
+                .check_approx_eq::<f64>(&expected, Tolerance::absolute(0.0))
+                .unwrap_err();
+
+            assert!(message.ends_with(largest), "{message}");
+        }
+    }
+
+    #[test]
+    fn should_report_largest_approx_mismatch_beyond_half_precision_range() {
+        let actual = TensorData::from([-60_000.0f32, -60_000.0]);
+        let expected = TensorData::from([20_000.0f32, 60_000.0]);
+        let message = actual
+            .check_approx_eq::<f16>(&expected, Tolerance::absolute(0.0))
+            .unwrap_err();
+
+        assert!(
+            message.contains("Largest absolute difference: 1.20e5 at position 1"),
+            "{message}"
+        );
     }
 
     #[test]
