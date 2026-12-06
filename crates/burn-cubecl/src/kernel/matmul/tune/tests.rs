@@ -4,7 +4,7 @@
 use super::MatmulAutotuneGroups;
 use super::candidate::MatmulTuneCandidate;
 use super::packed_candidate::MatmulPackedTuneCandidate;
-use super::{block_scaled, few_rows, many_rows};
+use super::{block_scaled, few_rows, few_rows_block_scaled, many_rows};
 use crate::tune::{CandidatePriority, Predictor, TuneCandidate};
 use cubecl::features::MmaConfig;
 use cubecl::ir::{ElemType, FloatKind};
@@ -295,6 +295,10 @@ fn render_all() -> String {
             (
                 "block-scaled",
                 block_scaled::candidates(Predictor::described(hw.clone()), groups),
+            ),
+            (
+                "few-rows-block-scaled",
+                few_rows_block_scaled::candidates(Predictor::described(hw.clone()), groups),
             ),
         ] {
             out.push_str(&format!(
