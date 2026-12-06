@@ -178,6 +178,10 @@ impl<B: Backend, C: CheckpointStrategy> Backend for Autodiff<B, C> {
         B::memory_cleanup(device)
     }
 
+    fn release_device(device: &Self::Device) {
+        B::release_device(device)
+    }
+
     fn device_description(device: &Self::Device) -> Option<DeviceDescription> {
         B::device_description(device)
     }
