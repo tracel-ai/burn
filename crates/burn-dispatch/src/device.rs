@@ -617,7 +617,7 @@ impl DispatchDevice {
     }
 
     /// Encode variant ID and backend type ID into a unique `type_id`.
-    fn encode_type_id(&self, backend_type_id: u16) -> u16 {
+    pub(crate) fn encode_type_id(&self, backend_type_id: u16) -> u16 {
         // Use the lower 8 bits for the backend's internal type ID
         let internal_type_id = backend_type_id & INTERNAL_ID_MASK;
         // Use the upper 8 bits for the DispatchDevice/DispatchDeviceId

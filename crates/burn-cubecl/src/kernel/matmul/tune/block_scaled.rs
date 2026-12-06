@@ -1,5 +1,5 @@
 use super::base::{
-    MatmulAutotuneGroups, MatmulProduct, MatmulTunables, RoutineIdentity, candidate_list,
+    MatmulAutotuneGroups, MatmulProduct, MatmulTunable, MatmulTunables, candidate_list,
 };
 use super::floor;
 use crate::tune::Predictor;
@@ -11,7 +11,7 @@ use cubek::matmul::kernels::tensor::PlainTensor;
 use cubek::matmul::kernels::{
     CubeStagedMatmulRoutine, CubeStagedMatmulRoutineBlueprint, CubeStagedMatmulRoutineSettings,
     CubeStagedTmaStoredMatmulRoutine, MatmulRoutine, MatmulRoutineProblem, MatmulRoutineSettings,
-    MatmulTensors, MatmulTuneKey,
+    MatmulTensors,
 };
 use cubek::microkernel::matmul::cube::CubeStagedMicrokernel;
 use cubek::std::Hardware;
@@ -33,42 +33,41 @@ pub(super) fn candidates(predictor: Predictor, _groups: MatmulAutotuneGroups) ->
     let hw = predictor.hardware().clone();
     let mut autotune = candidate_list();
     let group = autotune.group("block-scaled", GroupPriority::DEFAULT);
-    let staged = CubeStagedMatmulRoutine.block_scaled_settings(&hw);
-    let tma_stored = CubeStagedTmaStoredMatmulRoutine.block_scaled_settings(&hw);
-    let autotune = staged.into_iter().fold(autotune, |autotune, settings| {
-        autotune.candidate(
-            &group,
-            candidate(hw.clone(), CubeStagedMatmulRoutine, settings),
-        )
-    });
-    let autotune = tma_stored.into_iter().fold(autotune, |autotune, settings| {
-        autotune.candidate(
-            &group,
-            candidate(hw.clone(), CubeStagedTmaStoredMatmulRoutine, settings),
-        )
-    });
-    autotune
-        .candidate(
-            &group,
-            candidate(
-                hw.clone(),
-                CubeStagedMatmulRoutine,
-                CubeStagedMatmulRoutineSettings::DEFAULT,
-            ),
-        )
+    listed(&hw)
+        .fold(autotune, |autotune, tunable| {
+            autotune.candidate(&group, tunable)
+        })
         .floor(floor::decoded(&hw))
         .finish()
+}
+
+/// The block-scaled kernel's candidates on `hw`, in the order a round tries them: its settings on
+/// the staged routine, then on the TMA store, then the units' default. What the block-scaled
+/// autotune races, and what the few-rows block-scaled autotune races after the few-rows
+/// candidates.
+pub(super) fn listed(hw: &Hardware) -> impl Iterator<Item = MatmulTunable> {
+    let staged = CubeStagedMatmulRoutine.block_scaled_settings(hw);
+    let tma_stored = CubeStagedTmaStoredMatmulRoutine.block_scaled_settings(hw);
+    let (on_stage, on_store) = (hw.clone(), hw.clone());
+    let staged = staged
+        .into_iter()
+        .map(move |settings| candidate(on_stage.clone(), CubeStagedMatmulRoutine, settings));
+    let tma_stored = tma_stored.into_iter().map(move |settings| {
+        candidate(on_store.clone(), CubeStagedTmaStoredMatmulRoutine, settings)
+    });
+    let default = candidate(
+        hw.clone(),
+        CubeStagedMatmulRoutine,
+        CubeStagedMatmulRoutineSettings::DEFAULT,
+    );
+    staged.chain(tma_stored).chain(std::iter::once(default))
 }
 
 /// `routine` at `settings` as a candidate of the block-scaled autotune: both inputs contracted as
 /// they are stored. Identified by its routine and setting, so a caller storing the product through
 /// a sink of its own launches the winner again
 /// ([`fastest_routine`](super::fastest_routine)).
-fn candidate<R>(
-    hw: Hardware,
-    routine: R,
-    settings: R::Settings,
-) -> Tunable<MatmulTuneKey, MatmulCall, MatmulProduct, RoutineIdentity>
+fn candidate<R>(hw: Hardware, routine: R, settings: R::Settings) -> MatmulTunable
 where
     R: MatmulRoutine<CubeStagedMicrokernel, StageStorage>
         + Routine<

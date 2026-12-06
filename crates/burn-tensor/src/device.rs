@@ -823,9 +823,11 @@ impl Device {
         Dispatch::measure_memory(self.as_dispatch())
     }
 
-    /// The peak throughput of this device for each of `keys`, in order, by launching a probe for
-    /// each: the peak, per second in the unit its key names, or why the device has none. A probe
-    /// runs for a while, so measure once and keep the answer.
+    /// The peak throughput of this device for each of `keys`, in order, in the unit its key names
+    /// per second, or an error. A probe can take time, so measure once and keep the answer.
+    ///
+    /// On CubeCL, `CUBECL_THROUGHPUT_PROBE=off` disables new probes. Cached peaks remain
+    /// available, and uncached keys return [`PeakError::Unsupported`].
     pub fn measure_peaks(&self, keys: &[PeakKey]) -> Vec<Result<Peak, PeakError>> {
         Dispatch::measure_peaks(self.as_dispatch(), keys)
     }
@@ -1481,6 +1483,28 @@ mod capture_tests {
         let capture = Device::capture();
         let _ = capture.capture_scope(|scope| {
             let _ = tensor.to_device(&capture);
+            scope.complete([], [])
+        });
+    }
+
+    #[cfg(feature = "autodiff")]
+    #[test]
+    #[should_panic(expected = "Capture does not support autodiff")]
+    fn rejects_creation_on_an_autodiff_capture_device() {
+        let device = Device::capture();
+        let _ = device.capture_scope(|scope| {
+            let _ = crate::Tensor::<1>::from_floats([1.0], &device.clone().autodiff());
+            scope.complete([], [])
+        });
+    }
+
+    #[cfg(feature = "autodiff")]
+    #[test]
+    #[should_panic(expected = "Capture does not support autodiff")]
+    fn rejects_attaching_autodiff_to_a_captured_tensor() {
+        let device = Device::capture();
+        let _ = device.capture_scope(|scope| {
+            let _ = crate::Tensor::<1>::from_floats([1.0], &device).autodiff();
             scope.complete([], [])
         });
     }

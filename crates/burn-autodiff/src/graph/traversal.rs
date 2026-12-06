@@ -24,8 +24,10 @@ impl GraphTraversal {
         &self,
         root_id: NodeId,
         steps: &HashMap<NodeId, I>,
+        mut visit: impl FnMut(NodeId, &I),
     ) -> Result<Vec<NodeId>, NodeId> {
         let root = steps.get(&root_id).ok_or(root_id)?;
+        visit(root_id, root);
         let mut nodes = vec![root_id];
         let mut visited = HashSet::new();
         let mut parents = root.parents().to_vec();
@@ -37,6 +39,7 @@ impl GraphTraversal {
             }
             match steps.get(&parent.id) {
                 Some(step) => {
+                    visit(parent.id, step);
                     nodes.push(parent.id);
                     parents.extend_from_slice(step.parents());
                 }

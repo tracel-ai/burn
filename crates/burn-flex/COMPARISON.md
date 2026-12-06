@@ -408,7 +408,7 @@ suite (MNIST model inference).
 | Dependency      | Purpose                                | Required                      |
 | --------------- | -------------------------------------- | ----------------------------- |
 | burn-backend    | Backend traits, types                  | Always                        |
-| burn-ir         | BackendIr trait                        | Always                        |
+| burn-ir         | IrBackend trait                        | Always                        |
 | burn-std        | Bytes, Shape, platform abstractions    | Always                        |
 | half            | f16/bf16 types                         | Always                        |
 | bytemuck        | Zero-copy type casting                 | Always                        |

@@ -17,19 +17,19 @@ use burn_backend::distributed::DistributedParams;
 pub type GradID = u64;
 
 #[cfg(feature = "std")]
-#[derive(Clone)]
+#[derive(Default)]
 pub(crate) struct GradSyncContext {
     pub n_required_map: HashMap<NodeId, usize>,
-    pub distributed_params: HashMap<NodeId, DistributedParams>,
+    pub distributed_params: HashMap<NodeId, (burn_backend::DeviceId, DistributedParams)>,
 }
-
-/// Hook type executed when a gradient is registered.
-type OnRegisterHook = Box<dyn FnMut(&NodeId, &mut TensorContainer<GradID>) + Send + Sync>;
 
 /// Trait for registering distributed gradients.
 pub trait DistributedRegistration: Send + Sync {
     /// Performs distributed registration operations on the tensor with the corresponding [`NodeId`].
     fn on_register(&mut self, node_id: &NodeId, container: &mut TensorContainer<GradID>);
+
+    /// Applies completed reductions to the container after the collective returns.
+    fn finish(self: Box<Self>, _container: &mut TensorContainer<GradID>) {}
 }
 
 #[derive(Default)]
@@ -38,7 +38,7 @@ pub(crate) enum BackwardMode {
     Standard,
     // Distributed registration hook.
     #[cfg(feature = "std")]
-    Distributed(Box<dyn FnOnce(GradSyncContext) -> Box<dyn DistributedRegistration>>),
+    Distributed,
 }
 
 /// Gradients container used during the backward pass.
@@ -46,7 +46,7 @@ pub struct Gradients {
     container: TensorContainer<GradID>,
     /// Optional hook called after each gradient is registered, used to trigger
     /// distributed gradient synchronization operations.
-    on_register: Option<OnRegisterHook>,
+    on_register: Option<Box<dyn DistributedRegistration>>,
 }
 
 impl Gradients {
@@ -59,7 +59,7 @@ impl Gradients {
     fn new_with_hook<B: Backend>(
         root_node: NodeRef,
         root_tensor: FloatTensor<B>,
-        on_register: Option<OnRegisterHook>,
+        on_register: Option<Box<dyn DistributedRegistration>>,
     ) -> Self {
         let mut gradients = Self {
             container: TensorContainer::new(),
@@ -81,12 +81,16 @@ impl Gradients {
     pub fn new_distributed<B: Backend>(
         root_node: NodeRef,
         root_tensor: FloatTensor<B>,
-        mut reg: Box<dyn DistributedRegistration>,
+        reg: Box<dyn DistributedRegistration>,
     ) -> Self {
-        let on_register: Option<OnRegisterHook> = Some(Box::new(move |id, container| {
-            reg.on_register(id, container);
-        }));
-        Self::new_with_hook::<B>(root_node, root_tensor, on_register)
+        Self::new_with_hook::<B>(root_node, root_tensor, Some(reg))
+    }
+
+    #[cfg(feature = "std")]
+    pub(crate) fn finish_distributed(&mut self) {
+        if let Some(registration) = self.on_register.take() {
+            registration.finish(&mut self.container);
+        }
     }
 
     /// Consumes the gradients for a given tensor.
@@ -149,7 +153,7 @@ impl Gradients {
             .register::<TensorPrimitive<B>>(node_id.value, TensorPrimitive::Float(out));
 
         if let Some(hook) = &mut self.on_register {
-            hook(&node_id, &mut self.container);
+            hook.on_register(&node_id, &mut self.container);
         }
     }
 }

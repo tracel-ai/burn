@@ -36,10 +36,11 @@ impl FloatTensorOps<Self> for Dispatch {
         B::float_random(shape, distribution, device, dtype, key)
     }
 
-    // A concrete type, so that a build with no backend, whose body is never reached, still has one.
+    // Submit the read on the concrete backend before returning its future.
+    #[backend_dispatch(skip)]
     #[allow(refining_impl_trait)]
     fn float_into_data(tensor: FloatTensor<Self>) -> crate::backend::BoxedRead<TensorData> {
-        alloc::boxed::Box::pin(B::float_into_data(tensor))
+        backend_list!(float_into_data_arms, tensor)
     }
 
     #[backend_dispatch(skip)]

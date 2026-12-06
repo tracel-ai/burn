@@ -11,6 +11,21 @@ use burn_backend_extension::backend_dispatch;
 
 use crate::Dispatch;
 
+// A tracked input needs the differentiable decomposition at the next autodiff level.
+macro_rules! backward_capability {
+    ($tensor:expr, $capability:ident; $([$backend:ident, $cfg:meta]),*) => {
+        match &$tensor.kind {
+            $(
+                #[cfg($cfg)]
+                crate::DispatchTensorKind::$backend(tensor) =>
+                    crate::backends::$backend::$capability(tensor.as_float()),
+            )*
+            #[allow(unreachable_patterns)]
+            _ => false,
+        }
+    };
+}
+
 #[backend_dispatch]
 impl ModuleOps<Self> for Dispatch {
     fn batch_norm(
@@ -696,11 +711,8 @@ impl ModuleOps<Self> for Dispatch {
     }
 
     #[backend_dispatch(skip)]
-    fn has_attention_backward() -> bool {
-        // Dispatch routes per-tensor at runtime, but autodiff queries this flag statically.
-        // Returning `false` makes autodiff differentiate the decomposed attention, which is safe
-        // for every inner backend regardless of whether it has its own attention_backward.
-        false
+    fn has_attention_backward_for(query: &FloatTensor<Self>) -> bool {
+        backend_list!(backward_capability, query, has_attention_backward_for)
     }
 
     #[backend_dispatch(skip)]
@@ -729,12 +741,8 @@ impl ModuleOps<Self> for Dispatch {
     }
 
     #[backend_dispatch(skip)]
-    fn has_ctc_loss_backward() -> bool {
-        // Dispatch routes per-tensor at runtime, but autodiff queries this flag
-        // statically. Returning `false` makes autodiff differentiate through
-        // the default decomposed forward, which is safe for every inner
-        // backend regardless of whether it has its own ctc_loss_backward.
-        false
+    fn has_ctc_loss_backward_for(log_probs: &FloatTensor<Self>) -> bool {
+        backend_list!(backward_capability, log_probs, has_ctc_loss_backward_for)
     }
 
     fn ctc_loss(

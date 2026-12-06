@@ -23,7 +23,7 @@ use burn_fusion::{
     OperationFuser, OperationRan, Optimization,
 };
 use burn_ir::{
-    BackendIr, CustomOpIr, GraphBindings, GraphId, Handle, HandleContainer, OperationIr, ScalarIr,
+    CustomOpIr, GraphBindings, GraphId, Handle, HandleContainer, IrBackend, OperationIr, ScalarIr,
     TensorHandle, TensorId, TensorIr, TensorStatus,
 };
 use serde::{Deserialize, Serialize};
@@ -38,11 +38,11 @@ fn next_graph_id() -> GraphId {
     GraphId(GRAPH_ID_COUNTER.fetch_add(1, Ordering::Relaxed))
 }
 
-// The router backend already implements `Backend`; these two impls add the `BackendIr` +
+// The router backend already implements `Backend`; these two impls add the `IrBackend` +
 // `FusionBackend` glue so it can be wrapped as `Fusion<BackendRouter<R>>`. All four tensor
 // primitives are `RouterTensor`, so the handle conversions are the identity (mirroring the
-// `impl BackendIr for Fusion<B>` in burn-fusion).
-impl<R: RouterChannel> BackendIr for BackendRouter<R> {
+// `impl IrBackend for Fusion<B>` in burn-fusion).
+impl<R: RouterChannel> IrBackend for BackendRouter<R> {
     type Handle = RouterTensor<R::Client>;
 
     fn float_tensor(handle: TensorHandle<Self::Handle>) -> burn_backend::tensor::FloatTensor<Self> {
