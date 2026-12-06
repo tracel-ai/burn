@@ -1443,14 +1443,19 @@ fn test_top_level_key_that_holds_a_tensor() {
 }
 
 #[test]
-fn test_tensor_list_at_root() {
-    // torch.save([a, b], path): the tensors are named by their index in the list.
-    let reader = PytorchReader::new(test_data_path("tensor_list.pt")).unwrap();
-    let mut keys = reader.keys();
-    keys.sort();
-    assert_eq!(keys, ["0", "1"]);
-    assert_eq!(read_as::<f32>(reader.get("0").unwrap()), [1.0, 2.0]);
-    assert_eq!(read_as::<f32>(reader.get("1").unwrap()), [3.0, 4.0, 5.0]);
+fn test_tensor_list_and_tuple_at_root() {
+    // torch.save([a, b], path) and torch.save((a, b), path): the tensors are named by index.
+    for (file, first, second) in [
+        ("tensor_list.pt", &[1.0, 2.0][..], &[3.0, 4.0, 5.0][..]),
+        ("tensor_tuple.pt", &[6.0][..], &[7.0, 8.0][..]),
+    ] {
+        let reader = PytorchReader::new(test_data_path(file)).unwrap();
+        let mut keys = reader.keys();
+        keys.sort();
+        assert_eq!(keys, ["0", "1"], "{file}");
+        assert_eq!(read_as::<f32>(reader.get("0").unwrap()), first, "{file}");
+        assert_eq!(read_as::<f32>(reader.get("1").unwrap()), second, "{file}");
+    }
 }
 
 /// `reader` holds the same tensors as `expected`: the same names, and for each the same

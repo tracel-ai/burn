@@ -244,6 +244,10 @@ save_test_file("bare_tensor.pt", bare_tensor, "Bare tensor at the root, shape (3
 tensor_list = [torch.tensor([1.0, 2.0]), torch.tensor([3.0, 4.0, 5.0])]
 save_test_file("tensor_list.pt", tensor_list, "List of two tensors at the root")
 
+# A tuple of tensors at the root, read with index names
+tensor_tuple = (torch.tensor([6.0]), torch.tensor([7.0, 8.0]))
+save_test_file("tensor_tuple.pt", tensor_tuple, "Tuple of two tensors at the root")
+
 print(f"\n✅ Generated {len(list(test_dir.glob('*.pt')))} test files in {test_dir}")
 print("\nTest files can be used to verify PyTorch reader functionality:")
 print("- Different data types (float32, int64, bool, etc.)")
