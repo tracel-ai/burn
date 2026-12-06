@@ -886,6 +886,11 @@ own a random generator.
   fewer chunks, as documented; for example, 6 elements in 4 chunks give 3 chunks of 2.
   ([#6263](https://github.com/tracel-ai/burn/pull/6263), [@b84330808](https://github.com/b84330808))
 
+#### Tensor data comparisons
+
+- Report the largest absolute difference among mismatched elements and its flat index in
+  `TensorData::assert_approx_eq` and `TensorData::check_approx_eq` when the difference is defined.
+
 #### Tensor data constructors
 
 - Add dtype-aware `TensorData::random_dtype`, `zeros_dtype`, and `ones_dtype` constructors.
