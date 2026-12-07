@@ -279,6 +279,7 @@ mod tests {
                     word,
                     Some(field),
                     storage,
+                    storage::StoredColumns::AsStored,
                 )
                 .expect("the weight closes whole tiles")
             };

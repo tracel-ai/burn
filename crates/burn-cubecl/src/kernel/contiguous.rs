@@ -659,7 +659,7 @@ mod storage_tiled {
     /// `tensor` stored in `(rows, cols)` tiles, a tile's rows one after another and the tiles
     /// row-major.
     fn tiled(tensor: &CubeTensor, (rows, cols): (usize, usize)) -> CubeTensor {
-        use cubek::matmul::tiled::storage::{Dimension, StorageLevels, tile};
+        use cubek::matmul::tiled::storage::{Dimension, StorageLevels, StoredColumns, tile};
         const ROW: Dimension = Dimension(0);
         const COL: Dimension = Dimension(1);
         let client = tensor.client.clone();
@@ -671,6 +671,7 @@ mod storage_tiled {
             dtype_to_storage_type(tensor.dtype),
             None,
             storage,
+            StoredColumns::AsStored,
         )
         .expect("the tile divides the matrix");
         CubeTensor::new(
