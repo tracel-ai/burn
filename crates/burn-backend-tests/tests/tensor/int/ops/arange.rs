@@ -1,5 +1,5 @@
 use super::*;
-use burn_tensor::TensorData;
+use burn_tensor::{DType, TensorData};
 
 #[test]
 fn test_arange() {
@@ -28,4 +28,15 @@ fn test_arange() {
         .into_data()
         .assert_eq(&TensorData::from([-2, -1, 0, 1, 2]), false);
     assert_eq!(tensor.device(), device);
+}
+
+#[test]
+fn should_support_arange_from_zero_unsigned() {
+    let device = burn_tensor::Device::default();
+    if !device.supports_dtype(DType::U32) {
+        return;
+    }
+    TestTensorInt::<1>::arange(0..4, (&device, DType::U32))
+        .into_data()
+        .assert_eq(&TensorData::from([0u32, 1, 2, 3]), false);
 }

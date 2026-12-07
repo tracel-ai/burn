@@ -369,6 +369,12 @@ Reports also include the measured cost of a kernel launch.
   ([#6612](https://github.com/tracel-ai/burn/pull/6612))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
+#### External backends
+
+Enable `external` to run a backend from an ordinary Cargo dependency. Construct a device with
+`Device::external::<B>(device)?`. Each registration has its own dtype settings, including when two
+registrations use the same native device. ([#6718](https://github.com/tracel-ai/burn/pull/6718))
+
 #### Flex SIMD operations
 
 - Speed up Flex CPU F32 `exp`, `sigmoid`, and `softmax` with a SIMD `exp` within 2 ulp of libm, and
@@ -806,6 +812,8 @@ whose tensors are split over `devices` (crate `burn-shard`).
 
 - Fix `mask_fill` gradients not being reduced to the input shape when the input is broadcast to a
   larger mask.
+- `mask_fill` and `mask_where` now report the conflicting dimension when their operands cannot
+  broadcast to a common shape.
 
 #### Pairwise extrema
 
@@ -957,6 +965,11 @@ own a random generator.
 - Add `nan_max`, `nan_min`, `nan_max_dim` and `nan_min_dim` for float tensors. They ignore NaN and
   return NaN only for all-NaN inputs, like NumPy's `nanmax` and `nanmin`.
   ([#6278](https://github.com/tracel-ai/burn/pull/6278)) [@HarpeLm](https://github.com/HarpeLm)
+
+- Return NaN from `median` and `median_with_indices` when the reduced slice contains NaN, as
+  PyTorch does, with the index of the first NaN. They could return a finite value, such as 3 for
+  `[3, NaN, 1]`. ([#6307](https://github.com/tracel-ai/burn/pull/6307))
+  [@b84330808](https://github.com/b84330808)
 
 #### Tensor remainder
 
@@ -1336,6 +1349,16 @@ For example, update custom progress logger implementations:
 - Add `ImageFolderDataset::class_name` to look up the class name of a label.
   ([#6310](https://github.com/tracel-ai/burn/pull/6310))
 
+#### Experiment log file
+
+- Training no longer warns "Failed to install the experiment logger" in an application that has
+  installed a global tracing subscriber of its own. The file logger now installs nothing there, and
+  the application's subscriber keeps receiving every log.
+- A later training run in the same process keeps writing to the experiment log file the first run
+  opened. When it asks for another file, the warning names both paths.
+- In an application that logs through a `log` logger of its own, the experiment log file now gets
+  the tracing events without a warning, and the application's logger keeps the `log` records.
+
 #### LBFGS optimizer
 
 - Keep LBFGS parameter updates aligned when some parameters have no gradients, including when
@@ -1449,6 +1472,11 @@ let pack_tensor = tensor.into_pack();
   ([#5755](https://github.com/tracel-ai/burn/pull/5755))
 
 - Fix loading ZIP64 checkpoints affected by ZIP archive offset detection.
+
+- Read a file holding a single tensor (`torch.save(tensor, path)`), or a top-level key holding
+  one, as that tensor under the empty name `""` instead of rejecting it. A list or tuple of
+  tensors is read with its tensors named by index (`0`, `1`, ...).
+  ([#6761](https://github.com/tracel-ai/burn/pull/6761))
 
 #### SafeTensors loading
 

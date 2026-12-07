@@ -7,7 +7,7 @@ use crate::{
     reduce_float_dim_ops, reduce_float2int_dim_ops, reduce_int_dim_ops, scalar_float_cmp_ops,
     scalar_float_ops, scalar_int_cmp_ops, scalar_int_ops, unary_float_ops, unary_int_ops,
 };
-use access::InterpreterAccess;
+pub(crate) use access::InterpreterAccess;
 use alloc::{
     boxed::Box,
     format,
@@ -205,18 +205,24 @@ impl<B: IrBackend> TensorInterpreter<B> {
     ///
     /// An alias of a tensor a failure claimed carries the same failure.
     pub fn register_alias(&mut self, new_id: TensorId, src_id: TensorId) {
-        let ctx = &mut self.context;
-        if let Some(error) = ctx.handles.error(&src_id) {
+        Self::alias_handle(&mut self.context.handles, new_id, src_id);
+    }
+
+    pub(crate) fn alias_handle(
+        handles: &mut HandleContainer<B::Handle>,
+        new_id: TensorId,
+        src_id: TensorId,
+    ) {
+        if let Some(error) = handles.error(&src_id) {
             let error = error.clone();
-            ctx.handles.set_error(new_id, error);
+            handles.set_error(new_id, error);
             return;
         }
-        let handle = ctx
-            .handles
+        let handle = handles
             .get_handle_ref(&src_id)
             .expect("alias source tensor must be materialized before it is aliased")
             .clone();
-        ctx.handles.register_handle(new_id, handle);
+        handles.register_handle(new_id, handle);
     }
 
     /// Register a tensor from its data and id.
@@ -225,7 +231,7 @@ impl<B: IrBackend> TensorInterpreter<B> {
         self.context.handles.register_handle(id, handle);
     }
 
-    fn handle_from_data(data: TensorData, device: &B::Device) -> B::Handle {
+    pub(crate) fn handle_from_data(data: TensorData, device: &B::Device) -> B::Handle {
         match data.dtype() {
             DType::QFloat(_) => B::quantized_tensor_handle(B::q_from_data(data, device)),
             dtype if dtype.is_float() => B::float_tensor_handle(B::float_from_data(data, device)),
@@ -271,7 +277,7 @@ impl<B: IrBackend> TensorInterpreter<B> {
         Self::execute_op(&self.device, &self.custom_ops, &mut self.context, &op)
     }
 
-    fn execute_op(
+    pub(crate) fn execute_op(
         device: &B::Device,
         custom_ops: &CustomOpRegistry<B>,
         handles: &mut impl InterpreterAccess<B>,
@@ -2425,15 +2431,17 @@ impl<B: IrBackend> TensorInterpreter<B> {
         &mut self,
         tensor: TensorIr,
     ) -> DynFut<Result<TensorData, ExecutionError>> {
-        match self.context.handles.take_error(&tensor) {
-            Some(error) => {
-                let error = ExecutionError::from(error);
-                Box::pin(async move { Err(error) })
-            }
-            None => {
-                let read = self.take_for_read(&tensor);
-                submitted(|| read.into_data())
-            }
+        Self::read_with(&mut self.context, tensor)
+    }
+
+    pub(crate) fn read_with(
+        handles: &mut impl InterpreterAccess<B>,
+        tensor: TensorIr,
+    ) -> DynFut<Result<TensorData, ExecutionError>> {
+        let read = handles.access(|handles| Self::take_for_read(handles, &tensor));
+        match read {
+            Ok(read) => submitted(|| read.into_data()),
+            Err(error) => Box::pin(async move { Err(error.into()) }),
         }
     }
 
@@ -2445,16 +2453,26 @@ impl<B: IrBackend> TensorInterpreter<B> {
         &mut self,
         tensors: &[TensorIr],
     ) -> DynFut<Result<Vec<TensorData>, ExecutionError>> {
-        let mut batch = ReadBatch::default();
-        let mut failure = None;
-        for tensor in tensors {
-            match self.context.handles.take_error(tensor) {
-                Some(error) => {
-                    failure.get_or_insert(error);
+        Self::read_batch_with(&mut self.context, tensors)
+    }
+
+    pub(crate) fn read_batch_with(
+        handles: &mut impl InterpreterAccess<B>,
+        tensors: &[TensorIr],
+    ) -> DynFut<Result<Vec<TensorData>, ExecutionError>> {
+        let (batch, failure) = handles.access(|handles| {
+            let mut batch = ReadBatch::default();
+            let mut failure = None;
+            for tensor in tensors {
+                match Self::take_for_read(handles, tensor) {
+                    Ok(read) => batch.push(read),
+                    Err(error) => {
+                        failure.get_or_insert(error);
+                    }
                 }
-                None => batch.push(self.take_for_read(tensor)),
             }
-        }
+            (batch, failure)
+        });
         match failure {
             Some(error) => {
                 let error = ExecutionError::from(error);
@@ -2464,9 +2482,14 @@ impl<B: IrBackend> TensorInterpreter<B> {
         }
     }
 
-    fn take_for_read(&mut self, tensor: &TensorIr) -> ReadPrimitive<B> {
-        let handles = &mut self.context.handles;
-        match tensor.dtype {
+    fn take_for_read(
+        handles: &mut HandleContainer<B::Handle>,
+        tensor: &TensorIr,
+    ) -> Result<ReadPrimitive<B>, TensorError> {
+        if let Some(error) = handles.take_error(tensor) {
+            return Err(error);
+        }
+        Ok(match tensor.dtype {
             DType::QFloat(_) => ReadPrimitive::Quantized(handles.get_quantized_tensor::<B>(tensor)),
             dtype if dtype.is_float() => {
                 ReadPrimitive::Float(handles.get_float_tensor::<B>(tensor))
@@ -2476,7 +2499,7 @@ impl<B: IrBackend> TensorInterpreter<B> {
             }
             dtype if dtype.is_bool() => ReadPrimitive::Bool(handles.get_bool_tensor::<B>(tensor)),
             dtype => unreachable!("{dtype:?} is neither float, int, bool nor quantized"),
-        }
+        })
     }
 
     /// The device this interpreter executes on.

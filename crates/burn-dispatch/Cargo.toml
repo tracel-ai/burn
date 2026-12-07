@@ -30,6 +30,7 @@ std = [
     "burn-autodiff?/std",
     "burn-cubecl?/std",
     "burn-flex?/std",
+    "burn-router?/std",
 ]
 
 # Enables cubecl-facing APIs (e.g. throughput measurement) on cubecl-backed devices.
@@ -38,6 +39,7 @@ cubecl = ["burn-backend/cubecl"]
 # Backends
 cuda = ["cubecl", "burn-cubecl/cuda"]
 flex = ["dep:burn-flex"]
+external = ["burn-router/external", "burn-ir"]
 rocm = ["cubecl", "burn-cubecl/hip"]
 vulkan = ["wgpu", "burn-cubecl/vulkan"]
 webgpu = ["wgpu", "burn-cubecl/webgpu"]
@@ -94,8 +96,8 @@ burn-capture = { workspace = true, optional = true }
 burn-shard = { workspace = true, optional = true }
 # The member handles a sharded compute device takes its shards as.
 burn-ir = { workspace = true, optional = true }
-# The router types the client `#[backend_extension]` generates for remote and shard builds on.
-burn-router = { workspace = true, optional = true, features = ["std"] }
+# Shared router backends and generated custom-operation clients.
+burn-router = { workspace = true, optional = true }
 
 # Op macros with `.as_$inner_kind()`
 paste = { workspace = true }

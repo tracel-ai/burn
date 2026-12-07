@@ -83,3 +83,14 @@ fn should_panic_when_step_is_zero() {
     // Test that arange_step panics when the step is 0
     let _tensor = TestTensorInt::<1>::arange_step(0..3, 0, &device);
 }
+
+#[test]
+fn should_support_arange_step_from_zero_unsigned() {
+    let device = burn_tensor::Device::default();
+    if !device.supports_dtype(DType::U32) {
+        return;
+    }
+    TestTensorInt::<1>::arange_step(0..7, 3, (&device, DType::U32))
+        .into_data()
+        .assert_eq(&TensorData::from([0u32, 3, 6]), false);
+}

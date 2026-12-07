@@ -1402,6 +1402,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "log",
  "portable-atomic",
+ "portable-atomic-util",
  "serde",
  "spin 0.12.3",
 ]
@@ -1533,6 +1534,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing-appender",
  "tracing-core",
+ "tracing-log",
  "tracing-subscriber",
  "unicode-width 0.2.3",
 ]
@@ -3915,6 +3917,14 @@ dependencies = [
  "rayon-core",
  "smallvec",
  "zune-inflate",
+]
+
+[[package]]
+name = "external-backend"
+version = "0.23.0-pre.3"
+dependencies = [
+ "burn",
+ "burn-flex",
 ]
 
 [[package]]
