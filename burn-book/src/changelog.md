@@ -1339,6 +1339,16 @@ For example, update custom progress logger implementations:
 - Add `ImageFolderDataset::class_name` to look up the class name of a label.
   ([#6310](https://github.com/tracel-ai/burn/pull/6310))
 
+#### Experiment log file
+
+- Training no longer warns "Failed to install the experiment logger" in an application that has
+  installed a global tracing subscriber of its own. The file logger now installs nothing there, and
+  the application's subscriber keeps receiving every log.
+- A later training run in the same process keeps writing to the experiment log file the first run
+  opened. When it asks for another file, the warning names both paths.
+- In an application that logs through a `log` logger of its own, the experiment log file now gets
+  the tracing events without a warning, and the application's logger keeps the `log` records.
+
 #### LBFGS optimizer
 
 - Keep LBFGS parameter updates aligned when some parameters have no gradients, including when
