@@ -320,8 +320,8 @@ pub struct Component {
     #[serde(deserialize_with = "Option::deserialize")]
     pub bounds: Option<Bounds>,
     /// The sum of what every entry declared the lead of a sharded compute device should cost at
-    /// best, summed as [`bounds`](Self::bounds) is. `None` when the component declares none, which
-    /// on a sharded compute device leaves it unscored.
+    /// best, summed as [`bounds`](Self::bounds) is. `None` when an entry declares none, which on a
+    /// sharded compute device leaves it unscored.
     #[serde(deserialize_with = "Option::deserialize")]
     pub lead_bounds: Option<Bounds>,
     /// How many times the run entered it.
@@ -424,9 +424,12 @@ impl Component {
     }
 
     /// The sum of this component's children's lead bounds, as
-    /// [`parts_bounds`](Self::parts_bounds) sums their bounds.
+    /// [`parts_bounds`](Self::parts_bounds) sums their bounds. `None` where a child with bounds
+    /// has no lead bounds: its share of the parts' work is unknown.
     pub fn lead_parts_bounds(&self) -> Option<Bounds> {
-        summed(self.children.iter().filter_map(|child| child.lead_bounds))
+        let declined = (self.children.iter())
+            .any(|child| child.bounds.is_some() && child.lead_bounds.is_none());
+        summed(self.children.iter().filter_map(|child| child.lead_bounds)).filter(|_| !declined)
     }
 
     /// Every component under and including this one, depth-first, with its depth.
@@ -622,6 +625,30 @@ mod tests {
         assert_eq!(parts.bytes(), 140);
         let own = component.bounds.unwrap();
         assert!(own.moves_within(parts) && own.bytes() < parts.bytes());
+    }
+
+    #[test]
+    fn a_part_the_lead_declines_leaves_the_parts_no_lead_bounds() {
+        let part = |label: &str, lead_bounds: Option<Bounds>| Component {
+            variants: Vec::new(),
+            sites: Vec::new(),
+            label: label.into(),
+            bounds: Some(Bounds::default()),
+            lead_bounds,
+            entries: 1,
+            children: Vec::new(),
+            kernels: Vec::new(),
+            own_wait: Duration::ZERO,
+        };
+        let component = Component {
+            children: vec![
+                part("norm", Some(Bounds::default())),
+                part("recurrence", None),
+            ],
+            ..part("block", Some(Bounds::default()))
+        };
+
+        assert_eq!(component.lead_parts_bounds(), None);
     }
 
     /// A component is all fused elsewhere only when it ran no kernel of its own: one

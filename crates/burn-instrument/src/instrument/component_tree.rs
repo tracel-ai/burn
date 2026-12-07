@@ -68,13 +68,15 @@ impl ComponentTree {
     }
 
     /// Add `bounds`, the lead's floor of the entry just entered, to its component's: summed
-    /// across entries as [`Component::bounds`](crate::Component::bounds) are.
+    /// across entries as [`Component::bounds`](crate::Component::bounds) are, and none once an
+    /// entry declares none.
     pub fn credit_lead_bounds(&mut self, bounds: Option<Bounds>) {
         let (Some(component), Some(bounds)) = (self.innermost(), bounds) else {
             return;
         };
-        let lead = &mut self.component_mut(component).lead_bounds;
-        *lead = Some(lead.unwrap_or_default() + bounds);
+        let component = self.component_mut(component);
+        component.lead_bounds = Some(component.lead_bounds.unwrap_or_default() + bounds);
+        component.lead_entries += 1;
     }
 
     /// Leave the innermost open component, and say where launches land now.
@@ -262,7 +264,9 @@ impl ComponentTree {
                 .map(|site| site.to_string())
                 .collect(),
             bounds: component.bounds,
-            lead_bounds: component.lead_bounds,
+            // An entry the lead declines leaves its share of the component's time unpriced.
+            lead_bounds: (component.lead_bounds)
+                .filter(|_| component.lead_entries == component.entries),
             entries: component.entries,
             children: component
                 .children
@@ -286,6 +290,8 @@ struct ComponentRecord {
     sites: Vec<&'static str>,
     bounds: Option<Bounds>,
     lead_bounds: Option<Bounds>,
+    /// The entries that declared a lead floor.
+    lead_entries: usize,
     entries: usize,
     children: Vec<ComponentId>,
     kernels: KernelCounter,
@@ -304,6 +310,7 @@ impl ComponentRecord {
             // `unwrap_or_default`, so seeding a zero here says nothing.
             bounds: None,
             lead_bounds: None,
+            lead_entries: 0,
             entries: 0,
             children: Vec::new(),
             kernels: KernelCounter::default(),
@@ -632,6 +639,18 @@ mod tests {
                 flops: 4,
             })
         );
+    }
+
+    #[test]
+    fn an_entry_the_lead_declines_leaves_the_component_no_lead_bounds() {
+        let mut components = ComponentTree::default();
+        for lead in [Some(Bounds::default()), None] {
+            components.enter(declared("block"));
+            components.credit_lead_bounds(lead);
+            components.exit();
+        }
+
+        assert_eq!(finished(&components).tree[0].lead_bounds, None);
     }
 
     /// A component that declares no floor has none, rather than a zero no kernel can meet.
