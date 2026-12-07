@@ -422,10 +422,6 @@ Those operations are only available for `Float` tensors.
 
 Those operations are only available for `Int` tensors.
 
-For `arange` and `arange_step`, use `start..end` to exclude the end or `start..=end` to include it
-when the step reaches it. For example, `Tensor::arange_step(-3..=1, 2, device)` generates
-`[-3, -1, 1]`. Both methods accept `usize` endpoints such as `0..tensor.dims()[0]`.
-
 | Burn API                                    | PyTorch Equivalent                                      |
 | ------------------------------------------- | ------------------------------------------------------- |
 | `Tensor::arange(5..10, device)`             | `tensor.arange(start=5, end=10, device=device)`         |
