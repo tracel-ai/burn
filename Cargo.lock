@@ -1533,6 +1533,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing-appender",
  "tracing-core",
+ "tracing-log",
  "tracing-subscriber",
  "unicode-width 0.2.3",
 ]
