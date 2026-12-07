@@ -121,8 +121,8 @@ impl<M: LearnerModel> Learner<M> {
 
     /// Load the state of the learner's optimizer from a [record](OptimizerRecord).
     ///
-    /// No device is needed: the optimizer state is migrated to each parameter's device on the next
-    /// step (see [`ModuleOptimizer::load_record`](burn_optim::ModuleOptimizer::load_record)).
+    /// Each parameter's optimizer state is restored on its update device when it first receives a
+    /// gradient (see [`ModuleOptimizer::load_record`](burn_optim::ModuleOptimizer::load_record)).
     pub fn load_optim(&mut self, record: OptimizerRecord) {
         self.optim = self.optim.clone().load_record(record);
     }
@@ -193,10 +193,9 @@ impl<M: LearnerModel> LearningCheckpointer<M> {
 
     /// Load a training checkpoint.
     ///
-    /// No device is taken: checkpoints are device-free burnpack records (file-backed bytes). On
-    /// load, the model keeps the device of the learner's existing parameters, and the optimizer
-    /// state is migrated to each parameter's device on the next step. The training device is fixed
-    /// earlier, when the learner's model is created/forked.
+    /// Checkpoints are device-independent burnpack records. On load, the model uses the devices of
+    /// the learner's existing parameters. Each parameter's optimizer state is restored on the
+    /// device selected for its first update.
     pub fn load_checkpoint(&self, mut learner: Learner<M>, epoch: usize) -> Learner<M> {
         let record = self
             .model

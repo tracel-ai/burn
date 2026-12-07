@@ -89,7 +89,7 @@ The low-level [`Optimizer`](#implementing-an-optimizer) trait updates one tensor
 1. It traverses trainable parameters through `Module::map`.
 2. It finds and consumes each parameter's gradient by `ParamId`.
 3. It chooses the optimizer and learning rate assigned to that parameter group.
-4. It moves optimizer state to the parameter's device when necessary.
+4. It restores checkpoint state or moves live state to the gradient's device when necessary.
 5. It calls the per-tensor optimizer and stores the returned state.
 6. It preserves whether the updated parameter requires gradients.
 
@@ -219,12 +219,11 @@ let optimizer = AdamConfig::new().init().load("optimizer")?;
 ```
 
 An optimizer record is keyed by `ParamId`. It contains named tensor leaves, typed scalar leaves, the
-tensor rank, and the parameter path used to restore parameter-group routing. State tensors are moved
-to the corresponding parameter device on the next step, so loading does not require a device
-argument. The `Learner` handles optimizer checkpoints automatically when checkpointers are enabled.
-
-Optimizer checkpoints restore numeric state tensors in their saved dtype. The load device and
-the training device must support that dtype.
+tensor rank, and the parameter path used to restore parameter-group routing. Each parameter's
+optimizer state is restored on the gradient's device when the parameter first receives an update.
+That device must support the saved numeric dtypes. A new checkpoint includes any state still
+waiting for an update. The `Learner` handles optimizer checkpoints automatically when
+checkpointers are enabled.
 
 See [Record](./record.md) for the common save, load, and in-memory byte APIs.
 
