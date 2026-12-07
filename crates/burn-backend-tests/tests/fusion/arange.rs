@@ -8,14 +8,23 @@ fn arange_and_add_share_one_elementwise_kernel() {
     let stream = test_stream();
     stream.executes(|| {
         let device = Default::default();
-        let input = TestTensorInt::from_data([3, 8, 1, 9, 2, 6, 0, 4], (&device, DType::I32));
+        let bounds = -400..380;
+        let step = 3;
+        let offsets: [i32; 260] = core::array::from_fn(|i| (i % 7) as i32);
+        let input = TestTensorInt::from_data(offsets, (&device, DType::I32));
+        let expected: Vec<_> = bounds
+            .clone()
+            .step_by(step)
+            .zip(offsets)
+            .map(|(value, offset)| value as i32 + offset)
+            .collect();
         device.sync().unwrap();
         let inspector = FusionInspector::install(stream);
 
-        let range = TestTensorInt::arange_step(-11..12, 3, (&device, DType::I32));
+        let range = TestTensorInt::arange_step(bounds, step, (&device, DType::I32));
         (range + input)
             .into_data()
-            .assert_eq(&TensorData::from([-8, 0, -4, 7, 3, 10, 7, 14]), true);
+            .assert_eq(&TensorData::from(expected.as_slice()), true);
 
         let reports = inspector.drain();
         assert_eq!(reports.len(), 1, "{reports:#?}");

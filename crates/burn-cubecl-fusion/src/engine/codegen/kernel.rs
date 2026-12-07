@@ -1,6 +1,7 @@
 use crate::engine::codegen::{DynElem, DynSize};
 
 use super::{io::*, ir::*};
+use burn_backend::cubecl::arange_vector;
 use burn_std::quantization::inner_level;
 use burn_std::quantization::{QuantScheme, QuantStore, QuantValue};
 use cubecl::{
@@ -507,7 +508,7 @@ fn assign<C: Scalar, N: Size>(
 }
 
 #[cube]
-fn arange<C: Numeric, N: Size>(
+fn arange<C: Int, N: Size>(
     inputs: &GlobalArgs,
     outputs: &mut GlobalArgs,
     locals: &mut LocalArgs,
@@ -520,16 +521,9 @@ fn arange<C: Numeric, N: Size>(
     let define!(U) = step.precision().into_elem();
     let start = U::cast_from(read_scalar::<C>(inputs, start));
     let step = read_scalar::<U>(inputs, step);
-    let width = locals.ref_vector_size;
-    let mut values = Vector::<C, N>::empty();
 
-    // The range fixes the block's rank-one reference shape, so positions count
-    // vectors in the range itself, including when a later operation consumes it.
-    #[unroll]
-    for lane in 0..width {
-        let index = U::cast_from(pos * width + lane);
-        values.insert(lane, C::cast_from(start + index * step));
-    }
+    // The fuser fixes the rank-one range as this block's reference.
+    let values = arange_vector::<C, U, N>(pos, start, step);
 
     write::<C, N>(inputs, outputs, locals, pos, values, out, config);
 }

@@ -14,9 +14,12 @@ use burn_std::{
 };
 use cubecl::ir::{ElemType, FloatKind, IntKind, UIntKind};
 
+mod arange;
 pub mod autotune;
 mod device;
 mod execution;
+
+pub use arange::arange_vector;
 
 pub use cubecl::throughput::{
     LinkKey, LinkRoute, MemoryAccess, ThroughputError, ThroughputKey, ThroughputMode,
