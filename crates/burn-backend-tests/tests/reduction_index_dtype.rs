@@ -1,23 +1,17 @@
 //! Device dtype settings are initialized once, so the narrow-index configuration runs
 //! in its own process, independently of the default integer tensor suite.
 
-use burn_tensor::{DType, Device, DeviceConfig, Int, IntDType, Tensor, TensorData};
-use std::sync::OnceLock;
+use burn_tensor::{DType, Device, Int, Tensor, TensorData};
+
+type FloatElem = f32;
+type IntElem = i8;
+
+#[path = "common/backend.rs"]
+mod backend;
 
 fn narrow_index_device() -> Option<Device> {
-    static DEVICE: OnceLock<Option<Device>> = OnceLock::new();
-    DEVICE
-        .get_or_init(|| {
-            let mut device = Device::default();
-            if !device.supports_dtype(DType::I8) {
-                return None;
-            }
-            device
-                .configure(DeviceConfig::default().int_dtype(IntDType::I8))
-                .unwrap();
-            Some(device)
-        })
-        .clone()
+    let device = Device::default();
+    device.supports_dtype(DType::I8).then_some(device)
 }
 
 #[test]
