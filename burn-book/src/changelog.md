@@ -313,6 +313,9 @@ Reports also include the measured cost of a kernel launch.
   by `share`, which returns a `FusedShare`. ([#6222](https://github.com/tracel-ai/burn/pull/6222))
   [@nathanielsimard](https://github.com/nathanielsimard)
 
+- A sharded report no longer scores a component at the lead when any of its entries declines a
+  lead floor, rather than holding all of its time to the floor of the entries that declared one.
+
 - `Report::components` and `Report::unclaimed` return each component as the report's table reads
   it — its path, its time, its share of the work (a `WorkShare`) and of the host, how much of it
   fused elsewhere, its score and floor — and each kernel under the name the table prints, so a
