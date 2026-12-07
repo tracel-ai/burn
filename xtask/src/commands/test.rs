@@ -214,6 +214,8 @@ pub(crate) fn handle_backend_tests(
                     "-p",
                     "burn-dispatch",
                     "-p",
+                    "burn-router",
+                    "-p",
                     "burn-core",
                     "-p",
                     "burn",
@@ -359,7 +361,7 @@ const EXCLUDE_CRATES: &[&str] = &[
     "burn-cpu",
     "burn-cuda",
     "burn-rocm",
-    // "burn-router" uses "burn-wgpu" for the tests.
+    // Router unit tests run in the Flex/CPU group with external routing enabled.
     "burn-router",
     "burn-wgpu",
     // Requires wgpu runtime
