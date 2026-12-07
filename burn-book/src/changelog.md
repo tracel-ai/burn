@@ -410,15 +410,12 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
 
 #### Fusion
 
-- CubeCL generates `arange` and `arange_step` directly from each element's index and can fuse
-  them with elementwise operations. This supports unsigned ranges starting below the step and
-  signed ranges whose values fit even when the step exceeds the dtype's maximum.
-  Remote graphs can replay ranges with different starts and steps, including 64-bit steps on
-  32-bit hosts. Upgrade remote clients and servers together for protocol version 20.
-  **Backend migration:** `IntTensorOps::int_arange_step` takes a `burn_std::IntRange` in place of
-  the separate range and step. Use `IntRange::new(range, step)` at call sites and `range.iter()`
-  or `range.start()`, `range.step()`, and `range.len()` in backend implementations.
-  Both tensor constructors reject emitted values outside the output dtype before backend dispatch.
+- CubeCL generates `arange` and `arange_step` by index and can fuse them with elementwise
+  operations. Both reject emitted values outside the output dtype before dispatch.
+  Remote replay supports 64-bit steps on 32-bit hosts. Upgrade clients and servers together to
+  protocol 20.
+  **Backend migration.** Pass `burn_std::IntRange::new(range, step)` to
+  `IntTensorOps::int_arange_step`.
 
 - `Fusion::float_from_backend`, `int_from_backend` and `bool_from_backend` wrap a tensor of the
   backend fusion runs on as a fusion tensor, for storage a backend extension builds outside its
