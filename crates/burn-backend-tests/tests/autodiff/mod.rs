@@ -57,6 +57,7 @@ mod mask;
 mod mask_select;
 mod matmul;
 mod maxmin;
+mod median;
 mod maxpool1d;
 mod maxpool2d;
 mod maxpool3d;
