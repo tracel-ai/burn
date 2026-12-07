@@ -269,9 +269,8 @@ with `measure_memory`, and may implement `device_description`, `measure_telemetr
 
 #### Device release
 
-- `Device::release()` gives back everything the process holds on a device: its memory, compiled
-  kernels and, on CUDA, its driver context. The next use of the device starts it again. A process
-  that runs one job after another can call it between jobs. On fusion, the fusion server for the
+- `Device::release()` releases everything the process holds on a device: its memory, compiled
+  kernels, etc. The next use of the device starts it again. On fusion, the fusion server for the
   device shuts down first, then the inner backend's device. `Backend::release_device` carries the
   call, and does nothing by default.
   ([#6750](https://github.com/tracel-ai/burn/pull/6750))

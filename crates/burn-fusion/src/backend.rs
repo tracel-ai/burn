@@ -357,18 +357,17 @@ impl<B: FusionBackend> Backend for Fusion<B> {
         output
     }
 
-    /// After every stream drains: a tensor dropped while its stream still had work queued is
-    /// freed by an operation in that queue, and until it runs the backend counts the tensor as
-    /// live and keeps the memory it sits in.
     fn memory_cleanup(device: &Self::Device) {
         let client = GlobalFusionClient::<B::FusionRuntime>::load(device);
         let device = device.clone();
 
+        // Drain streams first. Tensors still held in a queued operation keep their memory
+        // otherwise.
         client.sync_every_stream(move || B::memory_cleanup(&device))
     }
 
-    /// The fusion server first, which holds the inner backend's tensors, then the inner backend.
     fn release_device(device: &Self::Device) {
+        // Release the fusion server first, which holds the inner backend's tensors.
         GlobalFusionClient::<B::FusionRuntime>::release(device);
         B::release_device(device)
     }
