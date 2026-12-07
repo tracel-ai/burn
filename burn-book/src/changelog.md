@@ -796,6 +796,8 @@ whose tensors are split over `devices` (crate `burn-shard`).
 
 - Fix `mask_fill` gradients not being reduced to the input shape when the input is broadcast to a
   larger mask.
+- `mask_fill` and `mask_where` now report the conflicting dimension when their operands cannot
+  broadcast to a common shape.
 
 #### Pairwise extrema
 
