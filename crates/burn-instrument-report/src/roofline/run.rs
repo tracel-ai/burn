@@ -66,10 +66,12 @@ impl<'a> Roofline<'a> {
         &self.fused_elsewhere
     }
 
-    /// This component's floor and the wall that sets it, when it declared bounds and the
-    /// device was probed — whatever it measured. See [`Floor`].
+    /// This component's floor and the wall that sets it, when every entry declared bounds and
+    /// the device was probed — whatever it measured. See [`Floor`].
     pub(crate) fn floor_of(&self, component: &Component) -> Option<Floor> {
-        Floor::new(self.priced(component)?, &self.peaks)
+        (self.held_bounds.of_every_entry(component))
+            .then(|| Floor::new(self.priced(component)?, &self.peaks))
+            .flatten()
     }
 
     /// Score one component against its binding wall, over its apportioned share of
@@ -81,14 +83,14 @@ impl<'a> Roofline<'a> {
     pub(crate) fn score_of(&self, component: &Component) -> Option<Score> {
         let measured = self.reading.apportioned(component);
         let partly_fused = self.fused_elsewhere.share(component) == Some(FusedShare::Part);
-        (!measured.is_zero() && !partly_fused)
+        let whole = self.held_bounds.of_every_entry(component);
+        (!measured.is_zero() && !partly_fused && whole)
             .then(|| Score::new(self.priced(component)?, measured, &self.peaks))
             .flatten()
     }
 
-    /// Whether anything under `component` declares a floor — whether, that is, its own
-    /// floor has parts to be read against. A part whose floor is withheld stands at its
-    /// measured time.
+    /// Whether anything under `component` is priced — whether, that is, its own
+    /// floor has parts to be read against.
     ///
     /// The question [`deepest_floor`](Self::deepest_floor) descends on and the
     /// worklist ranks on, asked once so the two cannot disagree about which
@@ -97,7 +99,7 @@ impl<'a> Roofline<'a> {
         component
             .children
             .iter()
-            .any(|child| self.held_bounds.declared(child) || self.composite(child))
+            .any(|child| self.held_bounds.bounds(child).is_some() || self.composite(child))
     }
 
     /// The floor of the finest-grained declarations under `component` — every
@@ -150,9 +152,10 @@ impl<'a> Roofline<'a> {
             + self.reading.apportion(self.unpriced_kernel_time(component))
     }
 
-    /// This component's own floor. See [`floor_of`](Self::floor_of).
+    /// This component's own floor, the ladder's: over the entries that declared one, a lower
+    /// bound even where [`floor_of`](Self::floor_of) withholds it.
     fn own_floor(&self, component: &Component) -> Option<Duration> {
-        self.floor_of(component).map(|floor| floor.time)
+        Floor::new(self.priced(component)?, &self.peaks).map(|floor| floor.time)
     }
 
     /// What `component` is held to, unless its work all ran elsewhere. See
@@ -184,36 +187,29 @@ impl<'a> Roofline<'a> {
     /// counts it.
     ///
     /// A kernel that fused components' work is recorded on their closest
-    /// common parent, and where every component it names still declares a floor —
-    /// it ran kernels of its own besides — and one at least is priced, the rung
-    /// already counts that work at their floors: counting the kernel's time as well
-    /// would price the same work twice and lift the rung above the run. Where any of
-    /// them is not, the kernel stands at what it took, like the rest of this
+    /// common parent, and where every component it names is still priced —
+    /// it ran kernels of its own besides — the rung already counts that work
+    /// at their floors: counting the kernel's time as well would price the
+    /// same work twice and lift the rung above the run. Where any of them is
+    /// not, the kernel stands at what it took, like the rest of this
     /// component's own work. A component whose work all ran in it is not:
     /// its floor is set aside, so the kernel is what counts its work. And a
     /// kernel that also carried this component's own work stands at what it
     /// took whatever it names, since no floor below prices that part of it.
     fn unpriced_kernel_time(&self, component: &Component) -> Duration {
-        let below = component.descendants();
-        let paths = |counted: &dyn Fn(&Component) -> bool| -> HashSet<ComponentPath> {
-            (below.iter())
-                .filter(|(_, below)| counted(below))
-                .map(|(path, _)| path.clone())
-                .collect()
-        };
-        let declared = paths(&|below| {
-            self.held_bounds.declared(below)
-                && self.fused_elsewhere.share(below) != Some(FusedShare::All)
-        });
-        let priced = paths(&|below| self.priced(below).is_some());
+        let priced: HashSet<ComponentPath> = component
+            .descendants()
+            .into_iter()
+            .filter(|(_, below)| self.priced(below).is_some())
+            .map(|(path, _)| path)
+            .collect();
         component
             .kernels
             .iter()
             .filter(|kernel| {
                 kernel.fuses.is_empty()
                     || kernel.fuses_own
-                    || !kernel.fuses.iter().all(|path| declared.contains(path))
-                    || !kernel.fuses.iter().any(|path| priced.contains(path))
+                    || !kernel.fuses.iter().all(|path| priced.contains(path))
             })
             .map(|kernel| self.reading.kernel_time(kernel))
             .sum()

@@ -421,26 +421,21 @@ impl HeldBounds {
     pub(crate) fn bounds(self, component: &Component) -> Option<Bounds> {
         match self {
             Self::Device => component.bounds,
-            // An entry the lead declined leaves its share of the time without a floor.
-            Self::Lead => {
-                (component.lead_bounds).filter(|_| component.lead_entries == component.entries)
-            }
+            Self::Lead => component.lead_bounds,
             Self::Neither => None,
         }
     }
 
-    /// Whether `component` declared a floor in any entry, which [`bounds`](Self::bounds) may
-    /// still withhold.
-    pub(crate) fn declared(self, component: &Component) -> bool {
+    /// Whether every entry of `component` declared its [`bounds`](Self::bounds): one that
+    /// some entries declined holds a floor of only part of its time.
+    pub(crate) fn of_every_entry(self, component: &Component) -> bool {
         match self {
-            Self::Device => component.bounds.is_some(),
-            Self::Lead => component.lead_bounds.is_some(),
-            Self::Neither => false,
+            Self::Lead => component.lead_entries == component.entries,
+            Self::Device | Self::Neither => true,
         }
     }
 
-    /// The sum of what `component`'s children declared, each entry that declared one counted:
-    /// a lower bound on their arithmetic even where [`bounds`](Self::bounds) withholds a child's.
+    /// The sum of `component`'s children's [`bounds`](Self::bounds).
     pub(crate) fn parts_bounds(self, component: &Component) -> Option<Bounds> {
         match self {
             Self::Device => component.parts_bounds(),

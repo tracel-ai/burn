@@ -993,35 +993,14 @@ fn members_at_once_leave_the_slowest_members_extra_time_to_no_kernel() {
 }
 
 #[test]
-fn members_at_once_read_a_part_an_entry_declined_at_the_lead_at_its_measured_time() {
+fn members_at_once_leave_a_component_an_entry_declined_at_the_lead_no_floor_or_score() {
     let mut measurement = at_once();
-    let mut project = measurement.breakdown.tree.remove(0);
-    project.bounds = None;
-    project.entries = 2;
-    let block = Component {
-        label: "block".to_string(),
-        lead_bounds: Some(Bounds::default()),
-        lead_entries: 1,
-        children: vec![project],
-        ..component()
-    };
-    measurement.breakdown.tree.push(block);
-
-    let ladder = Report::new(&measurement).ladder();
-
-    assert_eq!(ladder.kernels, ladder.device());
-}
-
-#[test]
-fn members_at_once_leave_a_component_an_entry_declined_at_the_lead_unpriced() {
-    let mut measurement = at_once();
-    measurement.clean_wall = Some(Duration::from_micros(300));
-    measurement.breakdown.tree[0].bounds = None;
     measurement.breakdown.tree[0].entries = 2;
+    let report = Report::new(&measurement);
 
-    let ladder = Report::new(&measurement).ladder();
-
-    assert_eq!(ladder.kernels, ladder.device());
+    let project = &measurement.breakdown.tree[0];
+    assert!(report.roofline().floor_of(project).is_none());
+    assert!(report.roofline().score_of(project).is_none());
 }
 
 #[test]
