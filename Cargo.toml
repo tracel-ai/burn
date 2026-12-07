@@ -165,7 +165,7 @@ serde = { version = "1.0.229", default-features = false, features = [
     "derive",
     "alloc",
 ] } # alloc is for no_std, derive is needed
-serde_json = { version = "1.0.151", default-features = false }
+serde_json = { version = "1.0.157", default-features = false }
 smallvec = { version = "1", features = ["const_generics", "const_new"] }
 socket2 = { version = "0.6.5", features = ["all"] }
 uuid = { version = "1.26.1", default-features = false }
