@@ -243,7 +243,7 @@ before any number.
 
 The members of a sharded compute device run at once, and the report reads them at the lead, on
 the assumption that they are one hardware. Its peaks are the lead's, a component's time and
-launches are its kernels' on the lead, and its floor is its bounds priced for the lead's share, none when an entry declines one. An uneven split hands the lead its
+launches are its kernels' on the lead, and its floor is its bounds priced for the lead's share, with neither floor nor score when an entry declines one. An uneven split hands the lead its
 largest shard, so no member has more to do. What the lead's kernels leave of the clean run is the
 time it waited, on its collectives as well as on the host. A run cannot be read at the lead when
 a launch was timed alone or measured no time, a timing could not be placed, a kernel ran on no

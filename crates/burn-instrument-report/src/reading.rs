@@ -426,8 +426,8 @@ impl HeldBounds {
         }
     }
 
-    /// Whether every entry of `component` declared its [`bounds`](Self::bounds): one that
-    /// some entries declined holds a floor of only part of its time.
+    /// False only at the lead, for a `component` some of whose entries declined the floor the
+    /// others declared: its [`bounds`](Self::bounds) are a floor of only part of its time.
     pub(crate) fn of_every_entry(self, component: &Component) -> bool {
         match self {
             Self::Lead => component.lead_entries == component.entries,
