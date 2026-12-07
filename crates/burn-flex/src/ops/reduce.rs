@@ -63,11 +63,11 @@ pub fn sum(tensor: FlexTensor) -> FlexTensor {
         DType::I8 => sum_impl_widening::<i8>(&tensor),
         DType::I16 => sum_impl_widening::<i16>(&tensor),
         DType::I32 => sum_impl_widening::<i32>(&tensor),
-        DType::I64 => sum_impl::<i64>(&tensor),
+        DType::I64 => fold_all::<i64>(&tensor, 0, i64::wrapping_add),
         DType::U8 => sum_impl_widening::<u8>(&tensor),
         DType::U16 => sum_impl_widening::<u16>(&tensor),
         DType::U32 => sum_impl_widening::<u32>(&tensor),
-        DType::U64 => sum_impl::<u64>(&tensor),
+        DType::U64 => fold_all::<u64>(&tensor, 0, u64::wrapping_add),
         _ => panic!("sum: unsupported dtype {:?}", tensor.dtype()),
     }
 }
@@ -141,6 +141,27 @@ fn sum_f32_parallel(data: &[f32]) -> f32 {
             }
         })
         .sum()
+}
+
+/// Folds every element into one, for integer sums and products that wrap on overflow
+/// (two's complement), as release builds and the CubeCL backends do.
+fn fold_all<E: Element + bytemuck::Pod + Default>(
+    tensor: &FlexTensor,
+    init: E,
+    fold: impl Fn(E, E) -> E,
+) -> FlexTensor {
+    let data: &[E] = tensor.storage();
+    let result = match tensor.layout().contiguous_offsets() {
+        Some((start, end)) => data[start..end].iter().fold(init, |acc, &x| fold(acc, x)),
+        None => StridedIter::new(tensor.layout()).fold(init, |acc, idx| fold(acc, data[idx])),
+    };
+
+    let bytes = Bytes::from_elems(vec![result]);
+    FlexTensor::new(
+        bytes,
+        Layout::contiguous(Shape::from(vec![1])),
+        tensor.dtype(),
+    )
 }
 
 fn sum_impl<E: Element + bytemuck::Pod + Default + core::iter::Sum>(
@@ -265,11 +286,11 @@ pub fn sum_dim(tensor: FlexTensor, dim: usize) -> FlexTensor {
         DType::I8 => reduce_dim_widening::<i8, _>(&tensor, dim, 0, |acc, x| acc.wrapping_add(x)),
         DType::I16 => reduce_dim_widening::<i16, _>(&tensor, dim, 0, |acc, x| acc.wrapping_add(x)),
         DType::I32 => reduce_dim_widening::<i32, _>(&tensor, dim, 0, |acc, x| acc.wrapping_add(x)),
-        DType::I64 => reduce_dim_impl::<i64, _>(&tensor, dim, 0, |acc, x| acc + x),
+        DType::I64 => reduce_dim_impl::<i64, _>(&tensor, dim, 0, |acc, x| acc.wrapping_add(x)),
         DType::U8 => reduce_dim_widening::<u8, _>(&tensor, dim, 0, |acc, x| acc.wrapping_add(x)),
         DType::U16 => reduce_dim_widening::<u16, _>(&tensor, dim, 0, |acc, x| acc.wrapping_add(x)),
         DType::U32 => reduce_dim_widening::<u32, _>(&tensor, dim, 0, |acc, x| acc.wrapping_add(x)),
-        DType::U64 => reduce_dim_impl::<u64, _>(&tensor, dim, 0, |acc, x| acc + x),
+        DType::U64 => reduce_dim_impl::<u64, _>(&tensor, dim, 0, |acc, x| acc.wrapping_add(x)),
         _ => panic!("sum_dim: unsupported dtype {:?}", tensor.dtype()),
     }
 }
@@ -354,11 +375,11 @@ pub fn prod(tensor: FlexTensor) -> FlexTensor {
         DType::I8 => prod_impl_widening::<i8>(&tensor),
         DType::I16 => prod_impl_widening::<i16>(&tensor),
         DType::I32 => prod_impl_widening::<i32>(&tensor),
-        DType::I64 => prod_impl::<i64>(&tensor),
+        DType::I64 => fold_all::<i64>(&tensor, 1, i64::wrapping_mul),
         DType::U8 => prod_impl_widening::<u8>(&tensor),
         DType::U16 => prod_impl_widening::<u16>(&tensor),
         DType::U32 => prod_impl_widening::<u32>(&tensor),
-        DType::U64 => prod_impl::<u64>(&tensor),
+        DType::U64 => fold_all::<u64>(&tensor, 1, u64::wrapping_mul),
         _ => panic!("prod: unsupported dtype {:?}", tensor.dtype()),
     }
 }
@@ -411,11 +432,11 @@ pub fn prod_dim(tensor: FlexTensor, dim: usize) -> FlexTensor {
         DType::I8 => reduce_dim_widening::<i8, _>(&tensor, dim, 1, |acc, x| acc.wrapping_mul(x)),
         DType::I16 => reduce_dim_widening::<i16, _>(&tensor, dim, 1, |acc, x| acc.wrapping_mul(x)),
         DType::I32 => reduce_dim_widening::<i32, _>(&tensor, dim, 1, |acc, x| acc.wrapping_mul(x)),
-        DType::I64 => reduce_dim_impl::<i64, _>(&tensor, dim, 1, |acc, x| acc * x),
+        DType::I64 => reduce_dim_impl::<i64, _>(&tensor, dim, 1, |acc, x| acc.wrapping_mul(x)),
         DType::U8 => reduce_dim_widening::<u8, _>(&tensor, dim, 1, |acc, x| acc.wrapping_mul(x)),
         DType::U16 => reduce_dim_widening::<u16, _>(&tensor, dim, 1, |acc, x| acc.wrapping_mul(x)),
         DType::U32 => reduce_dim_widening::<u32, _>(&tensor, dim, 1, |acc, x| acc.wrapping_mul(x)),
-        DType::U64 => reduce_dim_impl::<u64, _>(&tensor, dim, 1, |acc, x| acc * x),
+        DType::U64 => reduce_dim_impl::<u64, _>(&tensor, dim, 1, |acc, x| acc.wrapping_mul(x)),
         _ => panic!("prod_dim: unsupported dtype {:?}", tensor.dtype()),
     }
 }
@@ -2394,7 +2415,7 @@ mod tests {
     use alloc::vec;
     use burn_backend::TensorData;
     use burn_backend::ops::{FloatTensorOps, IntTensorOps};
-    use burn_std::{Shape, bf16, f16};
+    use burn_std::{IntDType, Shape, bf16, f16};
 
     use crate::strided_index::StridedIter;
     use crate::{Flex, FlexTensor, Layout};
@@ -2608,73 +2629,90 @@ mod tests {
     fn test_argmax_i32() {
         let data: Vec<i32> = vec![1, 5, 3, 2, 4];
         let tensor = FlexTensor::from_data(TensorData::new(data, [5]));
-        let result = Flex::int_argmax(tensor, 0);
+        let result = Flex::int_argmax(tensor, 0, IntDType::I32);
 
         assert_eq!(result.layout().shape().to_vec(), vec![1]);
-        let result_data = result.into_data();
-        #[cfg(target_pointer_width = "64")]
-        let values: Vec<i64> = bytemuck::cast_slice(result_data.as_bytes()).to_vec();
-        #[cfg(target_pointer_width = "32")]
-        let values: Vec<i64> = bytemuck::cast_slice::<u8, i32>(result_data.as_bytes())
-            .iter()
-            .map(|&v| v as i64)
-            .collect();
+        let values: Vec<i32> = result.into_data().try_into_vec().unwrap();
         assert_eq!(values, vec![1]);
     }
 
     // Regression tests for https://github.com/tracel-ai/burn/issues/5608:
     // `int_argmax`/`int_argmin` panicked on unsigned dtypes.
-    fn arg_indices(result: FlexTensor) -> Vec<isize> {
+    fn arg_indices(result: FlexTensor) -> Vec<i32> {
         assert_eq!(result.layout().shape().to_vec(), vec![1]);
-        bytemuck::cast_slice(result.into_data().as_bytes()).to_vec()
+        result.into_data().try_into_vec().unwrap()
     }
 
     #[test]
     fn test_argmax_u8() {
         let tensor = FlexTensor::from_data(TensorData::new(vec![1u8, 5, 3], [3]));
-        assert_eq!(arg_indices(Flex::int_argmax(tensor, 0)), vec![1]);
+        assert_eq!(
+            arg_indices(Flex::int_argmax(tensor, 0, IntDType::I32)),
+            vec![1]
+        );
     }
 
     #[test]
     fn test_argmax_u16() {
         let tensor = FlexTensor::from_data(TensorData::new(vec![1u16, 5, 3], [3]));
-        assert_eq!(arg_indices(Flex::int_argmax(tensor, 0)), vec![1]);
+        assert_eq!(
+            arg_indices(Flex::int_argmax(tensor, 0, IntDType::I32)),
+            vec![1]
+        );
     }
 
     #[test]
     fn test_argmax_u32() {
         let tensor = FlexTensor::from_data(TensorData::new(vec![1u32, 5, 3], [3]));
-        assert_eq!(arg_indices(Flex::int_argmax(tensor, 0)), vec![1]);
+        assert_eq!(
+            arg_indices(Flex::int_argmax(tensor, 0, IntDType::I32)),
+            vec![1]
+        );
     }
 
     #[test]
     fn test_argmax_u64() {
         let tensor = FlexTensor::from_data(TensorData::new(vec![1u64, 5, 3], [3]));
-        assert_eq!(arg_indices(Flex::int_argmax(tensor, 0)), vec![1]);
+        assert_eq!(
+            arg_indices(Flex::int_argmax(tensor, 0, IntDType::I32)),
+            vec![1]
+        );
     }
 
     #[test]
     fn test_argmin_u8() {
         let tensor = FlexTensor::from_data(TensorData::new(vec![3u8, 1, 2], [3]));
-        assert_eq!(arg_indices(Flex::int_argmin(tensor, 0)), vec![1]);
+        assert_eq!(
+            arg_indices(Flex::int_argmin(tensor, 0, IntDType::I32)),
+            vec![1]
+        );
     }
 
     #[test]
     fn test_argmin_u16() {
         let tensor = FlexTensor::from_data(TensorData::new(vec![3u16, 1, 2], [3]));
-        assert_eq!(arg_indices(Flex::int_argmin(tensor, 0)), vec![1]);
+        assert_eq!(
+            arg_indices(Flex::int_argmin(tensor, 0, IntDType::I32)),
+            vec![1]
+        );
     }
 
     #[test]
     fn test_argmin_u32() {
         let tensor = FlexTensor::from_data(TensorData::new(vec![3u32, 1, 2], [3]));
-        assert_eq!(arg_indices(Flex::int_argmin(tensor, 0)), vec![1]);
+        assert_eq!(
+            arg_indices(Flex::int_argmin(tensor, 0, IntDType::I32)),
+            vec![1]
+        );
     }
 
     #[test]
     fn test_argmin_u64() {
         let tensor = FlexTensor::from_data(TensorData::new(vec![3u64, 1, 2], [3]));
-        assert_eq!(arg_indices(Flex::int_argmin(tensor, 0)), vec![1]);
+        assert_eq!(
+            arg_indices(Flex::int_argmin(tensor, 0, IntDType::I32)),
+            vec![1]
+        );
     }
 
     #[test]
@@ -2768,9 +2806,9 @@ mod tests {
     #[test]
     fn test_max_dim_with_indices_u32() {
         let tensor = FlexTensor::from_data(TensorData::new(vec![5u32, 10, 3, 8], [2, 2]));
-        let (values, indices) = Flex::int_max_dim_with_indices(tensor, 1);
+        let (values, indices) = Flex::int_max_dim_with_indices(tensor, 1, IntDType::I32);
         let vals: Vec<u32> = values.into_data().try_into_vec().unwrap();
-        let idxs: Vec<isize> = bytemuck::cast_slice(indices.into_data().as_bytes()).to_vec();
+        let idxs: Vec<i32> = indices.into_data().try_into_vec().unwrap();
         assert_eq!(vals, vec![10, 8]);
         assert_eq!(idxs, vec![1, 1]);
     }

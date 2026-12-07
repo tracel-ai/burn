@@ -23,7 +23,6 @@
 //! - `cubecl`: conversions between Burn and CubeCL types.
 //! - `cubecl-device` and the `cubecl-<runtime>` features: implement [`DeviceOps`] for
 //!   `cubecl::Device`.
-//! - `tracing`: instrument operations with the `tracing` crate.
 
 #[macro_use]
 extern crate derive_new;
@@ -39,8 +38,8 @@ pub use burn_std::reader::*; // Useful so that backends don't have to add `burn_
 pub use burn_std::{
     AllocationProperty, BoolDType, BoolStore, Bytes, DType, DataError, DeviceHandle, Distribution,
     DistributionSampler, DistributionSamplerKind, Element, ElementAdd, ElementConversion,
-    ElementEq, ElementOrdered, ElementRandom, FloatDType, IntDType, RandomKey, Scalar, SplitPolicy,
-    TensorData, Tolerance, bf16, distribution, element, f16, stream::StreamId,
+    ElementEq, ElementOrdered, ElementRandom, FloatDType, IntDType, IntRange, RandomKey, Scalar,
+    SplitPolicy, TensorData, Tolerance, bf16, distribution, element, f16, stream::StreamId,
 };
 
 /// Shape definition.

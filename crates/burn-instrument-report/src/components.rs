@@ -55,6 +55,8 @@ pub struct KernelReading<'a> {
     pub name: String,
     /// Its time, read as its component's is.
     pub time: Duration,
+    /// Its launches, counted where its time is.
+    pub launches: usize,
     /// Its device time of the whole run's; `None` where the run timed nothing.
     pub share: Option<WorkShare>,
 }
@@ -110,7 +112,9 @@ impl<'a> ComponentReading<'a> {
         Self {
             component,
             time: own.then(|| report.reading().apportioned(component)),
-            share: report.share(component.total_time()).filter(|_| own),
+            share: report
+                .share(report.reading().component_time(component))
+                .filter(|_| own),
             host: report
                 .host_split()
                 .share(component.total_wait())
@@ -158,11 +162,11 @@ impl<'a> KernelReading<'a> {
     /// a long name. So `Short` is used only where it stays unambiguous *within the
     /// list*, and the fuller form serves the rest.
     pub(crate) fn list(report: &Report<'a>, kernels: &'a [Kernel]) -> Vec<Self> {
-        use cubecl::config::{TypeNameFormatLevel, type_name_format};
+        use cubecl::config::TypeNameFormatLevel;
 
         let short: Vec<String> = kernels
             .iter()
-            .map(|kernel| type_name_format(&kernel.name, TypeNameFormatLevel::Short))
+            .map(|kernel| TypeNameFormatLevel::Short.format(&kernel.name))
             .collect();
         let distinct = short.iter().collect::<std::collections::HashSet<_>>().len();
         let level = match distinct == kernels.len() {
@@ -173,9 +177,12 @@ impl<'a> KernelReading<'a> {
             .iter()
             .map(|kernel| Self {
                 kernel,
-                name: type_name_format(&kernel.name, level),
-                time: report.reading().apportion(kernel.total),
-                share: report.share(kernel.total),
+                name: level.format(&kernel.name),
+                time: report
+                    .reading()
+                    .apportion(report.reading().kernel_time(kernel)),
+                launches: report.reading().kernel_launches(kernel),
+                share: report.share(report.reading().kernel_time(kernel)),
             })
             .collect()
     }

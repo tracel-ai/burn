@@ -10,21 +10,17 @@ use crate::kernel::{
 use burn_backend::RandomKey;
 use burn_backend::cubecl::dtype_to_storage_type;
 use burn_backend::ops::GridSampleOptions;
+use burn_backend::ops::ReadFuture;
 use burn_backend::tensor::{BoolTensor, Device, FloatTensor, IntTensor};
 use burn_backend::{DType, ElementConversion, FloatDType, Slice};
 use burn_backend::{Distribution, Shape, TensorData, ops::FloatTensorOps};
-use burn_backend::{ExecutionError, Scalar, get_or_init_device_settings};
+use burn_backend::{Scalar, get_or_init_device_settings};
 use burn_std::{BoolDType, IntDType};
 use cubecl::prelude::*;
 use cubek::reduce::ReduceOperation;
 use std::ops::Range;
 
 impl FloatTensorOps<Self> for CubeBackend {
-    #[cfg_attr(feature = "tracing", tracing::instrument(
-        level="trace",
-        skip(data),
-        fields(shape = ?data.shape(), dtype = ?data.dtype())
-    ))]
     fn float_from_data(data: TensorData, device: &Device<Self>) -> FloatTensor<Self> {
         let dtype = data.dtype();
         if !dtype.is_float() {
@@ -55,20 +51,10 @@ impl FloatTensorOps<Self> for CubeBackend {
         }
     }
 
-    #[cfg_attr(feature = "tracing", tracing::instrument(
-        level="trace",
-        skip(tensor),
-        fields(from = ?tensor.device, meta = ?tensor.meta, dtype = ?tensor.dtype)
-    ))]
-    async fn float_into_data(tensor: FloatTensor<Self>) -> Result<TensorData, ExecutionError> {
-        super::into_data(tensor).await
+    fn float_into_data(tensor: FloatTensor<Self>) -> impl ReadFuture<TensorData> {
+        super::into_data(tensor)
     }
 
-    #[cfg_attr(feature = "tracing", tracing::instrument(
-        level="trace",
-        skip(tensor),
-        fields(from = ?tensor.device, meta = ?tensor.meta, dtype = ?tensor.dtype)
-    ))]
     fn float_to_device(tensor: FloatTensor<Self>, device: &Device<Self>) -> FloatTensor<Self> {
         super::to_device(tensor, device)
     }

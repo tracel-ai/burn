@@ -17,8 +17,8 @@
 //! # Feature flags
 //!
 //! - `std` (default): standard library support. Without it the crate is `no_std` with `alloc`.
+//! - `external`: execute operations on an application-provided backend in this process.
 //! - `fusion`: fuse routed operations before they are sent.
-//! - `tracing`: instrument operations with the `tracing` crate.
 
 mod backend;
 mod bridge;
@@ -26,6 +26,8 @@ mod captured_graph;
 mod channel;
 mod client;
 mod custom_op;
+#[cfg(feature = "external")]
+pub mod external;
 #[cfg(feature = "fusion")]
 mod fusion;
 mod graph;

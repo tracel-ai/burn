@@ -195,7 +195,7 @@ pub(crate) fn handle_backend_tests(
             "burn-backend-tests/flex,burn-backend-tests/cpu,burn-backend-tests/std",
             "burn-core/flex,burn-core/cpu,burn-core/std",
             "burn-dispatch/flex,burn-dispatch/cpu,burn-dispatch/std,burn-dispatch/autodiff",
-            "burn/flex,burn/cpu,burn/std,burn/autodiff,burn/extension,burn/optim",
+            "burn/flex,burn/cpu,burn/std,burn/autodiff,burn/extension,burn/external,burn/optim",
         ]
         .join(",");
         // Dispatch unit tests and transfer integration targets share the same CPU stack.
@@ -213,6 +213,8 @@ pub(crate) fn handle_backend_tests(
                     "burn-backend-tests",
                     "-p",
                     "burn-dispatch",
+                    "-p",
+                    "burn-router",
                     "-p",
                     "burn-core",
                     "-p",
@@ -266,6 +268,16 @@ fn run_crate_unit_tests(packages: &[&str], args: &TestCmdArgs) -> anyhow::Result
         return Ok(());
     }
     base_commands::test::run_unit(&Target::Crates, &selected)
+}
+
+fn run_gpu_autotune_tests(runtime: &str, release: bool) -> anyhow::Result<()> {
+    build_helpers::custom_crates_tests(
+        vec!["burn-cubecl"],
+        handle_test_args(&["--lib", "--features", runtime, "tune::"], release),
+        None,
+        None,
+        "GPU autotune tests",
+    )
 }
 
 /// Compile compatible Metal suites together instead of rebuilding their shared GPU stack
@@ -349,7 +361,7 @@ const EXCLUDE_CRATES: &[&str] = &[
     "burn-cpu",
     "burn-cuda",
     "burn-rocm",
-    // "burn-router" uses "burn-wgpu" for the tests.
+    // Router unit tests run in the Flex/CPU group with external routing enabled.
     "burn-router",
     "burn-wgpu",
     // Requires wgpu runtime
@@ -607,9 +619,11 @@ pub(crate) fn handle_command(
                     )?;
                 }
                 CiTestType::GithubMacRunner => {
+                    run_gpu_autotune_tests("wgpu-msl", args.release)?;
                     handle_macos_tests(args.release)?;
                 }
                 CiTestType::GcpCudaRunner => {
+                    run_gpu_autotune_tests("cuda", args.release)?;
                     handle_backend_tests(
                         args.clone().try_into().unwrap(),
                         TestBackend::Cuda,
@@ -617,6 +631,7 @@ pub(crate) fn handle_command(
                     )?;
                 }
                 CiTestType::GcpVulkanRunner => {
+                    run_gpu_autotune_tests("vulkan", args.release)?;
                     handle_backend_tests(
                         args.clone().try_into().unwrap(),
                         TestBackend::Vulkan,
@@ -640,6 +655,7 @@ pub(crate) fn handle_command(
                     run_crate_unit_tests(&["burn-optim", "burn-nn"], &args_vulkan)?;
                 }
                 CiTestType::GcpWgpuRunner => {
+                    run_gpu_autotune_tests("wgpu", args.release)?;
                     handle_backend_tests(
                         args.clone().try_into().unwrap(),
                         TestBackend::Wgpu,

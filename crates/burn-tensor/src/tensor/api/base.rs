@@ -137,15 +137,15 @@ where
         self.primitive.dtype()
     }
 
-    /// Whether this tensor's buffer can be mutated in place — i.e. this handle
-    /// uniquely owns the allocation, so an in-place op writes it directly
-    /// instead of copying first (see `TensorMetadata::can_mut`).
+    /// Whether the backend considers this tensor eligible for an in-place write.
+    /// Unfused CubeCL checks whether this handle uniquely owns the buffer. Fusion
+    /// checks whether the logical tensor is uniquely held. Backends that cannot
+    /// determine ownership conservatively return `false`.
     ///
-    /// Backends that track buffer ownership (cubecl, fusion) answer
-    /// precisely from the handle reference count; others conservatively return
-    /// `false` — they may alias the buffer, so an in-place write can't be
-    /// assumed safe. Useful to assert a hot-path op (e.g. a KV-cache
-    /// `slice_assign`) stays in place rather than silently copying.
+    /// Even when this returns `true`, an operation may allocate a separate output
+    /// buffer. For example, while CubeCL plans or records a graph, a uniquely held fusion
+    /// tensor can return `true` even though the fused kernel writes to a separate
+    /// output buffer. An unfused CubeCL tensor returns `false` during capture.
     pub fn can_mut(&self) -> bool {
         self.primitive.can_mut()
     }
@@ -450,9 +450,9 @@ where
 
     /// Transpose the tensor.
     ///
-    /// For a 2D tensor, this is the standard matrix transpose. For `D > 2`, the transpose is
-    /// applied on the last two dimensions. For example, the transpose of a tensor with shape
-    /// `[1, 2, 3, 4]` will have shape `[1, 2, 4, 3]`.
+    /// For a 2D tensor, this is the standard matrix transpose. For `D > 2`, it swaps the last
+    /// two dimensions. For example, a tensor with shape `[1, 2, 3, 4]` becomes `[1, 2, 4, 3]`.
+    /// For a 1D tensor, the transpose is the identity.
     ///
     /// See also [`permute`](Tensor::permute).
     ///
@@ -480,6 +480,9 @@ where
     /// println!("{transposed}");
     /// ```
     pub fn transpose(self) -> Tensor<D, K> {
+        if D == 1 {
+            return self;
+        }
         Tensor::new(K::transpose(self.primitive))
     }
 
@@ -1807,6 +1810,10 @@ where
     /// This is similar to [mask_fill](Tensor::mask_fill), however the value is a tensor instead of
     /// a scalar.
     ///
+    /// # Panics
+    ///
+    /// Panics if the input, mask, and value cannot be broadcast to a common shape.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -1821,6 +1828,11 @@ where
     /// // [[2.0, -2.0, 4.0], [5.0, 2.0, 6.0]]
     /// ```
     pub fn mask_where(self, mask: Tensor<D, Bool>, value: Self) -> Self {
+        check!(TensorCheck::mask_where(
+            &self.shape(),
+            &mask.shape(),
+            &value.shape()
+        ));
         Self::new(K::mask_where(
             self.primitive,
             mask.primitive,
@@ -1832,6 +1844,10 @@ where
     ///
     /// This is similar to [mask_where](Tensor::mask_where), however the value is a scalar instead of
     /// a tensor.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the input and mask cannot be broadcast to a common shape.
     ///
     /// # Example
     ///
@@ -1846,6 +1862,7 @@ where
     /// // [[3.0, -2.0, 3.0], [5.0, 3.0, 6.0]]
     /// ```
     pub fn mask_fill<E: ElementConversion>(self, mask: Tensor<D, Bool>, value: E) -> Self {
+        check!(TensorCheck::Ok.binary_ops_ew_shape::<D>("Mask Fill", &self.shape(), &mask.shape()));
         let value = Scalar::new(value, &self.dtype());
         Self::new(K::mask_fill(self.primitive, mask.primitive, value))
     }
@@ -3832,10 +3849,6 @@ impl<const D: usize, K: Basic> burn_capture::CaptureTensor for Tensor<D, K> {
                 burn_dispatch::BackendTensor::Int(tensor) => tensor.id(),
                 burn_dispatch::BackendTensor::Bool(tensor) => tensor.id(),
                 burn_dispatch::BackendTensor::Quantized(tensor) => tensor.id(),
-                #[cfg(feature = "autodiff")]
-                burn_dispatch::BackendTensor::Autodiff(_) => {
-                    panic!("Capture tensors do not support autodiff")
-                }
             },
             _ => panic!("Tensor is not allocated on CaptureBackend"),
         }

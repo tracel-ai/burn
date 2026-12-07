@@ -1,21 +1,22 @@
 use crate::{Autodiff, checkpoint::strategy::CheckpointStrategy, tensor::AutodiffTensor};
 use alloc::vec::Vec;
 use burn_backend::RandomKey;
+use burn_backend::ops::ReadFuture;
 
 use burn_backend::{
-    Backend, Distribution, ExecutionError, Scalar, TensorData,
+    Backend, Distribution, Scalar, TensorData,
     ops::IntTensorOps,
     tensor::{BoolTensor, Device, FloatTensor, IntTensor},
 };
-use burn_std::{BoolDType, FloatDType, IndexingUpdateOp, IntDType, Shape};
+use burn_std::{BoolDType, FloatDType, IndexingUpdateOp, IntDType, IntRange, Shape};
 
 impl<B: Backend, C: CheckpointStrategy> IntTensorOps<Self> for Autodiff<B, C> {
     fn int_from_data(data: TensorData, device: &Device<Self>) -> IntTensor<B> {
         B::int_from_data(data, device)
     }
 
-    async fn int_into_data(tensor: IntTensor<B>) -> Result<TensorData, ExecutionError> {
-        B::int_into_data(tensor).await
+    fn int_into_data(tensor: IntTensor<B>) -> impl ReadFuture<TensorData> {
+        B::int_into_data(tensor)
     }
 
     fn int_to_device(tensor: IntTensor<B>, device: &Device<Self>) -> IntTensor<B> {
@@ -264,16 +265,21 @@ impl<B: Backend, C: CheckpointStrategy> IntTensorOps<Self> for Autodiff<B, C> {
         B::int_mask_select(tensor, mask).await
     }
 
-    fn int_argmax(tensor: IntTensor<B>, dim: usize) -> IntTensor<B> {
-        B::int_argmax(tensor, dim)
+    fn int_argmax(tensor: IntTensor<B>, dim: usize, indices_dtype: IntDType) -> IntTensor<B> {
+        B::int_argmax(tensor, dim, indices_dtype)
     }
 
-    fn int_argtopk(tensor: IntTensor<B>, dim: usize, k: usize) -> IntTensor<B> {
-        B::int_argtopk(tensor, dim, k)
+    fn int_argtopk(
+        tensor: IntTensor<B>,
+        dim: usize,
+        k: usize,
+        indices_dtype: IntDType,
+    ) -> IntTensor<B> {
+        B::int_argtopk(tensor, dim, k, indices_dtype)
     }
 
-    fn int_argmin(tensor: IntTensor<B>, dim: usize) -> IntTensor<B> {
-        B::int_argmin(tensor, dim)
+    fn int_argmin(tensor: IntTensor<B>, dim: usize, indices_dtype: IntDType) -> IntTensor<B> {
+        B::int_argmin(tensor, dim, indices_dtype)
     }
     fn int_max(tensor: IntTensor<B>) -> IntTensor<B> {
         B::int_max(tensor)
@@ -284,8 +290,20 @@ impl<B: Backend, C: CheckpointStrategy> IntTensorOps<Self> for Autodiff<B, C> {
     fn int_topk(tensor: IntTensor<B>, dim: usize, k: usize) -> IntTensor<B> {
         B::int_topk(tensor, dim, k)
     }
-    fn int_max_dim_with_indices(tensor: IntTensor<B>, dim: usize) -> (IntTensor<B>, IntTensor<B>) {
-        B::int_max_dim_with_indices(tensor, dim)
+    fn int_topk_with_indices(
+        tensor: IntTensor<B>,
+        dim: usize,
+        k: usize,
+        indices_dtype: IntDType,
+    ) -> (IntTensor<B>, IntTensor<B>) {
+        B::int_topk_with_indices(tensor, dim, k, indices_dtype)
+    }
+    fn int_max_dim_with_indices(
+        tensor: IntTensor<B>,
+        dim: usize,
+        indices_dtype: IntDType,
+    ) -> (IntTensor<B>, IntTensor<B>) {
+        B::int_max_dim_with_indices(tensor, dim, indices_dtype)
     }
     fn int_min(tensor: IntTensor<B>) -> IntTensor<B> {
         B::int_min(tensor)
@@ -293,8 +311,12 @@ impl<B: Backend, C: CheckpointStrategy> IntTensorOps<Self> for Autodiff<B, C> {
     fn int_min_dim(tensor: IntTensor<B>, dim: usize) -> IntTensor<B> {
         B::int_min_dim(tensor, dim)
     }
-    fn int_min_dim_with_indices(tensor: IntTensor<B>, dim: usize) -> (IntTensor<B>, IntTensor<B>) {
-        B::int_min_dim_with_indices(tensor, dim)
+    fn int_min_dim_with_indices(
+        tensor: IntTensor<B>,
+        dim: usize,
+        indices_dtype: IntDType,
+    ) -> (IntTensor<B>, IntTensor<B>) {
+        B::int_min_dim_with_indices(tensor, dim, indices_dtype)
     }
     fn int_abs(tensor: IntTensor<B>) -> IntTensor<B> {
         B::int_abs(tensor)
@@ -315,6 +337,10 @@ impl<B: Backend, C: CheckpointStrategy> IntTensorOps<Self> for Autodiff<B, C> {
         key: RandomKey,
     ) -> IntTensor<Self> {
         B::int_random(shape, distribution, device, dtype, key)
+    }
+
+    fn int_arange_step(range: IntRange, device: &Device<Self>, dtype: IntDType) -> IntTensor<Self> {
+        B::int_arange_step(range, device, dtype)
     }
 
     fn int_arange(
@@ -357,12 +383,18 @@ impl<B: Backend, C: CheckpointStrategy> IntTensorOps<Self> for Autodiff<B, C> {
         tensor: IntTensor<Self>,
         dim: usize,
         descending: bool,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Self>, IntTensor<Self>) {
-        B::int_sort_with_indices(tensor, dim, descending)
+        B::int_sort_with_indices(tensor, dim, descending, indices_dtype)
     }
 
-    fn int_argsort(tensor: IntTensor<Self>, dim: usize, descending: bool) -> IntTensor<Self> {
-        B::int_argsort(tensor, dim, descending)
+    fn int_argsort(
+        tensor: IntTensor<Self>,
+        dim: usize,
+        descending: bool,
+        indices_dtype: IntDType,
+    ) -> IntTensor<Self> {
+        B::int_argsort(tensor, dim, descending, indices_dtype)
     }
 
     fn bitwise_and(lhs: IntTensor<Self>, rhs: IntTensor<Self>) -> IntTensor<Self> {

@@ -1244,13 +1244,7 @@ impl FloatTensorOps<Flex> for Flex {
         descending: bool,
         indices_dtype: burn_std::IntDType,
     ) -> (FloatTensor<Flex>, IntTensor<Flex>) {
-        let (values, indices) = crate::ops::sort::sort_with_indices(tensor, dim, descending);
-        let indices = if indices.dtype() != DType::from(indices_dtype) {
-            Flex::int_cast(indices, indices_dtype)
-        } else {
-            indices
-        };
-        (values, indices)
+        crate::ops::sort::sort_with_indices(tensor, dim, descending, indices_dtype)
     }
 
     fn float_argsort(
@@ -1259,12 +1253,7 @@ impl FloatTensorOps<Flex> for Flex {
         descending: bool,
         out_dtype: burn_std::IntDType,
     ) -> IntTensor<Flex> {
-        let indices = crate::ops::sort::argsort(tensor, dim, descending);
-        if indices.dtype() != DType::from(out_dtype) {
-            Flex::int_cast(indices, out_dtype)
-        } else {
-            indices
-        }
+        crate::ops::sort::argsort(tensor, dim, descending, out_dtype)
     }
 
     fn float_powi(lhs: FloatTensor<Flex>, rhs: IntTensor<Flex>) -> FloatTensor<Flex> {
@@ -1292,7 +1281,7 @@ impl FloatTensorOps<Flex> for Flex {
         #[cfg(feature = "simd")]
         let lhs = match unary::simd_map_float(lhs, crate::simd::PowI(exponent)) {
             Ok(out) => return out,
-            Err(lhs) => lhs,
+            Err(lhs) => *lhs,
         };
         unary::unary_op(
             lhs,

@@ -70,7 +70,8 @@ impl<const D: usize> Tensor<D> {
     /// has already consumed this tensor's step, or any required intermediate step has been
     /// consumed. Consumed ancestry is rejected before any additional steps are consumed, leaving
     /// fresh branches available for backward. Distributed backward also panics if a distributed
-    /// parameter uses a different backend than the loss.
+    /// parameter uses a different backend than the loss or if synchronization ends before all
+    /// submitted gradients are returned.
     pub fn backward(&self) -> Gradients {
         assert!(
             self.is_tracked(),
@@ -101,8 +102,8 @@ impl<const D: usize> Tensor<D> {
     ///
     /// # Panics
     ///
-    /// Panics if this tensor isn't associated with autodiff, if `grad` has an autodiff association,
-    /// or if the tensors use incompatible backends.
+    /// Panics if this tensor isn't associated with autodiff or `grad` does not belong to its inner
+    /// backend, including its autodiff level and checkpointing strategy.
     pub fn grad_replace(&self, grads: &mut Gradients, grad: Tensor<D>) {
         grad_replace_impl(&self.primitive, grads, grad.primitive)
     }

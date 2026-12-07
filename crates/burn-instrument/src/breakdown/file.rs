@@ -21,7 +21,7 @@ const FORMAT_BEFORE_VERSION_3: &str = "burn-instrument pass";
 ///
 /// Every change to what a file serializes as (a field added, removed, renamed or re-encoded) is a
 /// new version, so a saved measurement is read back as it was taken or not at all.
-pub const MEASUREMENT_FILE_VERSION: u32 = 6;
+pub const MEASUREMENT_FILE_VERSION: u32 = 10;
 
 /// An instrumented run and what it is scored against: what a measurement file holds.
 ///
@@ -177,12 +177,12 @@ fn required<T>(field: Option<T>, name: &'static str) -> Result<T, MeasurementFil
 mod tests {
     use std::time::Duration;
 
-    use burn_tensor::FloatDType;
+    use burn_tensor::{FloatDType, ReshardingTally, Sharding};
 
     use super::*;
     use crate::breakdown::{
-        CollectiveMemberTime, CollectivePath, CollectiveTime, Component, Kernel, MemberTime,
-        PerMember, Unplaced, Variant,
+        CollectiveMemberTime, CollectivePath, CollectiveTime, Component, Kernel, MemberSchedule,
+        MemberTime, PerMember, Unplaced, Variant,
     };
     use crate::{Bounds, ComponentPath, ComputePeak};
 
@@ -209,13 +209,13 @@ mod tests {
         assert_eq!(read.clean_wall, None);
     }
 
-    /// The format version 6 is, field for field. A change that fails this test is a new
+    /// The format version 10 is, field for field. A change that fails this test is a new
     /// [`MEASUREMENT_FILE_VERSION`], not an edit to the expected text.
     #[test]
-    fn version_six_is_pinned() {
+    fn version_ten_is_pinned() {
         let expected = r#"{
   "format": "burn-instrument measurement",
-  "version": 6,
+  "version": 10,
   "device": "Rocm(0)",
   "peaks": {
     "copy_bytes_per_s": 161000000000.0,
@@ -246,6 +246,12 @@ mod tests {
           "write": 16,
           "flops": 128
         },
+        "lead_bounds": {
+          "read": 40,
+          "write": 16,
+          "flops": 64
+        },
+        "lead_entries": 2,
         "entries": 2,
         "children": [],
         "kernels": [
@@ -253,6 +259,14 @@ mod tests {
             "name": "matmul",
             "launches": 2,
             "total": 1500,
+            "members": [
+              900,
+              600
+            ],
+            "member_launches": [
+              1,
+              1
+            ],
             "fuses": [
               [
                 "query"
@@ -285,6 +299,8 @@ mod tests {
           "idle": 340
         }
       ],
+      "member_count": 2,
+      "schedule": "Concurrent",
       "off_members": 25,
       "collectives": [
         {
@@ -308,12 +324,25 @@ mod tests {
           ]
         }
       ]
-    }
+    },
+    "reshardings": [
+      {
+        "operation": "BaseFloat::Select",
+        "from": {
+          "Split": {
+            "dim": 0
+          }
+        },
+        "to": "Replicated",
+        "count": 2,
+        "bytes": 8192
+      }
+    ]
   }
 }"#;
         assert_eq!(written(&measurement()), expected);
         assert_eq!(
-            Measurement::read(expected.as_bytes()).expect("version 6 reads"),
+            Measurement::read(expected.as_bytes()).expect("version 10 reads"),
             measurement(),
             "and reads back as the measurement it pins"
         );
@@ -419,6 +448,12 @@ mod tests {
                         write: 16,
                         flops: 128,
                     }),
+                    lead_bounds: Some(Bounds {
+                        read: 40,
+                        write: 16,
+                        flops: 64,
+                    }),
+                    lead_entries: 2,
                     entries: 2,
                     children: Vec::new(),
                     kernels: vec![Kernel {
@@ -427,6 +462,8 @@ mod tests {
                         total: Duration::from_nanos(1_500),
                         fuses: vec![ComponentPath::new(["query"])],
                         fuses_own: true,
+                        members: vec![Duration::from_nanos(900), Duration::from_nanos(600)],
+                        member_launches: vec![1, 1],
                     }],
                     own_wait: Duration::from_nanos(20),
                 }],
@@ -448,6 +485,8 @@ mod tests {
                             idle: Duration::from_nanos(340),
                         },
                     ],
+                    member_count: 2,
+                    schedule: MemberSchedule::Concurrent,
                     off_members: Duration::from_nanos(25),
                     collectives: vec![CollectiveTime {
                         operation: "all_reduce".to_string(),
@@ -468,6 +507,13 @@ mod tests {
                         ],
                     }],
                 }),
+                reshardings: vec![ReshardingTally {
+                    operation: "BaseFloat::Select".to_string(),
+                    from: Sharding::Split { dim: 0 },
+                    to: Sharding::Replicated,
+                    count: 2,
+                    bytes: 8192,
+                }],
             },
         }
     }

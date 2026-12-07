@@ -1,3 +1,4 @@
+use super::ReadFuture;
 use super::cat::cat_with_slice_assign;
 use super::grid_sample::float_grid_sample_2d_ref;
 use super::repeat_dim::repeat_with_slice_assign;
@@ -6,7 +7,7 @@ use crate::RandomKey;
 use crate::ops::GridSampleOptions;
 use crate::tensor::{BoolTensor, Device, FloatTensor, IntTensor};
 use crate::{Backend, Distribution, TensorData, get_or_init_device_settings};
-use crate::{ExecutionError, Scalar, TensorMetadata};
+use crate::{Scalar, TensorMetadata};
 use alloc::vec::Vec;
 use burn_std::reader::try_read_sync;
 use burn_std::{BoolDType, FloatDType, IndexingUpdateOp, IntDType, PadMode, Shape, Slice};
@@ -106,6 +107,9 @@ pub trait FloatTensorOps<B: Backend> {
 
     /// Converts the tensor to a data structure.
     ///
+    /// Reads the tensor's value as of this call. The caller may queue more work on the same
+    /// stream before awaiting the result.
+    ///
     /// # Arguments
     ///
     /// * `tensor` - The tensor.
@@ -113,9 +117,7 @@ pub trait FloatTensorOps<B: Backend> {
     /// # Returns
     ///
     /// The data structure with the tensor's data.
-    fn float_into_data(
-        tensor: FloatTensor<B>,
-    ) -> impl Future<Output = Result<TensorData, ExecutionError>> + Send;
+    fn float_into_data(tensor: FloatTensor<B>) -> impl ReadFuture<TensorData>;
 
     /// Moves the tensor to the given device.
     ///
@@ -1504,8 +1506,7 @@ pub trait FloatTensorOps<B: Backend> {
         out_dtype: IntDType,
     ) -> IntTensor<B> {
         let device = tensor.device();
-        let dtype = get_or_init_device_settings::<B>(&device).int_dtype;
-        let k_indices = B::int_arange(0..k as i64, &device, dtype);
+        let k_indices = B::int_arange(0..k as i64, &device, out_dtype);
         B::int_select(
             Self::float_argsort(tensor, dim, true, out_dtype),
             dim,
@@ -1527,7 +1528,7 @@ pub trait FloatTensorOps<B: Backend> {
     /// A tensor with the values of the maximum elements of `tensor` along `dim`.
     fn float_topk(tensor: FloatTensor<B>, dim: usize, k: usize) -> FloatTensor<B> {
         let device = tensor.device();
-        let dtype = get_or_init_device_settings::<B>(&device).int_dtype;
+        let dtype = crate::internal_index_dtype::<B>(&device, k);
         let k_indices = B::int_arange(0..k as i64, &device, dtype);
         Self::float_select(Self::float_sort(tensor, dim, true), dim, k_indices)
     }
@@ -1558,8 +1559,7 @@ pub trait FloatTensorOps<B: Backend> {
         out_dtype: IntDType,
     ) -> (FloatTensor<B>, IntTensor<B>) {
         let device = tensor.device();
-        let dtype = get_or_init_device_settings::<B>(&device).int_dtype;
-        let k_indices = B::int_arange(0..k as i64, &device, dtype);
+        let k_indices = B::int_arange(0..k as i64, &device, out_dtype);
         let (values, indices) = Self::float_sort_with_indices(tensor, dim, true, out_dtype);
 
         (
@@ -1608,7 +1608,7 @@ pub trait FloatTensorOps<B: Backend> {
     ///
     /// A tensor with the maximum elements of `tensor` along `dim`.
     fn float_max_dim(tensor: FloatTensor<B>, dim: usize) -> FloatTensor<B> {
-        let dtype = get_or_init_device_settings::<B>(&tensor.device()).int_dtype;
+        let dtype = crate::internal_index_dtype::<B>(&tensor.device(), tensor.shape()[dim]);
         let index = B::float_argmax(tensor.clone(), dim, dtype);
 
         B::float_gather(dim, tensor, index)
@@ -1663,7 +1663,7 @@ pub trait FloatTensorOps<B: Backend> {
     ///
     /// A tensor with the minimum elements of `tensor` along `dim`.
     fn float_min_dim(tensor: FloatTensor<B>, dim: usize) -> FloatTensor<B> {
-        let dtype = get_or_init_device_settings::<B>(&tensor.device()).int_dtype;
+        let dtype = crate::internal_index_dtype::<B>(&tensor.device(), tensor.shape()[dim]);
         let index = B::float_argmin(tensor.clone(), dim, dtype);
 
         B::float_gather(dim, tensor, index)

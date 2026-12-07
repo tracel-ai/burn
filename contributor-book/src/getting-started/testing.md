@@ -42,11 +42,18 @@ backend-specific code.
 
 ## CI suites
 
+The macOS and dedicated GPU runners run the CubeCL autotune tests with their backend feature.
+The standard Linux and Windows jobs run the host-only cases. For a local CUDA device, run
+
+```sh
+cargo test -p burn-cubecl --lib --features cuda tune::
+```
+
 Linux and Windows standard tests use four shards:
 
 | Shard | Validation |
 | --- | --- |
-| `backends` | Flex backend and extension tests, CPU transfer integration tests, dispatch unit tests, and Flex FFT kernels |
+| `backends` | Flex backend and extension tests, CPU transfer integration tests, dispatch and router unit tests, and Flex FFT kernels |
 | `crates` | Workspace tests with Flex, backend-free feature checks, and graph capture tests |
 | `crates-features` | Dataset features, vision and training features, and remote FFT tests on Linux |
 | `examples` | Compilation checks for the example packages |

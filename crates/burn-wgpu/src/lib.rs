@@ -22,7 +22,6 @@
 //! - `template`: launch hand-written kernels.
 //! - `exclusive-memory-only`: never share a memory page between allocations (always the case on
 //!   wasm).
-//! - `tracing`: instrument operations with the `tracing` crate.
 
 extern crate alloc;
 
@@ -171,16 +170,19 @@ mod tests {
         all(feature = "wgpu-msl", target_vendor = "apple")
     ))]
     fn assert_fp4_dtypes(device: &cubecl::Device) {
-        use burn_backend::quantization::{QuantScheme, QuantStore, QuantValue, ScaleDtype};
+        use burn_backend::quantization::{
+            BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype,
+        };
 
         // FP8 block scale storage and software conversion support NVFP4 and MXFP4.
         let fp4 = QuantScheme::default()
             .with_value(QuantValue::E2M1)
             .with_store(QuantStore::PackedU32(0));
-        let nvfp4 = fp4
-            .per_block([16], ScaleDtype::UE4M3)
-            .per_tensor(ScaleDtype::F32);
-        let mxfp4 = fp4.per_block([32], ScaleDtype::UE8M0);
+        let nvfp4 = fp4.with_levels([
+            BlockScale::per_block([16], ScaleDtype::UE4M3),
+            BlockScale::per_tensor(ScaleDtype::F32),
+        ]);
+        let mxfp4 = fp4.with_levels([BlockScale::per_block([32], ScaleDtype::UE8M0)]);
         assert!(Wgpu::supports_dtype(device, DType::QFloat(nvfp4)));
         assert!(Wgpu::supports_dtype(device, DType::QFloat(mxfp4)));
     }
@@ -205,7 +207,7 @@ mod tests {
 
         // F64 is supported through the shader_float64 feature.
         assert!(B::supports_dtype(&device, DType::F64));
-        assert!(!B::supports_dtype(&device, DType::Flex32));
+        assert!(B::supports_dtype(&device, DType::Flex32));
         // BF16 supports storage and conversion, but not all scalar arithmetic operations.
         assert!(!B::supports_dtype(&device, DType::BF16));
 

@@ -1,7 +1,7 @@
 //! Serving Burn's own backends: the backend is the one the devices belong to.
 //!
 //! Lives in `burn-dispatch` because matching on [`DispatchDevice`] requires the local
-//! `cube_backend` cfg set by this crate's `build.rs`, plus visibility of every in-tree `BackendIr`
+//! `cube_backend` cfg set by this crate's `build.rs`, plus visibility of every in-tree `IrBackend`
 //! type. The user surface is `burn::server::RemoteServer`.
 
 #[cfg(not(target_family = "wasm"))]
@@ -38,6 +38,10 @@ macro_rules! with_backend {
             #[cfg(feature = "remote")]
             Some(DispatchDevice::Remote(_)) => Err(ServeError::UnsupportedDevice {
                 reason: "a remote device cannot host a remote server".into(),
+            }),
+            #[cfg(feature = "external")]
+            Some(DispatchDevice::External(_)) => Err(ServeError::UnsupportedDevice {
+                reason: "the dispatch remote server does not host external devices".into(),
             }),
             #[cfg(feature = "capture")]
             Some(DispatchDevice::Capture(_)) => Err(ServeError::UnsupportedDevice {

@@ -9,7 +9,7 @@ use burn_instrument::{
 };
 
 use super::{Floor, Score};
-use crate::reading::TimeReading;
+use crate::reading::{HeldBounds, TimeReading};
 
 /// The roofline of one run: every component held against its device's peaks — its floor and
 /// its score — and the floors of the ladder's two rungs below it.
@@ -18,6 +18,8 @@ pub(crate) struct Roofline<'a> {
     peaks: Peaks,
     /// What the work no floor prices stands at.
     reading: TimeReading,
+    /// Which declared bounds each component is held to.
+    held_bounds: HeldBounds,
     /// The components whose work ran in a fused kernel recorded elsewhere: all of it, and their
     /// floors are set aside, or part of it, and they are not scored. See
     /// [`fused_elsewhere`](Self::fused_elsewhere).
@@ -29,13 +31,24 @@ impl<'a> Roofline<'a> {
         Self {
             peaks,
             reading,
-            fused_elsewhere: breakdown.fused_elsewhere(),
+            held_bounds: HeldBounds::new(breakdown, reading),
+            fused_elsewhere: match reading {
+                TimeReading::Lead => breakdown.fused_elsewhere_on_lead(),
+                TimeReading::InPlace
+                | TimeReading::ApportionedOnto { .. }
+                | TimeReading::Serialized => breakdown.fused_elsewhere(),
+            },
         }
     }
 
     /// The peaks the run is scored against, with any impossible reading dropped.
     pub(crate) fn peaks(&self) -> &Peaks {
         &self.peaks
+    }
+
+    /// Which declared bounds each component is held to.
+    pub(crate) fn held_bounds(&self) -> HeldBounds {
+        self.held_bounds
     }
 
     /// The components whose work ran in a fused kernel recorded elsewhere — on a
@@ -53,10 +66,12 @@ impl<'a> Roofline<'a> {
         &self.fused_elsewhere
     }
 
-    /// This component's floor and the wall that sets it, when it declared bounds and the
-    /// device was probed — whatever it measured. See [`Floor`].
+    /// This component's floor and the wall that sets it, when it declared bounds, at the lead in
+    /// every entry, and the device was probed — whatever it measured. See [`Floor`].
     pub(crate) fn floor_of(&self, component: &Component) -> Option<Floor> {
-        Floor::new(self.priced(component)?, &self.peaks)
+        (self.held_bounds.of_every_entry(component))
+            .then(|| Floor::new(self.priced(component)?, &self.peaks))
+            .flatten()
     }
 
     /// Score one component against its binding wall, over its apportioned share of
@@ -68,7 +83,8 @@ impl<'a> Roofline<'a> {
     pub(crate) fn score_of(&self, component: &Component) -> Option<Score> {
         let measured = self.reading.apportioned(component);
         let partly_fused = self.fused_elsewhere.share(component) == Some(FusedShare::Part);
-        (!measured.is_zero() && !partly_fused)
+        let whole = self.held_bounds.of_every_entry(component);
+        (!measured.is_zero() && !partly_fused && whole)
             .then(|| Score::new(self.priced(component)?, measured, &self.peaks))
             .flatten()
     }
@@ -83,7 +99,7 @@ impl<'a> Roofline<'a> {
         component
             .children
             .iter()
-            .any(|child| child.bounds.is_some() || self.composite(child))
+            .any(|child| self.held_bounds.bounds(child).is_some() || self.composite(child))
     }
 
     /// The floor of the finest-grained declarations under `component` — every
@@ -136,9 +152,10 @@ impl<'a> Roofline<'a> {
             + self.reading.apportion(self.unpriced_kernel_time(component))
     }
 
-    /// This component's own floor. See [`floor_of`](Self::floor_of).
+    /// This component's own floor, the ladder's: over the entries that declared one, a lower
+    /// bound even where [`floor_of`](Self::floor_of) withholds it.
     fn own_floor(&self, component: &Component) -> Option<Duration> {
-        self.floor_of(component).map(|floor| floor.time)
+        Floor::new(self.priced(component)?, &self.peaks).map(|floor| floor.time)
     }
 
     /// What `component` is held to, unless its work all ran elsewhere. See
@@ -146,7 +163,7 @@ impl<'a> Roofline<'a> {
     fn priced(&self, component: &Component) -> Option<Bounds> {
         match self.fused_elsewhere.share(component) {
             Some(FusedShare::All) => None,
-            Some(FusedShare::Part) | None => Self::held(component),
+            Some(FusedShare::Part) | None => self.held(component),
         }
     }
 
@@ -158,10 +175,9 @@ impl<'a> Roofline<'a> {
     /// restate every operator's formula — still has every multiply-add beneath
     /// it to do. Everything a component is scored against goes through here, so its
     /// floor and its percentage cannot be of two different bounds.
-    fn held(component: &Component) -> Option<Bounds> {
-        let own = component.bounds?;
-        let flops = component
-            .parts_bounds()
+    fn held(&self, component: &Component) -> Option<Bounds> {
+        let own = self.held_bounds.bounds(component)?;
+        let flops = (self.held_bounds.parts_bounds(component))
             .map_or(own.flops, |parts| own.flops.max(parts.flops));
         Some(Bounds { flops, ..own })
     }
@@ -195,7 +211,7 @@ impl<'a> Roofline<'a> {
                     || kernel.fuses_own
                     || !kernel.fuses.iter().all(|path| priced.contains(path))
             })
-            .map(|kernel| kernel.total)
+            .map(|kernel| self.reading.kernel_time(kernel))
             .sum()
     }
 }

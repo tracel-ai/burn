@@ -1,6 +1,6 @@
 //! Tests for capturing operation graphs and declaring their inputs and outputs.
 
-use burn_tensor::{CaptureError, Device, Tensor};
+use burn_tensor::{CaptureError, DType, Device, DeviceConfig, Int, IntDType, Tensor};
 
 #[test]
 fn test_capture_scope_boundary_helpers_single_io() {
@@ -60,6 +60,147 @@ fn test_capture_scope_inner_tensor_as_input_fails() {
         Err(CaptureError::InvalidInput { .. }) => (),
         other => panic!("Expected Err(CaptureError::InvalidInput), got {other:?}"),
     }
+}
+
+#[test]
+fn integer_sort_records_the_configured_dtype_at_its_index_limit() {
+    let device = Device::capture();
+    device
+        .capture_scope(|scope| {
+            device
+                .clone()
+                .configure(DeviceConfig::default().int_dtype(IntDType::I8))
+                .unwrap();
+            let input = Tensor::<2, Int>::zeros([2, 128], (&device, DType::I32));
+            let argsort = input.clone().argsort(-1);
+            let (values, indices) = input.sort_with_indices(-1);
+            assert_eq!(values.dtype(), DType::I32);
+            assert_eq!(argsort.dtype(), DType::I8);
+            assert_eq!(indices.dtype(), DType::I8);
+            scope.complete_with([&argsort, &values, &indices])
+        })
+        .unwrap();
+}
+
+fn capture_indices_on_long_axis(op: impl FnOnce(Tensor<1, Int>) -> Tensor<1, Int>) {
+    let device = Device::capture();
+    device
+        .capture_scope(|scope| {
+            device
+                .clone()
+                .configure(DeviceConfig::default().int_dtype(IntDType::I8))
+                .unwrap();
+            let input = Tensor::<1, Int>::zeros([129], (&device, DType::I32));
+            let indices = op(input);
+            scope.complete_with([&indices])
+        })
+        .unwrap();
+}
+
+#[test]
+#[should_panic(
+    expected = "Index dtype I8 cannot represent index 128 along dimension 0 of length 129"
+)]
+fn sort_with_indices_rejects_index_overflow() {
+    capture_indices_on_long_axis(|x| x.sort_with_indices(0).1);
+}
+
+#[test]
+#[should_panic(
+    expected = "Index dtype I8 cannot represent index 128 along dimension 0 of length 129"
+)]
+fn sort_descending_with_indices_rejects_index_overflow() {
+    capture_indices_on_long_axis(|x| x.sort_descending_with_indices(0).1);
+}
+
+#[test]
+#[should_panic(
+    expected = "Index dtype I8 cannot represent index 128 along dimension 0 of length 129"
+)]
+fn argsort_rejects_index_overflow() {
+    capture_indices_on_long_axis(|x| x.argsort(0));
+}
+
+#[test]
+#[should_panic(
+    expected = "Index dtype I8 cannot represent index 128 along dimension 0 of length 129"
+)]
+fn argsort_descending_rejects_index_overflow() {
+    capture_indices_on_long_axis(|x| x.argsort_descending(0));
+}
+
+#[test]
+#[should_panic(
+    expected = "Index dtype I8 cannot represent index 128 along dimension 0 of length 129"
+)]
+fn argtopk_rejects_index_overflow() {
+    capture_indices_on_long_axis(|x| x.argtopk(1, 0));
+}
+
+#[test]
+#[should_panic(
+    expected = "Index dtype I8 cannot represent index 128 along dimension 0 of length 129"
+)]
+fn topk_with_indices_rejects_index_overflow() {
+    capture_indices_on_long_axis(|x| x.topk_with_indices(1, 0).1);
+}
+
+#[test]
+#[should_panic(
+    expected = "Index dtype I8 cannot represent index 128 along dimension 0 of length 129"
+)]
+fn argmax_rejects_index_overflow() {
+    capture_indices_on_long_axis(|x| x.argmax(0));
+}
+
+#[test]
+#[should_panic(
+    expected = "Index dtype I8 cannot represent index 128 along dimension 0 of length 129"
+)]
+fn argmin_rejects_index_overflow() {
+    capture_indices_on_long_axis(|x| x.argmin(0));
+}
+
+#[test]
+#[should_panic(
+    expected = "Index dtype I8 cannot represent index 128 along dimension 0 of length 129"
+)]
+fn max_dim_with_indices_rejects_index_overflow() {
+    capture_indices_on_long_axis(|x| x.max_dim_with_indices(0).1);
+}
+
+#[test]
+#[should_panic(
+    expected = "Index dtype I8 cannot represent index 128 along dimension 0 of length 129"
+)]
+fn min_dim_with_indices_rejects_index_overflow() {
+    capture_indices_on_long_axis(|x| x.min_dim_with_indices(0).1);
+}
+
+#[test]
+fn integer_reductions_record_the_configured_index_dtype() {
+    let device = Device::capture();
+    device
+        .capture_scope(|scope| {
+            device
+                .clone()
+                .configure(DeviceConfig::default().int_dtype(IntDType::I16))
+                .unwrap();
+            let input = Tensor::<1, Int>::zeros([129], (&device, DType::I8));
+            let indices = [
+                input.clone().argmax(0),
+                input.clone().argmin(0),
+                input.clone().argtopk(2, 0),
+                input.clone().max_dim_with_indices(0).1,
+                input.clone().min_dim_with_indices(0).1,
+                input.topk_with_indices(2, 0).1,
+            ];
+            for index in &indices {
+                assert_eq!(index.dtype(), DType::I16);
+            }
+            scope.complete_with(indices.each_ref())
+        })
+        .unwrap();
 }
 
 #[cfg(feature = "flex")]

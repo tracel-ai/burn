@@ -35,8 +35,65 @@ pub enum OpKind<'a> {
     /// The entries of its first input along `dim` at the indices of its second, which every
     /// member reads whole.
     Select { dim: usize },
+    /// Its first input with its third written along `dim` at the indices of its second, which
+    /// every member reads whole.
+    SelectAssign { dim: usize },
+    /// Its first input indexed along `dim` entry by entry by its second, then written with its
+    /// third if it has one, like gather and scatter. Every input has the same number of dims.
+    Index { dim: usize },
+    /// The entries of its first input at the index tuples along its second's last dim, each tuple
+    /// addressing its leading dims.
+    GatherNd,
+    /// Its first input with the entries of its third written at the index tuples along its
+    /// second's last dim.
+    ScatterNd,
+    /// Its input reversed along `axes`.
+    Flip { axes: &'a [usize] },
+    /// Its input with `padding` before and after each dim.
+    Pad { padding: &'a [(usize, usize)] },
+    /// Its first input, of batch, channels, height and width, sampled at the points its second
+    /// gives each batch entry.
+    GridSample,
+    /// Made from its output's shape alone, with no inputs, like zeros.
+    Creation,
+    /// Its first input quantized by the scales of its second, then by its third's per-tensor
+    /// scale if it has one. Block scales have the input's dims, one entry per block.
+    Quantize,
     /// Attention of a query, key and value, then an optional mask or bias, or both.
     Attention,
+    /// Treats each entry of its first `leading` dims independently and reads the others whole,
+    /// like a pool over batch and channels. Every input and the output have its first's leading
+    /// dims.
+    Spatial { leading: usize },
+    /// Per element of its first input, each further input a `[C]` tensor holding one entry per
+    /// channel of its dim 1, like a batch norm with its statistics.
+    PerChannel,
+    /// The rows of its first input, a table, at the indices of its second, each row a new last
+    /// dim.
+    Embedding,
+    /// The gradient of an embedding's table, the shape of its first input: the rows of its second
+    /// summed at the indices of its third.
+    EmbeddingBackward,
+    /// A convolution, or one of its gradients, with its channels cut into `groups`. A transposed
+    /// one's weight holds its input channels first.
+    Conv {
+        pass: ConvPass,
+        groups: usize,
+        transposed: bool,
+    },
+}
+
+/// What a convolution op computes, which names its inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConvPass {
+    /// The output, from its input, its weight and an optional bias.
+    Forward,
+    /// The input's gradient, from the input, the weight and the output's gradient.
+    InputGrad,
+    /// The weight's gradient, from the input, the weight and the output's gradient.
+    WeightGrad,
+    /// The bias's gradient, from the input, the bias and the output's gradient.
+    BiasGrad,
 }
 
 /// Which inputs of an elementwise op a partial sum can pass through: its output stays partial

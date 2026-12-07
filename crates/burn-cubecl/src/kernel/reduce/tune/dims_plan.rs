@@ -1,11 +1,12 @@
 #![allow(missing_docs)]
 
-use super::base::{reduce_dims_copy, reduce_dims_folded};
+use crate::kernel::reduce::{reduce_dims_copy, reduce_dims_folded};
 use crate::{CubeTuneId, tensor::CubeTensor};
 use burn_backend::DType;
+use burn_backend::cubecl::autotune::{RACED_PRIORITY, raced_group};
 use cubecl::{
     AutotuneKey,
-    tune::{LocalTuner, Tunable, TunableSet, anchor, local_tuner},
+    tune::{Anchor, LocalTuner, Tunable, TunableSet, local_tuner},
 };
 use cubek::reduce::ReduceOperation;
 use serde::{Deserialize, Serialize};
@@ -31,11 +32,11 @@ impl ReduceDimsPlanAutotuneKey {
         Self::new(
             shape
                 .iter()
-                .map(|&size| anchor(size, None, None, None))
+                .map(|&size| Anchor::default().round(size))
                 .collect(),
             strides
                 .iter()
-                .map(|&stride| anchor(stride, None, None, None))
+                .map(|&stride| Anchor::default().round(stride))
                 .collect(),
             dims.to_vec(),
             dtype,
@@ -45,7 +46,7 @@ impl ReduceDimsPlanAutotuneKey {
 }
 
 /// Selects a sum or mean plan. The output preserves rank and sets reduced axes to one.
-pub(super) fn autotune_reduce_dims_plan(
+pub(crate) fn autotune_reduce_dims_plan(
     input: CubeTensor,
     dims: &[usize],
     config: ReduceOperation,
@@ -58,9 +59,10 @@ pub(super) fn autotune_reduce_dims_plan(
     let client = input.client.clone();
     let tune_id = CubeTuneId::new(&client, &input.device);
     let tunables = TUNER.init(&tune_id, || {
+        let raced = raced_group("kernels");
         TunableSet::new(create_key, input_gen)
-            .with(Tunable::new("folded", folded))
-            .with(Tunable::new("copy_single", copy_single))
+            .with(Tunable::new("folded", folded).group(&raced, |_| RACED_PRIORITY))
+            .with(Tunable::new("copy_single", copy_single).group(&raced, |_| RACED_PRIORITY))
     });
 
     let dims = (0..input.meta.num_dims())

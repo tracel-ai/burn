@@ -21,7 +21,6 @@
 //!
 //! - `std` (default): standard library support.
 //! - `network`: file downloads.
-//! - `tracing`: instrument operations with the `tracing` crate.
 
 #[macro_use]
 extern crate derive_new;
@@ -123,6 +122,7 @@ pub mod environment {
     pub use cubecl_environment::environment::{
         BuildStamp, EnvironmentBundle, EnvironmentError, EnvironmentId, EnvironmentOrigin,
         EnvironmentSummary, PruneOptions, PruneTally, Pruned, RecordPruning, SaveOptions,
+        SavedContent, TunePruning,
     };
 
     native_persistence! {

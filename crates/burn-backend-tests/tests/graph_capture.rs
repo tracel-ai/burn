@@ -143,31 +143,61 @@ mod cube {
         );
     }
 
-    /// A closure that grows the memory pool inside the capture window cannot be
-    /// recorded, since every replay must reuse the buffers prepared before it:
-    /// the graph falls back to re-running the closure and says why. A backend
-    /// without graph support fails at the start instead, so the assertions hold
-    /// there too.
+    /// Whether another clone of a buffer is still alive depends on the device's timing, so
+    /// work that writes in place when run eagerly writes nothing in place while captured.
+    #[test]
+    #[serial]
+    #[cfg(all(
+        feature = "fusion",
+        any(
+            feature = "cuda",
+            feature = "rocm",
+            feature = "metal",
+            feature = "wgpu"
+        )
+    ))]
+    fn nothing_is_written_in_place_while_capturing() {
+        use burn_cubecl_fusion::inspect::inplace_alias_count;
+
+        let device = Device::default();
+        let work = || {
+            let fresh = TestTensor::<2>::ones([64, 64], &device);
+            device.flush().unwrap();
+            fresh.add_scalar(1.0).mul_scalar(2.0)
+        };
+        // The first run may tune, and a tuning trial never writes in place.
+        let _ = work().into_data();
+
+        let eager = inplace_alias_count();
+        let _ = work().into_data();
+        assert!(
+            inplace_alias_count() > eager,
+            "the work writes in place when run eagerly"
+        );
+
+        let captured = inplace_alias_count();
+        let graph = burn_tensor::capture(&device, work);
+        assert!(graph.is_hardware(), "{:?}", graph.capture_error());
+        assert_eq!(inplace_alias_count(), captured);
+    }
+
+    /// A rejected capture reports the error and returns the output of the eager rerun.
     #[test]
     #[serial]
     fn capture_reports_why_it_falls_back() {
         let device = Device::default();
         let mut runs = 0;
-
-        // Each run asks for a size no earlier run allocated, so the planning runs
-        // never settle and the recorded run allocates otherwise than the last one.
-        // The output the graph hands back then comes from a run that executed.
         let graph = burn_tensor::capture(&device, || {
             runs += 1;
-            TestTensor::<1>::ones([786_433 * runs], &device)
+            // WGPU rejects the host write during recording. Native graphs that can
+            // record the write reject the output whose size differs from the plan.
+            TestTensor::<1>::from_data(vec![runs as f32; 1024 * runs].as_slice(), &device)
         });
 
         assert!(!graph.is_hardware());
         assert!(graph.capture_error().is_some());
-        let output = graph.output().clone();
-        let ones = TestTensor::<1>::ones(output.shape(), &device);
-        output
-            .into_data()
-            .assert_approx_eq::<FloatElem>(&ones.into_data(), Tolerance::default());
+        let output = graph.output().try_to_vec_as::<f32>().unwrap();
+        drop(graph);
+        assert_eq!(output, vec![runs as f32; 1024 * runs]);
     }
 }

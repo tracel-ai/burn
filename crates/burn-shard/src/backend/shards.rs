@@ -1,16 +1,16 @@
 use burn_backend::{DType, Shape, TensorMetadata};
-use burn_ir::{BackendIr, HandleKind, TensorId, TensorIr, TensorStatus};
+use burn_ir::{HandleKind, IrBackend, TensorId, TensorIr, TensorStatus};
 use burn_std::distributed::ShardsError;
 
 use crate::{Resharding, ShardMember, Sharding};
 
 /// The shards a caller made of one tensor, one per member in member order, before they join the
 /// sharded compute device.
-pub struct MemberShards<B: BackendIr> {
+pub struct MemberShards<B: IrBackend> {
     handles: Vec<HandleKind<B>>,
 }
 
-impl<B: BackendIr> MemberShards<B> {
+impl<B: IrBackend> MemberShards<B> {
     pub fn new(handles: Vec<HandleKind<B>>) -> Self {
         Self { handles }
     }
@@ -131,7 +131,7 @@ struct ShardMetadata<D> {
 }
 
 impl<D> ShardMetadata<D> {
-    fn of<B: BackendIr<Device = D>>(handle: &HandleKind<B>) -> Self {
+    fn of<B: IrBackend<Device = D>>(handle: &HandleKind<B>) -> Self {
         match handle {
             HandleKind::Float(tensor) => Self::read(tensor),
             HandleKind::Int(tensor) => Self::read(tensor),
@@ -156,7 +156,9 @@ mod tests {
         ops::{BoolTensorOps, FloatTensorOps, IntTensorOps, QTensorOps},
     };
     use burn_flex::{Flex, FlexDevice};
-    use burn_std::{QuantScheme, QuantStore, QuantValue, ScaleDtype, distributed::ShardingError};
+    use burn_std::{
+        BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype, distributed::ShardingError,
+    };
 
     use super::*;
 
@@ -321,7 +323,7 @@ mod tests {
         let scheme = QuantScheme::default()
             .with_value(QuantValue::Q8S)
             .with_store(QuantStore::Native)
-            .per_block([2], ScaleDtype::F32);
+            .with_levels([BlockScale::per_block([2], ScaleDtype::F32)]);
         let members = [FlexDevice; 3];
         let shards = MemberShards::<Flex>::new(
             members
