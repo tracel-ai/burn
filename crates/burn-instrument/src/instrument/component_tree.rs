@@ -68,8 +68,7 @@ impl ComponentTree {
     }
 
     /// Add `bounds`, the lead's floor of the entry just entered, to its component's: summed
-    /// across entries as [`Component::bounds`](crate::Component::bounds) are, and none once an
-    /// entry declares none.
+    /// across entries as [`Component::bounds`](crate::Component::bounds) are.
     pub fn credit_lead_bounds(&mut self, bounds: Option<Bounds>) {
         let (Some(component), Some(bounds)) = (self.innermost(), bounds) else {
             return;
@@ -264,9 +263,8 @@ impl ComponentTree {
                 .map(|site| site.to_string())
                 .collect(),
             bounds: component.bounds,
-            // An entry the lead declines leaves its share of the component's time unpriced.
-            lead_bounds: (component.lead_bounds)
-                .filter(|_| component.lead_entries == component.entries),
+            lead_bounds: component.lead_bounds,
+            lead_entries: component.lead_entries,
             entries: component.entries,
             children: component
                 .children
@@ -290,7 +288,6 @@ struct ComponentRecord {
     sites: Vec<&'static str>,
     bounds: Option<Bounds>,
     lead_bounds: Option<Bounds>,
-    /// The entries that declared a lead floor.
     lead_entries: usize,
     entries: usize,
     children: Vec<ComponentId>,
@@ -642,7 +639,7 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_the_lead_declines_leaves_the_component_no_lead_bounds() {
+    fn an_entry_the_lead_declines_is_not_a_lead_entry() {
         let mut components = ComponentTree::default();
         for lead in [Some(Bounds::default()), None] {
             components.enter(declared("block"));
@@ -650,7 +647,8 @@ mod tests {
             components.exit();
         }
 
-        assert_eq!(finished(&components).tree[0].lead_bounds, None);
+        let block = &finished(&components).tree[0];
+        assert_eq!((block.lead_entries, block.entries), (1, 2));
     }
 
     /// A component that declares no floor has none, rather than a zero no kernel can meet.

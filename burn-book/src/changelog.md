@@ -315,6 +315,7 @@ Reports also include the measured cost of a kernel launch.
 
 - A sharded report no longer scores a component at the lead when any of its entries declines a
   lead floor, rather than holding all of its time to the floor of the entries that declared one.
+  `Component::lead_entries` counts the entries that declared one; measurement files are version 10.
 
 - `Report::components` and `Report::unclaimed` return each component as the report's table reads
   it — its path, its time, its share of the work (a `WorkShare`) and of the host, how much of it

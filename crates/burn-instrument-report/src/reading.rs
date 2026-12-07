@@ -421,7 +421,10 @@ impl HeldBounds {
     pub(crate) fn bounds(self, component: &Component) -> Option<Bounds> {
         match self {
             Self::Device => component.bounds,
-            Self::Lead => component.lead_bounds,
+            // An entry the lead declined leaves its share of the time without a floor.
+            Self::Lead => {
+                (component.lead_bounds).filter(|_| component.lead_entries == component.entries)
+            }
             Self::Neither => None,
         }
     }
