@@ -1,51 +1,55 @@
 use burn_backend::{ElementConversion, Scalar, ops::IntTensorOps};
 use burn_dispatch::Dispatch;
-use burn_std::IntRange;
+use burn_std::{IntRange, IntRangeArg};
 
-use crate::{check, check::TensorCheck};
+use crate::{
+    check,
+    check::{TensorCheck, unwrap_checked},
+};
 
 use crate::{
     Cast, Device, Float, Int, Shape, Tensor, TensorCreationOptions, TensorData, cartesian_grid,
     ops::BridgeTensor,
 };
 
-use core::ops::Range;
-
 impl Tensor<1, Int> {
-    /// Returns a new integer tensor on the specified device.
+    /// Creates a one-dimensional integer tensor from a bounded range.
     ///
-    /// # Arguments
-    ///
-    /// * `range` - The range of values to generate.
-    /// * `device` - The device to create the tensor on.
+    /// Both `start..end` and `start..=end` are accepted, including `usize` endpoints such as
+    /// `0..tensor.dims()[0]`. A preconfigured [`IntRange`] uses its own step.
     ///
     /// # Panics
     ///
-    /// Panics if an emitted value does not fit the output dtype or the length exceeds `usize`.
-    pub fn arange(range: Range<i64>, options: impl Into<TensorCreationOptions>) -> Self {
+    /// Panics if an endpoint does not fit in `i64`, an emitted value does not fit the output
+    /// dtype, or the length exceeds `usize`.
+    pub fn arange(
+        range: impl TryInto<IntRange, Error: core::fmt::Display>,
+        options: impl Into<TensorCreationOptions>,
+    ) -> Self {
+        let range = unwrap_checked(range.try_into(), "Arange");
         let opt = options.into();
         let dtype = opt.resolve_dtype::<Int>();
         Tensor::new(arange_impl(range, opt.device, dtype))
     }
 
-    /// Returns a new integer tensor on the specified device.
+    /// Creates a one-dimensional integer tensor from a bounded range with a positive step.
     ///
-    /// # Arguments
-    ///
-    /// * `range` - The range of values to generate.
-    /// * `step` - The step between each value.
+    /// Accepts exclusive and inclusive Rust ranges. An inclusive endpoint is emitted when
+    /// the step lands on it.
     ///
     /// # Panics
     ///
-    /// Panics if the step is zero, an emitted value does not fit the output dtype, or the length exceeds `usize`.
+    /// Panics if the step is zero, an endpoint does not fit in `i64`, an emitted value does
+    /// not fit the output dtype, or the length exceeds `usize`.
     pub fn arange_step(
-        range: Range<i64>,
+        range: impl IntRangeArg<Error: core::fmt::Display>,
         step: usize,
         options: impl Into<TensorCreationOptions>,
     ) -> Self {
+        let range = unwrap_checked(range.try_into_int_range(step), "Arange Step");
         let opt = options.into();
         let dtype = opt.resolve_dtype::<Int>();
-        Tensor::new(arange_step_impl(range, step, opt.device, dtype))
+        Tensor::new(arange_step_impl(range, opt.device, dtype))
     }
 }
 
@@ -210,24 +214,23 @@ impl<const D: usize> Tensor<D, Int> {
 // See the crate-level docs for the rationale behind this pattern.
 // =========================================================================
 
-fn arange_impl(range: Range<i64>, device: Device, dtype: burn_std::DType) -> BridgeTensor {
+fn arange_impl(range: IntRange, device: Device, dtype: burn_std::DType) -> BridgeTensor {
     let dtype = dtype.into();
-    check!(TensorCheck::arange_dtype(
-        "Arange",
-        &IntRange::new(range.clone(), 1),
-        dtype,
-    ));
-    BridgeTensor::int(Dispatch::int_arange(range, device.as_dispatch(), dtype))
+    check!(TensorCheck::arange_dtype("Arange", &range, dtype));
+    let device = device.as_dispatch();
+
+    // Preserve backend overrides for ordinary unit-step ranges.
+    if range.step() == 1
+        && let Some(end) = range.start().checked_add_unsigned(range.len() as u64)
+    {
+        return BridgeTensor::int(Dispatch::int_arange(range.start()..end, device, dtype));
+    }
+
+    BridgeTensor::int(Dispatch::int_arange_step(range, device, dtype))
 }
 
-fn arange_step_impl(
-    range: Range<i64>,
-    step: usize,
-    device: Device,
-    dtype: burn_std::DType,
-) -> BridgeTensor {
+fn arange_step_impl(range: IntRange, device: Device, dtype: burn_std::DType) -> BridgeTensor {
     let dtype = dtype.into();
-    let range = IntRange::new(range, step);
     check!(TensorCheck::arange_dtype("Arange Step", &range, dtype));
     BridgeTensor::int(Dispatch::int_arange_step(
         range,

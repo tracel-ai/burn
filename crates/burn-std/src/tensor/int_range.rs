@@ -1,5 +1,7 @@
 use crate::{DType, IntDType};
-use core::ops::Range;
+use core::fmt;
+use core::ops::{Range, RangeInclusive};
+use num_traits::PrimInt;
 
 /// A finite sequence of integers described by its start, positive step, and length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9,6 +11,93 @@ pub struct IntRange {
     len: usize,
 }
 
+/// A bounded integer range that can be resolved with a step.
+pub trait IntRangeArg {
+    /// The error from converting the bounds and step into a sequence.
+    type Error;
+
+    /// Resolves the range into the values emitted when advancing by `step`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an endpoint does not fit in `i64`, the step is zero, or
+    /// the number of emitted values exceeds `usize`.
+    fn try_into_int_range(self, step: usize) -> Result<IntRange, Self::Error>;
+}
+
+/// An invalid bound, step, or length when constructing an integer range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IntRangeError<T> {
+    /// An endpoint that does not fit in `i64`.
+    Endpoint(T),
+    /// A step of zero.
+    ZeroStep,
+    /// A number of emitted values that exceeds `usize`.
+    LengthExceedsUsize(u128),
+}
+
+impl<T: fmt::Debug> fmt::Display for IntRangeError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Endpoint(endpoint) => {
+                write!(f, "Range endpoint {endpoint:?} does not fit in i64.")
+            }
+            Self::ZeroStep => f.write_str("arange step must be non-zero"),
+            Self::LengthExceedsUsize(len) => {
+                write!(f, "arange length exceeds usize ({len} values)")
+            }
+        }
+    }
+}
+
+impl<T: fmt::Debug> core::error::Error for IntRangeError<T> {}
+
+impl<T: PrimInt> IntRangeArg for Range<T> {
+    type Error = IntRangeError<T>;
+
+    fn try_into_int_range(self, step: usize) -> Result<IntRange, Self::Error> {
+        let start = try_endpoint(self.start)?;
+        let end = try_endpoint(self.end)?;
+        let span = (i128::from(end) - i128::from(start)).max(0) as u128;
+        IntRange::try_from_span(start, span, step)
+    }
+}
+
+impl<T: PrimInt> IntRangeArg for RangeInclusive<T> {
+    type Error = IntRangeError<T>;
+
+    fn try_into_int_range(self, step: usize) -> Result<IntRange, Self::Error> {
+        let start = try_endpoint(*self.start())?;
+        let end = try_endpoint(*self.end())?;
+        let span = if self.is_empty() {
+            0
+        } else {
+            u128::from(end.abs_diff(start)) + 1
+        };
+        IntRange::try_from_span(start, span, step)
+    }
+}
+
+impl<T: PrimInt> TryFrom<Range<T>> for IntRange {
+    type Error = IntRangeError<T>;
+
+    fn try_from(range: Range<T>) -> Result<Self, Self::Error> {
+        range.try_into_int_range(1)
+    }
+}
+
+impl<T: PrimInt> TryFrom<RangeInclusive<T>> for IntRange {
+    type Error = IntRangeError<T>;
+
+    fn try_from(range: RangeInclusive<T>) -> Result<Self, Self::Error> {
+        range.try_into_int_range(1)
+    }
+}
+
+fn try_endpoint<T: PrimInt>(endpoint: T) -> Result<i64, IntRangeError<T>> {
+    endpoint.to_i64().ok_or(IntRangeError::Endpoint(endpoint))
+}
+
 impl IntRange {
     /// Takes every `step`th value from a half-open range.
     ///
@@ -16,15 +105,9 @@ impl IntRange {
     ///
     /// Panics if the step is zero or the number of values does not fit in `usize`.
     pub fn new(range: Range<i64>, step: usize) -> Self {
-        assert_ne!(step, 0, "arange step must be non-zero");
-        let step = step as u64;
-        let distance = if range.is_empty() {
-            0
-        } else {
-            range.end.abs_diff(range.start)
-        };
-        let len = usize::try_from(distance.div_ceil(step)).expect("arange length exceeds usize");
-        Self::from_parts(range.start, step, len)
+        range
+            .try_into_int_range(step)
+            .unwrap_or_else(|error| panic!("{error}"))
     }
 
     /// Constructs a sequence of exactly `len` values, including one ending at `i64::MAX`.
@@ -107,9 +190,53 @@ impl IntRange {
     }
 }
 
+impl IntRange {
+    fn try_from_span<T>(start: i64, span: u128, step: usize) -> Result<Self, IntRangeError<T>> {
+        if step == 0 {
+            return Err(IntRangeError::ZeroStep);
+        }
+
+        let len = span.div_ceil(step as u128);
+        let len = usize::try_from(len).map_err(|_| IntRangeError::LengthExceedsUsize(len))?;
+        Ok(Self::from_parts(start, step as u64, len))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_unrepresentable_endpoints() {
+        assert_eq!(
+            IntRange::try_from(0..u64::MAX),
+            Err(IntRangeError::Endpoint(u64::MAX))
+        );
+        assert_eq!(
+            IntRange::try_from(i128::MIN..=0),
+            Err(IntRangeError::Endpoint(i128::MIN))
+        );
+    }
+
+    #[test]
+    fn rejects_a_unit_step_range_whose_length_exceeds_usize() {
+        assert_eq!(
+            IntRange::try_from(i64::MIN..=i64::MAX),
+            Err(IntRangeError::LengthExceedsUsize(1u128 << 64))
+        );
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn applies_step_before_narrowing_the_inclusive_span() {
+        let range = (i64::MIN..=i64::MAX)
+            .try_into_int_range(usize::MAX)
+            .unwrap();
+        assert_eq!(
+            range.iter().collect::<alloc::vec::Vec<_>>(),
+            [i64::MIN, i64::MAX]
+        );
+    }
 
     #[test]
     fn empty_range_has_no_values_to_validate() {

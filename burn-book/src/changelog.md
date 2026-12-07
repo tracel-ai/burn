@@ -811,6 +811,16 @@ whose tensors are split over `devices` (crate `burn-shard`).
   accepts only signed integer types; and `cumsum` and `cumprod` for every integer type.
   ([#6455](https://github.com/tracel-ai/burn/pull/6455), [#6481](https://github.com/tracel-ai/burn/pull/6481))
 
+#### Integer ranges
+
+- `Tensor::arange` and `Tensor::arange_step` accept exclusive and inclusive ranges with integer
+  endpoints, including `usize` tensor dimensions. `Tensor::arange` also accepts an `IntRange`
+  with a configured step.
+  **Migration.** Use a suffix such as `3_000_000_000i64` for literals outside the `i32` range.
+  If an endpoint expression relies on `i64` arithmetic, type an operand explicitly, as in
+  `let start = 1i64 << 31`.
+  For endpoints using `try_into()`, pass the integer directly or specify the target type.
+
 #### Mask filling
 
 - Fix `mask_fill` gradients not being reduced to the input shape when the input is broadcast to a
