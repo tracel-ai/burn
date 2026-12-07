@@ -315,8 +315,9 @@ Reports also include the measured cost of a kernel launch.
 
 - A sharded report no longer scores a component at the lead when any of its entries declines a
   lead floor, rather than holding all of its time to the floor of the entries that declared one.
-  `Component::lead_entries` counts the entries that declared one: a `Component` built by hand sets
-  it, and measurement files are version 10, so a version 9 file is measured again.
+  `Component::lead_entries` counts the entries that declared one.
+  **Breaking:** Add `lead_entries` to existing `Component` struct literals. Rerun measurements saved
+  with version 9 or earlier to read them with the version 10 reader.
 
 - `Report::components` and `Report::unclaimed` return each component as the report's table reads
   it — its path, its time, its share of the work (a `WorkShare`) and of the host, how much of it
@@ -370,7 +371,7 @@ Reports also include the measured cost of a kernel launch.
   each op that asked for an input in another sharding, with the two shardings, how many times and
   the bytes.
   **Breaking:** Add `reshardings: Vec::new()` to existing `Breakdown` struct literals. Rerun
-  measurements saved with version 8 or earlier to read them with the version 9 reader.
+  measurements saved with an earlier version to read them with this release's reader.
   ([#6612](https://github.com/tracel-ai/burn/pull/6612))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
