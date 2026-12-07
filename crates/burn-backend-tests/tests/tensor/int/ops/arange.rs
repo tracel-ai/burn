@@ -31,6 +31,13 @@ fn test_arange() {
 }
 
 #[test]
+#[should_panic(expected = "U32 cannot represent emitted values -1..=0.")]
+fn arange_rejects_negative_values_for_unsigned_dtype() {
+    let device = burn_tensor::Device::default();
+    TestTensorInt::<1>::arange(-1..1, (&device, DType::U32));
+}
+
+#[test]
 fn should_support_arange_from_zero_unsigned() {
     let device = burn_tensor::Device::default();
     if !device.supports_dtype(DType::U32) {

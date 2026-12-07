@@ -860,6 +860,8 @@ pub enum IntOperationIr {
     BitwiseRightShiftScalar(ScalarOpIr),
     /// Operation corresponding to [matmul](burn_backend::ops::IntTensorOps::int_matmul).
     Matmul(MatmulOpIr),
+    /// Generate a one-dimensional integer range with a positive step.
+    Arange(ArangeOpIr),
 }
 
 /// Operation intermediate representation specific to a bool tensor.
@@ -1010,6 +1012,17 @@ impl RandomOpIr {
 /// As opposed to [InitOperationIr], creation operations are lazy initialized.
 #[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
 pub struct CreationOpIr {
+    /// Output tensor intermediate representation.
+    pub out: TensorIr,
+}
+
+/// A one-dimensional integer range whose length and dtype are given by the output tensor.
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+pub struct ArangeOpIr {
+    /// First emitted value, encoded as a signed scalar.
+    pub start: ScalarIr,
+    /// Positive distance between successive values, encoded as an unsigned scalar.
+    pub step: ScalarIr,
     /// Output tensor intermediate representation.
     pub out: TensorIr,
 }
@@ -3799,6 +3812,7 @@ impl FloatOperationIr {
 impl IntOperationIr {
     fn inputs(&self) -> Box<dyn Iterator<Item = &TensorIr> + '_> {
         match self {
+            IntOperationIr::Arange(_) => Box::new(core::iter::empty()),
             IntOperationIr::Matmul(repr) => Box::new([&repr.lhs, &repr.rhs].into_iter()),
             IntOperationIr::IntoFloat(repr) => Box::new([&repr.input].into_iter()),
             IntOperationIr::BitwiseAnd(repr) => Box::new([&repr.lhs, &repr.rhs].into_iter()),
@@ -3817,6 +3831,7 @@ impl IntOperationIr {
 
     fn outputs(&self) -> Box<dyn Iterator<Item = &TensorIr> + '_> {
         match self {
+            IntOperationIr::Arange(repr) => Box::new([&repr.out].into_iter()),
             IntOperationIr::Matmul(repr) => Box::new([&repr.out].into_iter()),
             IntOperationIr::IntoFloat(repr) => Box::new([&repr.out].into_iter()),
             IntOperationIr::BitwiseAnd(repr) => Box::new([&repr.out].into_iter()),
@@ -3837,6 +3852,7 @@ impl IntOperationIr {
         let mut output = Vec::new();
 
         match self {
+            IntOperationIr::Arange(_) => {}
             IntOperationIr::Matmul(repr) => {
                 repr.lhs.mark_read_only(nodes, &mut output);
                 repr.rhs.mark_read_only(nodes, &mut output);
@@ -3889,6 +3905,11 @@ impl IntOperationIr {
 
     fn visit_mut(&mut self, v: &mut impl IrVisitorMut) {
         match self {
+            IntOperationIr::Arange(repr) => {
+                v.visit_tensor_mut(&mut repr.out);
+                v.visit_scalar_mut(&mut repr.start);
+                v.visit_scalar_mut(&mut repr.step);
+            }
             IntOperationIr::Matmul(repr) => {
                 v.visit_tensor_mut(&mut repr.lhs);
                 v.visit_tensor_mut(&mut repr.rhs);

@@ -5,6 +5,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
+use burn_std::{IntDType, IntRange};
 
 /// The struct should always be used with the [check](crate::check) macro.
 ///
@@ -1833,6 +1834,24 @@ impl TensorCheck {
         }
 
         check
+    }
+
+    pub(crate) fn arange_dtype(op: &str, range: &IntRange, dtype: IntDType) -> Self {
+        if range.fits_dtype(dtype) {
+            return Self::Ok;
+        }
+
+        let first = range.start();
+        let last = range
+            .iter()
+            .next_back()
+            .expect("a range that fails the dtype check emits values");
+        Self::Ok.register(
+            op,
+            TensorError::new(format!(
+                "{dtype:?} cannot represent emitted values {first}..={last}."
+            )),
+        )
     }
 
     pub(crate) fn index_dtype(

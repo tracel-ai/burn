@@ -257,6 +257,9 @@ fn fuse(
             FuseOp::Log(op) => log::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::Log1p(op) => log1p::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::Recip(op) => recip::<E, N>(inputs, outputs, locals, pos, op, config),
+            FuseOp::Arange { start, step, out } => {
+                arange::<E, N>(inputs, outputs, locals, pos, start, step, out, config)
+            }
             FuseOp::Assign(op) => assign::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::Exp(op) => exp::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::Cos(op) => cos::<E, N>(inputs, outputs, locals, pos, op, config),
@@ -501,6 +504,33 @@ fn assign<C: Scalar, N: Size>(
     let input = read::<C, N>(inputs, &*outputs, &*locals, write_pos, op.input, config);
 
     write::<C, N>(inputs, outputs, locals, write_pos, input, op.out, config);
+}
+
+#[cube]
+fn arange<C: Int, N: Size>(
+    inputs: &GlobalArgs,
+    outputs: &mut GlobalArgs,
+    locals: &mut LocalArgs,
+    pos: usize,
+    #[comptime] start: FuseArg,
+    #[comptime] step: FuseArg,
+    #[comptime] out: FuseArg,
+    #[comptime] config: &FuseBlockConfig,
+) {
+    let define!(U) = step.precision().into_elem();
+    let start = U::cast_from(read_scalar::<C>(inputs, start));
+    let step = read_scalar::<U>(inputs, step);
+
+    // The range is the block's reference, so pos counts vectors in the range.
+    let first = pos * N::value();
+    let mut values = Vector::<C, N>::empty();
+    #[unroll]
+    for lane in 0..N::value() {
+        let index = U::cast_from(first + lane);
+        values.insert(lane, C::cast_from(start + index * step));
+    }
+
+    write::<C, N>(inputs, outputs, locals, pos, values, out, config);
 }
 
 #[cube]
