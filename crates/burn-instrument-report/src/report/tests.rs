@@ -993,6 +993,26 @@ fn members_at_once_leave_the_slowest_members_extra_time_to_no_kernel() {
 }
 
 #[test]
+fn members_at_once_read_a_part_an_entry_declined_at_the_lead_at_its_measured_time() {
+    let mut measurement = at_once();
+    let mut project = measurement.breakdown.tree.remove(0);
+    project.bounds = None;
+    project.entries = 2;
+    let block = Component {
+        label: "block".to_string(),
+        lead_bounds: Some(Bounds::default()),
+        lead_entries: 1,
+        children: vec![project],
+        ..component()
+    };
+    measurement.breakdown.tree.push(block);
+
+    let ladder = Report::new(&measurement).ladder();
+
+    assert_eq!(ladder.kernels, ladder.device());
+}
+
+#[test]
 fn members_at_once_leave_a_component_an_entry_declined_at_the_lead_unpriced() {
     let mut measurement = at_once();
     measurement.clean_wall = Some(Duration::from_micros(300));

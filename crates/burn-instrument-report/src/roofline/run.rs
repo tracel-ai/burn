@@ -86,8 +86,9 @@ impl<'a> Roofline<'a> {
             .flatten()
     }
 
-    /// Whether anything under `component` is priced — whether, that is, its own
-    /// floor has parts to be read against.
+    /// Whether anything under `component` declares a floor — whether, that is, its own
+    /// floor has parts to be read against. A part whose floor is withheld stands at its
+    /// measured time.
     ///
     /// The question [`deepest_floor`](Self::deepest_floor) descends on and the
     /// worklist ranks on, asked once so the two cannot disagree about which
@@ -96,7 +97,7 @@ impl<'a> Roofline<'a> {
         component
             .children
             .iter()
-            .any(|child| self.held_bounds.bounds(child).is_some() || self.composite(child))
+            .any(|child| self.held_bounds.declared(child) || self.composite(child))
     }
 
     /// The floor of the finest-grained declarations under `component` — every
@@ -183,7 +184,7 @@ impl<'a> Roofline<'a> {
     /// counts it.
     ///
     /// A kernel that fused components' work is recorded on their closest
-    /// common parent, and where every component it names is still priced —
+    /// common parent, and where every component it names still declares a floor —
     /// it ran kernels of its own besides — the rung already counts that work
     /// at their floors: counting the kernel's time as well would price the
     /// same work twice and lift the rung above the run. Where any of them is
@@ -196,7 +197,10 @@ impl<'a> Roofline<'a> {
         let priced: HashSet<ComponentPath> = component
             .descendants()
             .into_iter()
-            .filter(|(_, below)| self.priced(below).is_some())
+            .filter(|(_, below)| {
+                self.held_bounds.declared(below)
+                    && self.fused_elsewhere.share(below) != Some(FusedShare::All)
+            })
             .map(|(path, _)| path)
             .collect();
         component

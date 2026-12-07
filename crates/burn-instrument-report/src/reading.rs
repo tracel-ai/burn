@@ -429,6 +429,16 @@ impl HeldBounds {
         }
     }
 
+    /// Whether `component` declared a floor in any entry, which [`bounds`](Self::bounds) may
+    /// still withhold.
+    pub(crate) fn declared(self, component: &Component) -> bool {
+        match self {
+            Self::Device => component.bounds.is_some(),
+            Self::Lead => component.lead_bounds.is_some(),
+            Self::Neither => false,
+        }
+    }
+
     /// The sum of `component`'s children's [`bounds`](Self::bounds).
     pub(crate) fn parts_bounds(self, component: &Component) -> Option<Bounds> {
         match self {
