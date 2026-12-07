@@ -11,6 +11,9 @@ pub trait ApplicationLoggerInstaller {
 }
 
 /// This struct is used to install a local file application logger to output logs to a given file path.
+///
+/// It installs nothing in a process that already has a global tracing subscriber: the application
+/// logs through its own, and a process holds only one.
 pub struct FileApplicationLoggerInstaller {
     path: PathBuf,
 }
@@ -26,6 +29,9 @@ impl FileApplicationLoggerInstaller {
 
 impl ApplicationLoggerInstaller for FileApplicationLoggerInstaller {
     fn install(&self) -> Result<(), String> {
+        if tracing_core::dispatcher::has_been_set() {
+            return Ok(());
+        }
         let path = Path::new(&self.path);
         let writer = tracing_appender::rolling::never(
             path.parent().unwrap_or_else(|| Path::new(".")),
