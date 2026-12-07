@@ -404,6 +404,9 @@ Reports also include the measured cost of a kernel launch.
 
 #### Fusion
 
+- Fix `arange` and `arange_step` panicking on CubeCL fusion for unsigned ranges starting below
+  the step and signed ranges starting at the dtype's minimum.
+
 - `Fusion::float_from_backend`, `int_from_backend` and `bool_from_backend` wrap a tensor of the
   backend fusion runs on as a fusion tensor, for storage a backend extension builds outside its
   tensor operations.

@@ -1,5 +1,5 @@
 use super::*;
-use burn_tensor::TensorData;
+use burn_tensor::{DType, Device, TensorData};
 
 #[test]
 fn test_arange_step() {
@@ -33,6 +33,26 @@ fn test_arange_step() {
         .into_data()
         .assert_eq(&TensorData::from([-5, 0]), false);
     assert_eq!(tensor.device(), device);
+}
+
+#[test]
+fn unsigned_range_start_smaller_than_step() {
+    let device = Device::default();
+    if !device.supports_dtype(DType::U32) {
+        return;
+    }
+    TestTensorInt::<1>::arange_step(1..8, 3, (&device, DType::U32))
+        .into_data()
+        .assert_eq(&TensorData::from([1u32, 4, 7]), true);
+}
+
+#[test]
+fn signed_range_at_dtype_minimum() {
+    let device = Device::default();
+    let start = i64::from(i32::MIN);
+    TestTensorInt::<1>::arange_step(start..start + 3, 2, (&device, DType::I32))
+        .into_data()
+        .assert_eq(&TensorData::from([i32::MIN, i32::MIN + 2]), true);
 }
 
 #[test]

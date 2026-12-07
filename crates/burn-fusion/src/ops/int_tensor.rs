@@ -1456,7 +1456,21 @@ impl<B: FusionBackend> IntTensorOps<Self> for Fusion<B> {
         let ones = Self::int_full(Shape::new([count]), 1i64.into(), device, dtype);
         let counting = Self::int_cumsum(ones, 0);
         let scaled = Self::int_mul_scalar(counting, (step as i64).into());
-        Self::int_add_scalar(scaled, (range.start - step as i64).into())
+
+        // The offset can fall outside the dtype even when all output values fit.
+        // Integer addition wraps, so pass the equivalent scalar in the output dtype.
+        let offset = range.start.wrapping_sub(step as i64);
+        let offset = match dtype {
+            IntDType::I8 => (offset as i8).into(),
+            IntDType::I16 => (offset as i16).into(),
+            IntDType::I32 => (offset as i32).into(),
+            IntDType::I64 => offset.into(),
+            IntDType::U8 => (offset as u8).into(),
+            IntDType::U16 => (offset as u16).into(),
+            IntDType::U32 => (offset as u32).into(),
+            IntDType::U64 => (offset as u64).into(),
+        };
+        Self::int_add_scalar(scaled, offset)
     }
 
     fn int_cumprod(tensor: IntTensor<Self>, dim: usize) -> IntTensor<Self> {
