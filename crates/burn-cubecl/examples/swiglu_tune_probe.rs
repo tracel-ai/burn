@@ -51,10 +51,7 @@ fn main() {
     for &dim in &dims {
         for &rows in &rows_list {
             let both = PlainTensor::zeros(&client, &[rows, 2 * dim], [2 * dim, 1], elem);
-            let call = SwigluCall {
-                client: client.clone(),
-                both,
-            };
+            let call = SwigluCall::in_halves(&client, both);
             let key = SwigluKey::from(&call.both);
             eprintln!("=== PROBE {key:?} ===");
 

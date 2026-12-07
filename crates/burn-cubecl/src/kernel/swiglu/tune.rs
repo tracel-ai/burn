@@ -261,10 +261,10 @@ mod tests {
     fn race_of_three_rows() -> SwigluRace {
         let client = crate::CubeDevice::default().client();
         let f32 = ElemType::Float(FloatKind::F32);
-        let call = SwigluCall {
-            client: client.clone(),
-            both: PlainTensor::zeros(&client, &[3, 128], [128, 1], f32),
-        };
+        let call = SwigluCall::in_halves(
+            &client,
+            PlainTensor::zeros(&client, &[3, 128], [128, 1], f32),
+        );
         let out = SwigluTensors::allocate_out(&client, &call.both).expect("an f32 row is gated");
         SwigluRace { call, out }
     }

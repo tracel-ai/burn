@@ -33,6 +33,7 @@ use cubek::matmul::kernels::{
     plan::MatmulCall,
     select::{problem::MatmulProblem, selector::measured_autotune},
 };
+use cubek::microkernel::matmul::MatmulSink;
 use cubek::std::{
     Hardware,
     matmul_dimensions::{K, M, N},
@@ -167,7 +168,7 @@ fn execute_fused(
             TileFusedMatmulError::NoRoutineElected,
         ));
     };
-    settings.sink_launch(&call, FusedRun { arg, context })
+    settings.sink_launch(&call, MatmulSink::Lines, FusedRun { arg, context })
 }
 
 /// A fused product waiting for its routine's launch: the trace runs with the launch storing into
