@@ -1,5 +1,5 @@
 use crate::{CubeDevice, ops, tensor::CubeTensor};
-use burn_backend::cubecl::{arange_vector, dtype_to_storage_type};
+use burn_backend::cubecl::dtype_to_storage_type;
 use burn_backend::{DType, Shape};
 use burn_std::IntRange;
 use cubecl::{
@@ -21,7 +21,13 @@ fn arange_kernel<E: Int, W: Int, N: Size>(
 
     let start = start.get::<W>();
     let step = step.get::<W>();
-    let values = arange_vector::<E, W, N>(ABSOLUTE_POS, start, step);
+    let first = ABSOLUTE_POS * N::value();
+    let mut values = Vector::<E, N>::empty();
+    #[unroll]
+    for lane in 0..N::value() {
+        let index = W::cast_from(first + lane);
+        values.insert(lane, E::cast_from(start + index * step));
+    }
     output.write(ABSOLUTE_POS, values);
 }
 
