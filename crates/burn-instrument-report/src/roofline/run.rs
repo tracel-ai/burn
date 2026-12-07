@@ -185,31 +185,35 @@ impl<'a> Roofline<'a> {
     ///
     /// A kernel that fused components' work is recorded on their closest
     /// common parent, and where every component it names still declares a floor —
-    /// it ran kernels of its own besides — the rung already counts that work
-    /// at their floors: counting the kernel's time as well would price the
-    /// same work twice and lift the rung above the run. Where any of them is
-    /// not, the kernel stands at what it took, like the rest of this
+    /// it ran kernels of its own besides — and one at least is priced, the rung
+    /// already counts that work at their floors: counting the kernel's time as well
+    /// would price the same work twice and lift the rung above the run. Where any of
+    /// them is not, the kernel stands at what it took, like the rest of this
     /// component's own work. A component whose work all ran in it is not:
     /// its floor is set aside, so the kernel is what counts its work. And a
     /// kernel that also carried this component's own work stands at what it
     /// took whatever it names, since no floor below prices that part of it.
     fn unpriced_kernel_time(&self, component: &Component) -> Duration {
-        let priced: HashSet<ComponentPath> = component
-            .descendants()
-            .into_iter()
-            .filter(|(_, below)| {
-                self.held_bounds.declared(below)
-                    && self.fused_elsewhere.share(below) != Some(FusedShare::All)
-            })
-            .map(|(path, _)| path)
-            .collect();
+        let below = component.descendants();
+        let paths = |counted: &dyn Fn(&Component) -> bool| -> HashSet<ComponentPath> {
+            (below.iter())
+                .filter(|(_, below)| counted(below))
+                .map(|(path, _)| path.clone())
+                .collect()
+        };
+        let declared = paths(&|below| {
+            self.held_bounds.declared(below)
+                && self.fused_elsewhere.share(below) != Some(FusedShare::All)
+        });
+        let priced = paths(&|below| self.priced(below).is_some());
         component
             .kernels
             .iter()
             .filter(|kernel| {
                 kernel.fuses.is_empty()
                     || kernel.fuses_own
-                    || !kernel.fuses.iter().all(|path| priced.contains(path))
+                    || !kernel.fuses.iter().all(|path| declared.contains(path))
+                    || !kernel.fuses.iter().any(|path| priced.contains(path))
             })
             .map(|kernel| self.reading.kernel_time(kernel))
             .sum()

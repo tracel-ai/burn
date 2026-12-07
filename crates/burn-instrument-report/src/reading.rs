@@ -439,7 +439,8 @@ impl HeldBounds {
         }
     }
 
-    /// The sum of `component`'s children's [`bounds`](Self::bounds).
+    /// The sum of what `component`'s children declared, each entry that declared one counted:
+    /// a lower bound on their arithmetic even where [`bounds`](Self::bounds) withholds a child's.
     pub(crate) fn parts_bounds(self, component: &Component) -> Option<Bounds> {
         match self {
             Self::Device => component.parts_bounds(),
