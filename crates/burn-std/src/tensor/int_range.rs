@@ -71,14 +71,15 @@ impl IntRange {
         (0..self.len).map(|index| self.start.wrapping_add_unsigned(index as u64 * self.step))
     }
 
-    /// Checks that the output dtype can represent every emitted value.
+    /// Returns whether the dtype can represent every emitted value.
     ///
-    /// # Panics
+    /// # Guarantees
     ///
-    /// Panics if either the first or last emitted value lies outside the dtype.
-    pub fn validate_dtype(&self, dtype: IntDType) {
+    /// Empty ranges fit every integer dtype. Only the first and last emitted values
+    /// are needed for nonempty ranges, so this check takes constant time.
+    pub fn fits_dtype(&self, dtype: IntDType) -> bool {
         let Some(last) = self.iter().next_back() else {
-            return;
+            return true;
         };
         let max = i128::from(dtype.max_value());
         let min = if DType::from(dtype).is_uint() {
@@ -86,10 +87,22 @@ impl IntRange {
         } else {
             -max - 1
         };
+        i128::from(self.start) >= min && i128::from(last) <= max
+    }
+
+    /// Checks that the output dtype can represent every emitted value.
+    ///
+    /// # Panics
+    ///
+    /// Panics if either the first or last emitted value lies outside the dtype.
+    pub fn validate_dtype(&self, dtype: IntDType) {
         assert!(
-            i128::from(self.start) >= min && i128::from(last) <= max,
-            "arange values {}..={last} cannot be represented in {dtype:?}",
+            self.fits_dtype(dtype),
+            "arange values {}..={} cannot be represented in {dtype:?}",
             self.start,
+            self.iter()
+                .next_back()
+                .expect("a range that fails the dtype check emits values"),
         );
     }
 }
@@ -103,6 +116,11 @@ mod tests {
         let range = IntRange::new(-3..-3, 7);
         assert_eq!(range.len, 0);
         range.validate_dtype(IntDType::U32);
+    }
+
+    #[test]
+    fn fits_dtype_when_only_the_exclusive_bound_is_out_of_range() {
+        assert!(IntRange::new(125..130, 5).fits_dtype(IntDType::I8));
     }
 
     #[test]

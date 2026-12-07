@@ -1,5 +1,8 @@
 use burn_backend::{ElementConversion, Scalar, ops::IntTensorOps};
 use burn_dispatch::Dispatch;
+use burn_std::IntRange;
+
+use crate::{check, check::TensorCheck};
 
 use crate::{
     Cast, Device, Float, Int, Shape, Tensor, TensorCreationOptions, TensorData, cartesian_grid,
@@ -208,11 +211,13 @@ impl<const D: usize> Tensor<D, Int> {
 // =========================================================================
 
 fn arange_impl(range: Range<i64>, device: Device, dtype: burn_std::DType) -> BridgeTensor {
-    BridgeTensor::int(Dispatch::int_arange(
-        range,
-        device.as_dispatch(),
-        dtype.into(),
-    ))
+    let dtype = dtype.into();
+    check!(TensorCheck::arange_dtype(
+        "Arange",
+        &IntRange::new(range.clone(), 1),
+        dtype,
+    ));
+    BridgeTensor::int(Dispatch::int_arange(range, device.as_dispatch(), dtype))
 }
 
 fn arange_step_impl(
@@ -221,10 +226,13 @@ fn arange_step_impl(
     device: Device,
     dtype: burn_std::DType,
 ) -> BridgeTensor {
+    let dtype = dtype.into();
+    let range = IntRange::new(range, step);
+    check!(TensorCheck::arange_dtype("Arange Step", &range, dtype));
     BridgeTensor::int(Dispatch::int_arange_step(
-        burn_std::IntRange::new(range, step),
+        range,
         device.as_dispatch(),
-        dtype.into(),
+        dtype,
     ))
 }
 

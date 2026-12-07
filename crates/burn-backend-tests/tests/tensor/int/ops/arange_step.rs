@@ -77,6 +77,13 @@ fn arange_spanning_the_i64_domain() {
 }
 
 #[test]
+#[should_panic(expected = "I8 cannot represent emitted values 125..=128.")]
+fn arange_step_rejects_last_emitted_value_outside_dtype() {
+    let device = Device::default();
+    TestTensorInt::<1>::arange_step(125..130, 3, (&device, DType::I8));
+}
+
+#[test]
 #[should_panic]
 fn should_panic_when_step_is_zero() {
     let device = Default::default();

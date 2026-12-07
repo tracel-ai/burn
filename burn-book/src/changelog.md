@@ -418,7 +418,7 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
   **Backend migration:** `IntTensorOps::int_arange_step` takes a `burn_std::IntRange` in place of
   the separate range and step. Use `IntRange::new(range, step)` at call sites and `range.iter()`
   or `range.start()`, `range.step()`, and `range.len()` in backend implementations.
-  Ranges whose emitted values fall outside the output dtype now panic on Flex as well.
+  Both tensor constructors reject emitted values outside the output dtype before backend dispatch.
 
 - `Fusion::float_from_backend`, `int_from_backend` and `bool_from_backend` wrap a tensor of the
   backend fusion runs on as a fusion tensor, for storage a backend extension builds outside its
