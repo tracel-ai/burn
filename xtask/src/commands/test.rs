@@ -195,7 +195,7 @@ pub(crate) fn handle_backend_tests(
             "burn-backend-tests/flex,burn-backend-tests/cpu,burn-backend-tests/std",
             "burn-core/flex,burn-core/cpu,burn-core/std",
             "burn-dispatch/flex,burn-dispatch/cpu,burn-dispatch/std,burn-dispatch/autodiff",
-            "burn/flex,burn/cpu,burn/std,burn/autodiff,burn/extension,burn/optim",
+            "burn/flex,burn/cpu,burn/std,burn/autodiff,burn/extension,burn/external,burn/optim",
         ]
         .join(",");
         // Dispatch unit tests and transfer integration targets share the same CPU stack.
@@ -213,6 +213,8 @@ pub(crate) fn handle_backend_tests(
                     "burn-backend-tests",
                     "-p",
                     "burn-dispatch",
+                    "-p",
+                    "burn-router",
                     "-p",
                     "burn-core",
                     "-p",
@@ -359,7 +361,7 @@ const EXCLUDE_CRATES: &[&str] = &[
     "burn-cpu",
     "burn-cuda",
     "burn-rocm",
-    // "burn-router" uses "burn-wgpu" for the tests.
+    // Router unit tests run in the Flex/CPU group with external routing enabled.
     "burn-router",
     "burn-wgpu",
     // Requires wgpu runtime

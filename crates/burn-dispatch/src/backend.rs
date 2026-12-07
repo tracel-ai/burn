@@ -38,6 +38,10 @@ pub enum DispatchGraph {
     #[cfg(feature = "flex")]
     Flex(BackendGraph<Flex>),
 
+    /// A graph captured by the application's external backend.
+    #[cfg(feature = "external")]
+    External(BackendGraph<External>),
+
     /// A graph captured on the [Remote backend](Remote).
     #[cfg(feature = "remote")]
     Remote(BackendGraph<Remote>),
@@ -331,19 +335,23 @@ impl Backend for Dispatch {
     }
 
     fn device_count(type_id: u16) -> usize {
-        let (dispatch_id, backend_type_id) = DispatchDevice::decode_type_id(type_id);
         #[allow(unreachable_patterns)]
-        match dispatch_id {
+        match DispatchDevice::decode_type_id(type_id) {
             #[cfg(cube_backend)]
-            DispatchDeviceId::Cube => Cube::device_count(backend_type_id),
+            (DispatchDeviceId::Cube, backend_type_id) => Cube::device_count(backend_type_id),
             #[cfg(feature = "flex")]
-            DispatchDeviceId::Flex => Flex::device_count(backend_type_id),
+            (DispatchDeviceId::Flex, backend_type_id) => Flex::device_count(backend_type_id),
+            #[cfg(feature = "external")]
+            // External interpreters are explicitly attached and cannot be discovered by type.
+            (DispatchDeviceId::External, _) => 0,
             #[cfg(feature = "remote")]
-            DispatchDeviceId::Remote => Remote::device_count(backend_type_id),
+            (DispatchDeviceId::Remote, backend_type_id) => Remote::device_count(backend_type_id),
             #[cfg(feature = "shard")]
-            DispatchDeviceId::ShardedCompute => ShardedCompute::device_count(backend_type_id),
+            (DispatchDeviceId::ShardedCompute, backend_type_id) => {
+                ShardedCompute::device_count(backend_type_id)
+            }
             #[cfg(feature = "capture")]
-            DispatchDeviceId::Capture => Capture::device_count(backend_type_id),
+            (DispatchDeviceId::Capture, backend_type_id) => Capture::device_count(backend_type_id),
             _ => unreachable!("No backend feature enabled."),
         }
     }
@@ -1067,6 +1075,9 @@ impl Dispatch {
                 .collect(),
             #[cfg(feature = "flex")]
             DispatchDeviceId::Flex => vec![FlexDevice.into()],
+            #[cfg(feature = "external")]
+            // The application supplies devices through the vendor's own API.
+            DispatchDeviceId::External => Vec::new(),
             #[cfg(feature = "remote")]
             // A remote device needs its server's address, which a type id cannot carry.
             DispatchDeviceId::Remote => Vec::new(),

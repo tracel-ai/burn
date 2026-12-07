@@ -42,7 +42,10 @@ facade names such as `Cuda` and `Wgpu` are aliases of `Cube`, not distinct exten
 Runtime dispatch uses a fixed backend catalog defined in
 `crates/burn-backend-extension/src/catalog.rs`, shared by generated and handwritten routing.
 `#[backend_extension]` extends the operations available on supported backends; it does not provide a
-mechanism for registering additional backends.
+mechanism for registering additional backends. The catalog's `External` entry routes built-in
+operations through a local `BackendRouter` to the application's `IrBackend`. Each registration
+has its own handle table. Native operations run between taking their inputs and publishing their
+outputs, so independent calls can execute concurrently. See [Plug in an external backend](https://burn.dev/books/burn/advanced/backend-extension/#plug-in-an-external-backend).
 
 Backends whose native tensor primitives retain their shape can derive `burn_ir::IrBackend` to
 convert float, integer, boolean, and quantized tensors to and from IR handles. Implement the trait

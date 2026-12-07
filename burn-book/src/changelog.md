@@ -369,6 +369,12 @@ Reports also include the measured cost of a kernel launch.
   ([#6612](https://github.com/tracel-ai/burn/pull/6612))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
+#### External backends
+
+Enable `external` to run a backend from an ordinary Cargo dependency. Construct a device with
+`Device::external::<B>(device)?`. Each registration has its own dtype settings, including when two
+registrations use the same native device. ([#6718](https://github.com/tracel-ai/burn/pull/6718))
+
 #### Flex SIMD operations
 
 - Speed up Flex CPU F32 `exp`, `sigmoid`, and `softmax` with a SIMD `exp` within 2 ulp of libm, and
