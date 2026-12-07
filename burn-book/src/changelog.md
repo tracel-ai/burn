@@ -817,6 +817,8 @@ whose tensors are split over `devices` (crate `burn-shard`).
   endpoints, including `usize` tensor dimensions. `Tensor::arange` also accepts an `IntRange`
   with a configured step.
   **Migration.** Use a suffix such as `3_000_000_000i64` for literals outside the `i32` range.
+  If an endpoint expression relies on `i64` arithmetic, type an operand explicitly, as in
+  `let start = 1i64 << 31`.
   For endpoints using `try_into()`, pass the integer directly or specify the target type.
 
 #### Mask filling
