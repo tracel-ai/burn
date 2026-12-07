@@ -15,6 +15,10 @@ impl Tensor<1, Int> {
     ///
     /// * `range` - The range of values to generate.
     /// * `device` - The device to create the tensor on.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an emitted value does not fit the output dtype or the length exceeds `usize`.
     pub fn arange(range: Range<i64>, options: impl Into<TensorCreationOptions>) -> Self {
         let opt = options.into();
         let dtype = opt.resolve_dtype::<Int>();
@@ -27,6 +31,10 @@ impl Tensor<1, Int> {
     ///
     /// * `range` - The range of values to generate.
     /// * `step` - The step between each value.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the step is zero, an emitted value does not fit the output dtype, or the length exceeds `usize`.
     pub fn arange_step(
         range: Range<i64>,
         step: usize,
@@ -214,8 +222,7 @@ fn arange_step_impl(
     dtype: burn_std::DType,
 ) -> BridgeTensor {
     BridgeTensor::int(Dispatch::int_arange_step(
-        range,
-        step,
+        burn_std::IntRange::new(range, step),
         device.as_dispatch(),
         dtype.into(),
     ))

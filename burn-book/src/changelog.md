@@ -409,6 +409,10 @@ Reports also include the measured cost of a kernel launch.
   signed ranges whose values fit even when the step exceeds the dtype's maximum.
   Remote graphs can replay ranges with different starts and steps. Upgrade remote clients and
   servers together for protocol version 20.
+  **Backend migration:** `IntTensorOps::int_arange_step` takes a `burn_std::IntRange` in place of
+  the separate range and step. Use `IntRange::new(range, step)` at call sites and `range.iter()`
+  or `range.start()`, `range.step()`, and `range.len()` in backend implementations.
+  Ranges whose emitted values fall outside the output dtype now panic on Flex as well.
 
 - `Fusion::float_from_backend`, `int_from_backend` and `bool_from_backend` wrap a tensor of the
   backend fusion runs on as a fusion tensor, for storage a backend extension builds outside its

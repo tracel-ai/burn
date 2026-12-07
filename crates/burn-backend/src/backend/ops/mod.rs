@@ -1,5 +1,4 @@
 mod activation;
-mod arange;
 mod bool_tensor;
 mod collective;
 mod int_tensor;
@@ -16,7 +15,6 @@ pub(crate) mod repeat_dim;
 pub(crate) mod sort;
 
 pub use activation::*;
-pub use arange::SteppedIntRange;
 pub use bool_tensor::*;
 pub use collective::*;
 pub use int_tensor::*;

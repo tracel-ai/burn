@@ -1974,9 +1974,11 @@ mod tests_ir {
     fn arange_reuses_the_relative_graph_with_new_scalar_bindings() {
         let relative = |range: core::ops::Range<i64>, step: usize| {
             let start = range.start;
-            let desc = ArangeOpIr::create(range, step, burn_backend::IntDType::I32, || {
-                TensorId::new(10)
-            });
+            let desc = ArangeOpIr::create(
+                burn_std::IntRange::new(range, step),
+                burn_backend::IntDType::I32,
+                || TensorId::new(10),
+            );
             let mut converter = OperationConverter::default();
             let relative = IntOperationIr::Arange(desc).to_relative(&mut converter);
             let IntOperationIr::Arange(desc) = &relative else {

@@ -14,6 +14,7 @@ use burn_backend::{
     tensor::{BoolTensor, Device, FloatTensor, IndexingUpdateOp, IntTensor},
 };
 use burn_ir::*;
+use burn_std::IntRange;
 use std::marker::PhantomData;
 
 impl<B: FusionBackend> IntTensorOps<Self> for Fusion<B> {
@@ -1432,12 +1433,7 @@ impl<B: FusionBackend> IntTensorOps<Self> for Fusion<B> {
             .output()
     }
 
-    fn int_arange_step(
-        range: std::ops::Range<i64>,
-        step: usize,
-        device: &Device<Self>,
-        dtype: IntDType,
-    ) -> IntTensor<Self> {
+    fn int_arange_step(range: IntRange, device: &Device<Self>, dtype: IntDType) -> IntTensor<Self> {
         #[derive(new, Debug)]
         struct ArangeOps<B: FusionBackend> {
             desc: ArangeOpIr,
@@ -1450,19 +1446,14 @@ impl<B: FusionBackend> IntTensorOps<Self> for Fusion<B> {
                 handles: &mut HandleContainer<B::Handle>,
             ) -> Result<(), ExecutionError> {
                 let range = self.desc.range();
-                let output = B::int_arange_step(
-                    range.bounds(),
-                    range.step,
-                    &self.device,
-                    self.desc.out.dtype.into(),
-                );
+                let output = B::int_arange_step(range, &self.device, self.desc.out.dtype.into());
                 handles.register_int_tensor::<B>(&self.desc.out.id, output);
                 Ok(())
             }
         }
 
         let client = get_client::<B>(device);
-        let desc = ArangeOpIr::create(range, step, dtype, || client.create_empty_handle());
+        let desc = ArangeOpIr::create(range, dtype, || client.create_empty_handle());
 
         client
             .register(

@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use burn_backend::RandomKey;
 use burn_backend::ops::ReadFuture;
-use burn_std::{BoolDType, FloatDType};
+use burn_std::{BoolDType, FloatDType, IntRange};
 
 use crate::{BackendRouter, RouterChannel, RouterClient, get_client};
 use burn_backend::tensor::{BoolTensor, Device, FloatTensor, IndexingUpdateOp, IntTensor};
@@ -594,14 +594,9 @@ impl<R: RouterChannel> IntTensorOps<Self> for BackendRouter<R> {
             .output()
     }
 
-    fn int_arange_step(
-        range: core::ops::Range<i64>,
-        step: usize,
-        device: &Device<Self>,
-        dtype: IntDType,
-    ) -> IntTensor<Self> {
+    fn int_arange_step(range: IntRange, device: &Device<Self>, dtype: IntDType) -> IntTensor<Self> {
         let client = get_client::<R>(device);
-        let desc = ArangeOpIr::create(range, step, dtype, || client.create_empty_handle());
+        let desc = ArangeOpIr::create(range, dtype, || client.create_empty_handle());
         client
             .register(OperationIr::Int(IntOperationIr::Arange(desc)))
             .output()

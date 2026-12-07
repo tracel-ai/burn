@@ -1,7 +1,7 @@
 use self::unary_basic_int::BasicIntUnaryKind;
 use burn_backend::RandomKey;
 use burn_backend::cubecl::dtype_to_storage_type;
-use burn_backend::ops::{ReadFuture, SteppedIntRange};
+use burn_backend::ops::ReadFuture;
 
 use super::{expand, numeric, permute, unfold};
 use crate::kernel::prng::{random_bernoulli, random_normal, random_uniform};
@@ -22,7 +22,7 @@ use burn_backend::{DType, IntDType, Slice, ops::IntTensorOps};
 use burn_backend::{
     Distribution, ElementConversion, Shape, TensorData, get_or_init_device_settings,
 };
-use burn_std::{BoolDType, FloatDType};
+use burn_std::{BoolDType, FloatDType, IntRange};
 use cubecl::frontend::Numeric;
 use cubecl::prelude::*;
 use cubek::reduce::ReduceOperation;
@@ -370,17 +370,9 @@ impl IntTensorOps<Self> for CubeBackend {
         numeric::ones(device.clone(), shape, dtype)
     }
 
-    fn int_arange_step(
-        range: Range<i64>,
-        step: usize,
-        device: &Device<Self>,
-        dtype: IntDType,
-    ) -> IntTensor<Self> {
-        kernel::arange(
-            SteppedIntRange::new(range, step, dtype),
-            device,
-            dtype.into(),
-        )
+    fn int_arange_step(range: IntRange, device: &Device<Self>, dtype: IntDType) -> IntTensor<Self> {
+        range.validate_dtype(dtype);
+        kernel::arange(range, device, dtype.into())
     }
 
     fn int_full(
