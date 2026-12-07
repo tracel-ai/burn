@@ -7,7 +7,7 @@ use crate::{BackendRouter, RouterChannel, RouterClient, get_client};
 use burn_backend::tensor::{BoolTensor, Device, FloatTensor, IndexingUpdateOp, IntTensor};
 use burn_backend::{
     Distribution, IntDType, Scalar, Shape, Slice, TensorData,
-    ops::{IntTensorOps, PadMode, SteppedIntRange},
+    ops::{IntTensorOps, PadMode},
 };
 use burn_ir::{
     ArangeOpIr, BaseOperationIr, BinaryOpIr, CastOpIr, CatOpIr, ClampOpIr, CreationOpIr, DimOpIr,
@@ -601,9 +601,7 @@ impl<R: RouterChannel> IntTensorOps<Self> for BackendRouter<R> {
         dtype: IntDType,
     ) -> IntTensor<Self> {
         let client = get_client::<R>(device);
-        let desc = ArangeOpIr::create(SteppedIntRange::new(range, step, dtype), dtype, || {
-            client.create_empty_handle()
-        });
+        let desc = ArangeOpIr::create(range, step, dtype, || client.create_empty_handle());
         client
             .register(OperationIr::Int(IntOperationIr::Arange(desc)))
             .output()

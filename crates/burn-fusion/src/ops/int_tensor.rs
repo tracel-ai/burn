@@ -10,7 +10,7 @@ use burn_backend::ops::ReadFuture;
 use burn_backend::{
     BoolDType, Distribution, ExecutionError, FloatDType, IntDType, Scalar, Shape, Slice,
     TensorData,
-    ops::{IntTensorOps, PadMode, SteppedIntRange},
+    ops::{IntTensorOps, PadMode},
     tensor::{BoolTensor, Device, FloatTensor, IndexingUpdateOp, IntTensor},
 };
 use burn_ir::*;
@@ -1462,9 +1462,7 @@ impl<B: FusionBackend> IntTensorOps<Self> for Fusion<B> {
         }
 
         let client = get_client::<B>(device);
-        let desc = ArangeOpIr::create(SteppedIntRange::new(range, step, dtype), dtype, || {
-            client.create_empty_handle()
-        });
+        let desc = ArangeOpIr::create(range, step, dtype, || client.create_empty_handle());
 
         client
             .register(

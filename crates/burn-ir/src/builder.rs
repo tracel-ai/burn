@@ -85,10 +85,12 @@ impl RandomOpIr {
 
 impl ArangeOpIr {
     pub fn create(
-        range: SteppedIntRange,
+        range: core::ops::Range<i64>,
+        step: usize,
         dtype: IntDType,
         new_id: impl FnOnce() -> TensorId,
     ) -> Self {
+        let range = SteppedIntRange::new(range, step, dtype);
         Self {
             start: ScalarIr::Int(range.start),
             step: ScalarIr::UInt(range.step as u64),

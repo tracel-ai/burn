@@ -1971,6 +1971,32 @@ mod tests_ir {
     }
 
     #[test]
+    fn arange_reuses_the_relative_graph_with_new_scalar_bindings() {
+        let relative = |range: core::ops::Range<i64>, step: usize| {
+            let start = range.start;
+            let desc = ArangeOpIr::create(range, step, burn_backend::IntDType::I32, || {
+                TensorId::new(10)
+            });
+            let mut converter = OperationConverter::default();
+            let relative = IntOperationIr::Arange(desc).to_relative(&mut converter);
+            let IntOperationIr::Arange(desc) = &relative else {
+                unreachable!()
+            };
+            for (placeholder, value) in [
+                (desc.start, ScalarIr::Int(start)),
+                (desc.step, ScalarIr::UInt(step as u64)),
+            ] {
+                let ScalarIr::UInt(id) = placeholder else {
+                    panic!("expected a scalar binding")
+                };
+                assert_eq!(converter.scalars[&ScalarId { value: id }], value);
+            }
+            relative
+        };
+        assert_eq!(relative(1..8, 3), relative(2..11, 4));
+    }
+
+    #[test]
     fn random_keys_are_per_invocation_bindings() {
         let relative = |seed| {
             let mut converter = OperationConverter::default();
