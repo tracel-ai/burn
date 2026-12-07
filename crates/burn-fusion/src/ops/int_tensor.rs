@@ -1456,7 +1456,13 @@ impl<B: FusionBackend> IntTensorOps<Self> for Fusion<B> {
         let ones = Self::int_full(Shape::new([count]), 1i64.into(), device, dtype);
         let counting = Self::int_cumsum(ones, 0);
         let scaled = Self::int_mul_scalar(counting, (step as i64).into());
-        Self::int_add_scalar(scaled, (range.start - step as i64).into())
+        // An unsigned dtype holds no negative scalar, so the shift back by one step is a
+        // subtraction wherever it lowers the values.
+        let shift = range.start - step as i64;
+        match shift < 0 {
+            true => Self::int_sub_scalar(scaled, (-shift).into()),
+            false => Self::int_add_scalar(scaled, shift.into()),
+        }
     }
 
     fn int_cumprod(tensor: IntTensor<Self>, dim: usize) -> IntTensor<Self> {
