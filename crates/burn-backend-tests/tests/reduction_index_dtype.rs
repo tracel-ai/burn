@@ -1,13 +1,14 @@
 //! Device dtype settings are initialized once, so the narrow-index configuration runs
 //! in its own process, independently of the default integer tensor suite.
 
-use burn_tensor::{DType, Device, Int, Tensor, TensorData};
+use burn_tensor::{DType, Device, Int, IntDType, Tensor, TensorData};
 
-type FloatElem = f32;
-type IntElem = i8;
-
-#[path = "common/backend.rs"]
-mod backend;
+#[ctor::ctor(unsafe)]
+fn init_narrow_index_device() {
+    if let Some(mut device) = narrow_index_device() {
+        device.configure(IntDType::I8).unwrap();
+    }
+}
 
 fn narrow_index_device() -> Option<Device> {
     let device = Device::default();
