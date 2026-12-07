@@ -56,8 +56,8 @@ use super::{CandidatePriority, GroupPriority, Roofline, TuneCandidate, priority_
 use core::fmt::Display;
 use cubecl::config::{CubeClRuntimeConfig, RuntimeConfig};
 use cubecl::tune::{
-    AutotuneKey, InputGenerator, KeyGenerator, OrderedSettings, Patience, Tunable, TunableSet,
-    TuneGroup, TuneInputs,
+    AutotuneKey, BoundReach, InputGenerator, KeyGenerator, OrderedSettings, Patience, Tunable,
+    TunableSet, TuneGroup, TuneInputs,
 };
 use std::sync::Arc;
 
@@ -151,6 +151,7 @@ impl<K: AutotuneKey, I: TuneInputs, O: 'static, Id: Identity> Autotune<K, I, O, 
     fn with_set(set: TunableSet<K, I, O, Id>, measured: Option<&'static str>) -> Self {
         let layout = GroupLayout {
             groups: Vec::new(),
+            ending_alone: Vec::new(),
             measured,
             patience: Patience::for_level(&CubeClRuntimeConfig::get().autotune.level),
         };
@@ -166,6 +167,23 @@ impl<K: AutotuneKey, I: TuneInputs, O: 'static, Id: Identity> Autotune<K, I, O, 
     pub fn group(&mut self, name: &'static str, priority: GroupPriority) -> TuneGroup<K> {
         self.layout.groups.push((name, priority));
         self.layout.priority_group(name, priority)
+    }
+
+    /// [`group`](Self::group), its bound ending it alone ([`BoundReach::Group`]): a candidate
+    /// close enough to the roofline stops this group's round, and the other groups' candidates
+    /// are still measured, the fastest candidate under the limit winning the key.
+    ///
+    /// For groups that are different kernel families bound by the same roofline, where one
+    /// family's candidate reaching the bound says nothing of whether another's runs closer
+    /// still.
+    pub fn group_ending_alone(
+        &mut self,
+        name: &'static str,
+        priority: GroupPriority,
+    ) -> TuneGroup<K> {
+        self.layout.groups.push((name, priority));
+        self.layout.ending_alone.push(name);
+        self.layout.group_ending_alone(name, priority)
     }
 
     /// Add a candidate to `group`, tried with the highest-priority candidates
@@ -384,6 +402,9 @@ impl<K: AutotuneKey, I: TuneInputs, O: 'static, Id: Identity> Autotune<K, I, O, 
 struct GroupLayout {
     /// Every group a file can name, in the order the family registered them.
     groups: Vec<(&'static str, GroupPriority)>,
+    /// The groups whose bound ends them alone, in the order the family registered them
+    /// (Arrival Usage).
+    ending_alone: Vec<&'static str>,
     /// What the candidates are measured on, where it is not a clone of the call
     /// — named in the layout tunable for the reason
     /// [`measured_on`](Autotune::measured_on) gives.
@@ -404,6 +425,24 @@ impl GroupLayout {
             move |_key| priority,
             OrderedSettings {
                 patience: self.patience,
+                bound_reach: BoundReach::Batch,
+            },
+        )
+    }
+
+    /// [`priority_group`](Self::priority_group), its bound ending it alone.
+    fn group_ending_alone<K: AutotuneKey>(
+        &self,
+        name: &str,
+        priority: GroupPriority,
+    ) -> TuneGroup<K> {
+        let priority = priority.get();
+        TuneGroup::ordered(
+            name,
+            move |_key| priority,
+            OrderedSettings {
+                patience: self.patience,
+                bound_reach: BoundReach::Group,
             },
         )
     }
@@ -421,6 +460,11 @@ impl Display for GroupLayout {
         f.write_str("groups")?;
         for (group, priority) in &self.groups {
             write!(f, "-{group}{}", priority.get())?;
+        }
+        // Which groups a bound ends alone decides which candidates a round measures, and so its
+        // winner.
+        for group in &self.ending_alone {
+            write!(f, "-alone-{group}")?;
         }
         if let Some(inputs) = self.measured {
             write!(f, "-measured-{inputs}")?;
@@ -513,6 +557,7 @@ mod tests {
         let shipped = GroupPriority::DEFAULT;
         let raced = GroupLayout {
             groups: vec![("tile", shipped), ("cubek", shipped)],
+            ending_alone: Vec::new(),
             measured: None,
             patience: None,
         }
@@ -521,6 +566,7 @@ mod tests {
             raced,
             GroupLayout {
                 groups: vec![("tile", shipped), ("cubek", GroupPriority::UNPLANNED)],
+                ending_alone: Vec::new(),
                 measured: None,
                 patience: None,
             }
@@ -533,6 +579,7 @@ mod tests {
             raced,
             GroupLayout {
                 groups: vec![("tile", shipped)],
+                ending_alone: Vec::new(),
                 measured: None,
                 patience: None,
             }
@@ -541,12 +588,14 @@ mod tests {
         assert_ne!(
             GroupLayout {
                 groups: vec![("tile", shipped)],
+                ending_alone: Vec::new(),
                 measured: None,
                 patience: None,
             }
             .to_string(),
             GroupLayout {
                 groups: vec![("cubek", shipped)],
+                ending_alone: Vec::new(),
                 measured: None,
                 patience: None,
             }
@@ -558,6 +607,7 @@ mod tests {
             raced,
             GroupLayout {
                 groups: vec![("tile", shipped), ("cubek", shipped)],
+                ending_alone: Vec::new(),
                 measured: Some("at-capacity"),
                 patience: None,
             }
@@ -569,8 +619,21 @@ mod tests {
             raced,
             GroupLayout {
                 groups: vec![("tile", shipped), ("cubek", shipped)],
+                ending_alone: Vec::new(),
                 measured: None,
                 patience: Patience::for_level(&AutotuneLevel::Balanced),
+            }
+            .to_string()
+        );
+        // A group whose bound ends it alone races candidates a group ending the round never
+        // reaches.
+        assert_ne!(
+            raced,
+            GroupLayout {
+                groups: vec![("tile", shipped), ("cubek", shipped)],
+                ending_alone: vec!["cubek"],
+                measured: None,
+                patience: None,
             }
             .to_string()
         );
