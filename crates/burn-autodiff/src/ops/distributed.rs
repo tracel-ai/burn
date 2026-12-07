@@ -1,7 +1,8 @@
 use alloc::vec::Vec;
+use burn_backend::tensor::FloatTensor;
 use burn_backend::{
     Backend,
-    distributed::{DistributedConfig, DistributedOps, DistributedParams, TensorRef},
+    distributed::{DistributedConfig, DistributedOps, DistributedParams, GradientCallback},
 };
 
 use crate::{Autodiff, checkpoint::strategy::CheckpointStrategy};
@@ -15,6 +16,10 @@ impl<B: Backend, C: CheckpointStrategy> DistributedOps<Self> for Autodiff<B, C> 
         B::close_communication_server(device);
     }
 
+    fn gradient_sync_devices(device: &B::Device) -> Vec<burn_backend::DeviceId> {
+        B::gradient_sync_devices(device)
+    }
+
     fn register_sync_parameters(device: &B::Device, distributed_params: Vec<DistributedParams>) {
         B::register_sync_parameters(device, distributed_params);
     }
@@ -23,8 +28,15 @@ impl<B: Backend, C: CheckpointStrategy> DistributedOps<Self> for Autodiff<B, C> 
         B::submit_sync_collective(device);
     }
 
-    fn submit_gradient_sync(tensor: TensorRef<Self>, distributed_params: DistributedParams) {
-        let mut tensor = unsafe { (*tensor.0).clone() };
-        B::submit_gradient_sync(TensorRef(&mut tensor.primitive), distributed_params);
+    fn gradient_sync_backend(_tensor: &FloatTensor<Self>) -> core::any::TypeId {
+        panic!("Distributed backward does not support nested autodiff")
+    }
+
+    fn submit_gradient_sync(
+        _tensor: FloatTensor<Self>,
+        _params: DistributedParams,
+        _complete: GradientCallback<Self>,
+    ) {
+        panic!("Distributed backward does not support nested autodiff")
     }
 }

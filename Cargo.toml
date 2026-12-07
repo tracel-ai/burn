@@ -116,6 +116,7 @@ tokio-util = "0.7"
 tracing = { version = "0.1.44", default-features = false }
 tracing-appender = "0.2.5"
 tracing-core = { version = "0.1.36", default-features = false }
+tracing-log = "0.2.0"
 tracing-subscriber = "0.3.23"
 turso = { version = "0.8.2", default-features = false }
 # Turso's branches 0.4 dependency uses a removed intrinsic on nightly without std.
@@ -165,7 +166,7 @@ serde = { version = "1.0.229", default-features = false, features = [
     "derive",
     "alloc",
 ] } # alloc is for no_std, derive is needed
-serde_json = { version = "1.0.151", default-features = false }
+serde_json = { version = "1.0.157", default-features = false }
 smallvec = { version = "1", features = ["const_generics", "const_new"] }
 socket2 = { version = "0.6.5", features = ["all"] }
 uuid = { version = "1.26.1", default-features = false }
@@ -226,11 +227,11 @@ burn-wgpu = { path = "crates/burn-wgpu", version = "0.23.0-pre.3", default-featu
 pytorch-reader = { path = "crates/pytorch-reader", version = "0.23.0-pre.3" }
 
 ### For the main burn branch. ###
-cubecl = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "971b03fe471a547c2201e2ba048746b918760d2c" }
-cubecl-common = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "971b03fe471a547c2201e2ba048746b918760d2c" }
-cubecl-environment = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "971b03fe471a547c2201e2ba048746b918760d2c" }
-cubecl-zspace = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "971b03fe471a547c2201e2ba048746b918760d2c" }
-cubek = { git = "https://github.com/tracel-ai/cubek", default-features = false, rev = "86970ffcbbb04591d2b609785845554280115915" }
+cubecl = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "caaed0d698f608cac6fe7990f4a93b99daa0647d" }
+cubecl-common = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "caaed0d698f608cac6fe7990f4a93b99daa0647d" }
+cubecl-environment = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "caaed0d698f608cac6fe7990f4a93b99daa0647d" }
+cubecl-zspace = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "caaed0d698f608cac6fe7990f4a93b99daa0647d" }
+cubek = { git = "https://github.com/tracel-ai/cubek", default-features = false, rev = "543c94a856a03b0be12ef31524737e2012b77afc" }
 ### For local development. ###
 # cubecl = { path = "../cubecl/crates/cubecl", default-features = false }
 # cubecl-common = { path = "../cubecl/crates/cubecl-common", default-features = false }

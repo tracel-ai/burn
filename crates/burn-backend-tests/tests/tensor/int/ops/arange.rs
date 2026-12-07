@@ -1,5 +1,5 @@
 use super::*;
-use burn_tensor::TensorData;
+use burn_tensor::{DType, TensorData};
 
 #[test]
 fn test_arange() {
@@ -11,7 +11,7 @@ fn test_arange() {
         .assert_eq(&TensorData::from([2, 3, 4]), false);
 
     // Test arange with negative numbers
-    let tensor = TestTensorInt::<1>::arange(-10i64..-5, &device);
+    let tensor = TestTensorInt::<1>::arange(-10..-5, &device);
     tensor
         .into_data()
         .assert_eq(&TensorData::from([-10, -9, -8, -7, -6]), false);
@@ -31,10 +31,39 @@ fn test_arange() {
 }
 
 #[test]
+#[should_panic(expected = "U32 cannot represent emitted values -1..=0.")]
+fn arange_rejects_negative_values_for_unsigned_dtype() {
+    let device = burn_tensor::Device::default();
+    TestTensorInt::<1>::arange(-1..1, (&device, DType::U32));
+}
+
+#[test]
+fn should_support_arange_from_zero_unsigned() {
+    let device = burn_tensor::Device::default();
+    if !device.supports_dtype(DType::U32) {
+        return;
+    }
+    TestTensorInt::<1>::arange(0..4, (&device, DType::U32))
+        .into_data()
+        .assert_eq(&TensorData::from([0u32, 1, 2, 3]), false);
+}
+
+#[test]
 fn arange_inclusive_negative_end() {
     TestTensorInt::<1>::arange(-3..=-1, &Default::default())
         .into_data()
         .assert_eq(&TensorData::from([-3, -2, -1]), false);
+}
+
+#[test]
+fn arange_inclusive_i64_max() {
+    let device = burn_tensor::Device::default();
+    if !device.supports_dtype(DType::I64) {
+        return;
+    }
+    TestTensorInt::<1>::arange(i64::MAX..=i64::MAX, (&device, DType::I64))
+        .into_data()
+        .assert_eq(&TensorData::from([i64::MAX]), true);
 }
 
 #[test]
@@ -43,6 +72,14 @@ fn arange_exhausted_inclusive_range() {
     range.next();
     let tensor = TestTensorInt::<1>::arange(range, &Default::default());
     assert_eq!(tensor.dims(), [0]);
+}
+
+#[test]
+fn arange_uses_the_step_from_an_int_range() {
+    let range = burn_tensor::IntRange::new(2..9, 3);
+    TestTensorInt::<1>::arange(range, &Default::default())
+        .into_data()
+        .assert_eq(&TensorData::from([2, 5, 8]), false);
 }
 
 #[test]

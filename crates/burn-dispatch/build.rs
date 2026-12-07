@@ -20,7 +20,7 @@ fn main() {
     let shard = cfg!(feature = "shard");
 
     let cube = cuda || rocm || cpu || metal || wgpu_msl || vulkan || webgpu || wgpu;
-    let local = cube || flex;
+    let local = cube || flex || cfg!(feature = "external");
     let executing = local || remote;
 
     // Backend-free builds expose tensor/model APIs without installing an execution backend.

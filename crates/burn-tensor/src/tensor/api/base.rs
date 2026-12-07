@@ -1810,6 +1810,10 @@ where
     /// This is similar to [mask_fill](Tensor::mask_fill), however the value is a tensor instead of
     /// a scalar.
     ///
+    /// # Panics
+    ///
+    /// Panics if the input, mask, and value cannot be broadcast to a common shape.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -1824,6 +1828,11 @@ where
     /// // [[2.0, -2.0, 4.0], [5.0, 2.0, 6.0]]
     /// ```
     pub fn mask_where(self, mask: Tensor<D, Bool>, value: Self) -> Self {
+        check!(TensorCheck::mask_where(
+            &self.shape(),
+            &mask.shape(),
+            &value.shape()
+        ));
         Self::new(K::mask_where(
             self.primitive,
             mask.primitive,
@@ -1835,6 +1844,10 @@ where
     ///
     /// This is similar to [mask_where](Tensor::mask_where), however the value is a scalar instead of
     /// a tensor.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the input and mask cannot be broadcast to a common shape.
     ///
     /// # Example
     ///
@@ -1849,6 +1862,7 @@ where
     /// // [[3.0, -2.0, 3.0], [5.0, 3.0, 6.0]]
     /// ```
     pub fn mask_fill<E: ElementConversion>(self, mask: Tensor<D, Bool>, value: E) -> Self {
+        check!(TensorCheck::Ok.binary_ops_ew_shape::<D>("Mask Fill", &self.shape(), &mask.shape()));
         let value = Scalar::new(value, &self.dtype());
         Self::new(K::mask_fill(self.primitive, mask.primitive, value))
     }
@@ -3835,10 +3849,6 @@ impl<const D: usize, K: Basic> burn_capture::CaptureTensor for Tensor<D, K> {
                 burn_dispatch::BackendTensor::Int(tensor) => tensor.id(),
                 burn_dispatch::BackendTensor::Bool(tensor) => tensor.id(),
                 burn_dispatch::BackendTensor::Quantized(tensor) => tensor.id(),
-                #[cfg(feature = "autodiff")]
-                burn_dispatch::BackendTensor::Autodiff(_) => {
-                    panic!("Capture tensors do not support autodiff")
-                }
             },
             _ => panic!("Tensor is not allocated on CaptureBackend"),
         }

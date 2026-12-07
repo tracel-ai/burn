@@ -5,6 +5,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
+use burn_std::{IntDType, IntRange};
 
 /// The struct should always be used with the [check](crate::check) macro.
 ///
@@ -56,16 +57,6 @@ impl TensorCheck {
         Self::Ok
             .binary_ops_device(ops, &lhs.device(), &rhs.device())
             .binary_ops_ew_shape::<D>(ops, &lhs.shape(), &rhs.shape())
-    }
-
-    pub(crate) fn arange_step(step: usize) -> Self {
-        if step == 0 {
-            return Self::Ok.register(
-                "Arange Step",
-                TensorError::new("Step must be positive, got 0."),
-            );
-        }
-        Self::Ok
     }
 
     pub(crate) fn into_scalar<const D: usize>(shape: &Shape) -> Self {
@@ -1129,6 +1120,25 @@ impl TensorCheck {
         check
     }
 
+    pub(crate) fn mask_where(input: &Shape, mask: &Shape, replacement: &Shape) -> Self {
+        let mut check = Self::Ok;
+        for dim in 0..input.num_dims() {
+            let (input, mask, replacement) = (input[dim], mask[dim], replacement[dim]);
+            let mut sizes = [input, mask, replacement].into_iter().filter(|&n| n != 1);
+            if let Some(first) = sizes.next()
+                && sizes.any(|size| size != first)
+            {
+                check = check.register(
+                    "Mask Where",
+                    TensorError::new(format!(
+                        "Incompatible sizes at dimension {dim} (input={input}, mask={mask}, replacement={replacement})."
+                    )),
+                );
+            }
+        }
+        check
+    }
+
     pub(crate) fn mask_select(shape: &Shape, shape_mask: &Shape) -> Self {
         let mut check = Self::Ok;
 
@@ -1824,6 +1834,24 @@ impl TensorCheck {
         }
 
         check
+    }
+
+    pub(crate) fn arange_dtype(op: &str, range: &IntRange, dtype: IntDType) -> Self {
+        if range.fits_dtype(dtype) {
+            return Self::Ok;
+        }
+
+        let first = range.start();
+        let last = range
+            .iter()
+            .next_back()
+            .expect("a range that fails the dtype check emits values");
+        Self::Ok.register(
+            op,
+            TensorError::new(format!(
+                "{dtype:?} cannot represent emitted values {first}..={last}."
+            )),
+        )
     }
 
     pub(crate) fn index_dtype(

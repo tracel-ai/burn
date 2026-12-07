@@ -214,6 +214,11 @@ pub enum FuseOp {
     Powi(BinaryFuseArgs),
     IsNan(UnaryFuseArgs),
     BoolOr(BinaryFuseArgs),
+    Arange {
+        start: FuseArg,
+        step: FuseArg,
+        out: FuseArg,
+    },
 }
 
 impl Display for FuseOp {
@@ -227,6 +232,7 @@ impl Display for FuseOp {
             FuseOp::Powi(args) => write!(f, "{} = powi({}, {})", args.out, args.lhs, args.rhs),
             FuseOp::IsNan(args) => write!(f, "{} = is_nan({})", args.out, args.input),
             FuseOp::BoolOr(args) => write!(f, "{} = {} || {}", args.out, args.lhs, args.rhs),
+            FuseOp::Arange { start, step, out } => write!(f, "{out} = arange({start}, {step})"),
             FuseOp::Abs(args) => write!(f, "{} = abs({})", args.out, args.input),
             FuseOp::Exp(args) => write!(f, "{} = exp({})", args.out, args.input),
             FuseOp::Log(args) => write!(f, "{} = log({})", args.out, args.input),
@@ -363,7 +369,9 @@ impl FuseOp {
             FuseOp::BitwiseLeftShift(op) => op.lhs.precision().into_elem(),
             FuseOp::BitwiseRightShift(op) => op.lhs.precision().into_elem(),
             FuseOp::BitwiseNot(op) => op.out.precision().into_elem(),
-            FuseOp::ConditionalAssign { out, .. } => out.precision().into_elem(),
+            FuseOp::Arange { out, .. } | FuseOp::ConditionalAssign { out, .. } => {
+                out.precision().into_elem()
+            }
             FuseOp::Gather { output, .. } => output.precision().into_elem(),
             FuseOp::Select { output, .. } => output.precision().into_elem(),
             FuseOp::Cat { output, .. } => output.precision().into_elem(),
@@ -777,6 +785,7 @@ impl FuseOp {
                 binary_fuse_args.rhs.multi_block_variable(registers);
                 binary_fuse_args.out.multi_block_variable(registers);
             }
+            FuseOp::Arange { out, .. } => out.multi_block_variable(registers),
             FuseOp::Abs(unary_fuse_args)
             | FuseOp::IsNan(unary_fuse_args)
             | FuseOp::Exp(unary_fuse_args)

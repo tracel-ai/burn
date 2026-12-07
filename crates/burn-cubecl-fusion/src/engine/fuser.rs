@@ -584,6 +584,25 @@ impl TraceOperationFuser {
 
     fn fuse_int(&mut self, ops: &IntOperationIr) -> bool {
         match ops {
+            IntOperationIr::Arange(desc) => {
+                if !self.output_is_reference(&desc.out) {
+                    return false;
+                }
+
+                self.fuser.fuse(|build| {
+                    let dtype = desc.out.dtype;
+                    let work_dtype = if dtype.size() > 4 {
+                        DType::U64
+                    } else {
+                        DType::U32
+                    };
+                    let start = build.scalar(&desc.start, dtype);
+                    let step = build.scalar(&desc.step, work_dtype);
+                    let out = build.output(&desc.out)?;
+                    build.fuse_operation(FuseOp::Arange { start, step, out });
+                    Some(())
+                })
+            }
             IntOperationIr::IntoFloat(desc) => {
                 self.fuse_unary_op(&desc.input, &desc.out, |input, out| {
                     FuseOp::Assign(UnaryFuseArgs { input, out })

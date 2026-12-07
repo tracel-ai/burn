@@ -520,6 +520,18 @@ mod tests {
     }
 
     #[test]
+    fn external_is_not_an_extension_selector() {
+        let err = crate::extension::expand(
+            quote!(Fusion, Remote, External),
+            quote!(
+                pub trait Ext: Backend {}
+            ),
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "Unsupported backend `External`");
+    }
+
+    #[test]
     fn remote_beside_fusion_generates_client_and_handlers() {
         let out = expand(
             quote!(Cube, Fusion: cfg(feature = "fusion"), Remote: cfg(feature = "remote")),

@@ -115,6 +115,13 @@ pub(crate) fn launch_tuned(
 
 type AttentionAutotune = Autotune<AttentionKey, AttentionTuneInputs, ()>;
 
+/// The call's inputs as its candidates are measured on: every sequence attending the depth its key
+/// holds, not the few keys a bucket's first call may have cached, over which the candidates tie
+/// where the bucket's depth tells them apart.
+fn raced_at_depth(_key: &AttentionKey, inputs: &AttentionTuneInputs) -> AttentionTuneInputs {
+    inputs.raced_at_depth()
+}
+
 /// The routines that serve many query positions: the cube routines, and the hypercube routines for
 /// a prompt's or a chunk's few boxes over many keys, a partial one merged by a second launch. The
 /// unit routine is listed only where none of them can run, for want of a plane width the device
@@ -129,7 +136,11 @@ fn many_queries(
     predictor: &Predictor,
     priority: GroupPriority,
 ) -> TunableSet<AttentionKey, AttentionTuneInputs, ()> {
-    let mut autotune = AttentionAutotune::new(AttentionTuneInputs::many_queries_key);
+    let mut autotune = AttentionAutotune::measured_on(
+        AttentionTuneInputs::many_queries_key,
+        "at-depth",
+        raced_at_depth,
+    );
     let routines = autotune.group("microkernel", priority);
     autotune = autotune
         .prioritized(
@@ -185,7 +196,11 @@ fn one_query(
     predictor: &Predictor,
     priority: GroupPriority,
 ) -> TunableSet<AttentionKey, AttentionTuneInputs, ()> {
-    let mut autotune = AttentionAutotune::new(AttentionTuneInputs::one_query_key);
+    let mut autotune = AttentionAutotune::measured_on(
+        AttentionTuneInputs::one_query_key,
+        "at-depth",
+        raced_at_depth,
+    );
     let routines = autotune.group("microkernel", priority);
     autotune = autotune
         .read_cold(one_query_roofline)

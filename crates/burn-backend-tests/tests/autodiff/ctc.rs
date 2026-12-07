@@ -837,3 +837,22 @@ fn test_ctc_loss_scaled_swap_dims_then_narrow_autodiff() {
         );
     }
 }
+
+#[cfg(feature = "flex")]
+#[test]
+fn flex_ctc_gradient_for_zero_probability_emission() {
+    let device = Device::flex().autodiff();
+    let log_probs =
+        TestTensor::<3>::from_data([[[f32::NEG_INFINITY, 0.0]]], &device).require_grad();
+    let targets = TestTensorInt::<2>::from_data([[1i32]], &device);
+    let length = TestTensorInt::<1>::from_data([1i32], &device);
+    let loss = ctc_loss(log_probs.clone(), targets, length.clone(), length, 0);
+    loss.clone()
+        .into_data()
+        .assert_eq(&TensorData::from([0.0f32]), false);
+    log_probs
+        .grad(&loss.backward())
+        .unwrap()
+        .into_data()
+        .assert_eq(&TensorData::from([[[0.0f32, -1.0]]]), false);
+}

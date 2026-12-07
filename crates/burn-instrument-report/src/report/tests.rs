@@ -207,6 +207,7 @@ fn component() -> Component {
         sites: Vec::new(),
         bounds: None,
         lead_bounds: None,
+        lead_entries: 0,
         entries: 1,
         children: Vec::new(),
         kernels: Vec::new(),
@@ -609,6 +610,28 @@ fn a_parents_own_work_fused_with_a_priced_child_still_counts() {
     );
 }
 
+#[test]
+fn a_component_part_of_whose_work_fused_elsewhere_says_so_without_a_floor() {
+    let mut measurement = measurement();
+    let block = &mut measurement.breakdown.tree[1];
+    block.children[1].children[0].kernels = vec![kernel("Matmul", 1, 10)];
+    block.children[1].children[0].bounds = None;
+    block.kernels = vec![Kernel {
+        fuses: vec![ComponentPath::new(["attention", "query"])],
+        fuses_own: true,
+        ..kernel("MatmulAdd", 1, 80)
+    }];
+    measurement.breakdown.timed_alone = false;
+
+    let table = Report::new(&measurement).to_string();
+
+    let row = table
+        .lines()
+        .find(|line| line.contains(" query ×2"))
+        .expect("the projection's component");
+    assert!(row.contains("partly fused ↓"), "{row}");
+}
+
 /// A stack whose first layer's projection ran alone and whose second fused with
 /// the residual add holds one launch on the projection and the rest in a kernel on
 /// the block. The projection's time is then one layer's and its floor both
@@ -864,6 +887,7 @@ fn at_once() -> Measurement {
             flops: 0,
         }),
         lead_bounds: Some(lead_bounds()),
+        lead_entries: 1,
         kernels: vec![Kernel {
             members: vec![micros(100), micros(200)],
             member_launches: vec![1, 1],
@@ -988,6 +1012,17 @@ fn members_at_once_leave_the_slowest_members_extra_time_to_no_kernel() {
     let ladder = Report::new(&measurement).ladder();
 
     assert_eq!(ladder.kernels, ladder.device());
+}
+
+#[test]
+fn members_at_once_leave_a_component_an_entry_declined_at_the_lead_no_floor_or_score() {
+    let mut measurement = at_once();
+    measurement.breakdown.tree[0].entries = 2;
+    let report = Report::new(&measurement);
+
+    let project = &measurement.breakdown.tree[0];
+    assert!(report.roofline().floor_of(project).is_none());
+    assert!(report.roofline().score_of(project).is_none());
 }
 
 #[test]

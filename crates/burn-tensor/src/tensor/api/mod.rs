@@ -1,7 +1,5 @@
 pub(crate) mod check;
 
-mod arange;
-pub use arange::{IntRange, RangeEndpointError};
 mod autodiff;
 mod base;
 mod bool;

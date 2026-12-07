@@ -60,6 +60,7 @@ mod maxmin;
 mod maxpool1d;
 mod maxpool2d;
 mod maxpool3d;
+mod median;
 mod memory_management;
 mod mul;
 mod multithread;

@@ -76,6 +76,7 @@ impl From<cube::ThroughputError> for PeakError {
             cube::ThroughputError::NoTiming => Self::NoTiming,
             cube::ThroughputError::Allocation => Self::Allocation,
             cube::ThroughputError::Launch => Self::Launch,
+            cube::ThroughputError::Disabled => Self::Unsupported,
         }
     }
 }
