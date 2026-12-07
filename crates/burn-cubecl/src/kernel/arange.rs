@@ -48,7 +48,12 @@ pub(crate) fn arange(range: IntRange, device: &CubeDevice, dtype: DType) -> Cube
     };
     let vector_size = ops::max_vector_size(&output);
     let working_units = range.len() / vector_size as usize;
-    let cube_dim = CubeDim::new(&output.client, working_units);
+    let cube_dim = CubeDim::new(&output.client, working_units.min(u32::MAX as usize));
+    let required_cubes = working_units.div_ceil(cube_dim.num_elems() as usize);
+    assert!(
+        u32::try_from(required_cubes).is_ok(),
+        "arange requires {required_cubes} workgroups, exceeding CubeCL's workgroup count limit"
+    );
     let cube_count = calculate_cube_count_elemwise(&output.client, working_units, cube_dim);
     arange_kernel::launch(
         &output.client,
