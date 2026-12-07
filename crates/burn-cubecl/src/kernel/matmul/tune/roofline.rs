@@ -5,6 +5,7 @@ use crate::tune::{Ceiling, Roofline};
 use cubecl::ir::{ElemType, FloatKind};
 use cubecl::throughput::{CmmaDims, MemoryAccess, ThroughputKey};
 use cubecl::tune::Work;
+use cubek::matmul::definition::{MatmulCost, MatmulGlobalElems, MatmulInputBytes};
 use cubek::matmul::kernels::MatmulTuneKey;
 use cubek::matmul::kernels::plan::MatmulCall;
 use cubek::std::{Hardware, Instructions};
@@ -14,11 +15,22 @@ use cubek::std::{Hardware, Instructions};
 /// at its stored width reads, so the floor every candidate is measured against is the same.
 fn work(key: &MatmulTuneKey, call: &MatmulCall) -> Work {
     let shape = key.shape();
-    let output = shape.m * shape.n * shape.batch * shape.elem.size();
-    Work {
-        compute_ops: 2 * shape.m * shape.n * shape.k * shape.batch,
-        bytes: call.lhs.tensor.bytes() + call.rhs.tensor.bytes() + output,
+    MatmulCost {
+        batches: shape.batch,
+        m: shape.m,
+        n: shape.n,
+        k: shape.k,
+        elems: MatmulGlobalElems {
+            lhs: shape.elem,
+            rhs: shape.elem,
+            out: shape.elem,
+        },
+        inputs: MatmulInputBytes::Stored {
+            lhs: call.lhs.tensor.bytes(),
+            rhs: call.rhs.tensor.bytes(),
+        },
     }
+    .work()
 }
 
 /// The few-rows autotune's roofline: the bus, read. A routine that does not stage streams its rhs
