@@ -64,8 +64,11 @@ where
     ///
     /// # Assumptions
     ///
-    /// No tensor of the device is alive. While one is, the release waits for it up to a
-    /// timeout, then gives up and leaves the server running.
+    /// No tensor of the device is alive.
+    ///
+    /// # Guarantees
+    ///
+    /// Every service of the device has dropped once this returns.
     pub fn release(device: &FusionDevice<R>) {
         ServerHandle::<R>::shutdown(device.to_id());
     }
