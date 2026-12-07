@@ -1419,6 +1419,11 @@ impl<B: IrBackend> TensorInterpreter<B> {
                 }
             },
             OperationIr::Int(op) => match op {
+                IntOperationIr::Arange(desc) => {
+                    let range = desc.range();
+                    let output = B::int_arange_step(range, device, desc.out.dtype.into());
+                    handles.register_int_tensor::<B>(&desc.out.id, output);
+                }
                 IntOperationIr::IntoFloat(desc) => {
                     let tensor = handles.get_int_tensor::<B>(&desc.input);
 
@@ -2823,6 +2828,37 @@ mod tests {
             burn_std::future::block_on(read)
         }));
         assert!(awaited.is_err());
+    }
+
+    #[test]
+    fn arange_replays_with_new_start_and_step() {
+        use burn_ir::{ArangeOpIr, GraphBindings, ScalarIr};
+
+        let relative = TensorIr::uninit(TensorId::new(0), Shape::new([1]), DType::I64);
+        let graph = crate::Graph::new(vec![OperationIr::Int(IntOperationIr::Arange(ArangeOpIr {
+            start: ScalarIr::UInt(0),
+            step: ScalarIr::UInt(1),
+            out: relative.clone(),
+        }))]);
+        let mut interpreter = TensorInterpreter::<Flex>::new(Default::default());
+        for (id, start, step, expected) in [
+            (10, 0, 1u64 << 32, [0, 1i64 << 32]),
+            (11, i64::MAX - 4, 4, [i64::MAX - 4, i64::MAX]),
+        ] {
+            let out = TensorIr::uninit(TensorId::new(id), Shape::new([2]), DType::I64);
+            graph.replay(
+                &mut interpreter,
+                GraphBindings {
+                    tensors: vec![(relative.id, out.id)],
+                    shapes: vec![1, 2],
+                    scalars: vec![ScalarIr::Int(start), ScalarIr::UInt(step)],
+                    ranges: vec![],
+                },
+            );
+            read(&mut interpreter, &out)
+                .unwrap()
+                .assert_eq(&TensorData::from(expected), true);
+        }
     }
 
     #[test]

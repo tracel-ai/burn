@@ -8,7 +8,7 @@ use burn_backend::{
     ops::IntTensorOps,
     tensor::{BoolTensor, Device, FloatTensor, IntTensor},
 };
-use burn_std::{BoolDType, FloatDType, IndexingUpdateOp, IntDType, Shape};
+use burn_std::{BoolDType, FloatDType, IndexingUpdateOp, IntDType, IntRange, Shape};
 
 impl<B: Backend, C: CheckpointStrategy> IntTensorOps<Self> for Autodiff<B, C> {
     fn int_from_data(data: TensorData, device: &Device<Self>) -> IntTensor<B> {
@@ -337,6 +337,10 @@ impl<B: Backend, C: CheckpointStrategy> IntTensorOps<Self> for Autodiff<B, C> {
         key: RandomKey,
     ) -> IntTensor<Self> {
         B::int_random(shape, distribution, device, dtype, key)
+    }
+
+    fn int_arange_step(range: IntRange, device: &Device<Self>, dtype: IntDType) -> IntTensor<Self> {
+        B::int_arange_step(range, device, dtype)
     }
 
     fn int_arange(

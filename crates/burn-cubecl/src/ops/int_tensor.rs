@@ -22,7 +22,7 @@ use burn_backend::{DType, IntDType, Slice, ops::IntTensorOps};
 use burn_backend::{
     Distribution, ElementConversion, Shape, TensorData, get_or_init_device_settings,
 };
-use burn_std::{BoolDType, FloatDType};
+use burn_std::{BoolDType, FloatDType, IntRange};
 use cubecl::frontend::Numeric;
 use cubecl::prelude::*;
 use cubek::reduce::ReduceOperation;
@@ -368,6 +368,11 @@ impl IntTensorOps<Self> for CubeBackend {
     fn int_ones(shape: Shape, device: &Device<Self>, dtype: IntDType) -> IntTensor<Self> {
         let dtype = dtype.into();
         numeric::ones(device.clone(), shape, dtype)
+    }
+
+    fn int_arange_step(range: IntRange, device: &Device<Self>, dtype: IntDType) -> IntTensor<Self> {
+        range.validate_dtype(dtype);
+        kernel::arange(range, device, dtype.into())
     }
 
     fn int_full(
