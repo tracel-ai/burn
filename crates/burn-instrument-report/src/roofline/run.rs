@@ -66,8 +66,8 @@ impl<'a> Roofline<'a> {
         &self.fused_elsewhere
     }
 
-    /// This component's floor and the wall that sets it, when every entry declared bounds and
-    /// the device was probed — whatever it measured. See [`Floor`].
+    /// This component's floor and the wall that sets it, when it declared bounds, at the lead in
+    /// every entry, and the device was probed — whatever it measured. See [`Floor`].
     pub(crate) fn floor_of(&self, component: &Component) -> Option<Floor> {
         (self.held_bounds.of_every_entry(component))
             .then(|| Floor::new(self.priced(component)?, &self.peaks))
