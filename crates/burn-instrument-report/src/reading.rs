@@ -426,6 +426,15 @@ impl HeldBounds {
         }
     }
 
+    /// False only at the lead, for a `component` some of whose entries declined the floor the
+    /// others declared: its [`bounds`](Self::bounds) are a floor of only part of its time.
+    pub(crate) fn of_every_entry(self, component: &Component) -> bool {
+        match self {
+            Self::Lead => component.lead_entries == component.entries,
+            Self::Device | Self::Neither => true,
+        }
+    }
+
     /// The sum of `component`'s children's [`bounds`](Self::bounds).
     pub(crate) fn parts_bounds(self, component: &Component) -> Option<Bounds> {
         match self {
