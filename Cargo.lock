@@ -10589,9 +10589,9 @@ dependencies = [
 
 [[package]]
 name = "textdistance"
-version = "1.1.1"
+version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa672c55ab69f787dbc9126cc387dbe57fdd595f585e4524cf89018fa44ab819"
+checksum = "532cbb774382eea9ffe11f3af24901c969bee04f3b573d70bdaa18fd3a53799d"
 
 [[package]]
 name = "textplots"
