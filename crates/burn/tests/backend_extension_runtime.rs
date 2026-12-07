@@ -81,10 +81,41 @@ fn all_tensorless_input_panics() {
 }
 
 #[cfg(feature = "autodiff")]
+mod async_autodiff {
+    use super::*;
+    use burn::backend::autodiff::checkpoint::strategy::CheckpointStrategy;
+    use burn::backend::{Autodiff, AutodiffBackend};
+
+    #[backend_extension(Autodiff, Flex)]
+    trait CountLevels: burn::backend::Backend {
+        async fn levels(x: FloatTensor<Self>) -> usize;
+    }
+
+    impl CountLevels for Flex {
+        async fn levels(_x: FloatTensor<Self>) -> usize {
+            0
+        }
+    }
+
+    impl<B: CountLevels, C: CheckpointStrategy> CountLevels for Autodiff<B, C> {
+        async fn levels(x: FloatTensor<Self>) -> usize {
+            1 + B::levels(Self::inner(x)).await
+        }
+    }
+
+    #[test]
+    fn async_extension_forwards_through_each_autodiff_level() {
+        let x = Tensor::<1>::from_floats([1.0], &Device::flex()).into_dispatch();
+        let x = Dispatch::from_inner(Dispatch::from_inner(x));
+        assert_eq!(burn_std::future::block_on(Dispatch::levels(x)), 2);
+    }
+}
+
+#[cfg(feature = "autodiff")]
 mod associated_integer_output {
     use super::*;
-    use burn::backend::Autodiff;
     use burn::backend::autodiff::checkpoint::strategy::CheckpointStrategy;
+    use burn::backend::{Autodiff, Backend};
 
     #[backend_extension(Autodiff, Flex)]
     trait AssociatedBackend: burn::backend::Backend {
@@ -99,7 +130,7 @@ mod associated_integer_output {
 
     // Required for the statically generated float-input route, even though this operation has no
     // float input and therefore executes the concrete implementation at runtime.
-    impl<C: CheckpointStrategy> AssociatedBackend for Autodiff<Flex, C> {
+    impl<B: Backend, C: CheckpointStrategy> AssociatedBackend for Autodiff<B, C> {
         fn int_to_float(x: IntTensor<Self>) -> FloatTensor<Self> {
             Self::int_into_float(x, FloatDType::F32)
         }
@@ -182,7 +213,7 @@ mod checkpoint_strategy_routing {
         }
     }
 
-    impl<C: CheckpointStrategy> StrategyBackend for Autodiff<Flex, C> {
+    impl<B: Backend, C: CheckpointStrategy> StrategyBackend for Autodiff<B, C> {
         fn identity(x: FloatTensor<Self>) -> FloatTensor<Self> {
             let selected = if TypeId::of::<C>() == TypeId::of::<BalancedCheckpointing>() {
                 2
@@ -196,6 +227,23 @@ mod checkpoint_strategy_routing {
         fn add(lhs: FloatTensor<Self>, rhs: FloatTensor<Self>) -> FloatTensor<Self> {
             Self::float_add(lhs, rhs)
         }
+    }
+
+    #[cfg(feature = "cpu")]
+    #[test]
+    #[should_panic(expected = "Backend not supported for custom op")]
+    fn rejects_unlisted_backend_for_tracked_input() {
+        let x = Tensor::<1>::from_floats([1.0], &Device::cpu().autodiff());
+        let _ = <Dispatch as StrategyBackend>::identity(x.into_dispatch());
+    }
+
+    #[cfg(feature = "cpu")]
+    #[test]
+    #[should_panic(expected = "Backend not supported for custom op")]
+    fn rejects_unlisted_backend_for_second_tracked_input() {
+        let lhs = Tensor::<1>::from_floats([1.0], &Device::flex().autodiff());
+        let rhs = Tensor::<1>::from_floats([1.0], &Device::cpu().autodiff());
+        let _ = <Dispatch as StrategyBackend>::add(lhs.into_dispatch(), rhs.into_dispatch());
     }
 
     #[test]
@@ -243,7 +291,7 @@ mod extension_context_contract {
     use super::*;
     use burn::backend::autodiff::checkpoint::strategy::CheckpointStrategy;
     use burn::backend::{
-        Autodiff, Backend, BackendTensor, DispatchAutodiffContext, DispatchTensor,
+        Autodiff, AutodiffBackend, Backend, BackendTensor, DispatchAutodiffContext, DispatchTensor,
         DispatchTensorKind, GradientCheckpointingStrategy,
     };
     use core::sync::atomic::{AtomicBool, Ordering};
@@ -342,7 +390,7 @@ mod extension_context_contract {
         }
     }
 
-    impl<C: CheckpointStrategy> ContextBackend for Autodiff<Flex, C> {
+    impl<B: Backend, C: CheckpointStrategy> ContextBackend for Autodiff<B, C> {
         fn select(inputs: NestedInputs<Self>) -> IntTensor<Self> {
             inputs.pair.left
         }
@@ -406,6 +454,18 @@ mod extension_context_contract {
         );
     }
 
+    #[cfg(feature = "cpu")]
+    #[test]
+    #[should_panic(expected = "Backend not supported for custom op")]
+    fn rejects_unlisted_backend_in_an_extension_field() {
+        let device = Device::flex().autodiff();
+        let _ = <Dispatch as ContextBackend>::mixed_route(MixedRouteInputs {
+            first: Tensor::<1>::from_floats([1.0], &device).into_dispatch(),
+            second: Tensor::<1>::from_floats([2.0], &device).into_dispatch(),
+            indices: Tensor::<1, Int>::from_ints([0], &Device::cpu()).into_dispatch(),
+        });
+    }
+
     #[test]
     fn only_an_autodiff_float_selects_the_extension_autodiff_route() {
         let autodiff_device = Device::flex().autodiff().gradient_checkpointing();
@@ -438,6 +498,29 @@ mod extension_context_contract {
             output.device().gradient_checkpointing_strategy(),
             autodiff_device.gradient_checkpointing_strategy()
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "an autodiff float primitive must have an enabled autodiff context")]
+    fn tracked_field_with_disabled_context_panics() {
+        let tracked = Tensor::<1>::from_floats([1.0], &Device::flex().autodiff())
+            .require_grad()
+            .into_dispatch();
+        // An autodiff primitive whose context says it is not autodiff-associated.
+        let malformed = DispatchTensor {
+            kind: DispatchTensorKind::Autodiff(Box::new(
+                <Autodiff<Dispatch> as AutodiffBackend>::from_inner(
+                    Tensor::<1>::from_floats([2.0], &Device::flex()).into_dispatch(),
+                ),
+            )),
+            autodiff: DispatchAutodiffContext::Disabled,
+        };
+
+        let _ = <Dispatch as ContextBackend>::mixed_route(MixedRouteInputs {
+            first: tracked,
+            second: malformed,
+            indices: Tensor::<1, Int>::from_ints([0], &Device::flex()).into_dispatch(),
+        });
     }
 
     #[test]
@@ -537,7 +620,7 @@ mod autodiff_gradients {
     }
 
     // Autodiff: register the backward step over the struct's two tracked float fields.
-    impl<C: CheckpointStrategy> GradBackend for Autodiff<Flex, C> {
+    impl<B: Backend, C: CheckpointStrategy> GradBackend for Autodiff<B, C> {
         fn mul_pair(p: FloatPair<Self>) -> FloatTensor<Self> {
             #[derive(Debug)]
             struct MulPairBackward;
@@ -573,11 +656,11 @@ mod autodiff_gradients {
                 OpsKind::Tracked(prep) => {
                     let x = p.x.primitive().clone();
                     let y = p.y.primitive().clone();
-                    let output = Flex::float_mul(x.clone(), y.clone());
+                    let output = B::float_mul(x.clone(), y.clone());
                     prep.finish((x, y), output)
                 }
                 OpsKind::UnTracked(prep) => {
-                    prep.finish(Flex::float_mul(p.x.into_primitive(), p.y.into_primitive()))
+                    prep.finish(B::float_mul(p.x.into_primitive(), p.y.into_primitive()))
                 }
             }
         }
@@ -639,6 +722,24 @@ mod external {
         assert_eq!(output.device(), second);
         assert_eq!(output.try_into_vec_as::<f32>().unwrap(), [5.0, 6.0]);
         assert_eq!(x.try_into_vec_as::<f32>().unwrap(), [2.0, 7.0]);
+    }
+
+    #[test]
+    fn threads_can_consume_shared_inputs_on_one_registration() {
+        let device = Device::external::<Flex>(FlexDevice).unwrap();
+        let input = Tensor::<1>::from_floats([2.0, 3.0], &device);
+        let other = input.clone();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let square = scope.spawn(|| {
+                start.wait();
+                (other.clone() * other).try_into_vec_as::<f32>().unwrap()
+            });
+            start.wait();
+            let doubled = (input.clone() + input).try_into_vec_as::<f32>().unwrap();
+            assert_eq!(square.join().unwrap(), [4.0, 9.0]);
+            assert_eq!(doubled, [4.0, 6.0]);
+        });
     }
 
     #[test]

@@ -1,11 +1,12 @@
 use super::*;
-use crate::TensorInterpreter;
+use crate::{CustomOpRegistry, TensorInterpreter};
 use burn_backend::{
     DTypeUsageSet, DeviceDescription, DeviceTelemetry, EnvironmentBundle, EnvironmentError,
     EnvironmentId, EnvironmentOrigin, EnvironmentSummary, ExecutionMode, ExecutionModeToken,
     ExecutionStatistics, HostTransfer, MemoryReport, Peak, PeakError, PeakKey, ProfileDuration,
     ProfileOptions, ProfileToken, PruneOptions, Pruned, RandomKey, SaveOptions,
 };
+use burn_ir::HandleContainer;
 
 // Device controls cross the same type-erasure boundary as operation submission. Their signatures
 // are identical on the client and the native backend, apart from the native device argument.
@@ -77,13 +78,15 @@ pub(super) trait Executor: Send + Sync {
 
 pub(super) struct LocalExecutor<B: IrBackend> {
     device: B::Device,
-    interpreter: Mutex<TensorInterpreter<B>>,
+    handles: Mutex<HandleContainer<B::Handle>>,
+    custom_ops: CustomOpRegistry<B>,
 }
 
 impl<B: IrBackend> LocalExecutor<B> {
     pub(super) fn new(device: B::Device) -> Self {
         Self {
-            interpreter: Mutex::new(TensorInterpreter::new(device.clone())),
+            handles: Mutex::new(HandleContainer::new()),
+            custom_ops: CustomOpRegistry::default(),
             device,
         }
     }
@@ -91,30 +94,31 @@ impl<B: IrBackend> LocalExecutor<B> {
 
 impl<B: IrBackend> Executor for LocalExecutor<B> {
     fn upload(&self, id: TensorId, data: TensorData) {
-        self.interpreter.lock().register_tensor_data_id(id, data);
+        let handle = TensorInterpreter::<B>::handle_from_data(data, &self.device);
+        self.handles.lock().register_handle(id, handle);
     }
 
     fn register_op(&self, op: OperationIr) {
-        self.interpreter.lock().register_op(op)
+        TensorInterpreter::<B>::execute_op(&self.device, &self.custom_ops, &mut &self.handles, &op)
     }
 
     fn register_alias(&self, new_id: TensorId, src_id: TensorId) {
-        self.interpreter.lock().register_alias(new_id, src_id)
+        TensorInterpreter::<B>::alias_handle(&mut self.handles.lock(), new_id, src_id)
     }
 
     fn read_tensor_async(&self, tensor: TensorIr) -> DynFut<Result<TensorData, ExecutionError>> {
-        self.interpreter.lock().read_tensor_async(tensor)
+        TensorInterpreter::<B>::read_with(&mut &self.handles, tensor)
     }
 
     fn read_tensors_async(
         &self,
         tensors: &[TensorIr],
     ) -> DynFut<Result<Vec<TensorData>, ExecutionError>> {
-        self.interpreter.lock().read_tensors_async(tensors)
+        TensorInterpreter::<B>::read_batch_with(&mut &self.handles, tensors)
     }
 
     fn replay(&self, graph: &Graph, bindings: GraphBindings) {
-        graph.replay(&mut self.interpreter.lock(), bindings)
+        graph.for_each_bound_operation(bindings, |op| self.register_op(op))
     }
 
     device_operations!(native_operations);

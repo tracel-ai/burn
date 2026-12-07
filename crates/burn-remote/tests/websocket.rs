@@ -1080,6 +1080,60 @@ fn a_backward_without_distributed_params_on_a_ddp_device_does_not_wait() {
     gradient.assert_eq(&TensorData::from([1.0f32, -2.0]), false);
 }
 
+/// Both directions cross the same DDP group boundary. Reusing the parameter ID in the
+/// final round also detects a gradient left queued by the outside loss.
+#[test]
+#[serial]
+fn ddp_backward_across_the_group_boundary_keeps_local_gradients() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let host = serve(&rt, BackendServer::<Flex>::new(vec![Default::default(); 3]));
+    let device = |index| {
+        Device::remote_options(&host)
+            .device_index(index)
+            .init()
+            .unwrap()
+            .autodiff()
+    };
+    let member = device(0);
+    let peer = device(1);
+    let outside = device(2);
+    let _context = DistributedContext::init(
+        vec![member.clone(), peer.clone()],
+        DistributedConfig {
+            all_reduce_op: ReduceOperation::Mean,
+        },
+    );
+
+    with_deadlock_watchdog(HANG_LIMIT, move || {
+        let param = ParamId::new();
+        let check_gradient = |source: &Device, loss_device: &Device, value: f32, expected: f32| {
+            let x = Tensor::<1>::from_floats([value], source)
+                .require_grad()
+                .set_distributed(param);
+            let loss = (x.clone() * x.clone()).to_device(loss_device);
+            let grad = x.grad(&loss.backward()).expect("parameter gradient");
+            assert_eq!(&grad.device(), source);
+            grad.into_data()
+                .assert_eq(&TensorData::from([expected]), true);
+        };
+        check_gradient(&member, &outside, 2.0, 4.0);
+        std::thread::scope(|scope| {
+            // One participating rank has only an outside parameter. Its peer reduces alone.
+            scope.spawn(|| check_gradient(&outside, &member, 3.0, 6.0));
+            check_gradient(&peer, &peer, 5.0, 10.0);
+        });
+        std::thread::scope(|scope| {
+            // Both ranks now contribute to the same parameter. The mean of 4 and 10 is 7.
+            scope.spawn(|| check_gradient(&member, &member, 2.0, 7.0));
+            check_gradient(&peer, &peer, 5.0, 7.0);
+        });
+    });
+    rt.shutdown_background();
+}
+
 /// Rounds enough for parts sent to several sessions to interleave between concurrent calls.
 const CONCURRENT_ROUNDS: usize = 300;
 

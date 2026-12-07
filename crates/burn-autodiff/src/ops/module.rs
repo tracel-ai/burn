@@ -2282,7 +2282,12 @@ impl<B: Backend, C: CheckpointStrategy> ModuleOps<Autodiff<B, C>> for Autodiff<B
                 query, key, value, mask, attn_bias, cache, options,
             );
         }
-        if !B::has_attention_backward() || mask.is_some() || attn_bias.is_some() {
+        if mask.is_some()
+            || attn_bias.is_some()
+            || ![&query, &key, &value]
+                .into_iter()
+                .all(|tensor| B::has_attention_backward_for(tensor.primitive()))
+        {
             return attention_fallback::<Self>(query, key, value, mask, attn_bias, options);
         }
 
@@ -2376,7 +2381,7 @@ impl<B: Backend, C: CheckpointStrategy> ModuleOps<Autodiff<B, C>> for Autodiff<B
         // Backends without a native ctc_loss_backward fall back to the default
         // implementation, which is built from differentiable tensor ops so the
         // autodiff layer derives the gradient automatically.
-        if !B::has_ctc_loss_backward() {
+        if !B::has_ctc_loss_backward_for(log_probs.primitive()) {
             return burn_backend::ops::ctc::ctc_loss_default::<Self>(
                 log_probs,
                 targets,

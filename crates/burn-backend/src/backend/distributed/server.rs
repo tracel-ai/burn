@@ -1,18 +1,23 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{Backend, TensorMetadata};
-use crate::{DeviceId, DeviceOps, tensor::Device};
+use crate::{
+    DeviceId, DeviceOps,
+    tensor::{Device, FloatTensor},
+};
 
 use crate::distributed::{
-    DistributedConfig, DistributedParamId, DistributedParams, TensorRef,
+    DistributedConfig, DistributedParamId, DistributedParams, GradientCallback,
     client::DistributedSyncMessage,
 };
 
+type GradientQueue<B> = Vec<(FloatTensor<B>, GradientCallback<B>)>;
+
 pub(crate) struct DistributedSyncServer<B: Backend> {
     config: DistributedConfig,
-    all_reduce_ops_queue: HashMap<DistributedParamId, Vec<TensorRef<B>>>,
+    all_reduce_ops_queue: HashMap<DistributedParamId, GradientQueue<B>>,
     param_required_map: HashMap<DistributedParamId, usize>,
-    devices: Vec<DeviceId>,
+    devices: std::sync::Arc<[DeviceId]>,
     devices_registered: usize,
     /// The backwards waiting to be released, one per member of `devices`, which may repeat one.
     callbacks: Vec<oneshot::Sender<()>>,
@@ -22,12 +27,12 @@ pub(crate) struct DistributedSyncServer<B: Backend> {
 
 impl<B: Backend> DistributedSyncServer<B> {
     /// Create a new gradient sync server instance.
-    pub(crate) fn new(devices: &[Device<B>], config: DistributedConfig) -> Self {
+    pub(crate) fn new(devices: std::sync::Arc<[DeviceId]>, config: DistributedConfig) -> Self {
         Self {
             config,
             all_reduce_ops_queue: HashMap::default(),
             param_required_map: HashMap::default(),
-            devices: devices.iter().map(DeviceOps::id).collect(),
+            devices,
             devices_registered: 0,
             callbacks: Vec::new(),
             warned_outsiders: HashSet::default(),
@@ -40,8 +45,8 @@ impl<B: Backend> DistributedSyncServer<B> {
             DistributedSyncMessage::RegisterSyncParameters((device, params)) => {
                 self.register_sync_params(device, params)
             }
-            DistributedSyncMessage::TensorSync((tensor, params)) => {
-                self.register_tensor(tensor, params)
+            DistributedSyncMessage::TensorSync((tensor, params, complete)) => {
+                self.register_tensor(tensor, params, complete)
             }
             DistributedSyncMessage::CollectiveSync((device, callback)) => {
                 self.collective_sync(device, callback)
@@ -64,20 +69,26 @@ impl<B: Backend> DistributedSyncServer<B> {
             *self.param_required_map.entry(params.param_id).or_insert(0) += 1;
         });
         self.devices_registered += 1;
+        // A rank with no eligible parameters can register last, after its peers submitted theirs.
+        self.launch_ops();
     }
 
     /// Called on registration of a gradient. Calls the all_reduce operation for any parameter that is no longer required in the autodiff graph.
-    fn register_tensor(&mut self, tensor: TensorRef<B>, sharded_params: DistributedParams) {
-        // Safety: its backward sends `CollectiveSync` after this and waits for the answer, so the
-        // gradient is alive.
-        if !self.is_member(&unsafe { &*tensor.0 }.device()) {
+    fn register_tensor(
+        &mut self,
+        tensor: FloatTensor<B>,
+        sharded_params: DistributedParams,
+        complete: GradientCallback<B>,
+    ) {
+        if !self.is_member(&tensor.device()) {
+            complete(tensor);
             return;
         }
         let op_queue = self
             .all_reduce_ops_queue
             .entry(sharded_params.param_id)
             .or_insert(vec![]);
-        op_queue.push(tensor.clone());
+        op_queue.push((tensor, complete));
         self.launch_ops();
     }
 
@@ -90,8 +101,7 @@ impl<B: Backend> DistributedSyncServer<B> {
         self.try_launch_sync();
     }
 
-    /// Whether `device` is in the group. Another device's backward syncs nothing here: none of
-    /// its gradients are queued, so it is released at once.
+    /// Whether this device belongs to the synchronization group.
     fn is_member(&self, device: &Device<B>) -> bool {
         self.devices.contains(&device.id())
     }
@@ -109,29 +119,27 @@ impl<B: Backend> DistributedSyncServer<B> {
         }
     }
 
+    fn reduce(queue: GradientQueue<B>, op: crate::distributed::ReduceOperation) {
+        let (tensors, completions): (Vec<_>, Vec<_>) = queue.into_iter().unzip();
+        let reduced = B::float_all_reduce(tensors, op);
+        assert_eq!(
+            completions.len(),
+            reduced.len(),
+            "All-reduce must return one gradient per input"
+        );
+        for (complete, gradient) in completions.into_iter().zip(reduced) {
+            complete(gradient);
+        }
+    }
+
     fn launch_ops(&mut self) {
         if self.devices_registered == self.devices.len() {
             for (param_id, num_tensors) in self.param_required_map.clone() {
-                let queued_tensors = self.all_reduce_ops_queue.entry(param_id).or_insert(vec![]);
+                let queued = self.all_reduce_ops_queue.entry(param_id).or_default();
 
-                if num_tensors == queued_tensors.len() {
-                    // Safety: Tensors sent to the `DistributedSyncServer` should not be accessed or modified until the end of the backward pass.
-                    let tensors = queued_tensors
-                        .iter()
-                        .map(|tensor| unsafe { (*tensor.0).clone() })
-                        .collect();
-                    let reduced = B::float_all_reduce(tensors, self.config.all_reduce_op);
-
-                    // Safety: each device waits in `submit_sync_collective` for every reduction
-                    // before reading its gradients.
-                    unsafe {
-                        queued_tensors
-                            .iter()
-                            .zip(reduced)
-                            .for_each(|(tensor_ref, reduced)| *tensor_ref.0 = reduced);
-                    }
-
-                    self.all_reduce_ops_queue.remove(&param_id).unwrap();
+                if num_tensors == queued.len() {
+                    let queue = self.all_reduce_ops_queue.remove(&param_id).unwrap();
+                    Self::reduce(queue, self.config.all_reduce_op);
                     self.param_required_map.remove(&param_id).unwrap();
                     self.try_launch_sync();
                 }

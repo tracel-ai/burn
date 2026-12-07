@@ -186,10 +186,9 @@ pub trait Backend:
         None
     }
 
-    /// The peak throughput of `device` for each of `keys`, in order, by
-    /// launching a probe for each: the peak, or why the device has none. Every
-    /// key is [unsupported](PeakError::Unsupported) by a backend that runs no
-    /// probe.
+    /// The peak throughput of `device` for each of `keys`, in order, or an error.
+    /// Backends may reuse cached measurements or probe supported keys when probing is enabled.
+    /// The default implementation returns [`PeakError::Unsupported`] for every key.
     #[allow(unused_variables)]
     fn measure_peaks(device: &Self::Device, keys: &[PeakKey]) -> Vec<Result<Peak, PeakError>> {
         keys.iter().map(|_| Err(PeakError::Unsupported)).collect()

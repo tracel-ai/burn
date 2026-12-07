@@ -9,7 +9,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         .ok_or_else(|| {
             syn::Error::new(
                 Span::call_site(),
-                "deriving IrBackend requires burn-ir or burn with the external feature",
+                "deriving `IrBackend` requires a direct dependency on `burn-ir` or on `burn` with the `extension` and `ir` features",
             )
         })?;
     let name = input.ident;

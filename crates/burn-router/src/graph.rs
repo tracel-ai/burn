@@ -101,7 +101,7 @@ impl Graph {
     /// operations directly into their interpreter without first allocating a second operation
     /// vector. Non-executing consumers use [`bind`](Self::bind) to collect
     /// the same traversal.
-    fn for_each_bound_operation(
+    pub(crate) fn for_each_bound_operation(
         &self,
         bindings: GraphBindings,
         mut visit: impl FnMut(OperationIr),
