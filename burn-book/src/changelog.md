@@ -950,6 +950,11 @@ own a random generator.
   return NaN only for all-NaN inputs, like NumPy's `nanmax` and `nanmin`.
   ([#6278](https://github.com/tracel-ai/burn/pull/6278)) [@HarpeLm](https://github.com/HarpeLm)
 
+- Return NaN from `median` and `median_with_indices` when the reduced slice contains NaN, as
+  PyTorch does, with the index of the first NaN. They could return a finite value, such as 3 for
+  `[3, NaN, 1]`. ([#6307](https://github.com/tracel-ai/burn/pull/6307))
+  [@b84330808](https://github.com/b84330808)
+
 #### Tensor remainder
 
 - Correct floating-point remainder results for special values.
@@ -1441,6 +1446,11 @@ let pack_tensor = tensor.into_pack();
   ([#5755](https://github.com/tracel-ai/burn/pull/5755))
 
 - Fix loading ZIP64 checkpoints affected by ZIP archive offset detection.
+
+- Read a file holding a single tensor (`torch.save(tensor, path)`), or a top-level key holding
+  one, as that tensor under the empty name `""` instead of rejecting it. A list or tuple of
+  tensors is read with its tensors named by index (`0`, `1`, ...).
+  ([#6761](https://github.com/tracel-ai/burn/pull/6761))
 
 #### SafeTensors loading
 
