@@ -106,13 +106,92 @@ pub fn launch_into_tuned(
     tile: GroupPriority,
     out: StoredTensor,
 ) -> Result<(), Decline> {
-    if let Some(elected) = fastest_rms_norm_routine(&call.client, device, &call.input, tile)
-        && elected.launch_into(call, out.clone()).is_ok()
-    {
-        return Ok(());
+    // R19 spike: the fused norm races its own candidates, each writing the norm into the
+    // producer's output as the graph runs it, rather than inheriting the plain race's winner,
+    // whose output a fused tail never writes.
+    if !call.input.binding.shape.contains(&0) {
+        let client = call.client.clone();
+        let id = CubeTuneId::new(&client, device);
+        let tunables = into_tunables(&id, &client, tile);
+        let race = RmsNormIntoRace {
+            call: call.clone(),
+            out: out.clone(),
+        };
+        if INTO_TUNER.execute(&id, &client, tunables, race).written {
+            return Ok(());
+        }
     }
     let hw = Hardware::from_client(&call.client);
     RmsNormRoutineCandidate::floor(&hw).launch_into(call, out)
+}
+
+/// R19 spike: what the fused norm's race runs on, the call and the producer's output.
+#[derive(Clone)]
+struct RmsNormIntoRace {
+    pub call: RmsNormCall,
+    pub out: StoredTensor,
+}
+
+/// R19 spike: what a fused race's candidate hands back: that it wrote the output.
+#[derive(Clone)]
+struct RmsNormIntoOutput {
+    pub written: bool,
+}
+
+impl AutotuneOutput for RmsNormIntoOutput {
+    #[cfg(feature = "autotune-checks")]
+    fn check_equivalence(&self, _other: Self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+type RmsNormIntoTunables =
+    Arc<TunableSet<RmsNormKey, RmsNormIntoRace, RmsNormIntoOutput, RmsNormIdentity>>;
+
+static INTO_TUNER: LocalTuner<RmsNormKey, CubeTuneId> = local_tuner!("norm-into");
+
+/// R19 spike: the fused race for the device `id` names, built on first touch.
+fn into_tunables(id: &CubeTuneId, client: &Client, tile: GroupPriority) -> RmsNormIntoTunables {
+    let predictor = Predictor::on_device(client);
+    INTO_TUNER.init(id, move || into_candidates(predictor.clone(), tile))
+}
+
+/// R19 spike: every routine's candidates, each writing into the producer's output, over the cube
+/// groups' lead.
+fn into_candidates(
+    predictor: Predictor,
+    priority: GroupPriority,
+) -> TunableSet<RmsNormKey, RmsNormIntoRace, RmsNormIntoOutput, RmsNormIdentity> {
+    let mut autotune =
+        Autotune::<RmsNormKey, RmsNormIntoRace, RmsNormIntoOutput, RmsNormIdentity>::new(
+            |race: &RmsNormIntoRace| RmsNormKey::from(&race.call.input),
+        );
+    let tile = autotune.group("tile", priority);
+    let floor = RmsNormTuneCandidate::floor(&predictor);
+    autotune
+        .identified(
+            &tile,
+            RmsNormTuneCandidate::list(CubeRmsNormRoutine, &predictor),
+            RmsNormTuneCandidate::identity,
+            RmsNormTuneCandidate::run_into,
+        )
+        .identified(
+            &tile,
+            RmsNormTuneCandidate::list(PlaneRmsNormRoutine, &predictor),
+            RmsNormTuneCandidate::identity,
+            RmsNormTuneCandidate::run_into,
+        )
+        .identified(
+            &tile,
+            RmsNormTuneCandidate::list(CubeGroupsRmsNormRoutine, &predictor),
+            RmsNormTuneCandidate::identity,
+            RmsNormTuneCandidate::run_into,
+        )
+        .floor(RmsNormIdentity::named(
+            "cube-groups-rms-norm-floor",
+            move |race: RmsNormIntoRace| floor.run_into(race),
+        ))
+        .finish()
 }
 
 /// The routine, at its setting, that the autotune found fastest for the norm of `input`'s rows on
@@ -227,6 +306,15 @@ impl<R, M> RmsNormTuneCandidate<R>
 where
     R: RmsNormRoutine<M> + Routine<Microkernel = M, Blueprint = RmsNormBlueprint<M>>,
 {
+    /// R19 spike: the norm of `race`'s call at this candidate's setting, written into the
+    /// producer's output.
+    fn run_into(&self, race: RmsNormIntoRace) -> Result<RmsNormIntoOutput, String> {
+        self.candidate
+            .launch_into(&race.call, race.out)
+            .map(|()| RmsNormIntoOutput { written: true })
+            .map_err(|error| error.to_string())
+    }
+
     /// The norm of `race`'s call at this candidate's setting, written into the race's output.
     fn run(&self, race: RmsNormRace) -> Result<RmsNormOutput, String> {
         let RmsNormRace { call, out } = race;
