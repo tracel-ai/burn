@@ -5,7 +5,7 @@ use core::ops::Range;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IntRange {
     start: i64,
-    step: usize,
+    step: u64,
     len: usize,
 }
 
@@ -17,13 +17,13 @@ impl IntRange {
     /// Panics if the step is zero or the number of values does not fit in `usize`.
     pub fn new(range: Range<i64>, step: usize) -> Self {
         assert_ne!(step, 0, "arange step must be non-zero");
+        let step = step as u64;
         let distance = if range.is_empty() {
             0
         } else {
             range.end.abs_diff(range.start)
         };
-        let len =
-            usize::try_from(distance.div_ceil(step as u64)).expect("arange length exceeds usize");
+        let len = usize::try_from(distance.div_ceil(step)).expect("arange length exceeds usize");
         Self::from_parts(range.start, step, len)
     }
 
@@ -32,9 +32,9 @@ impl IntRange {
     /// # Panics
     ///
     /// Panics if the step is zero or the last value exceeds `i64::MAX`.
-    pub fn from_parts(start: i64, step: usize, len: usize) -> Self {
+    pub fn from_parts(start: i64, step: u64, len: usize) -> Self {
         assert_ne!(step, 0, "arange step must be non-zero");
-        let distance = len.saturating_sub(1) as u128 * step as u128;
+        let distance = len.saturating_sub(1) as u128 * u128::from(step);
         assert!(
             distance <= u128::from(start.abs_diff(i64::MAX)),
             "arange value exceeds i64"
@@ -52,7 +52,7 @@ impl IntRange {
     }
 
     /// Distance between successive values, or one for empty and singleton sequences.
-    pub fn step(&self) -> usize {
+    pub fn step(&self) -> u64 {
         self.step
     }
 
@@ -68,10 +68,7 @@ impl IntRange {
 
     /// Iterates over the emitted values in ascending order.
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = i64> + ExactSizeIterator + '_ {
-        (0..self.len).map(|index| {
-            self.start
-                .wrapping_add_unsigned(index as u64 * self.step as u64)
-        })
+        (0..self.len).map(|index| self.start.wrapping_add_unsigned(index as u64 * self.step))
     }
 
     /// Checks that the output dtype can represent every emitted value.

@@ -2819,15 +2819,15 @@ mod tests {
         }))]);
         let mut interpreter = TensorInterpreter::<Flex>::new(Default::default());
         for (id, start, step, expected) in [
-            (10, 1, 3, [1, 4, 7]),
-            (11, i64::MAX - 8, 4, [i64::MAX - 8, i64::MAX - 4, i64::MAX]),
+            (10, 0, 1u64 << 32, [0, 1i64 << 32]),
+            (11, i64::MAX - 4, 4, [i64::MAX - 4, i64::MAX]),
         ] {
-            let out = TensorIr::uninit(TensorId::new(id), Shape::new([3]), DType::I64);
+            let out = TensorIr::uninit(TensorId::new(id), Shape::new([2]), DType::I64);
             graph.replay(
                 &mut interpreter,
                 GraphBindings {
                     tensors: vec![(relative.id, out.id)],
-                    shapes: vec![1, 3],
+                    shapes: vec![1, 2],
                     scalars: vec![ScalarIr::Int(start), ScalarIr::UInt(step)],
                     ranges: vec![],
                 },

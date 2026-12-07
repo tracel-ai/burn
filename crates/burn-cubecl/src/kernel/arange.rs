@@ -38,7 +38,7 @@ pub(crate) fn arange(range: IntRange, device: &CubeDevice, dtype: DType) -> Cube
 
     // Unsigned arithmetic preserves the low output bits even when the signed stride would overflow.
     let (word, start, step) = match dtype {
-        DType::I64 | DType::U64 => (UIntKind::U64, range.start() as u64, range.step() as u64),
+        DType::I64 | DType::U64 => (UIntKind::U64, range.start() as u64, range.step()),
         _ => (
             UIntKind::U32,
             u64::from(range.start() as u32),

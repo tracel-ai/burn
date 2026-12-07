@@ -88,18 +88,14 @@ impl ArangeOpIr {
         range.validate_dtype(dtype);
         Self {
             start: ScalarIr::Int(range.start()),
-            step: ScalarIr::UInt(range.step() as u64),
+            step: ScalarIr::UInt(range.step()),
             out: TensorIr::uninit(new_id(), Shape::new([range.len()]), dtype.into()),
         }
     }
 
     /// Returns the range after its scalar and shape bindings have been resolved.
     pub fn range(&self) -> IntRange {
-        IntRange::from_parts(
-            self.start.elem(),
-            usize::try_from(self.step.elem::<u64>()).expect("arange step must fit usize"),
-            self.out.shape[0],
-        )
+        IntRange::from_parts(self.start.elem(), self.step.elem(), self.out.shape[0])
     }
 }
 

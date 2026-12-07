@@ -407,8 +407,8 @@ Reports also include the measured cost of a kernel launch.
 - CubeCL generates `arange` and `arange_step` directly from each element's index and can fuse
   them with elementwise operations. This supports unsigned ranges starting below the step and
   signed ranges whose values fit even when the step exceeds the dtype's maximum.
-  Remote graphs can replay ranges with different starts and steps. Upgrade remote clients and
-  servers together for protocol version 20.
+  Remote graphs can replay ranges with different starts and steps, including 64-bit steps on
+  32-bit hosts. Upgrade remote clients and servers together for protocol version 20.
   **Backend migration:** `IntTensorOps::int_arange_step` takes a `burn_std::IntRange` in place of
   the separate range and step. Use `IntRange::new(range, step)` at call sites and `range.iter()`
   or `range.start()`, `range.step()`, and `range.len()` in backend implementations.
