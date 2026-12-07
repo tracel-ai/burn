@@ -1094,6 +1094,11 @@ impl RelativeOps for BoolOperationIr {
 impl RelativeOps for IntOperationIr {
     fn to_relative(&self, converter: &mut OperationConverter) -> Self {
         match self {
+            IntOperationIr::Arange(desc) => IntOperationIr::Arange(ArangeOpIr {
+                start: desc.start.to_relative(converter),
+                step: desc.step.to_relative(converter),
+                out: desc.out.to_relative(converter),
+            }),
             IntOperationIr::IntoFloat(desc) => IntOperationIr::IntoFloat(CastOpIr {
                 input: desc.input.to_relative(converter),
                 out: desc.out.to_relative(converter),

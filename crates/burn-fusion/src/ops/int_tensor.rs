@@ -10,7 +10,7 @@ use burn_backend::ops::ReadFuture;
 use burn_backend::{
     BoolDType, Distribution, ExecutionError, FloatDType, IntDType, Scalar, Shape, Slice,
     TensorData,
-    ops::{IntTensorOps, PadMode},
+    ops::{IntTensorOps, PadMode, SteppedIntRange},
     tensor::{BoolTensor, Device, FloatTensor, IndexingUpdateOp, IntTensor},
 };
 use burn_ir::*;
@@ -1438,39 +1438,41 @@ impl<B: FusionBackend> IntTensorOps<Self> for Fusion<B> {
         device: &Device<Self>,
         dtype: IntDType,
     ) -> IntTensor<Self> {
-        // Build `arange` from fusable ops (`int_full` of ones → `cumsum` → affine) instead of the
-        // host-materialized `from_data` default. This keeps it *inside* the fusion graph: for the
-        // remote backend it means no per-call `Init` op shipping the index data over the network —
-        // the indices are computed on the device and ride the cached graph like any other op.
-        // (`int_arange` delegates here, so this covers both.)
-        //
-        // Match the default impl's contract: `range.step_by(0)` panics, so a zero step is a misuse
-        // we surface loudly rather than silently returning an empty tensor.
-        assert!(step != 0, "arange step must be non-zero");
-        if range.end <= range.start {
-            return Self::int_full(Shape::new([0]), 0i64.into(), device, dtype);
+        #[derive(new, Debug)]
+        struct ArangeOps<B: FusionBackend> {
+            desc: ArangeOpIr,
+            device: Device<B>,
         }
 
-        let count = ((range.end - range.start) as usize).div_ceil(step);
-        // `ones.cumsum` is `[1, 2, ..., count]`; map the 1-based index `k` to `start + (k - 1) * step`.
-        let ones = Self::int_full(Shape::new([count]), 1i64.into(), device, dtype);
-        let counting = Self::int_cumsum(ones, 0);
-        let scaled = Self::int_mul_scalar(counting, (step as i64).into());
+        impl<B: FusionBackend> Operation<B::FusionRuntime> for ArangeOps<B> {
+            fn execute(
+                &self,
+                handles: &mut HandleContainer<B::Handle>,
+            ) -> Result<(), ExecutionError> {
+                let range = self.desc.range();
+                let output = B::int_arange_step(
+                    range.bounds(),
+                    range.step,
+                    &self.device,
+                    self.desc.out.dtype.into(),
+                );
+                handles.register_int_tensor::<B>(&self.desc.out.id, output);
+                Ok(())
+            }
+        }
 
-        // The offset can fall outside the dtype even when all output values fit.
-        // Integer addition wraps, so pass the equivalent scalar in the output dtype.
-        let offset = range.start.wrapping_sub(step as i64);
-        let offset = match dtype {
-            IntDType::I8 => (offset as i8).into(),
-            IntDType::I16 => (offset as i16).into(),
-            IntDType::I32 => (offset as i32).into(),
-            IntDType::I64 => offset.into(),
-            IntDType::U8 => (offset as u8).into(),
-            IntDType::U16 => (offset as u16).into(),
-            IntDType::U32 => (offset as u32).into(),
-            IntDType::U64 => (offset as u64).into(),
-        };
-        Self::int_add_scalar(scaled, offset)
+        let client = get_client::<B>(device);
+        let desc = ArangeOpIr::create(SteppedIntRange::new(range, step, dtype), dtype, || {
+            client.create_empty_handle()
+        });
+
+        client
+            .register(
+                StreamId::current(),
+                OperationIr::Int(IntOperationIr::Arange(desc.clone())),
+                ArangeOps::<B>::new(desc, device.clone()),
+            )
+            .output()
     }
 
     fn int_cumprod(tensor: IntTensor<Self>, dim: usize) -> IntTensor<Self> {

@@ -56,6 +56,27 @@ fn signed_range_at_dtype_minimum() {
 }
 
 #[test]
+fn arange_step_larger_than_signed_dtype_maximum() {
+    let device = Device::default();
+    TestTensorInt::<1>::arange_step(i64::from(i32::MIN)..2, 1usize << 31, (&device, DType::I32))
+        .into_data()
+        .assert_eq(&TensorData::from([i32::MIN, 0]), true);
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn arange_spanning_the_i64_domain() {
+    let device = Device::default();
+    if !device.supports_dtype(DType::I64) {
+        return;
+    }
+    let step = (1usize << 63) + 1;
+    TestTensorInt::<1>::arange_step(i64::MIN..i64::MAX, step, (&device, DType::I64))
+        .into_data()
+        .assert_eq(&TensorData::from([i64::MIN, 1]), true);
+}
+
+#[test]
 #[should_panic]
 fn should_panic_when_step_is_zero() {
     let device = Default::default();

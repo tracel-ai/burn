@@ -1,7 +1,7 @@
 use self::unary_basic_int::BasicIntUnaryKind;
 use burn_backend::RandomKey;
 use burn_backend::cubecl::dtype_to_storage_type;
-use burn_backend::ops::ReadFuture;
+use burn_backend::ops::{ReadFuture, SteppedIntRange};
 
 use super::{expand, numeric, permute, unfold};
 use crate::kernel::prng::{random_bernoulli, random_normal, random_uniform};
@@ -368,6 +368,19 @@ impl IntTensorOps<Self> for CubeBackend {
     fn int_ones(shape: Shape, device: &Device<Self>, dtype: IntDType) -> IntTensor<Self> {
         let dtype = dtype.into();
         numeric::ones(device.clone(), shape, dtype)
+    }
+
+    fn int_arange_step(
+        range: Range<i64>,
+        step: usize,
+        device: &Device<Self>,
+        dtype: IntDType,
+    ) -> IntTensor<Self> {
+        kernel::arange(
+            SteppedIntRange::new(range, step, dtype),
+            device,
+            dtype.into(),
+        )
     }
 
     fn int_full(

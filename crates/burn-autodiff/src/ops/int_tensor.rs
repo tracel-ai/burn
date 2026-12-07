@@ -339,6 +339,15 @@ impl<B: Backend, C: CheckpointStrategy> IntTensorOps<Self> for Autodiff<B, C> {
         B::int_random(shape, distribution, device, dtype, key)
     }
 
+    fn int_arange_step(
+        range: core::ops::Range<i64>,
+        step: usize,
+        device: &Device<Self>,
+        dtype: IntDType,
+    ) -> IntTensor<Self> {
+        B::int_arange_step(range, step, device, dtype)
+    }
+
     fn int_arange(
         range: core::ops::Range<i64>,
         device: &Device<Self>,

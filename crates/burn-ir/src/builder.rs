@@ -2,8 +2,9 @@
 
 use alloc::vec::Vec;
 use burn_backend::{
-    DType, Distribution, RandomKey, Shape, Slice, SliceOps, calculate_matmul_output,
+    DType, Distribution, IntDType, RandomKey, Shape, Slice, SliceOps, calculate_matmul_output,
     ops::{
+        SteppedIntRange,
         conv::{
             calculate_conv_output_shape, calculate_conv_transpose_output_shape,
             calculate_pool_output_shape,
@@ -78,6 +79,29 @@ impl RandomOpIr {
             out,
             distribution,
             key: key.into(),
+        }
+    }
+}
+
+impl ArangeOpIr {
+    pub fn create(
+        range: SteppedIntRange,
+        dtype: IntDType,
+        new_id: impl FnOnce() -> TensorId,
+    ) -> Self {
+        Self {
+            start: ScalarIr::Int(range.start),
+            step: ScalarIr::UInt(range.step as u64),
+            out: TensorIr::uninit(new_id(), Shape::new([range.len]), dtype.into()),
+        }
+    }
+
+    /// Returns the range after its scalar and shape bindings have been resolved.
+    pub fn range(&self) -> SteppedIntRange {
+        SteppedIntRange {
+            start: self.start.elem(),
+            step: usize::try_from(self.step.elem::<u64>()).expect("arange step must fit usize"),
+            len: self.out.shape[0],
         }
     }
 }

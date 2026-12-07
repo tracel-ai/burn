@@ -340,6 +340,7 @@ impl<'a> OpClass<'a> {
 
     fn int(op: &'a IntOperationIr) -> Self {
         match op {
+            IntOperationIr::Arange(desc) => Self::of_kind(OpKind::Creation, [], &desc.out),
             IntOperationIr::IntoFloat(desc) => Self::cast(desc),
             IntOperationIr::BitwiseAnd(desc)
             | IntOperationIr::BitwiseOr(desc)

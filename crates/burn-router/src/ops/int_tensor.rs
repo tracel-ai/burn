@@ -7,11 +7,11 @@ use crate::{BackendRouter, RouterChannel, RouterClient, get_client};
 use burn_backend::tensor::{BoolTensor, Device, FloatTensor, IndexingUpdateOp, IntTensor};
 use burn_backend::{
     Distribution, IntDType, Scalar, Shape, Slice, TensorData,
-    ops::{IntTensorOps, PadMode},
+    ops::{IntTensorOps, PadMode, SteppedIntRange},
 };
 use burn_ir::{
-    BaseOperationIr, BinaryOpIr, CastOpIr, CatOpIr, ClampOpIr, CreationOpIr, DimOpIr, FlipOpIr,
-    FullOpIr, GatherNdOpIr, GatherOpIr, InitOperationIr, IntOperationIr, MaskFillOpIr,
+    ArangeOpIr, BaseOperationIr, BinaryOpIr, CastOpIr, CatOpIr, ClampOpIr, CreationOpIr, DimOpIr,
+    FlipOpIr, FullOpIr, GatherNdOpIr, GatherOpIr, InitOperationIr, IntOperationIr, MaskFillOpIr,
     MaskWhereOpIr, MatmulOpIr, NumericOperationIr, OperationIr, OperationOutput, PadOpIr,
     PermuteOpIr, RandomOpIr, ReduceDimOpIr, ReduceDimWithIndicesOpIr, ReduceOpIr, RepeatDimOpIr,
     ScalarOpIr, ScatterNdOpIr, ScatterOpIr, SelectAssignOpIr, SelectOpIr, ShapeOpIr,
@@ -591,6 +591,21 @@ impl<R: RouterChannel> IntTensorOps<Self> for BackendRouter<R> {
 
         client
             .register(OperationIr::BaseInt(BaseOperationIr::Ones(desc)))
+            .output()
+    }
+
+    fn int_arange_step(
+        range: core::ops::Range<i64>,
+        step: usize,
+        device: &Device<Self>,
+        dtype: IntDType,
+    ) -> IntTensor<Self> {
+        let client = get_client::<R>(device);
+        let desc = ArangeOpIr::create(SteppedIntRange::new(range, step, dtype), dtype, || {
+            client.create_empty_handle()
+        });
+        client
+            .register(OperationIr::Int(IntOperationIr::Arange(desc)))
             .output()
     }
 
