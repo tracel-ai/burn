@@ -3,6 +3,45 @@ use burn_tensor::TensorData;
 use burn_tensor::Tolerance;
 
 #[test]
+#[should_panic(expected = "Incompatible size at dimension '1'")]
+fn mask_fill_rejects_incompatible_mask() {
+    let device = Default::default();
+    let input = TestTensor::<2>::zeros([1, 2], &device);
+    let mask = TestTensorBool::<2>::zeros([1, 3], &device);
+
+    let _ = input.mask_fill(mask, 1.0);
+}
+
+#[test]
+fn mask_where_reports_each_conflicting_dimension_once() {
+    let panic = std::panic::catch_unwind(|| {
+        let device = Default::default();
+        let input = TestTensor::<3>::zeros([1, 2, 4], &device);
+        let mask = TestTensorBool::<3>::zeros([3, 3, 4], &device);
+        let replacement = TestTensor::<3>::zeros([2, 1, 5], &device);
+
+        let _ = input.mask_where(mask, replacement);
+    })
+    .expect_err("mask_where should reject incompatible shapes");
+    let message = panic
+        .downcast_ref::<String>()
+        .expect("tensor check message");
+
+    assert_eq!(
+        message.matches("Incompatible sizes at dimension").count(),
+        3,
+        "{message}"
+    );
+    for conflict in [
+        "dimension 0 (input=1, mask=3, replacement=2)",
+        "dimension 1 (input=2, mask=3, replacement=1)",
+        "dimension 2 (input=4, mask=4, replacement=5)",
+    ] {
+        assert!(message.contains(conflict), "{message}");
+    }
+}
+
+#[test]
 fn should_support_mask_fill_swap_dims() {
     let device = Default::default();
     let tensor_1 = TestTensorInt::arange(0..16, &device).float();

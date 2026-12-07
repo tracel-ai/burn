@@ -1828,7 +1828,7 @@ where
     /// // [[2.0, -2.0, 4.0], [5.0, 2.0, 6.0]]
     /// ```
     pub fn mask_where(self, mask: Tensor<D, Bool>, value: Self) -> Self {
-        check!(TensorCheck::mask_where::<D>(
+        check!(TensorCheck::mask_where(
             &self.shape(),
             &mask.shape(),
             &value.shape()

@@ -1119,12 +1119,23 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn mask_where<const D: usize>(tensor: &Shape, mask: &Shape, value: &Shape) -> Self {
-        let op = "Mask Where";
-        Self::Ok
-            .binary_ops_ew_shape::<D>(op, tensor, mask)
-            .binary_ops_ew_shape::<D>(op, tensor, value)
-            .binary_ops_ew_shape::<D>(op, mask, value)
+    pub(crate) fn mask_where(input: &Shape, mask: &Shape, replacement: &Shape) -> Self {
+        let mut check = Self::Ok;
+        for dim in 0..input.num_dims() {
+            let (input, mask, replacement) = (input[dim], mask[dim], replacement[dim]);
+            let mut sizes = [input, mask, replacement].into_iter().filter(|&n| n != 1);
+            if let Some(first) = sizes.next()
+                && sizes.any(|size| size != first)
+            {
+                check = check.register(
+                    "Mask Where",
+                    TensorError::new(format!(
+                        "Incompatible sizes at dimension {dim} (input={input}, mask={mask}, replacement={replacement})."
+                    )),
+                );
+            }
+        }
+        check
     }
 
     pub(crate) fn mask_select(shape: &Shape, shape_mask: &Shape) -> Self {
