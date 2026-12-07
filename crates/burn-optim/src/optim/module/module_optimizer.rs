@@ -54,20 +54,6 @@ enum ParameterState {
     },
 }
 
-impl ParameterState {
-    fn into_live(self, id: ParamId, optim: &dyn DynOptimizer, device: &Device) -> Option<DynState> {
-        match self {
-            Self::Live(state) => Some(optim.to_device_dyn(state, device)),
-            Self::Recorded { rank, source } => optim.state_unflatten(
-                rank,
-                &id.val().to_string(),
-                &mut Arc::unwrap_or_clone(source),
-                device,
-            ),
-        }
-    }
-}
-
 /// Optimizes a whole module by applying a per-parameter [`Optimizer`] to each of its parameters.
 ///
 /// It is non-generic over the module and optimizer: any `O: Optimizer` is type-erased behind a
@@ -212,6 +198,11 @@ impl ModuleOptimizer {
 impl ModuleOptimizer {
     /// Update the `module` parameters with the given `gradients`, advancing the optimizer state.
     ///
+    /// # Assumptions
+    ///
+    /// When resuming from a checkpoint, each update device supports the recorded numeric dtypes
+    /// for the parameter states it restores.
+    ///
     /// # Panics
     ///
     /// Panics if `GlobalNorm` receives a quantized parameter gradient.
@@ -228,6 +219,10 @@ impl ModuleOptimizer {
     ///
     /// With `GlobalNorm`, each parameter's running sum must fit the accumulation dtype (F64 for
     /// F64 gradients, F32 otherwise). Clipping takes place after accumulation.
+    ///
+    /// # Assumptions
+    ///
+    /// The dtype requirement of [`step`](Self::step) applies to the device selected for each update.
     ///
     /// # Panics
     ///
@@ -252,13 +247,10 @@ impl ModuleOptimizer {
         for (id, param_state) in self.param_context.iter() {
             let prefix = id.val().to_string();
             let (rank, sink) = match &param_state.state {
-                ParameterState::Live(state) => {
-                    let mut sink = StateSink::default();
-                    self.optimizers[param_state.group_index]
-                        .optim
-                        .state_flatten(&prefix, state, &mut sink);
-                    (state.rank(), sink)
-                }
+                ParameterState::Live(state) => (
+                    state.rank(),
+                    self.flatten_live_state(param_state.group_index, &prefix, state),
+                ),
                 ParameterState::Recorded { rank, source } => (*rank, source.to_sink()),
             };
 
@@ -289,11 +281,19 @@ impl ModuleOptimizer {
 
     /// Load the optimizer state from an [`OptimizerRecord`].
     ///
+    /// # Assumptions
+    ///
+    /// Each tensor in the record carries its originating parameter ID.
+    ///
     /// # Guarantees
     ///
-    /// Each parameter's state tensors are materialized on its update device when it first receives
-    /// a gradient in [`step`](Self::step) or [`step_multi`](Self::step_multi). That device must
-    /// support the recorded numeric dtypes.
+    /// This method acquires no device. The first update for each parameter in [`step`](Self::step)
+    /// or [`step_multi`](Self::step_multi) restores its state on the selected device. If the
+    /// optimizer cannot reconstruct that state, the update starts with fresh state.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a tensor in the record has no parameter ID.
     pub fn load_record(mut self, record: OptimizerRecord) -> Self {
         let mut sources: HashMap<u64, (Option<usize>, StateSource)> = HashMap::new();
         for RecordTensor {
@@ -376,6 +376,16 @@ impl ModuleOptimizer {
     }
 }
 
+impl ModuleOptimizer {
+    fn flatten_live_state(&self, group_index: usize, prefix: &str, state: &DynState) -> StateSink {
+        let mut sink = StateSink::default();
+        self.optimizers[group_index]
+            .optim
+            .state_flatten(prefix, state, &mut sink);
+        sink
+    }
+}
+
 /// Wrapper to unify the `remove` method for [GradientsParams] and [MultiGradientsParams].
 pub enum GradAdaptor {
     /// Wrapper for [`GradientsParams`].
@@ -422,6 +432,25 @@ struct ModuleOptimizerMapper<'a> {
     lr_module: ModuleLearningRate,
 }
 
+impl ModuleOptimizerMapper<'_> {
+    fn prepare_state(&mut self, id: ParamId, device: &Device) -> Option<(usize, DynState)> {
+        let context = self.states.remove(&id)?;
+        let group_index = context.group_index;
+        let optim = self.optimizer_groups[group_index].optim.as_ref();
+        let state = match context.state {
+            ParameterState::Live(state) => state,
+            ParameterState::Recorded { rank, source } => optim.state_unflatten(
+                rank,
+                &id.val().to_string(),
+                &mut Arc::unwrap_or_clone(source),
+                // The placement device may carry a different autodiff context than the gradient.
+                &device.clone().without_autodiff(),
+            )?,
+        };
+        Some((group_index, optim.to_device_dyn(state, device)))
+    }
+}
+
 impl ModuleMapper for ModuleOptimizerMapper<'_> {
     fn enter_module(&mut self, name: &str, _container_type: &str) {
         self.path.push(name.to_string());
@@ -445,13 +474,7 @@ impl ModuleMapper for ModuleOptimizerMapper<'_> {
             };
 
             let path = self.path.join(".");
-            let restored = self.states.remove(&id).and_then(|context| {
-                let group_index = context.group_index;
-                let optim = self.optimizer_groups[group_index].optim.as_ref();
-                let state = context.state.into_live(id, optim, &device)?;
-                Some((group_index, state))
-            });
-            let (group_index, state) = match restored {
+            let (group_index, state) = match self.prepare_state(id, &device) {
                 Some((group_index, state)) => (group_index, Some(state)),
                 // An incomplete record follows the same group selection as a new parameter.
                 None => (matching_group(self.optimizer_groups, id, Some(&path)), None),
@@ -513,7 +536,7 @@ mod tests {
         lr_scheduler::module_lr_scheduler::ModuleLearningRate,
     };
     use burn::module::ParamGroup;
-    use burn::tensor::{DType, Distribution, Tensor, TensorData, Tolerance};
+    use burn::tensor::{DType, Distribution, Tensor, Tolerance};
     use burn_derive::Module;
     use burn_nn::{Linear, LinearConfig};
 
@@ -599,25 +622,33 @@ mod tests {
     }
 
     #[test]
-    fn checkpoint_load_does_not_require_a_default_device() {
-        let record = OptimizerRecord {
-            tensors: ["42.momentum.moment_1", "42.momentum.moment_2"]
-                .into_iter()
-                .map(|name| RecordTensor {
-                    name: name.into(),
-                    param_id: Some(42),
-                    data: TensorData::from([1_f32]),
-                })
-                .collect(),
-            scalars: BTreeMap::from([
-                ("42.__rank".into(), 1_usize.into()),
-                ("42.momentum.time".into(), 1_usize.into()),
-            ]),
-            paths: BTreeMap::new(),
-        };
+    fn checkpoint_resume_keeps_state_outside_autodiff() {
+        let device = Device::default();
+        let id = ParamId::new();
+        let grad_device = device.clone().autodiff();
+        let param = Param::initialized(id, Tensor::<1>::from_floats([1.], &grad_device));
+        let mut uninterrupted = AdamConfig::new().init();
+        let mut grads = GradientsParams::new();
+        grads.register(id, Tensor::<1>::from_floats([2.], &device));
+        let param = uninterrupted.step(lr(), param, grads);
+        let mut resumed = AdamConfig::new()
+            .init()
+            .load_record(uninterrupted.to_record());
 
-        let optimizer = AdamConfig::new().init().load_record(record);
-        assert_eq!(optimizer.to_record().len(), 2);
+        let update_device = grad_device.clone().gradient_checkpointing();
+        let multi_grads = || {
+            let mut grads = GradientsParams::new();
+            grads.register(id, Tensor::<1>::from_floats([-1.], &grad_device));
+            MultiGradientsParams {
+                grads: vec![(grads, update_device.clone())],
+            }
+        };
+        let expected = uninterrupted.step_multi(lr(), param.clone(), multi_grads());
+        let actual = resumed.step_multi(lr(), param, multi_grads());
+        actual
+            .val()
+            .into_data()
+            .assert_approx_eq::<f32>(&expected.val().into_data(), Tolerance::absolute(1e-6));
     }
 
     #[test]

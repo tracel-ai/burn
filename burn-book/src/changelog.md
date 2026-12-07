@@ -1380,8 +1380,9 @@ See [optimizer-step metrics](./building-blocks/metric.md#optimizer-step-metrics)
 - Optimizer checkpoints restore each state tensor in its saved numeric dtype, so training can
   resume when an optimizer's accumulator precision differs from the device default.
 
-- `ModuleOptimizer` checkpoints restore each parameter's state on its first update device. Loading
-  works without a default device, and saving again preserves state still waiting for an update.
+- `ModuleOptimizer` checkpoints restore each parameter's state directly on its first update device.
+  This avoids temporary allocations on the default device in multi-GPU training and supports
+  external-only builds. Saving again preserves state still waiting for an update.
 
 - Add `GradientClipping::GlobalNorm(max_norm)` to limit the joint L2 norm of accumulated
   floating-point gradients across all parameter groups before optimizer updates. When using

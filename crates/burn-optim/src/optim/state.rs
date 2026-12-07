@@ -90,11 +90,11 @@ impl StateSource {
         self.tensors.insert(name, data);
     }
 
-    pub(super) fn insert_scalar(&mut self, name: String, value: Scalar) {
+    pub(crate) fn insert_scalar(&mut self, name: String, value: Scalar) {
         self.scalars.insert(name, value);
     }
 
-    pub(super) fn to_sink(&self) -> StateSink {
+    pub(crate) fn to_sink(&self) -> StateSink {
         StateSink {
             tensors: self
                 .tensors

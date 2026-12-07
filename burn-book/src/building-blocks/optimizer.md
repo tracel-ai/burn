@@ -220,10 +220,12 @@ let optimizer = AdamConfig::new().init().load("optimizer")?;
 
 An optimizer record is keyed by `ParamId`. It contains named tensor leaves, typed scalar leaves, the
 tensor rank, and the parameter path used to restore parameter-group routing. Each parameter's
-optimizer state is restored on the gradient's device when the parameter first receives an update.
-That device must support the saved numeric dtypes. A new checkpoint includes any state still
-waiting for an update. The `Learner` handles optimizer checkpoints automatically when
-checkpointers are enabled.
+optimizer state is restored directly on the device that applies its first update. With
+`step_multi`, this is the device selected to accumulate that parameter's gradients. This avoids
+allocations and transfers through the default device when training on a non-default GPU or across
+multiple GPUs. The update device must support the saved numeric dtypes. A new checkpoint includes
+any state still waiting for an update. The `Learner` handles optimizer checkpoints automatically
+when checkpointers are enabled.
 
 See [Record](./record.md) for the common save, load, and in-memory byte APIs.
 
