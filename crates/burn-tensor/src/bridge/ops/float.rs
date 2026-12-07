@@ -1145,6 +1145,10 @@ impl FloatMathOps for Float {
     fn log1p(tensor: BridgeTensor) -> BridgeTensor {
         BridgeTensor::float(Dispatch::float_log1p(tensor.into_float()))
     }
+
+    fn expm1(tensor: BridgeTensor) -> BridgeTensor {
+        BridgeTensor::float(Dispatch::float_expm1(tensor.into_float()))
+    }
 }
 
 impl BasicAutodiffOps for Float {

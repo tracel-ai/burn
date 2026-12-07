@@ -722,6 +722,19 @@ pub trait QTensorOps<B: Backend> {
         dequant_op_flow!(float_op | tensor | B::float_log1p(tensor), tensor)
     }
 
+    /// Returns a new tensor with `exp(x) - 1` values.
+    ///
+    /// # Arguments
+    ///
+    /// * `tensor` - The tensor to exponentiate.
+    ///
+    /// # Returns
+    ///
+    /// A tensor with the same shape as `tensor` with `exp(x) - 1` values.
+    fn q_expm1(tensor: QuantizedTensor<B>) -> TensorPrimitive<B> {
+        dequant_op_flow!(float_op | tensor | B::float_expm1(tensor), tensor)
+    }
+
     /// Element-wise power with another tensor.
     ///
     /// # Arguments

@@ -256,6 +256,7 @@ fn fuse(
             FuseOp::Abs(op) => abs::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::Log(op) => log::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::Log1p(op) => log1p::<E, N>(inputs, outputs, locals, pos, op, config),
+            FuseOp::Expm1(op) => expm1::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::Recip(op) => recip::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::Assign(op) => assign::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::Exp(op) => exp::<E, N>(inputs, outputs, locals, pos, op, config),
@@ -1192,6 +1193,7 @@ unary_func!(is_nan, Vector::<C, N>::is_nan, Float);
 unary_func!(exp, Vector::<C, N>::exp, Float);
 unary_func!(log, Vector::<C, N>::ln, Float);
 unary_func!(log1p, Vector::<C, N>::log1p, Float);
+unary_func!(expm1, Vector::<C, N>::exp_m1, Float);
 unary_func!(sqrt, Vector::<C, N>::sqrt, Float);
 unary_func!(cos, Vector::<C, N>::cos, Float);
 unary_func!(sin, Vector::<C, N>::sin, Float);

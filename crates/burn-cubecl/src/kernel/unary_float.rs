@@ -122,6 +122,7 @@ pub(crate) mod unary_basic {
         Exp,
         Log,
         Log1p,
+        Expm1,
         Sqrt,
         Abs,
         Sign,
@@ -163,6 +164,7 @@ pub(crate) mod unary_basic {
                 BasicFloatUnaryKind::Exp => Vector::exp(input),
                 BasicFloatUnaryKind::Log => Vector::ln(input),
                 BasicFloatUnaryKind::Log1p => Vector::log1p(input),
+                BasicFloatUnaryKind::Expm1 => Vector::exp_m1(input),
                 BasicFloatUnaryKind::Sqrt => Vector::sqrt(input),
                 BasicFloatUnaryKind::Abs => Vector::abs(input),
                 BasicFloatUnaryKind::Sign => {

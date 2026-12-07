@@ -1036,6 +1036,16 @@ where
         Self::new(K::exp(self.primitive))
     }
 
+    /// Applies element wise exponential minus one operation.
+    ///
+    /// Provides higher precision than `tensor.exp() - 1` for values close to zero.
+    ///
+    #[cfg_attr(doc, doc = r#"$y_i = e^{x_i} - 1$"#)]
+    #[cfg_attr(not(doc), doc = "`y_i = expm1(x_i)`")]
+    pub fn expm1(self) -> Self {
+        Self::new(K::expm1(self.primitive))
+    }
+
     /// Applies element wise natural logarithm of one plus the input tensor.
     ///
     #[cfg_attr(doc, doc = r#"$y_i = \log_e\(x_i + 1\)$"#)]

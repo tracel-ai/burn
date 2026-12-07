@@ -155,6 +155,7 @@ pub enum FuseOp {
     Exp(UnaryFuseArgs),
     Log(UnaryFuseArgs),
     Log1p(UnaryFuseArgs),
+    Expm1(UnaryFuseArgs),
     Cos(UnaryFuseArgs),
     Sin(UnaryFuseArgs),
     Tanh(UnaryFuseArgs),
@@ -231,6 +232,7 @@ impl Display for FuseOp {
             FuseOp::Exp(args) => write!(f, "{} = exp({})", args.out, args.input),
             FuseOp::Log(args) => write!(f, "{} = log({})", args.out, args.input),
             FuseOp::Log1p(args) => write!(f, "{} = log1p({})", args.out, args.input),
+            FuseOp::Expm1(args) => write!(f, "{} = expm1({})", args.out, args.input),
             FuseOp::Cos(args) => write!(f, "{} = cos({})", args.out, args.input),
             FuseOp::Sin(args) => write!(f, "{} = sin({})", args.out, args.input),
             FuseOp::Tanh(args) => write!(f, "{} = tanh({})", args.out, args.input),
@@ -345,6 +347,7 @@ impl FuseOp {
             FuseOp::Exp(op) => op.out.precision().into_elem(),
             FuseOp::Log(op) => op.out.precision().into_elem(),
             FuseOp::Log1p(op) => op.out.precision().into_elem(),
+            FuseOp::Expm1(op) => op.out.precision().into_elem(),
             FuseOp::Cos(op) => op.out.precision().into_elem(),
             FuseOp::Sin(op) => op.out.precision().into_elem(),
             FuseOp::Tanh(op) => op.out.precision().into_elem(),
@@ -782,6 +785,7 @@ impl FuseOp {
             | FuseOp::Exp(unary_fuse_args)
             | FuseOp::Log(unary_fuse_args)
             | FuseOp::Log1p(unary_fuse_args)
+            | FuseOp::Expm1(unary_fuse_args)
             | FuseOp::Cos(unary_fuse_args)
             | FuseOp::Sin(unary_fuse_args)
             | FuseOp::Tanh(unary_fuse_args)
