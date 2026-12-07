@@ -816,13 +816,20 @@ impl Device {
     ///
     /// # Assumptions
     ///
-    /// No tensor of the device is alive.
+    /// No tensor of the device is alive, and no thread holds back the drop of one it dropped
+    /// while panicking.
     ///
     /// # Guarantees
     ///
-    /// The next use of the device starts it again.
-    pub fn release(&self) {
-        Dispatch::release_device(self.as_dispatch());
+    /// On success, the next use of the device starts it again. Every other device keeps
+    /// serving, another backend's device of the same index included.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ExecutionError`] when the device does not reach the release in time. It may
+    /// still hold what it held.
+    pub fn release(&self) -> Result<(), ExecutionError> {
+        Dispatch::release_device(self.as_dispatch())
     }
 
     /// What this device is, as its driver states it, without opening it: its name, the sort of

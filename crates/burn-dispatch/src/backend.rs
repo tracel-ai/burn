@@ -374,7 +374,7 @@ impl Backend for Dispatch {
         dispatch_device!(device, |device| B::memory_cleanup(device))
     }
 
-    fn release_device(device: &Self::Device) {
+    fn release_device(device: &Self::Device) -> Result<(), ExecutionError> {
         dispatch_device!(device, |device| B::release_device(device))
     }
 

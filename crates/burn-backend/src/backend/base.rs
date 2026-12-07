@@ -169,13 +169,21 @@ pub trait Backend:
     ///
     /// # Assumptions
     ///
-    /// No tensor of the device is alive.
+    /// No tensor of the device is alive, and no thread holds back the drop of one it dropped
+    /// while panicking.
     ///
     /// # Guarantees
     ///
-    /// The next use of the device starts it again.
+    /// On success, the next use of the device starts it again. Every other device keeps
+    /// serving, another backend's device of the same index included.
+    ///
+    /// # Errors
+    ///
+    /// When the device does not reach the release in time. It may still hold what it held.
     #[allow(unused_variables)]
-    fn release_device(device: &Self::Device) {}
+    fn release_device(device: &Self::Device) -> Result<(), ExecutionError> {
+        Ok(())
+    }
 
     /// What `device` is, as its driver states it, without opening it: cheap
     /// enough to describe every device a machine has. `None` from a backend
