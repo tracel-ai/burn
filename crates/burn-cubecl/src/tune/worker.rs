@@ -35,18 +35,32 @@ impl WorkerLimits {
         if let Some(arch) = fingerprint.strip_prefix("hip-kernel_gfx11") {
             return Some(Self::rdna3(arch));
         }
+        if fingerprint == "hip-kernel_gfx1201" {
+            return Some(Self::navi48());
+        }
         let sm: u32 = fingerprint.strip_prefix("ptx_sm")?.parse().ok()?;
         Self::nvidia(sm)
     }
 
-    /// An RDNA3 or RDNA3.5 work-group processor: the worker HIP counts, two compute units of
-    /// two wave32 SIMDs each, sixteen waves a SIMD, 64 KB of LDS a compute unit. The register
-    /// file is 1536 registers a lane on Navi 31 and 32 (`gfx1100`, `gfx1101`), 1024 on the rest.
+    /// An RDNA3 or RDNA3.5 work-group processor, the worker HIP counts. The register file is 1536
+    /// registers a lane on Navi 31 and 32 (`gfx1100`, `gfx1101`), 1024 on the rest.
     fn rdna3(arch: &str) -> Self {
         let registers_per_lane = match arch.starts_with("00") || arch.starts_with("01") {
             true => 1536,
             false => 1024,
         };
+        Self::work_group_processor(registers_per_lane)
+    }
+
+    /// An RDNA4 work-group processor of Navi 48 (`gfx1201`), laid out as Navi 31's: 768 KB of
+    /// registers and 128 KB of LDS a work-group processor, as AMD's GPU specifications list them.
+    fn navi48() -> Self {
+        Self::work_group_processor(1536)
+    }
+
+    /// A work-group processor of two compute units of two wave32 SIMDs each, sixteen waves a
+    /// SIMD, 64 KB of LDS a compute unit, and `registers_per_lane` registers a lane of a SIMD.
+    fn work_group_processor(registers_per_lane: u32) -> Self {
         const SIMDS: u32 = 4;
         const WAVE: u32 = 32;
         Self {
@@ -91,6 +105,14 @@ mod tests {
     }
 
     #[test]
+    fn navi48_is_read_off_the_hip_target() {
+        assert_eq!(
+            WorkerLimits::of_target("hip-kernel_gfx1201"),
+            WorkerLimits::of_target("hip-kernel_gfx1100")
+        );
+    }
+
+    #[test]
     fn nvidia_is_read_off_the_ptx_target() {
         assert_eq!(
             WorkerLimits::of_target("ptx_sm90").map(|limits| limits.units_count),
@@ -106,6 +128,7 @@ mod tests {
     fn an_architecture_without_numbers_has_no_limits() {
         assert_eq!(WorkerLimits::of_target("ptx_sm75"), None);
         assert_eq!(WorkerLimits::of_target("hip-kernel_gfx942"), None);
+        assert_eq!(WorkerLimits::of_target("hip-kernel_gfx1200"), None);
         assert_eq!(WorkerLimits::of_target("spirv"), None);
     }
 }
