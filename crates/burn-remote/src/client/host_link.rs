@@ -143,7 +143,7 @@ fn buffer(bytes: u64) -> Result<TensorData, PeakError> {
         .try_reserve_exact(len)
         .map_err(|_| PeakError::Allocation)?;
     zeros.resize(len, 0);
-    let shared = Bytes::from_elems(zeros).shared();
+    let shared = Bytes::from_elems(zeros).into_shared();
     Ok(TensorData::from_bytes(shared, [len], DType::U8))
 }
 

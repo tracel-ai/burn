@@ -186,7 +186,7 @@ impl Reader {
     /// Consume the reader, returning all tensors in sorted (alphabetical) name order.
     ///
     /// Each tensor's bytes are a zero-copy [`Bytes::view`] window into the source — no per-tensor
-    /// copy. For an in-memory source the buffer is [shared](Bytes::shared) once here (a cheap
+    /// copy. For an in-memory source the buffer is [shared](Bytes::into_shared) once here (a cheap
     /// `Arc` move, never a data copy) to make those views available; for a file source the windows
     /// are file-backed and read lazily on access. Consuming `self` lets us hand the source's
     /// ownership to the views directly, so loading never reads or copies tensor data eagerly.
@@ -204,7 +204,7 @@ impl Reader {
         // it's shared behind an `Arc`, whereas a file-backed source already windows lazily (and
         // must NOT be shared, or every view would materialize the whole file).
         let source = match source {
-            Source::Memory(bytes) => bytes.shared(),
+            Source::Memory(bytes) => bytes.into_shared(),
             #[cfg(feature = "std")]
             Source::File(bytes) => bytes,
         };
