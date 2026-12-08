@@ -45,6 +45,25 @@ pub struct TraceOperationFuser {
 }
 
 impl TraceOperationFuser {
+    /// Checks if the [operation](OperationIr) can be fused with the current fuser.
+    pub fn can_fuse(&self, op: &OperationIr) -> bool {
+        let len_previous = self.len();
+        let mut fuser_cloned = self.clone();
+
+        fuser_cloned.fuse(op);
+        let len_after = fuser_cloned.len();
+
+        len_after > len_previous
+    }
+}
+
+impl TraceOperationFuser {
+    /// Updates the maximum binding budget for both this fuser and its inner [`TryTraceFuser`].
+    pub(crate) fn set_max_bindings(&mut self, max_bindings: u32) {
+        self.max_bindings = max_bindings;
+        self.fuser.set_max_bindings(max_bindings);
+    }
+
     /// Emits a `Full`-level fusion log explaining why the fuser transitioned to `Closed`.
     /// `prev_num_ops` is the number of ops already fused before the rejected op.
     fn log_closed(&self, op: &OperationIr, prev_num_ops: usize, reason: &'static str) {
@@ -62,17 +81,6 @@ impl TraceOperationFuser {
                 "[fuser] closed on {op_short} ({reason}); had {prev_num_ops} ops, est_bindings={est}/{max}"
             )
         });
-    }
-
-    /// Checks if the [operation](OperationIr) can be fused with the current fuser.
-    pub fn can_fuse(&self, op: &OperationIr) -> bool {
-        let len_previous = self.len();
-        let mut fuser_cloned = self.clone();
-
-        fuser_cloned.fuse(op);
-        let len_after = fuser_cloned.len();
-
-        len_after > len_previous
     }
 }
 
@@ -935,6 +943,10 @@ impl TryTraceFuser {
             max_ops: 64,
             added_ops: false,
         }
+    }
+
+    fn set_max_bindings(&mut self, max_bindings: u32) {
+        self.max_bindings = max_bindings;
     }
 
     fn fuse(&mut self, add_ops: impl FnOnce(&mut TraceFuser) -> Option<()>) -> bool {
