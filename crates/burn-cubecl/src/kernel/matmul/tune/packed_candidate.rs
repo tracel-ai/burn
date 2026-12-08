@@ -19,7 +19,7 @@ use cubek::std::routine::Routine;
 /// ([`Predictor::priority_of`]); last on a float key, which the routine declines before compiling
 /// anything.
 #[derive(Debug, Clone)]
-pub(super) struct MatmulPackedTuneCandidate<R: Routine> {
+pub struct MatmulPackedTuneCandidate<R: Routine> {
     candidate: MatmulPackedCandidate<R>,
     predictor: Predictor,
     activation_decoded: bool,
@@ -27,43 +27,29 @@ pub(super) struct MatmulPackedTuneCandidate<R: Routine> {
 
 impl<R: Routine + Copy> MatmulPackedTuneCandidate<R> {
     /// `routine` at each of `settings` on `predictor`'s device, in their order.
-    pub(super) fn of(
+    pub fn of(
         routine: R,
         settings: impl IntoIterator<Item = R::Settings>,
         predictor: &Predictor,
     ) -> Vec<Self> {
-        MatmulPackedCandidate::of(routine, settings, predictor.hardware())
-            .into_iter()
-            .map(|candidate| Self {
-                candidate,
-                predictor: predictor.clone(),
-                activation_decoded: false,
-            })
-            .collect()
+        Self::build(routine, settings, predictor, false)
     }
 
     /// `routine` at each of `settings` on `predictor`'s device for
     /// [`launch_activation_decoded`](Self::launch_activation_decoded), where the lhs is decoded
     /// to float before launch so blueprint deduplication must not compare `packed × packed`
     /// blueprints.
-    pub(super) fn of_activation_decoded(
+    pub fn of_activation_decoded(
         routine: R,
         settings: impl IntoIterator<Item = R::Settings>,
         predictor: &Predictor,
     ) -> Vec<Self> {
-        MatmulPackedCandidate::of(routine, settings, predictor.hardware())
-            .into_iter()
-            .map(|candidate| Self {
-                candidate,
-                predictor: predictor.clone(),
-                activation_decoded: true,
-            })
-            .collect()
+        Self::build(routine, settings, predictor, true)
     }
 
     /// `call`'s product by the routine at its setting, the packed inputs read as stored
     /// ([`MatmulPackedCandidate::launch`]).
-    pub(super) fn launch<M: MatmulMicrokernel, SM>(
+    pub fn launch<M: MatmulMicrokernel, SM>(
         &self,
         call: MatmulCall,
     ) -> Result<MatmulProduct, String>
@@ -78,7 +64,7 @@ impl<R: Routine + Copy> MatmulPackedTuneCandidate<R> {
 
     /// [`launch`](Self::launch) with a packed lhs decoded first
     /// ([`MatmulPackedCandidate::launch_activation_decoded`]).
-    pub(super) fn launch_activation_decoded<M: MatmulMicrokernel, SM>(
+    pub fn launch_activation_decoded<M: MatmulMicrokernel, SM>(
         &self,
         call: MatmulCall,
     ) -> Result<MatmulProduct, String>
@@ -95,11 +81,29 @@ impl<R: Routine + Copy> MatmulPackedTuneCandidate<R> {
     /// identified by: its setting, named apart from the same setting reading the lhs as stored,
     /// which a caller may launch again as a routine; this one it may not, since its lhs is decoded
     /// first.
-    pub(super) fn activation_decoded_identity(&self) -> RoutineIdentity
+    pub fn activation_decoded_identity(&self) -> RoutineIdentity
     where
         R::Settings: core::fmt::Display,
     {
         CandidateIdentity::Named(format!("{} activation decoded", self.candidate.settings()))
+    }
+}
+
+impl<R: Routine + Copy> MatmulPackedTuneCandidate<R> {
+    fn build(
+        routine: R,
+        settings: impl IntoIterator<Item = R::Settings>,
+        predictor: &Predictor,
+        activation_decoded: bool,
+    ) -> Vec<Self> {
+        MatmulPackedCandidate::of(routine, settings, predictor.hardware())
+            .into_iter()
+            .map(|candidate| Self {
+                candidate,
+                predictor: predictor.clone(),
+                activation_decoded,
+            })
+            .collect()
     }
 }
 
@@ -140,5 +144,65 @@ where
             return None;
         }
         self.candidate.prepared(key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tune::Predictor;
+    use cubecl::ir::{ElemType, FloatKind};
+    use cubecl::quant::scheme::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype};
+    use cubek::matmul::kernels::{
+        MatmulBatching, OperandKey, OperandLayout, PlaneShuffleMatmulRoutine,
+    };
+    use cubek::std::devices;
+    use cubek::std::matmul_dimensions::K;
+
+    fn packed_key() -> MatmulTuneKey {
+        let scheme = QuantScheme::default()
+            .with_value(QuantValue::E2M1)
+            .with_store(QuantStore::PackedU32(1))
+            .with_levels([
+                BlockScale::per_block([16, 1], ScaleDtype::UE4M3),
+                BlockScale::per_tensor(ScaleDtype::F32),
+            ]);
+        MatmulTuneKey::new(
+            ElemType::Float(FloatKind::F16),
+            4096,
+            4096,
+            1,
+            1,
+            OperandKey::float(Some(K), MatmulBatching::Shared),
+            OperandKey {
+                kind: cubek::matmul::kernels::select::problem::OperandKind::Quantized(scheme),
+                layout: OperandLayout::Along(K),
+                batching: MatmulBatching::Shared,
+            },
+        )
+    }
+
+    #[test]
+    fn blueprint_is_some_for_stored_packed_candidate() {
+        let predictor = Predictor::described(devices::strix_halo());
+        let candidate = MatmulPackedTuneCandidate::of(
+            PlaneShuffleMatmulRoutine,
+            PlaneShuffleMatmulRoutine::packed_settings(),
+            &predictor,
+        )
+        .swap_remove(0);
+        assert!(candidate.blueprint(&packed_key()).is_some());
+    }
+
+    #[test]
+    fn blueprint_is_none_for_activation_decoded_candidate() {
+        let predictor = Predictor::described(devices::strix_halo());
+        let candidate = MatmulPackedTuneCandidate::of_activation_decoded(
+            PlaneShuffleMatmulRoutine,
+            PlaneShuffleMatmulRoutine::packed_settings(),
+            &predictor,
+        )
+        .swap_remove(0);
+        assert!(candidate.blueprint(&packed_key()).is_none());
     }
 }

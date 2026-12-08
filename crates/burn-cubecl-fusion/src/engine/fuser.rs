@@ -45,6 +45,19 @@ pub struct TraceOperationFuser {
 }
 
 impl TraceOperationFuser {
+    /// Checks if the [operation](OperationIr) can be fused with the current fuser.
+    pub fn can_fuse(&self, op: &OperationIr) -> bool {
+        let len_previous = self.len();
+        let mut fuser_cloned = self.clone();
+
+        fuser_cloned.fuse(op);
+        let len_after = fuser_cloned.len();
+
+        len_after > len_previous
+    }
+}
+
+impl TraceOperationFuser {
     /// Updates the maximum binding budget for both this fuser and its inner [`TryTraceFuser`].
     pub(crate) fn set_max_bindings(&mut self, max_bindings: u32) {
         self.max_bindings = max_bindings;
@@ -68,17 +81,6 @@ impl TraceOperationFuser {
                 "[fuser] closed on {op_short} ({reason}); had {prev_num_ops} ops, est_bindings={est}/{max}"
             )
         });
-    }
-
-    /// Checks if the [operation](OperationIr) can be fused with the current fuser.
-    pub fn can_fuse(&self, op: &OperationIr) -> bool {
-        let len_previous = self.len();
-        let mut fuser_cloned = self.clone();
-
-        fuser_cloned.fuse(op);
-        let len_after = fuser_cloned.len();
-
-        len_after > len_previous
     }
 }
 

@@ -191,7 +191,9 @@ impl<'a> LaunchPlanExecutor<'a> {
         self.drop_unused_handles(context);
         Ok(tune_output)
     }
+}
 
+impl<'a> LaunchPlanExecutor<'a> {
     /// Removes handles for tensors dropped inside this trace only after the runner succeeds, so
     /// rollback on a runner error still leaves every dropped operand handle intact for fallback.
     fn drop_unused_handles(&self, context: &mut Context<CubeFusionHandle>) {

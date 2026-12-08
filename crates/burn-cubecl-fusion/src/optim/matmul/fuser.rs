@@ -25,11 +25,12 @@ pub struct MatmulFuser {
 #[derive(Clone)]
 enum Product {
     /// Its output not yet registered: a reshape of it may still change the tensor the routine
-    /// writes, and the positions in the segment of the matmul and the reshapes absorbed so far
-    /// (Arrival Usage).
+    /// writes.
     Open {
         op: BinaryOpIr,
         output: TensorIr,
+        /// Positions in the segment of the matmul and the reshapes of its product absorbed so far
+        /// (Arrival Usage).
         replayed: Vec<usize>,
     },
     /// Its output registered, as the tensor the routine writes.

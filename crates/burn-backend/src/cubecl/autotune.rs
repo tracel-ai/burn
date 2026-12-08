@@ -55,18 +55,14 @@ where
     set.with_bounds(Arc::new(AtConfiguredLevel(bounds)))
 }
 
-/// The fractions of peak the configured autotune settles for, or `None` at `Full` without an
-/// explicit [`threshold_fraction`](cubecl::config::autotune::AutotuneConfig::threshold_fraction).
+/// The fractions of peak the configured autotune settles for, or `None` at `Full`.
 fn configured_thresholds() -> Option<Thresholds> {
     let config = CubeClRuntimeConfig::get();
 
-    if config.autotune.threshold_fraction.is_none()
-        && matches!(config.autotune.level, AutotuneLevel::Full)
-    {
-        return None;
+    match &config.autotune.level {
+        AutotuneLevel::Full => None,
+        _ => Some(Thresholds::for_config(&config.autotune)),
     }
-
-    Some(Thresholds::for_config(&config.autotune))
 }
 
 struct AtConfiguredLevel<F>(F);
