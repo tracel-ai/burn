@@ -3244,6 +3244,20 @@ where
     }
 }
 
+impl<K> Tensor<1, K>
+where
+    K: Basic,
+{
+    /// Returns the size of the tensor's only dimension, including zero for an empty tensor.
+    #[expect(
+        clippy::len_without_is_empty,
+        reason = "This accessor is shorthand for reading the sole dimension of a rank-1 tensor"
+    )]
+    pub fn len(&self) -> usize {
+        self.dims()[0]
+    }
+}
+
 /// Iterator given by (Tensor::iter_dim).
 pub struct DimIter<const D: usize, K>
 where
@@ -3864,6 +3878,16 @@ mod tests {
     use crate::quantization::QuantScheme;
 
     use crate::s;
+
+    #[test]
+    fn rank_one_tensor_length() {
+        let device = Device::default();
+        let tensor = Tensor::<1, Bool>::from_data([true, false, false], &device);
+        let empty = Tensor::<1, Bool>::empty([0], &device);
+
+        assert_eq!(tensor.len(), 3);
+        assert_eq!(empty.len(), 0);
+    }
 
     #[test]
     fn scalar_read_returns_shape_error() {

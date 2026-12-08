@@ -936,6 +936,10 @@ own a random generator.
   Larger indices are still rejected. Third-party backends must accept these shapes in
   `*_gather` and `*_scatter`. ([#6381](https://github.com/tracel-ai/burn/pull/6381))
 
+#### Tensor length
+
+- Use `tensor.len()` as shorthand for `tensor.dims()[0]` on rank-1 tensors.
+
 #### Tensor one-hot encoding
 
 - Return off-value rows from `one_hot_fill` for out-of-range indices, including NaN and infinity.
