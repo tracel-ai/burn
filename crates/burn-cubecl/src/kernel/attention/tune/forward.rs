@@ -163,19 +163,19 @@ fn many_queries(
         )
         .prioritized(
             &routines,
-            SplitKeysAttentionTuneCandidate::list(
+            AttentionTuneCandidate::list_split_keys(
                 HypercubeShufflePartialAttentionRoutine::new(),
                 predictor,
             ),
-            SplitKeysAttentionTuneCandidate::launch,
+            AttentionTuneCandidate::launch_split_keys,
         )
         .prioritized(
             &routines,
-            SplitKeysAttentionTuneCandidate::list(
+            AttentionTuneCandidate::list_split_keys(
                 HypercubeFragmentPartialAttentionRoutine,
                 predictor,
             ),
-            SplitKeysAttentionTuneCandidate::launch,
+            AttentionTuneCandidate::launch_split_keys,
         )
         .prioritized(
             &routines,
@@ -220,11 +220,11 @@ fn one_query(
         )
         .prioritized(
             &routines,
-            SplitKeysAttentionTuneCandidate::list(
+            AttentionTuneCandidate::list_split_keys(
                 HypercubeShufflePartialAttentionRoutine::new(),
                 predictor,
             ),
-            SplitKeysAttentionTuneCandidate::launch,
+            AttentionTuneCandidate::launch_split_keys,
         )
         .prioritized(
             &routines,
@@ -265,31 +265,56 @@ fn unit_lead(hw: &Hardware) -> Tunable<AttentionKey, AttentionTuneInputs, ()> {
     })
 }
 
+/// Launch mode for a single-launch attention routine.
+#[derive(Debug, Clone, Copy)]
+struct DirectLaunch;
+
+/// Launch mode for a partial attention routine followed by the split-keys merge launch.
+#[derive(Debug, Clone, Copy)]
+struct SplitKeysLaunch;
+
 /// One routine at one of its settings, as an attention autotune races it, on the device it was
 /// listed for.
 ///
 /// Its priority is its routine's estimate timed at the device's peaks, against the attention's
-/// roofline ([`Predictor::predict_priority`]).
+/// roofline ([`Predictor::predict_priority`], or [`Predictor::priority_of_launches`] for
+/// [`SplitKeysLaunch`]).
 #[derive(Debug, Clone)]
-struct AttentionTuneCandidate<R: Routine> {
+struct AttentionTuneCandidate<R: Routine, Mode = DirectLaunch> {
     candidate: AttentionRoutineCandidate<R>,
     predictor: Predictor,
+    mode: core::marker::PhantomData<Mode>,
 }
 
-impl<R: Routine + Copy> AttentionTuneCandidate<R> {
+impl<R: Routine + Copy> AttentionTuneCandidate<R, DirectLaunch> {
     /// Every setting `routine` lists on `predictor`'s device, its default first.
     fn list(routine: R, predictor: &Predictor) -> Vec<Self> {
+        Self::list_with_mode(routine, predictor)
+    }
+}
+
+impl<R: Routine + Copy> AttentionTuneCandidate<R, SplitKeysLaunch> {
+    /// Every setting `routine` lists on `predictor`'s device for split-keys launch, its default
+    /// first.
+    fn list_split_keys(routine: R, predictor: &Predictor) -> Vec<Self> {
+        Self::list_with_mode(routine, predictor)
+    }
+}
+
+impl<R: Routine + Copy, Mode> AttentionTuneCandidate<R, Mode> {
+    fn list_with_mode(routine: R, predictor: &Predictor) -> Vec<Self> {
         AttentionRoutineCandidate::list(routine, predictor.hardware())
             .into_iter()
             .map(|candidate| Self {
                 candidate,
                 predictor: predictor.clone(),
+                mode: core::marker::PhantomData,
             })
             .collect()
     }
 }
 
-impl<R, M: AttentionMicrokernel, SM> AttentionTuneCandidate<R>
+impl<R, M: AttentionMicrokernel, SM> AttentionTuneCandidate<R, DirectLaunch>
 where
     R: AttentionRoutine<M, SM> + Routine<Microkernel = M, Blueprint = AttentionBlueprint<M, SM>>,
 {
@@ -300,31 +325,7 @@ where
     }
 }
 
-/// One partial attention routine at one of its settings, merged by a second launch
-/// ([`SplitKeysAttention`](cubek::attention::kernels::SplitKeysAttention)).
-///
-/// Its priority sums both launches' predicted times — the partial routine's and the split-keys
-/// merge's — against the attention's roofline ([`Predictor::priority_of_launches`]).
-#[derive(Debug, Clone)]
-struct SplitKeysAttentionTuneCandidate<R: Routine> {
-    candidate: AttentionRoutineCandidate<R>,
-    predictor: Predictor,
-}
-
-impl<R: Routine + Copy> SplitKeysAttentionTuneCandidate<R> {
-    /// Every setting `routine` lists on `predictor`'s device, its default first.
-    fn list(routine: R, predictor: &Predictor) -> Vec<Self> {
-        AttentionRoutineCandidate::list(routine, predictor.hardware())
-            .into_iter()
-            .map(|candidate| Self {
-                candidate,
-                predictor: predictor.clone(),
-            })
-            .collect()
-    }
-}
-
-impl<R, M: AttentionMicrokernel, SM> SplitKeysAttentionTuneCandidate<R>
+impl<R, M: AttentionMicrokernel, SM> AttentionTuneCandidate<R, SplitKeysLaunch>
 where
     R: PartialAttentionRoutine<M, SM>
         + Routine<Microkernel = M, Blueprint = AttentionBlueprint<M, SM>>
@@ -332,12 +333,13 @@ where
 {
     /// The attention `inputs` state, written by the partial routine at its setting and merged
     /// ([`AttentionRoutineCandidate::launch_split_keys`]).
-    fn launch(&self, inputs: AttentionTuneInputs) -> Result<(), String> {
+    fn launch_split_keys(&self, inputs: AttentionTuneInputs) -> Result<(), String> {
         self.candidate.launch_split_keys(inputs)
     }
 }
 
-impl<R, M: AttentionMicrokernel, SM: PartialEq> TuneCandidate for SplitKeysAttentionTuneCandidate<R>
+impl<R, M: AttentionMicrokernel, SM: PartialEq> TuneCandidate
+    for AttentionTuneCandidate<R, SplitKeysLaunch>
 where
     R: PartialAttentionRoutine<M, SM>
         + Routine<
@@ -376,7 +378,8 @@ where
     }
 }
 
-impl<R, M: AttentionMicrokernel, SM: PartialEq> TuneCandidate for AttentionTuneCandidate<R>
+impl<R, M: AttentionMicrokernel, SM: PartialEq> TuneCandidate
+    for AttentionTuneCandidate<R, DirectLaunch>
 where
     R: Routine<
             Problem = AttentionRoutineProblem,
@@ -616,7 +619,7 @@ mod tests {
             );
             probe.sweep(
                 "hypercube_shuffle_partial",
-                AttentionTuneCandidate::list(
+                AttentionTuneCandidate::list_split_keys(
                     HypercubeShufflePartialAttentionRoutine::new(),
                     &predictor,
                 ),
@@ -624,7 +627,10 @@ mod tests {
             );
             probe.sweep(
                 "hypercube_fragment_partial",
-                AttentionTuneCandidate::list(HypercubeFragmentPartialAttentionRoutine, &predictor),
+                AttentionTuneCandidate::list_split_keys(
+                    HypercubeFragmentPartialAttentionRoutine,
+                    &predictor,
+                ),
                 AttentionTuneCandidate::launch_split_keys,
             );
             probe.sweep(
@@ -647,11 +653,11 @@ mod tests {
     #[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
     impl Probe<'_> {
         /// Every distinct candidate of `candidates` that prepares, timed through `launch`.
-        fn sweep<R, M, SM>(
+        fn sweep<R, Mode, M, SM>(
             &self,
             name: &str,
-            candidates: Vec<AttentionTuneCandidate<R>>,
-            launch: impl Fn(&AttentionTuneCandidate<R>, AttentionTuneInputs) -> Result<(), String>,
+            candidates: Vec<AttentionTuneCandidate<R, Mode>>,
+            launch: impl Fn(&AttentionTuneCandidate<R, Mode>, AttentionTuneInputs) -> Result<(), String>,
         ) where
             M: AttentionMicrokernel,
             SM: PartialEq,
@@ -659,6 +665,11 @@ mod tests {
                     Problem = AttentionRoutineProblem,
                     Microkernel = M,
                     Blueprint = AttentionBlueprint<M, SM>,
+                >,
+            AttentionTuneCandidate<R, Mode>: TuneCandidate<
+                    Strategy = R::Settings,
+                    Key = AttentionKey,
+                    Blueprint = AttentionRoutinePrepared<M, SM>,
                 >,
         {
             let problem = AttentionRoutineProblem::try_from(self.key).expect("a problem");

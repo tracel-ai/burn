@@ -192,14 +192,14 @@ impl MatmulOptimization {
 
 #[derive(new, Clone, Serialize, Deserialize, Debug)]
 pub struct FusedMatmul {
-    pub(crate) out: FuseArg,
-    pub(crate) op: BinaryOpIr,
+    pub out: FuseArg,
+    pub op: BinaryOpIr,
     /// The tensor the routine writes: the matmul's output, or the last reshape of it the fuser
     /// absorbed.
-    pub(crate) output: TensorIr,
+    pub output: TensorIr,
     /// Positions in the segment of the operations the fallback runs before the tail's trace: the
-    /// matmul, then each reshape of its product the fuser absorbed.
-    pub(crate) replayed: Vec<usize>,
+    /// matmul, then each reshape of its product the fuser absorbed (Arrival Usage).
+    pub replayed: Vec<usize>,
 }
 
 /// Name of the matmul fusion optimization.

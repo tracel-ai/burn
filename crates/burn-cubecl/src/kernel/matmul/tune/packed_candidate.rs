@@ -22,6 +22,7 @@ use cubek::std::routine::Routine;
 pub(super) struct MatmulPackedTuneCandidate<R: Routine> {
     candidate: MatmulPackedCandidate<R>,
     predictor: Predictor,
+    activation_decoded: bool,
 }
 
 impl<R: Routine + Copy> MatmulPackedTuneCandidate<R> {
@@ -36,6 +37,26 @@ impl<R: Routine + Copy> MatmulPackedTuneCandidate<R> {
             .map(|candidate| Self {
                 candidate,
                 predictor: predictor.clone(),
+                activation_decoded: false,
+            })
+            .collect()
+    }
+
+    /// `routine` at each of `settings` on `predictor`'s device for
+    /// [`launch_activation_decoded`](Self::launch_activation_decoded), where the lhs is decoded
+    /// to float before launch so blueprint deduplication must not compare `packed × packed`
+    /// blueprints.
+    pub(super) fn of_activation_decoded(
+        routine: R,
+        settings: impl IntoIterator<Item = R::Settings>,
+        predictor: &Predictor,
+    ) -> Vec<Self> {
+        MatmulPackedCandidate::of(routine, settings, predictor.hardware())
+            .into_iter()
+            .map(|candidate| Self {
+                candidate,
+                predictor: predictor.clone(),
+                activation_decoded: true,
             })
             .collect()
     }
@@ -115,6 +136,9 @@ where
     }
 
     fn blueprint(&self, key: &MatmulTuneKey) -> Option<MatmulRoutinePrepared<M, SM>> {
+        if self.activation_decoded {
+            return None;
+        }
         self.candidate.prepared(key)
     }
 }

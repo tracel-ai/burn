@@ -16,7 +16,8 @@ pub struct MatmulFuser {
     max_bindings: u32,
     matmul: Option<Product>,
     /// Drops seen between the matmul and the tail's first operation, held until the tail has an
-    /// operation to hang them on (`TraceOperationFuser` closes on a drop when it has no ops yet).
+    /// operation to hang them on (`TraceOperationFuser` closes on a drop when it has no ops yet)
+    /// (Arrival and Scratch Usages).
     waiting_drops: Vec<TensorIr>,
 }
 
@@ -24,7 +25,8 @@ pub struct MatmulFuser {
 #[derive(Clone)]
 enum Product {
     /// Its output not yet registered: a reshape of it may still change the tensor the routine
-    /// writes, and the positions in the segment of the matmul and the reshapes absorbed so far.
+    /// writes, and the positions in the segment of the matmul and the reshapes absorbed so far
+    /// (Arrival Usage).
     Open {
         op: BinaryOpIr,
         output: TensorIr,
@@ -70,13 +72,64 @@ impl MatmulFuser {
             waiting_drops: Vec::new(),
         }
     }
+}
 
+impl MatmulFuser {
     /// The bindings the matmul routine takes for `tensor` directly from the context: one for a
     /// plain operand, plus one per scale level for a quantized operand.
     fn operand_bindings(tensor: &TensorIr) -> u32 {
         match tensor.dtype {
             DType::QFloat(scheme) => 1 + scheme.levels().count() as u32,
             _ => 1,
+        }
+    }
+
+    /// Close both the fused trace and its fallback trace.
+    fn close(&mut self) {
+        self.fuser.close();
+        self.fuser_fallback.close();
+    }
+
+    /// Anchor the fuser on a supported leading matmul, reserving its operand bindings on the
+    /// fused trace fuser so the tail stays within `self.max_bindings`.
+    fn open_matmul(&mut self, operation: &OperationIr) {
+        let OperationIr::Float(_, FloatOperationIr::Matmul(op)) = operation else {
+            self.close();
+            return;
+        };
+        let dtypes_supported = !matches!(op.out.dtype, DType::QFloat(_))
+            && [&op.lhs, &op.rhs]
+                .iter()
+                .all(|input| !input.dtype.is_float() || input.dtype == op.out.dtype);
+        if !dtypes_supported {
+            self.close();
+            return;
+        }
+        // The fused kernel reads float inputs in their stored dtype and binds both operands
+        // directly from the context, so the trace holds only the tail's operands; reserve their
+        // binding slots here so the tail stays within limit.
+        let operand_bindings = Self::operand_bindings(&op.lhs) + Self::operand_bindings(&op.rhs);
+        if operand_bindings >= self.max_bindings {
+            self.close();
+            return;
+        }
+        self.fuser
+            .set_max_bindings(self.max_bindings - operand_bindings);
+        self.matmul = Some(Product::Open {
+            op: op.clone().into(),
+            output: op.out.clone(),
+            replayed: vec![0],
+        });
+    }
+
+    /// Fuse one tail operation and flush any drops that were waiting on it.
+    fn register_tail(&mut self, operation: &OperationIr) {
+        self.fuser.fuse(operation);
+        self.fuser_fallback.fuse(operation);
+        for tensor in self.waiting_drops.drain(..) {
+            let drop = OperationIr::Drop(tensor);
+            self.fuser.fuse(&drop);
+            self.fuser_fallback.fuse(&drop);
         }
     }
 
@@ -137,64 +190,27 @@ impl OperationFuser<CubeOptimization> for MatmulFuser {
         if let FuserStatus::Closed = self.fuser.status() {
             return;
         }
-
         if self.matmul.is_none() {
-            if let OperationIr::Float(_, FloatOperationIr::Matmul(op)) = operation
-                && !matches!(op.out.dtype, DType::QFloat(_))
-                && [&op.lhs, &op.rhs]
-                    .iter()
-                    .all(|input| !input.dtype.is_float() || input.dtype == op.out.dtype)
-            {
-                // The fused kernel reads float inputs in their stored dtype and binds both
-                // operands directly from the context, so the trace holds only the tail's
-                // operands; reserve their binding slots here so the tail stays within limit.
-                let operand_bindings =
-                    Self::operand_bindings(&op.lhs) + Self::operand_bindings(&op.rhs);
-                if operand_bindings >= self.max_bindings {
-                    self.fuser.close();
-                    self.fuser_fallback.close();
-                } else {
-                    self.fuser.max_bindings = self.max_bindings - operand_bindings;
-                    self.matmul = Some(Product::Open {
-                        op: op.clone().into(),
-                        output: op.out.clone(),
-                        replayed: vec![0],
-                    });
-                }
-            } else {
-                self.fuser.close();
-                self.fuser_fallback.close();
-            }
-        } else {
-            if self.reshapes_the_output(operation) {
-                return;
-            }
-            if let OperationIr::Drop(tensor) = operation
-                && self.fuser.len() == 0
-            {
-                self.waiting_drops.push(tensor.clone());
-                return;
-            }
-            self.slot_output();
-            let can_register =
-                self.fuser.can_fuse(operation) && self.fuser_fallback.can_fuse(operation);
-
-            match can_register {
-                true => {
-                    self.fuser.fuse(operation);
-                    self.fuser_fallback.fuse(operation);
-                    for tensor in self.waiting_drops.drain(..) {
-                        let drop = OperationIr::Drop(tensor);
-                        self.fuser.fuse(&drop);
-                        self.fuser_fallback.fuse(&drop);
-                    }
-                }
-                false => {
-                    self.fuser.close();
-                    self.fuser_fallback.close();
-                }
-            };
+            self.open_matmul(operation);
+            return;
         }
+        if self.reshapes_the_output(operation) {
+            return;
+        }
+        if let OperationIr::Drop(tensor) = operation
+            && self.fuser.len() == 0
+        {
+            self.waiting_drops.push(tensor.clone());
+            return;
+        }
+        self.slot_output();
+        let can_register =
+            self.fuser.can_fuse(operation) && self.fuser_fallback.can_fuse(operation);
+
+        match can_register {
+            true => self.register_tail(operation),
+            false => self.close(),
+        };
     }
 
     fn finish(&mut self) -> CubeOptimization {
@@ -215,8 +231,8 @@ impl OperationFuser<CubeOptimization> for MatmulFuser {
     }
 
     fn reset(&mut self) {
+        self.fuser.set_max_bindings(self.max_bindings);
         self.fuser.reset();
-        self.fuser.max_bindings = self.max_bindings;
         self.fuser_fallback.reset();
         self.matmul = None;
         self.waiting_drops.clear();
@@ -264,9 +280,8 @@ mod tests {
         assert_eq!(fuser.status(), FuserStatus::Open);
     }
 
-    #[test]
-    fn nvfp4_matmul_fuses_with_a_reshape_and_residual_add_tail() {
-        use burn_ir::{NumericOperationIr, ShapeOpIr};
+    #[cfg(test)]
+    fn nvfp4_matmul_ir() -> (MatmulOpIr, TensorIr, TensorIr, TensorIr) {
         use burn_std::quantization::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype};
 
         let nvfp4 = QuantScheme::default()
@@ -276,7 +291,6 @@ mod tests {
                 BlockScale::per_block([16], ScaleDtype::UE4M3),
                 BlockScale::per_tensor(ScaleDtype::F32),
             ]);
-
         let lhs = TensorIr {
             id: TensorId::new(0),
             shape: [1, 64].into(),
@@ -294,11 +308,6 @@ mod tests {
             shape: [1, 64].into(),
             status: TensorStatus::NotInit,
             dtype: DType::BF16,
-        };
-        let matmul = MatmulOpIr {
-            lhs,
-            rhs,
-            out: out.clone(),
         };
         let reshaped = TensorIr {
             id: TensorId::new(3),
@@ -318,14 +327,21 @@ mod tests {
             status: TensorStatus::NotInit,
             dtype: DType::BF16,
         };
+        (MatmulOpIr { lhs, rhs, out }, reshaped, residual, sum)
+    }
 
+    #[test]
+    fn nvfp4_matmul_fuses_reshape_and_residual_add_across_intervening_drop() {
+        use burn_ir::{NumericOperationIr, ShapeOpIr};
+
+        let (matmul, reshaped, residual, sum) = nvfp4_matmul_ir();
+        let out = matmul.out.clone();
         let mut fuser = MatmulFuser::new(cubecl::test_device());
+
         fuser.fuse(&OperationIr::Float(
             DType::BF16,
             FloatOperationIr::Matmul(matmul),
         ));
-        assert_eq!(fuser.status(), FuserStatus::Open);
-
         // A drop of a dead operand between the matmul and its reshape must not close the fuser.
         fuser.fuse(&OperationIr::Drop(TensorIr {
             id: TensorId::new(0),
@@ -333,8 +349,6 @@ mod tests {
             status: TensorStatus::ReadWrite,
             dtype: DType::BF16,
         }));
-        assert_eq!(fuser.status(), FuserStatus::Open);
-
         fuser.fuse(&OperationIr::BaseFloat(BaseOperationIr::Reshape(
             ShapeOpIr {
                 input: TensorIr {
@@ -344,8 +358,6 @@ mod tests {
                 out: reshaped.clone(),
             },
         )));
-        assert_eq!(fuser.status(), FuserStatus::Open);
-
         fuser.fuse(&OperationIr::NumericFloat(
             DType::BF16,
             NumericOperationIr::Add(BinaryOpIr {
@@ -357,16 +369,184 @@ mod tests {
                 out: sum,
             }),
         ));
+
         assert_eq!(fuser.status(), FuserStatus::Open);
         assert_eq!(fuser.len(), 4);
-
         let opt = fuser.finish();
         assert_eq!(opt.num_ops_fused(), 4);
         assert_eq!(fuser.fused_matmul().replayed, vec![0, 2]);
+    }
 
-        let budget_before_reset = fuser.fuser.max_bindings;
-        assert_eq!(budget_before_reset, fuser.max_bindings - 4);
+    #[test]
+    fn operand_bindings_reservation_enforces_limit_inside_trace_fuser() {
+        use burn_ir::NumericOperationIr;
+
+        let (matmul, _reshaped, _residual, _sum) = nvfp4_matmul_ir();
+        let out = matmul.out.clone();
+        let mut fuser = MatmulFuser::new(cubecl::test_device());
+        // NVFP4 matmul reserves 4 bindings; with max_bindings = 6 only 2 bindings remain for the
+        // tail, so an Add introducing an output + residual input + matmul output (3 bindings) must
+        // be rejected by TryTraceFuser on the very first matmul.
+        fuser.max_bindings = 6;
+        fuser.fuser.set_max_bindings(6);
+
+        fuser.fuse(&OperationIr::Float(
+            DType::BF16,
+            FloatOperationIr::Matmul(matmul),
+        ));
+        assert_eq!(fuser.status(), FuserStatus::Open);
+
+        let extra = TensorIr {
+            id: TensorId::new(4),
+            shape: [1, 64].into(),
+            status: TensorStatus::ReadOnly,
+            dtype: DType::BF16,
+        };
+        let sum = TensorIr {
+            id: TensorId::new(5),
+            shape: [1, 64].into(),
+            status: TensorStatus::NotInit,
+            dtype: DType::BF16,
+        };
+        fuser.fuse(&OperationIr::NumericFloat(
+            DType::BF16,
+            NumericOperationIr::Add(BinaryOpIr {
+                lhs: TensorIr {
+                    status: TensorStatus::ReadWrite,
+                    ..out
+                },
+                rhs: extra,
+                out: sum,
+            }),
+        ));
+
+        assert_eq!(fuser.status(), FuserStatus::Closed);
+    }
+
+    #[test]
+    fn reset_restores_full_binding_budget_for_next_matmul() {
+        use burn_ir::NumericOperationIr;
+
+        let (nvfp4_matmul, _reshaped, _residual, _sum) = nvfp4_matmul_ir();
+        let mut fuser = MatmulFuser::new(cubecl::test_device());
+        // With max_bindings = 5: NVFP4 reserves 4 (leaving 1), plain reserves 2 (leaving 3).
+        fuser.max_bindings = 5;
+        fuser.fuser.set_max_bindings(5);
+
+        fuser.fuse(&OperationIr::Float(
+            DType::BF16,
+            FloatOperationIr::Matmul(nvfp4_matmul),
+        ));
         fuser.reset();
-        assert_eq!(fuser.fuser.max_bindings, fuser.max_bindings);
+
+        let plain_lhs = TensorIr {
+            id: TensorId::new(10),
+            shape: [1, 64].into(),
+            status: TensorStatus::ReadOnly,
+            dtype: DType::BF16,
+        };
+        let plain_rhs = TensorIr {
+            id: TensorId::new(11),
+            shape: [64, 64].into(),
+            status: TensorStatus::ReadOnly,
+            dtype: DType::BF16,
+        };
+        let plain_out = TensorIr {
+            id: TensorId::new(12),
+            shape: [1, 64].into(),
+            status: TensorStatus::NotInit,
+            dtype: DType::BF16,
+        };
+        fuser.fuse(&OperationIr::Float(
+            DType::BF16,
+            FloatOperationIr::Matmul(MatmulOpIr {
+                lhs: plain_lhs,
+                rhs: plain_rhs,
+                out: plain_out.clone(),
+            }),
+        ));
+        let extra = TensorIr {
+            id: TensorId::new(13),
+            shape: [1, 64].into(),
+            status: TensorStatus::ReadOnly,
+            dtype: DType::BF16,
+        };
+        let sum = TensorIr {
+            id: TensorId::new(14),
+            shape: [1, 64].into(),
+            status: TensorStatus::NotInit,
+            dtype: DType::BF16,
+        };
+        fuser.fuse(&OperationIr::NumericFloat(
+            DType::BF16,
+            NumericOperationIr::Add(BinaryOpIr {
+                lhs: TensorIr {
+                    status: TensorStatus::ReadWrite,
+                    ..plain_out
+                },
+                rhs: extra,
+                out: sum,
+            }),
+        ));
+
+        assert_eq!(fuser.status(), FuserStatus::Open);
+    }
+
+    #[test]
+    fn matmul_closes_when_operands_exhaust_binding_budget() {
+        let (matmul, _reshaped, _residual, _sum) = nvfp4_matmul_ir();
+        let mut fuser = MatmulFuser::new(cubecl::test_device());
+        fuser.max_bindings = 4;
+        fuser.fuser.set_max_bindings(4);
+
+        fuser.fuse(&OperationIr::Float(
+            DType::BF16,
+            FloatOperationIr::Matmul(matmul),
+        ));
+
+        assert_eq!(fuser.status(), FuserStatus::Closed);
+    }
+
+    #[test]
+    fn drop_after_tail_operation_fuses_directly() {
+        use burn_ir::NumericOperationIr;
+
+        let (matmul, _reshaped, _residual, _sum) = nvfp4_matmul_ir();
+        let out = matmul.out.clone();
+        let mut fuser = MatmulFuser::new(cubecl::test_device());
+        fuser.fuse(&OperationIr::Float(
+            DType::BF16,
+            FloatOperationIr::Matmul(matmul),
+        ));
+        let extra = TensorIr {
+            id: TensorId::new(4),
+            shape: [1, 64].into(),
+            status: TensorStatus::ReadOnly,
+            dtype: DType::BF16,
+        };
+        let sum = TensorIr {
+            id: TensorId::new(5),
+            shape: [1, 64].into(),
+            status: TensorStatus::NotInit,
+            dtype: DType::BF16,
+        };
+        fuser.fuse(&OperationIr::NumericFloat(
+            DType::BF16,
+            NumericOperationIr::Add(BinaryOpIr {
+                lhs: TensorIr {
+                    status: TensorStatus::ReadWrite,
+                    ..out
+                },
+                rhs: extra.clone(),
+                out: sum,
+            }),
+        ));
+        fuser.fuse(&OperationIr::Drop(TensorIr {
+            status: TensorStatus::ReadWrite,
+            ..extra
+        }));
+
+        assert_eq!(fuser.status(), FuserStatus::Open);
+        assert_eq!(fuser.len(), 3);
     }
 }

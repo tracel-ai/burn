@@ -473,17 +473,16 @@ impl Display for GroupLayout {
         // under another patience is not an answer to this autotune. A round without one races
         // every candidate, as layouts named before patience did.
         match self.patience {
-            Some(patience) => {
-                write!(
-                    f,
-                    "-patience{}x{}",
-                    patience.min_measured_count, patience.max_miss_count
-                )?;
-                if patience.wait_for_priority_drop {
-                    f.write_str("-band")?;
+            Some(patience) => write!(
+                f,
+                "-patience{}x{}{}",
+                patience.min_measured_count,
+                patience.max_miss_count,
+                match patience.wait_for_priority_drop {
+                    true => "-band",
+                    false => "",
                 }
-                Ok(())
-            }
+            ),
             None => Ok(()),
         }
     }

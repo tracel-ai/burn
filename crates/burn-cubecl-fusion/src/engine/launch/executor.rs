@@ -61,6 +61,7 @@ impl<'a> LaunchPlanExecutor<'a> {
 
         if num_writes == 0 {
             // Nothing to write, can skip execution.
+            self.drop_unused_handles(context);
             return Ok(tune_output);
         }
 
@@ -187,7 +188,18 @@ impl<'a> LaunchPlanExecutor<'a> {
             )
         })?;
 
+        self.drop_unused_handles(context);
         Ok(tune_output)
+    }
+
+    /// Removes handles for tensors dropped inside this trace only after the runner succeeds, so
+    /// rollback on a runner error still leaves every dropped operand handle intact for fallback.
+    fn drop_unused_handles(&self, context: &mut Context<CubeFusionHandle>) {
+        for id in self.resources.dropped.iter() {
+            if let Some(tensor_global) = context.tensors.get(id) {
+                context.handles.remove_handle(tensor_global.id);
+            }
+        }
     }
 }
 

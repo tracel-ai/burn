@@ -99,7 +99,7 @@ pub(super) fn listed(
         // The same, against a packed activation decoded first.
         .identified(
             group,
-            MatmulPackedTuneCandidate::of(
+            MatmulPackedTuneCandidate::of_activation_decoded(
                 PlaneShuffleMatmulRoutine,
                 PlaneShuffleMatmulRoutine::packed_settings(),
                 predictor,
@@ -109,7 +109,7 @@ pub(super) fn listed(
         )
         .identified(
             group,
-            MatmulPackedTuneCandidate::of(
+            MatmulPackedTuneCandidate::of_activation_decoded(
                 CubeShuffleMatmulRoutine,
                 CubeShuffleMatmulRoutine::packed_settings(hw),
                 predictor,
@@ -119,7 +119,7 @@ pub(super) fn listed(
         )
         .identified(
             group,
-            MatmulPackedTuneCandidate::of(
+            MatmulPackedTuneCandidate::of_activation_decoded(
                 CubeStagedMatmulRoutine,
                 CubeStagedMatmulRoutine.packed_one_step_settings(),
                 predictor,
