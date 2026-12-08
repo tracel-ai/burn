@@ -41,7 +41,6 @@ colored = "3.1.1"
 console_error_panic_hook = "0.1.7"
 crc32fast = "1.5.2"
 csv = "1.4.0"
-dashmap = "6.2.1"
 data-encoding = { version = "2.11.1", default-features = false, features = [
     "alloc",
 ] }
@@ -50,7 +49,6 @@ encoding_rs = "0.8.42"
 enumset = { version = "1.1.14", default-features = false }
 fake = "5.1.0"
 flate2 = "1.1.10"
-float-cmp = "0.10.0"
 futures = "0.3"
 futures-util = "0.3"
 gemm = { version = "0.19", default-features = false }
@@ -61,25 +59,17 @@ hound = "3.5.1"
 httpdate = "1.0.3"
 image = "0.25.10"
 indicatif = "0.18.6"
-insta = "1.48.0"
 # No `portmapper` (NAT port mapping) or `metrics` by default; applications can enable them.
 iroh = { version = "1.6.0", default-features = false, features = ["fast-apple-datapath", "tls-ring"] }
 iroh-relay = "1.6.0"
-js-sys = "0.3.106"
 libm = "0.2.16"
 log = { default-features = false, version = "0.4.34" }
-lzma-rust2 = "0.21.0"
-opentelemetry = "0.33.0"
-opentelemetry-aws = "0.21.0"
-opentelemetry-otlp = "0.33.0"
-opentelemetry_sdk = "0.33.0"
 parking_lot = { version = "0.13.0", default-features = false }
 paste = "1"
 planus = { version = "=1.1" }
 polars = { version = "0.55.2", features = ["lazy", "strings"] }
 # Dataset adapters only need the DataFrame types, not the query or file-format engines.
 polars-core = { version = "0.55.2", default-features = false }
-pretty_assertions = "1.4.1"
 proc-macro-crate = "3.5"
 proc-macro2 = "1.0.107"
 quote = "1.0.47"
@@ -146,7 +136,6 @@ text_placeholder = "0.5.1"
 #
 # The following packages disable the "std" feature for no_std compatibility
 #
-cfg-if = "1.0.5"
 derive-new = { version = "0.7.0", default-features = false }
 
 bon = "3.10.1"
@@ -172,7 +161,6 @@ socket2 = { version = "0.6.5", features = ["all"] }
 uuid = { version = "1.26.1", default-features = false }
 
 byteorder = { version = "1.5.0", default-features = false }
-libc = "0.2.189"
 nvml-wrapper = "0.13.0"
 sysinfo = "0.40.4"
 systemstat = "0.2.7"
@@ -227,11 +215,11 @@ burn-wgpu = { path = "crates/burn-wgpu", version = "0.23.0-pre.3", default-featu
 pytorch-reader = { path = "crates/pytorch-reader", version = "0.23.0-pre.3" }
 
 ### For the main burn branch. ###
-cubecl = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "88dce903cf26a7271073518f52b42967b3e3776e" }
-cubecl-common = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "88dce903cf26a7271073518f52b42967b3e3776e" }
-cubecl-environment = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "88dce903cf26a7271073518f52b42967b3e3776e" }
-cubecl-zspace = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "88dce903cf26a7271073518f52b42967b3e3776e" }
-cubek = { git = "https://github.com/tracel-ai/cubek", default-features = false, rev = "6651aa077631b0f9d80e6cb1fd3fd86f6504ea6f" }
+cubecl = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "b9c6439ebde8c6c2bda245cba06f3b5cb1d9e7eb" }
+cubecl-common = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "b9c6439ebde8c6c2bda245cba06f3b5cb1d9e7eb" }
+cubecl-environment = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "b9c6439ebde8c6c2bda245cba06f3b5cb1d9e7eb" }
+cubecl-zspace = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "b9c6439ebde8c6c2bda245cba06f3b5cb1d9e7eb" }
+cubek = { git = "https://github.com/tracel-ai/cubek", default-features = false, rev = "45d201b9cb803cfea13f75fe471187b2b14b1470" }
 ### For local development. ###
 # cubecl = { path = "../cubecl/crates/cubecl", default-features = false }
 # cubecl-common = { path = "../cubecl/crates/cubecl-common", default-features = false }
