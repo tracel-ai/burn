@@ -83,6 +83,14 @@ impl LayerNorm {
         }
     }
 
+    fn backward_bounds<const D: usize>(&self, input: &Tensor<D>) -> Bounds {
+        bounds::normalization_backward(
+            input,
+            Some(self.gamma.val()),
+            self.beta.as_ref().map(|beta| beta.val()),
+        )
+    }
+
     /// Applies the forward pass on the input tensor.
     ///
     /// See the [LayerNorm](LayerNorm) documentation for more information.
@@ -95,7 +103,7 @@ impl LayerNorm {
     /// # Panics
     ///
     /// Panics if the last axis of `input` is not `d_model`.
-    #[compute(bounds = Self::bounds)]
+    #[compute(bounds = Self::bounds, backward = Self::backward_bounds)]
     pub fn forward<const D: usize>(&self, input: Tensor<D>) -> Tensor<D> {
         let gamma = self.gamma.val();
         let [d_model] = gamma.dims();

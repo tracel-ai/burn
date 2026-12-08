@@ -83,17 +83,24 @@ impl Interpolate2d {
         options
     }
 
-    /// The floor for an interpolation alone: a resampling to the size it produces. Each output
+    /// How the interpolation maps `input`: a resampling to the size it produces. Each output
     /// element blends a few neighbours, below this model's resolution, and reads at least one
     /// position of its own along each dimension a downsampling shrinks.
-    fn bounds(&self, input: &Tensor<4>) -> Bounds {
+    fn windowing(&self, input: &Tensor<4>) -> Windowing<2> {
         let input_size = bounds::spatial(input);
         let output_size = interpolate_output_size(input_size, &self.options());
         Windowing {
             output_size,
             read_size: core::array::from_fn(|i| input_size[i].min(output_size[i])),
         }
-        .resampling(input)
+    }
+
+    fn bounds(&self, input: &Tensor<4>) -> Bounds {
+        self.windowing(input).resampling(input)
+    }
+
+    fn backward_bounds(&self, input: &Tensor<4>) -> Bounds {
+        self.windowing(input).resampling_backward(input)
     }
 
     /// Performs the forward pass of the interpolation module
@@ -121,7 +128,7 @@ impl Interpolate2d {
     /// let output = interpolate.forward(input);
     /// assert_eq!(output.dims(), [1, 3, 128, 128]);
     /// ```
-    #[compute(bounds = Self::bounds)]
+    #[compute(bounds = Self::bounds, backward = Self::backward_bounds)]
     pub fn forward(&self, input: Tensor<4>) -> Tensor<4> {
         interpolate(input, self.options())
     }

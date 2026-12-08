@@ -1,4 +1,4 @@
-use crate::modules::bounds::{self, Windows};
+use crate::modules::bounds::{self, Windowing, Windows};
 use burn::instrument::{Bounds, compute};
 use burn::tensor::module::avg_pool_output_size;
 use burn_core as burn;
@@ -110,15 +110,20 @@ impl AvgPool2d {
             .with_ceil_mode(self.ceil_mode)
     }
 
-    /// None where the pool cannot size its output, which it rejects.
-    fn bounds(&self, input: &Tensor<4>) -> Option<Bounds> {
+    /// How the pool's windows slide over `input`, or None where the pool cannot size its output,
+    /// which it rejects.
+    fn windowing(&self, input: &Tensor<4>) -> Option<Windowing<2>> {
         let options = self.options(input);
         let output_size = avg_pool_output_size(bounds::spatial(input), &options)?;
-        Some(
-            Windows::avg_pool(&options)
-                .over(input, output_size)
-                .resampling(input),
-        )
+        Some(Windows::avg_pool(&options).over(input, output_size))
+    }
+
+    fn bounds(&self, input: &Tensor<4>) -> Option<Bounds> {
+        Some(self.windowing(input)?.resampling(input))
+    }
+
+    fn backward_bounds(&self, input: &Tensor<4>) -> Option<Bounds> {
+        Some(self.windowing(input)?.resampling_backward(input))
     }
 
     /// Applies the forward pass on the input tensor.
@@ -129,7 +134,7 @@ impl AvgPool2d {
     ///
     /// - input: `[batch_size, channels, height_in, width_in]`
     /// - output: `[batch_size, channels, height_out, width_out]`
-    #[compute(bounds = Self::bounds)]
+    #[compute(bounds = Self::bounds, backward = Self::backward_bounds)]
     pub fn forward(&self, input: Tensor<4>) -> Tensor<4> {
         let options = self.options(&input);
         avg_pool2d(input, options)
@@ -141,6 +146,28 @@ mod tests {
     use super::*;
     use burn::tensor::{Device, TensorData, Tolerance};
     use rstest::rstest;
+
+    /// The 2x2 output's gradient is read and the 4x4 input's written whole.
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_pool_backward_reads_the_outputs_gradient_and_writes_the_inputs() {
+        let device = Device::default().autodiff();
+        let pool = AvgPool2dConfig::new([2, 2]).with_strides([2, 2]).init();
+        let input = Tensor::<4>::zeros([1, 1, 4, 4], &device).require_grad();
+
+        let recorded = crate::recording::recorded(|| {
+            drop(pool.forward(input).sum().backward());
+        });
+
+        assert_eq!(
+            recorded.declared_again("avg pool2d"),
+            Some(Bounds {
+                read: 4 * 4,
+                write: 16 * 4,
+                flops: 0,
+            })
+        );
+    }
 
     #[test]
     fn same_with_even_kernel_uses_asymmetric_padding() {

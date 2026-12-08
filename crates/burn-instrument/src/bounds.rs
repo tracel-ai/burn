@@ -63,7 +63,8 @@ impl Bounds {
     pub fn moves_within(self, ceiling: Bounds) -> bool {
         self.read <= ceiling.read && self.write <= ceiling.write
     }
-    /// The bounds of this component's backward.
+    /// The bounds of this component's backward, where it declares none of its own with
+    /// `#[compute(backward = ...)]`.
     ///
     /// # Assumptions
     ///
@@ -108,6 +109,19 @@ pub fn tensor_bytes<const D: usize, K: Basic>(tensor: &Tensor<D, K>) -> u64 {
     stored_bytes(&dims_priced(tensor, lead_share_priced()), tensor.dtype())
 }
 
+/// The bytes of the gradient a backward computes for `tensor`: its [`tensor_bytes`] where
+/// autodiff tracks it, and `0` where it does not, as for a frozen weight or an input that needs no
+/// gradient.
+///
+/// A component's backward bounds read it for each tensor it was handed, since autodiff computes
+/// only the gradients the graph needs.
+pub fn gradient_bytes<const D: usize>(tensor: &Tensor<D>) -> u64 {
+    #[cfg(feature = "instrument")]
+    return u64::from(tensor.is_tracked()) * tensor_bytes(tensor);
+    #[cfg(not(feature = "instrument"))]
+    tensor_bytes(tensor)
+}
+
 /// The shape [`Bounds`] are declared from: `tensor`'s, or while the lead's share is priced
 /// ([`pricing_lead`]), its shard on the lead, as [`Tensor::shard_dims`] gives it.
 ///
@@ -139,9 +153,25 @@ fn stored_bytes(dims: &[usize], dtype: DType) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use burn_tensor::Device;
     use burn_tensor::quantization::{QuantScheme, QuantStore, QuantValue};
 
-    /// Each row of a `[3, 3]` 4-bit tensor packs into a word of its own, and its scale follows.
+    #[cfg(feature = "instrument")]
+    #[test]
+    fn a_tracked_tensor_has_a_gradient_as_large_as_it() {
+        let tracked = Tensor::<1>::ones([4], &Device::flex().autodiff()).require_grad();
+
+        assert_eq!(gradient_bytes(&tracked), 16);
+    }
+
+    #[cfg(feature = "instrument")]
+    #[test]
+    fn an_untracked_tensor_has_no_gradient() {
+        let untracked = Tensor::<1>::ones([4], &Device::flex().autodiff());
+
+        assert_eq!(gradient_bytes(&untracked), 0);
+    }
+
     #[test]
     fn a_backward_reads_what_the_forward_moved_and_writes_its_inputs() {
         let forward = Bounds {
@@ -160,6 +190,7 @@ mod tests {
         );
     }
 
+    /// Each row of a `[3, 3]` 4-bit tensor packs into a word of its own, and its scale follows.
     #[test]
     fn a_packed_tensor_occupies_its_padded_words_and_its_scale() {
         let scheme = QuantScheme::default()

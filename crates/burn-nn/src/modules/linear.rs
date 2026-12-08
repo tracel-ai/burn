@@ -135,6 +135,17 @@ impl Linear {
         }
     }
 
+    /// The weight's gradient reads the whole input.
+    fn backward_bounds<const D: usize>(&self, input: &Tensor<D>) -> Bounds {
+        bounds::product_backward(
+            self.bounds(input),
+            input,
+            instrument::tensor_bytes(input),
+            &self.weight.val(),
+            &self.bias,
+        )
+    }
+
     /// Applies the forward pass on the input tensor.
     ///
     /// # Arguments
@@ -153,7 +164,7 @@ impl Linear {
     /// # Panics
     ///
     /// Panics if the last axis of `input` is not `d_input`.
-    #[compute(bounds = Self::bounds)]
+    #[compute(bounds = Self::bounds, backward = Self::backward_bounds)]
     pub fn forward<const D: usize>(&self, input: Tensor<D>) -> Tensor<D> {
         let weight = self.weight.val();
         let [d_input, _] = weight.dims();
@@ -189,6 +200,76 @@ mod tests {
     use burn::tensor::Tolerance;
     use burn::tensor::{Shape, TensorData};
     type FT = f32;
+
+    /// The floor of a `[2, 5, 3]` input projected to 4 features, forward then backward.
+    #[cfg(feature = "std")]
+    fn projected_backward(linear: &Linear, input: Tensor<3>) -> Option<Bounds> {
+        let recorded = crate::recording::recorded(|| {
+            drop(linear.forward(input).sum().backward());
+        });
+        recorded.declared_again("linear")
+    }
+
+    // The bytes of the `[2, 5, 3]` input, the `[3, 4]` weight, the bias and the `[2, 5, 4]`
+    // output, and the forward's flops.
+    const INPUT_BYTES: u64 = 30 * 4;
+    const WEIGHT_BYTES: u64 = 12 * 4;
+    const BIAS_BYTES: u64 = 4 * 4;
+    const OUTPUT_BYTES: u64 = 40 * 4;
+    const FORWARD_FLOPS: u64 = 2 * 2 * 5 * 3 * 4;
+
+    /// The input's gradient reads the weight and the weight's reads the input, each at the
+    /// forward's arithmetic.
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_projection_backward_computes_every_gradient() {
+        let device = Device::default().autodiff();
+        let linear = LinearConfig::new(3, 4).init(&device);
+        let input = Tensor::<3>::zeros([2, 5, 3], &device).require_grad();
+
+        assert_eq!(
+            projected_backward(&linear, input),
+            Some(Bounds {
+                read: OUTPUT_BYTES + WEIGHT_BYTES + INPUT_BYTES,
+                write: INPUT_BYTES + WEIGHT_BYTES + BIAS_BYTES,
+                flops: 2 * FORWARD_FLOPS,
+            })
+        );
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_frozen_projection_backward_computes_only_the_inputs_gradient() {
+        let device = Device::default().autodiff();
+        let linear = LinearConfig::new(3, 4).init(&device).no_grad();
+        let input = Tensor::<3>::zeros([2, 5, 3], &device).require_grad();
+
+        assert_eq!(
+            projected_backward(&linear, input),
+            Some(Bounds {
+                read: OUTPUT_BYTES + WEIGHT_BYTES,
+                write: INPUT_BYTES,
+                flops: FORWARD_FLOPS,
+            })
+        );
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_projection_backward_skips_an_input_that_needs_no_gradient() {
+        let device = Device::default().autodiff();
+        let linear = LinearConfig::new(3, 4).init(&device);
+        let input = Tensor::<3>::zeros([2, 5, 3], &device);
+
+        assert_eq!(
+            projected_backward(&linear, input),
+            Some(Bounds {
+                read: OUTPUT_BYTES + INPUT_BYTES,
+                write: WEIGHT_BYTES + BIAS_BYTES,
+                flops: FORWARD_FLOPS,
+            })
+        );
+    }
 
     /// A projection reads its input, weight and bias and writes its output once, at two flops
     /// per multiply-add of every row.

@@ -2,7 +2,7 @@ use crate::Initializer;
 use alloc::format;
 
 use crate::modules::bounds;
-use burn::instrument::{Bounds, compute};
+use burn::instrument::{self, Bounds, compute};
 use burn::tensor::module::conv_transpose_output_size;
 use burn_core as burn;
 
@@ -161,6 +161,17 @@ impl ConvTranspose3d {
         ))
     }
 
+    /// The weight's gradient reads the whole input.
+    fn backward_bounds(&self, input: &Tensor<5>) -> Option<Bounds> {
+        Some(bounds::product_backward(
+            self.bounds(input)?,
+            input,
+            instrument::tensor_bytes(input),
+            &self.weight.val(),
+            &self.bias,
+        ))
+    }
+
     /// Applies the forward pass on the input tensor.
     ///
     /// See also [conv_transpose3d](burn::tensor::module::conv_transpose3d).
@@ -169,7 +180,7 @@ impl ConvTranspose3d {
     ///
     /// - input: `[batch_size, channels_in, depth_in, height_in, width_in]`
     /// - output: `[batch_size, channels_out, depth_out, height_out, width_out]`
-    #[compute(bounds = Self::bounds)]
+    #[compute(bounds = Self::bounds, backward = Self::backward_bounds)]
     pub fn forward(&self, input: Tensor<5>) -> Tensor<5> {
         conv_transpose3d(
             input,

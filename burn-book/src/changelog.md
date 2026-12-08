@@ -342,6 +342,23 @@ Reports also include the measured cost of a kernel launch.
   ([#6612](https://github.com/tracel-ai/burn/pull/6612))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
+- The backward is timed by component: each kernel of a backward is recorded under the components
+  its forward operation ran in, nested below the component open around the backward, instead of
+  all under that one. `#[compute(backward = ...)]` declares the floor of a component's backward,
+  written as `bounds` is; without it, the floor is derived from the forward's bounds
+  (`Bounds::backward`). `gradient_bytes` reads whether autodiff computes a tensor's gradient, so
+  a backward floor counts only those. The projection, convolution, normalization, pool and
+  interpolation layers declare theirs: a frozen weight or an input that needs no gradient lowers
+  it. A forward that checkpointing recomputes counts toward the backward step that needs it.
+  ([#6713](https://github.com/tracel-ai/burn/pull/6713))
+  [@Charles23R](https://github.com/Charles23R)
+
+- `burn_autodiff::scope` lets a profiler place each backward step in the scope its forward
+  operation was recorded in: an installed `ScopeCapturer` captures a `StepScope` as each operation
+  is recorded, and its `StepPlacer` enters that scope before each step of a backward runs.
+  ([#6713](https://github.com/tracel-ai/burn/pull/6713))
+  [@Charles23R](https://github.com/Charles23R)
+
 #### Flex SIMD operations
 
 - Speed up Flex CPU F32 `exp`, `sigmoid`, and `softmax` with a SIMD `exp` within 2 ulp of libm, and

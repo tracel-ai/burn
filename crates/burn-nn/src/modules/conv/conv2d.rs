@@ -1,7 +1,7 @@
 use crate::Initializer;
 use alloc::format;
 
-use crate::modules::bounds::{self, Windows};
+use crate::modules::bounds::{self, Windowing, Windows};
 use burn::instrument::{Bounds, compute};
 use burn::tensor::module::conv_output_size;
 use burn_core as burn;
@@ -164,13 +164,33 @@ impl Conv2d {
         )
     }
 
-    /// None where the convolution cannot size its output, which it rejects.
-    fn bounds(&self, input: &Tensor<4>) -> Option<Bounds> {
+    /// How the kernel's windows slide over `input`, or None where the convolution cannot size its
+    /// output, which it rejects.
+    fn windowing(&self, input: &Tensor<4>) -> Option<Windowing<2>> {
         let options = self.options(input);
+        let output_size = conv_output_size(bounds::spatial(input), &self.weight.shape(), &options)?;
+        Some(Windows::convolution(self.kernel_size, &options).over(input, output_size))
+    }
+
+    fn bounds(&self, input: &Tensor<4>) -> Option<Bounds> {
+        Some(
+            self.windowing(input)?
+                .convolution(input, &self.weight.val(), &self.bias),
+        )
+    }
+
+    /// The weight's gradient reads the input at the positions the windows read.
+    fn backward_bounds(&self, input: &Tensor<4>) -> Option<Bounds> {
+        let windowing = self.windowing(input)?;
         let weight = self.weight.val();
-        let output_size = conv_output_size(bounds::spatial(input), &weight.shape(), &options)?;
-        let windowing = Windows::convolution(self.kernel_size, &options).over(input, output_size);
-        Some(windowing.convolution(input, &weight, &self.bias))
+        let forward = windowing.convolution(input, &weight, &self.bias);
+        Some(bounds::product_backward(
+            forward,
+            input,
+            windowing.read(input),
+            &weight,
+            &self.bias,
+        ))
     }
 
     /// Applies the forward pass on the input tensor.
@@ -194,7 +214,7 @@ impl Conv2d {
     ///
     /// println!("{:?}", y.dims()); // [1, 8, 26, 26]
     /// ```
-    #[compute(bounds = Self::bounds)]
+    #[compute(bounds = Self::bounds, backward = Self::backward_bounds)]
     pub fn forward(&self, input: Tensor<4>) -> Tensor<4> {
         let options = self.options(&input);
         conv2d(
@@ -234,6 +254,33 @@ mod tests {
         assert_eq!(
             recorded.declared("conv2d").map(|bounds| bounds.read),
             Some((2 * 2 + 1) * 4)
+        );
+    }
+
+    /// The weight's gradient reads the 2x2 positions of the 4x4 input the windows cover, and the
+    /// input's gradient is written whole.
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_strided_convolution_backward_reads_the_positions_its_windows_cover() {
+        let device = Device::default().autodiff();
+        let conv = Conv2dConfig::new([1, 1], [1, 1])
+            .with_stride([2, 2])
+            .with_bias(false)
+            .init(&device);
+        let input = Tensor::<4>::zeros([1, 1, 4, 4], &device).require_grad();
+
+        let recorded = crate::recording::recorded(|| {
+            drop(conv.forward(input).sum().backward());
+        });
+
+        // The output's gradient and the positions read, 2x2 each, and the 1x1 weight.
+        assert_eq!(
+            recorded.declared_again("conv2d"),
+            Some(Bounds {
+                read: (4 + 1 + 4) * 4,
+                write: (16 + 1) * 4,
+                flops: 2 * 2 * 4,
+            })
         );
     }
 

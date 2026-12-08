@@ -23,6 +23,64 @@ pub(crate) fn optional_parameter<const D: usize>(parameter: &Option<Param<Tensor
         .map_or(0, |parameter| instrument::tensor_bytes(&parameter.val()))
 }
 
+/// The bytes of the gradient a backward computes for a parameter a module may not have.
+pub(crate) fn optional_gradient<const D: usize>(parameter: &Option<Param<Tensor<D>>>) -> u64 {
+    parameter
+        .as_ref()
+        .map_or(0, |parameter| instrument::gradient_bytes(&parameter.val()))
+}
+
+/// The floor for the backward of a product of `input` and `weight` alone, a projection's or a
+/// convolution's, from `forward`, its forward's floor: read the gradient of the output once, the
+/// weight where the input's gradient is computed and the `input_read` bytes of the input where
+/// the weight's is, and write each gradient autodiff computes. Each of the two gradients does the
+/// forward's arithmetic; the bias's is a sum, below this model's resolution.
+pub(crate) fn product_backward<const D: usize, const W: usize>(
+    forward: Bounds,
+    input: &Tensor<D>,
+    input_read: u64,
+    weight: &Tensor<W>,
+    bias: &Option<Param<Tensor<1>>>,
+) -> Bounds {
+    let input_gradient = instrument::gradient_bytes(input);
+    let weight_gradient = instrument::gradient_bytes(weight);
+    // 1 where the gradient is computed, 0 where autodiff skips it.
+    let [input_computed, weight_computed] =
+        [input_gradient, weight_gradient].map(|bytes| u64::from(bytes > 0));
+    Bounds {
+        read: forward.write
+            + input_computed * instrument::tensor_bytes(weight)
+            + weight_computed * input_read,
+        write: input_gradient + weight_gradient + optional_gradient(bias),
+        flops: (input_computed + weight_computed) * forward.flops,
+    }
+}
+
+/// The floor for the backward of normalizing `input` alone: read the gradient of the output
+/// once, the input where the gradient of the input or of the `scale` is computed, the scale where
+/// the input's is, and write each gradient autodiff computes. As in the forward, the statistics
+/// are passes over the same bytes, so no arithmetic is declared.
+pub(crate) fn normalization_backward<const D: usize>(
+    input: &Tensor<D>,
+    scale: Option<Tensor<1>>,
+    shift: Option<Tensor<1>>,
+) -> Bounds {
+    let input_gradient = instrument::gradient_bytes(input);
+    let scale_gradient = scale.as_ref().map_or(0, instrument::gradient_bytes);
+    let shift_gradient = shift.as_ref().map_or(0, instrument::gradient_bytes);
+    let reads_input = u64::from(input_gradient + scale_gradient > 0);
+    let reads_scale = u64::from(input_gradient > 0);
+    // The output's gradient is as large as the input.
+    let gradient = instrument::tensor_bytes(input);
+    Bounds {
+        read: gradient
+            + reads_input * gradient
+            + reads_scale * scale.as_ref().map_or(0, instrument::tensor_bytes),
+        write: input_gradient + scale_gradient + shift_gradient,
+        flops: 0,
+    }
+}
+
 /// The bytes of every parameter of `module`, at the widths they are stored in: what a composite
 /// reads once of the modules under it.
 pub(crate) fn parameters<M: Module>(module: &M) -> u64 {
@@ -142,6 +200,17 @@ impl<const N: usize> Windowing<N> {
         }
     }
 
+    /// The floor for the backward of resampling `input` this way alone: read the gradient of the
+    /// output once, and write the input's once, every position included. A max pool's backward
+    /// also reads where each maximum was, which this does not count.
+    pub(crate) fn resampling_backward<const D: usize>(&self, input: &Tensor<D>) -> Bounds {
+        Bounds {
+            read: self.resampling(input).write,
+            write: instrument::gradient_bytes(input),
+            flops: 0,
+        }
+    }
+
     /// The floor for convolving `input` this way alone: read the positions it reads and the
     /// parameters once, write the output once, each output element multiply-adding one output
     /// channel's kernel over its window.
@@ -164,7 +233,7 @@ impl<const N: usize> Windowing<N> {
     }
 
     /// The bytes of `input` at the positions read, every leading index included.
-    fn read<const D: usize>(&self, input: &Tensor<D>) -> u64 {
+    pub(crate) fn read<const D: usize>(&self, input: &Tensor<D>) -> u64 {
         match elements(&input.dims()[D - N..]) {
             0 => 0,
             spatial => {

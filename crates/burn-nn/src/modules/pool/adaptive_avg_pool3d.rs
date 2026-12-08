@@ -50,14 +50,21 @@ impl AdaptiveAvgPool3dConfig {
 }
 
 impl AdaptiveAvgPool3d {
-    /// The floor for an adaptive pool alone: a resampling to its configured size.
-    fn bounds(&self, input: &Tensor<5>) -> Bounds {
+    /// How the pool's windows cover `input`: a resampling to its configured size.
+    fn windowing(&self, input: &Tensor<5>) -> Windowing<3> {
         Windowing {
             output_size: self.output_size,
             // The windows cover the whole input.
             read_size: bounds::spatial(input),
         }
-        .resampling(input)
+    }
+
+    fn bounds(&self, input: &Tensor<5>) -> Bounds {
+        self.windowing(input).resampling(input)
+    }
+
+    fn backward_bounds(&self, input: &Tensor<5>) -> Bounds {
+        self.windowing(input).resampling_backward(input)
     }
 
     /// Applies the forward pass on the input tensor.
@@ -68,7 +75,7 @@ impl AdaptiveAvgPool3d {
     ///
     /// - input: `[batch_size, channels, depth_in, height_in, width_in]`
     /// - output: `[batch_size, channels, depth_out, height_out, width_out]`
-    #[compute(bounds = Self::bounds)]
+    #[compute(bounds = Self::bounds, backward = Self::backward_bounds)]
     pub fn forward(&self, input: Tensor<5>) -> Tensor<5> {
         adaptive_avg_pool3d(input, self.output_size)
     }

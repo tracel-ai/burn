@@ -1,4 +1,4 @@
-use crate::modules::bounds::{self, Windows};
+use crate::modules::bounds::{self, Windowing, Windows};
 use burn::instrument::{Bounds, compute};
 use burn::tensor::module::avg_pool_output_size;
 use burn_core as burn;
@@ -107,15 +107,20 @@ impl AvgPool1d {
             .with_ceil_mode(self.ceil_mode)
     }
 
-    /// None where the pool cannot size its output, which it rejects.
-    fn bounds(&self, input: &Tensor<3>) -> Option<Bounds> {
+    /// How the pool's windows slide over `input`, or None where the pool cannot size its output,
+    /// which it rejects.
+    fn windowing(&self, input: &Tensor<3>) -> Option<Windowing<1>> {
         let options = self.options(input);
         let output_size = avg_pool_output_size(bounds::spatial(input), &options)?;
-        Some(
-            Windows::avg_pool(&options)
-                .over(input, output_size)
-                .resampling(input),
-        )
+        Some(Windows::avg_pool(&options).over(input, output_size))
+    }
+
+    fn bounds(&self, input: &Tensor<3>) -> Option<Bounds> {
+        Some(self.windowing(input)?.resampling(input))
+    }
+
+    fn backward_bounds(&self, input: &Tensor<3>) -> Option<Bounds> {
+        Some(self.windowing(input)?.resampling_backward(input))
     }
 
     /// Applies the forward pass on the input tensor.
@@ -126,7 +131,7 @@ impl AvgPool1d {
     ///
     /// - input: `[batch_size, channels, length_in]`
     /// - output: `[batch_size, channels, length_out]`
-    #[compute(bounds = Self::bounds)]
+    #[compute(bounds = Self::bounds, backward = Self::backward_bounds)]
     pub fn forward(&self, input: Tensor<3>) -> Tensor<3> {
         let options = self.options(&input);
         avg_pool1d(input, options)

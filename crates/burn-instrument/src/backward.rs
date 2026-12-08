@@ -12,7 +12,7 @@ use std::sync::Arc;
 use burn_autodiff::scope::{ScopeCapturer, StepPlacer, StepScope};
 
 use crate::open::{OpenComponent, innermost_open, path_to};
-use crate::{Bounds, Declaration, Tag, observing};
+use crate::{Declaration, Tag, observing};
 
 /// Captures the innermost component each operation is recorded in.
 pub struct ComponentScopeCapturer;
@@ -47,7 +47,12 @@ struct ComponentStepPlacer {
 
 impl StepPlacer for ComponentStepPlacer {
     fn place(&mut self, scope: Option<&StepScope>) {
-        let recorded = scope.and_then(|scope| scope.clone().downcast::<OpenComponent>().ok());
+        let recorded = scope.map(|scope| {
+            scope
+                .clone()
+                .downcast::<OpenComponent>()
+                .expect("a placer is given only the scopes its own capturer captured")
+        });
         let path = path_to(recorded);
         let below = &path[shared(&path, &self.around)..];
         let kept = shared(below, self.entered.iter().map(|(component, _)| component));
@@ -60,9 +65,8 @@ impl StepPlacer for ComponentStepPlacer {
             // A component's backward is entered again each time its steps resume after another
             // component's. Only the first entry declares the bounds, so they count once.
             let bounds = component
-                .bounds
-                .filter(|_| self.declared.insert(ComponentKey(component.clone())))
-                .map(Bounds::backward);
+                .backward
+                .filter(|_| self.declared.insert(ComponentKey(component.clone())));
             let tag = observing.enter_priced(Declaration {
                 label: &component.label,
                 variant: component.variant.as_deref(),
@@ -145,6 +149,52 @@ mod tests {
         #[compute(label = "double", bounds = Self::bounds)]
         fn forward(&self, x: Tensor<1>) -> Tensor<1> {
             x * 2.0
+        }
+    }
+
+    /// Triples its input, with a backward floor of its own priced for the device and for the lead
+    /// alike.
+    struct Tripler;
+
+    impl Tripler {
+        fn bounds(&self, _x: &Tensor<1>) -> Bounds {
+            Bounds {
+                read: 8,
+                write: 4,
+                flops: 2,
+            }
+        }
+
+        fn backward_bounds(&self, _x: &Tensor<1>) -> Bounds {
+            crate::pricing_lead();
+            Bounds {
+                read: 4,
+                write: 2,
+                flops: 0,
+            }
+        }
+
+        #[compute(label = "triple", bounds = Self::bounds, backward = Self::backward_bounds)]
+        fn forward(&self, x: Tensor<1>) -> Tensor<1> {
+            x * 3.0
+        }
+    }
+
+    /// Halves its input, with a backward floor of its own that does not price the lead's share.
+    struct Halver;
+
+    impl Halver {
+        fn backward_bounds(&self, _x: &Tensor<1>) -> Bounds {
+            Bounds {
+                read: 4,
+                write: 2,
+                flops: 0,
+            }
+        }
+
+        #[compute(label = "halve", backward = Self::backward_bounds)]
+        fn forward(&self, x: Tensor<1>) -> Tensor<1> {
+            x * 0.5
         }
     }
 
@@ -234,6 +284,36 @@ mod tests {
         });
 
         assert_eq!(run.events()[3], "+double:-:20");
+    }
+
+    #[test]
+    fn a_layer_backward_declares_its_own_backward_bounds() {
+        let run = entered(|| {
+            let loss = Tripler.forward(leaf()).sum();
+            Step.backward(loss);
+        });
+
+        assert_eq!(run.events()[3], "+triple:-:6");
+    }
+
+    #[test]
+    fn a_layer_backward_keeps_its_own_bounds_priced_at_the_lead() {
+        let run = entered_at_lead(|| {
+            let loss = Tripler.forward(leaf()).sum();
+            Step.backward(loss);
+        });
+
+        assert_eq!(run.events()[3], "+triple:-:6");
+    }
+
+    #[test]
+    fn a_layer_backward_drops_its_own_bounds_not_priced_at_the_lead() {
+        let run = entered_at_lead(|| {
+            let loss = Halver.forward(leaf()).sum();
+            Step.backward(loss);
+        });
+
+        assert_eq!(run.events()[3], "+halve:-:-");
     }
 
     /// `join` is entered again after `branch`'s step, and declares its bounds on its first entry

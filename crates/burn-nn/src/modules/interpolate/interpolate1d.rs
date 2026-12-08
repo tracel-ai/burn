@@ -83,17 +83,24 @@ impl Interpolate1d {
         options
     }
 
-    /// The floor for an interpolation alone: a resampling to the length it produces. Each output
+    /// How the interpolation maps `input`: a resampling to the length it produces. Each output
     /// element blends a few neighbours, below this model's resolution, and reads at least one
     /// position of its own where it downsamples.
-    fn bounds(&self, input: &Tensor<3>) -> Bounds {
+    fn windowing(&self, input: &Tensor<3>) -> Windowing<1> {
         let [length] = bounds::spatial(input);
         let [_, output_length] = interpolate_output_size([1, length], &self.options());
         Windowing {
             output_size: [output_length],
             read_size: [length.min(output_length)],
         }
-        .resampling(input)
+    }
+
+    fn bounds(&self, input: &Tensor<3>) -> Bounds {
+        self.windowing(input).resampling(input)
+    }
+
+    fn backward_bounds(&self, input: &Tensor<3>) -> Bounds {
+        self.windowing(input).resampling_backward(input)
     }
 
     /// Performs the forward pass of the 1D interpolation module
@@ -121,7 +128,7 @@ impl Interpolate1d {
     /// let output = interpolate.forward(input);
     /// assert_eq!(output.dims(), [1, 3, 128]);
     /// ```
-    #[compute(bounds = Self::bounds)]
+    #[compute(bounds = Self::bounds, backward = Self::backward_bounds)]
     pub fn forward(&self, input: Tensor<3>) -> Tensor<3> {
         // Use the interpolate operation to resize the temporal input tensor
         // by adding a new dimension for the interpolation axis

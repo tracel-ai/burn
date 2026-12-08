@@ -1,4 +1,5 @@
 use crate::Initializer;
+use crate::modules::bounds;
 use burn::tensor::DType;
 
 use burn::tensor::assert_shape;
@@ -72,6 +73,10 @@ impl RmsNorm {
         }
     }
 
+    fn backward_bounds<const D: usize>(&self, x: &Tensor<D>) -> Bounds {
+        bounds::normalization_backward(x, Some(self.gamma.val()), None)
+    }
+
     /// Applies the forward pass on the input tensor.
     ///
     /// See the [RmsNorm](RmsNorm) documentation for more information.
@@ -84,7 +89,7 @@ impl RmsNorm {
     /// # Panics
     ///
     /// Panics if the last axis of `x` is not `d_model`.
-    #[compute(bounds = Self::bounds)]
+    #[compute(bounds = Self::bounds, backward = Self::backward_bounds)]
     pub fn forward<const D: usize>(&self, x: Tensor<D>) -> Tensor<D> {
         let [d_model] = self.gamma.shape().dims();
         assert_shape!(x, [.., d_model]);

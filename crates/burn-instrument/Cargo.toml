@@ -30,7 +30,7 @@ std = [
 # Installing an observer, which arms every annotated method: without it, `observing()` is always
 # `None` and an annotation compiles to the method's body, so a library annotates its components
 # without costing a build that never measures. Off in burn unless its `instrument` feature asks.
-instrument = ["std", "dep:burn-autodiff", "burn-autodiff/std"]
+instrument = ["std", "dep:burn-autodiff", "burn-autodiff/std", "burn-tensor/autodiff"]
 # The device's peaks, and with `instrument` the collector, which reads a cubecl runtime's launches.
 # A runtime enables it, so it must not arm the annotations on its own.
 cubecl = ["std", "dep:cubecl", "dep:cubecl-common", "burn-tensor/cubecl"]

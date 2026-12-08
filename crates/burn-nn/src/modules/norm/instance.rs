@@ -93,6 +93,14 @@ impl InstanceNorm {
         }
     }
 
+    fn backward_bounds<const D: usize>(&self, input: &Tensor<D>) -> Bounds {
+        bounds::normalization_backward(
+            input,
+            self.gamma.as_ref().map(|gamma| gamma.val()),
+            self.beta.as_ref().map(|beta| beta.val()),
+        )
+    }
+
     /// Applies the forward pass on the input tensor.
     ///
     /// See also [InstanceNormConfig](InstanceNormConfig) for more information.
@@ -105,7 +113,7 @@ impl InstanceNorm {
     /// # Panics
     ///
     /// Panics if the input has rank < 2 or its second axis is not `num_channels`.
-    #[compute(bounds = Self::bounds)]
+    #[compute(bounds = Self::bounds, backward = Self::backward_bounds)]
     pub fn forward<const D: usize>(&self, input: Tensor<D>) -> Tensor<D> {
         assert_shape!(input, [_, self.num_channels, ..]);
 

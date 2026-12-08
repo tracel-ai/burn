@@ -98,6 +98,9 @@ std::thread_local! {
     static LEAD_ASKED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     /// Whether the bounds of the entry about to be made passed [`LeadPricing::priced`].
     static LEAD_FLOOR: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    /// Whether the backward bounds of the entry about to be made passed
+    /// [`LeadPricing::priced_backward`].
+    static LEAD_BACKWARD_FLOOR: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
 /// Whether the bounds being evaluated price the lead's share: the work of the first member of a
@@ -139,6 +142,15 @@ fn take_lead_floor() -> bool {
     false
 }
 
+/// Whether the entry being made has a lead floor for its backward, which only the next entry may
+/// claim.
+fn take_lead_backward_floor() -> bool {
+    #[cfg(feature = "instrument")]
+    return LEAD_BACKWARD_FLOOR.with(|floor| floor.replace(false));
+    #[cfg(not(feature = "instrument"))]
+    false
+}
+
 /// What `price` returns with the lead's share priced, as a component's bounds are in the lead's
 /// pricing run of a sharded compute device: how a floor's share at the lead is read outside an
 /// instrumented run, as a test of it does.
@@ -163,13 +175,32 @@ impl LeadPricing {
     /// `bounds`, where their evaluation asked [`pricing_lead`], as the floor of the next entry.
     pub fn priced(self, bounds: Option<Bounds>) -> Option<Bounds> {
         #[cfg(feature = "instrument")]
-        return bounds.filter(|_| {
-            let asked = LEAD_ASKED.with(core::cell::Cell::get);
-            LEAD_FLOOR.with(|floor| floor.set(asked));
-            asked
-        });
+        return self.priced_as(bounds, &LEAD_FLOOR);
         #[cfg(not(feature = "instrument"))]
         return bounds.and(None);
+    }
+
+    /// `bounds`, where their evaluation asked [`pricing_lead`], as the floor of the next entry's
+    /// backward.
+    pub fn priced_backward(self, bounds: Option<Bounds>) -> Option<Bounds> {
+        #[cfg(feature = "instrument")]
+        return self.priced_as(bounds, &LEAD_BACKWARD_FLOOR);
+        #[cfg(not(feature = "instrument"))]
+        return bounds.and(None);
+    }
+}
+
+#[cfg(feature = "instrument")]
+impl LeadPricing {
+    /// `bounds`, where their evaluation asked [`pricing_lead`], marked in `floor` as kept.
+    fn priced_as(
+        self,
+        bounds: Option<Bounds>,
+        floor: &'static std::thread::LocalKey<core::cell::Cell<bool>>,
+    ) -> Option<Bounds> {
+        let asked = LEAD_ASKED.with(core::cell::Cell::get);
+        floor.with(|floor| floor.set(asked));
+        bounds.filter(|_| asked)
     }
 }
 
@@ -261,8 +292,26 @@ impl Observing {
     /// where `#[compute]` priced them at the lead's share: an entry made by hand has no lead floor.
     #[inline]
     pub fn enter(self, declared: Declaration<'_>) -> Tag {
-        self.enter_keeping(declared, |observer| {
-            take_lead_floor() || !observer.prices_lead()
+        self.enter_keeping(declared, |observer, bounds| {
+            let kept = bounds.filter(|_| take_lead_floor() || !observer.prices_lead());
+            (kept, kept.map(Bounds::backward))
+        })
+    }
+
+    /// Open a tag for the component being entered, as [`enter`](Self::enter) does, with
+    /// `backward` as the bounds of its backward rather than [`Bounds::backward`] of its own.
+    ///
+    /// In the lead's pricing run of a sharded compute device, `backward` is kept only where
+    /// `#[compute]` priced it at the lead's share.
+    #[inline]
+    pub fn enter_with_backward(self, declared: Declaration<'_>, backward: Option<Bounds>) -> Tag {
+        self.enter_keeping(declared, |observer, bounds| {
+            let lead = observer.prices_lead();
+            let kept = bounds.filter(|_| take_lead_floor() || !lead);
+            (
+                kept,
+                backward.filter(|_| take_lead_backward_floor() || !lead),
+            )
         })
     }
 
@@ -315,28 +364,30 @@ impl Observing {
 
 impl Observing {
     /// Opens a tag for `declared` with its bounds kept as they are, the lead's share already
-    /// priced where the lead is: a backward's bounds, derived from its forward's.
+    /// priced where the lead is: a backward's bounds, declared by its forward. Its own backward,
+    /// a backward of a backward, has no bounds.
     #[cfg(feature = "instrument")]
     pub(crate) fn enter_priced(self, declared: Declaration<'_>) -> Tag {
-        self.enter_keeping(declared, |_| true)
+        self.enter_keeping(declared, |_, bounds| (bounds, None))
     }
 
-    /// Opens a tag for `declared`, with its bounds where `keeps` says so of the observer.
+    /// Opens a tag for `declared`, with the bounds `kept` keeps of the declared ones for the
+    /// observer, and the bounds of its backward.
     fn enter_keeping(
         self,
         declared: Declaration<'_>,
-        keeps: impl FnOnce(&dyn ComponentObserver) -> bool,
+        kept: impl FnOnce(&dyn ComponentObserver, Option<Bounds>) -> (Option<Bounds>, Option<Bounds>),
     ) -> Tag {
         #[cfg(feature = "instrument")]
         let mut opened = false;
         Self::with_observer(|observer| {
-            let kept = keeps(observer);
-            let bounds = declared.bounds.filter(|_| kept);
+            #[cfg_attr(not(feature = "instrument"), allow(unused_variables))]
+            let (bounds, backward) = kept(observer, declared.bounds);
             observer.enter(Declaration { bounds, ..declared });
             // After the observer, so an observer that panics leaves no component open.
             #[cfg(feature = "instrument")]
             {
-                crate::open::open(&declared, bounds);
+                crate::open::open(&declared, backward);
                 opened = true;
             }
         });

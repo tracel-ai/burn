@@ -1,4 +1,4 @@
-use crate::modules::bounds::{self, Windows};
+use crate::modules::bounds::{self, Windowing, Windows};
 use burn::instrument::{Bounds, compute};
 use burn::tensor::module::max_pool_output_size;
 use burn_core as burn;
@@ -108,15 +108,20 @@ impl MaxPool3d {
             .with_padding_pairs([padding_depth, padding_height, padding_width])
     }
 
-    /// None where the pool cannot size its output, which it rejects.
-    fn bounds(&self, input: &Tensor<5>) -> Option<Bounds> {
+    /// How the pool's windows slide over `input`, or None where the pool cannot size its output,
+    /// which it rejects.
+    fn windowing(&self, input: &Tensor<5>) -> Option<Windowing<3>> {
         let options = self.options(input);
         let output_size = max_pool_output_size(bounds::spatial(input), &options)?;
-        Some(
-            Windows::max_pool(&options)
-                .over(input, output_size)
-                .resampling(input),
-        )
+        Some(Windows::max_pool(&options).over(input, output_size))
+    }
+
+    fn bounds(&self, input: &Tensor<5>) -> Option<Bounds> {
+        Some(self.windowing(input)?.resampling(input))
+    }
+
+    fn backward_bounds(&self, input: &Tensor<5>) -> Option<Bounds> {
+        Some(self.windowing(input)?.resampling_backward(input))
     }
 
     /// Applies the forward pass on the input tensor.
@@ -127,7 +132,7 @@ impl MaxPool3d {
     ///
     /// - input: `[batch_size, channels, depth_in, height_in, width_in]`
     /// - output: `[batch_size, channels, depth_out, height_out, width_out]`
-    #[compute(bounds = Self::bounds)]
+    #[compute(bounds = Self::bounds, backward = Self::backward_bounds)]
     pub fn forward(&self, input: Tensor<5>) -> Tensor<5> {
         let options = self.options(&input);
         max_pool3d(input, options)

@@ -1,6 +1,6 @@
 use alloc::format;
 
-use crate::modules::bounds::{self, Windows};
+use crate::modules::bounds::{self, Windowing, Windows};
 use burn::instrument::{Bounds, compute};
 use burn::tensor::module::conv_output_size;
 use burn_core as burn;
@@ -152,13 +152,33 @@ impl Conv1d {
         ConvOptions::new_with_padding([self.stride], [(left, right)], [self.dilation], self.groups)
     }
 
-    /// None where the convolution cannot size its output, which it rejects.
-    fn bounds(&self, input: &Tensor<3>) -> Option<Bounds> {
+    /// How the kernel's windows slide over `input`, or None where the convolution cannot size its
+    /// output, which it rejects.
+    fn windowing(&self, input: &Tensor<3>) -> Option<Windowing<1>> {
         let options = self.options(input);
+        let output_size = conv_output_size(bounds::spatial(input), &self.weight.shape(), &options)?;
+        Some(Windows::convolution([self.kernel_size], &options).over(input, output_size))
+    }
+
+    fn bounds(&self, input: &Tensor<3>) -> Option<Bounds> {
+        Some(
+            self.windowing(input)?
+                .convolution(input, &self.weight.val(), &self.bias),
+        )
+    }
+
+    /// The weight's gradient reads the input at the positions the windows read.
+    fn backward_bounds(&self, input: &Tensor<3>) -> Option<Bounds> {
+        let windowing = self.windowing(input)?;
         let weight = self.weight.val();
-        let output_size = conv_output_size(bounds::spatial(input), &weight.shape(), &options)?;
-        let windowing = Windows::convolution([self.kernel_size], &options).over(input, output_size);
-        Some(windowing.convolution(input, &weight, &self.bias))
+        let forward = windowing.convolution(input, &weight, &self.bias);
+        Some(bounds::product_backward(
+            forward,
+            input,
+            windowing.read(input),
+            &weight,
+            &self.bias,
+        ))
     }
 
     /// Applies the forward pass on the input tensor.
@@ -169,7 +189,7 @@ impl Conv1d {
     ///
     /// - input: `[batch_size, channels_in, length_in]`
     /// - output: `[batch_size, channels_out, length_out]`
-    #[compute(bounds = Self::bounds)]
+    #[compute(bounds = Self::bounds, backward = Self::backward_bounds)]
     pub fn forward(&self, input: Tensor<3>) -> Tensor<3> {
         let options = self.options(&input);
         conv1d(

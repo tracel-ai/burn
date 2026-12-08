@@ -79,11 +79,22 @@ impl Recorded {
 
     /// The floor the first entry labelled `label` declared.
     pub(crate) fn declared(&self, label: &str) -> Option<Bounds> {
+        self.declared_nth(label, 0)
+    }
+
+    /// The floor the second entry labelled `label` declared: its backward's, where a backward ran
+    /// after one forward.
+    pub(crate) fn declared_again(&self, label: &str) -> Option<Bounds> {
+        self.declared_nth(label, 1)
+    }
+
+    fn declared_nth(&self, label: &str, nth: usize) -> Option<Bounds> {
         self.entries
             .lock()
             .unwrap()
             .iter()
-            .find(|entry| entry.label == label)
+            .filter(|entry| entry.label == label)
+            .nth(nth)
             .and_then(|entry| entry.bounds)
     }
 }

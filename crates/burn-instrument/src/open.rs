@@ -17,7 +17,8 @@ pub struct OpenComponent {
     pub label: String,
     pub variant: Option<String>,
     pub site: &'static str,
-    pub bounds: Option<Bounds>,
+    /// The bounds of its backward.
+    pub backward: Option<Bounds>,
     pub parent: Option<Arc<OpenComponent>>,
 }
 
@@ -26,26 +27,33 @@ pub fn innermost_open() -> Option<Arc<OpenComponent>> {
     INNERMOST.with(|innermost| innermost.borrow().clone())
 }
 
-/// Opens `declared` inside the innermost open component, with `bounds` as the bounds it entered
-/// with.
-pub fn open(declared: &Declaration<'_>, bounds: Option<Bounds>) {
+/// Opens `declared` inside the innermost open component, with `backward` as the bounds of its
+/// backward.
+pub fn open(declared: &Declaration<'_>, backward: Option<Bounds>) {
     INNERMOST.with(|innermost| {
         let parent = innermost.borrow_mut().take();
         *innermost.borrow_mut() = Some(Arc::new(OpenComponent {
             label: declared.label.into(),
             variant: declared.variant.map(Into::into),
             site: declared.site,
-            bounds,
+            backward,
             parent,
         }));
     });
 }
 
 /// Closes the innermost open component.
+///
+/// # Assumptions
+///
+/// A component is open on this thread.
 pub fn close_innermost() {
     INNERMOST.with(|innermost| {
-        let closed = innermost.borrow_mut().take();
-        *innermost.borrow_mut() = closed.and_then(|component| component.parent.clone());
+        let closed = innermost
+            .borrow_mut()
+            .take()
+            .expect("a component is closed only by the tag that opened it");
+        *innermost.borrow_mut() = closed.parent.clone();
     });
 }
 

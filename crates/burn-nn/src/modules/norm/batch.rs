@@ -1,4 +1,5 @@
 use crate::Initializer;
+use crate::modules::bounds;
 use burn_core as burn;
 
 use burn::instrument::{self, Bounds, compute};
@@ -125,6 +126,10 @@ impl BatchNorm {
         }
     }
 
+    fn backward_bounds<const D: usize>(&self, input: &Tensor<D>) -> Bounds {
+        bounds::normalization_backward(input, Some(self.gamma.val()), Some(self.beta.val()))
+    }
+
     /// Whether a pass over `input` trains this layer, which takes the batch statistics and
     /// updates the running ones. Selected by the device *and* the layer state: the device alone
     /// says a backward is possible, not that this layer takes part in one.
@@ -144,7 +149,7 @@ impl BatchNorm {
     /// # Panics
     ///
     /// Panics if the input has rank < 2 or its second axis is not `num_features`.
-    #[compute(bounds = Self::bounds)]
+    #[compute(bounds = Self::bounds, backward = Self::backward_bounds)]
     pub fn forward<const D: usize>(&self, input: Tensor<D>) -> Tensor<D> {
         let [num_features] = self.gamma.shape().dims();
         assert_shape!(input, [_, num_features, ..]);
@@ -238,6 +243,50 @@ mod tests_1d {
     use burn::tensor::Tolerance;
     use rstest::rstest;
     type FT = f32;
+
+    /// The floor of normalizing a `[2, 2, 3]` input over 2 features, forward then backward.
+    #[cfg(feature = "std")]
+    fn normalized_backward(input: Tensor<3>) -> Option<Bounds> {
+        let norm = BatchNormConfig::new(2).init(&input.device());
+        let recorded = crate::recording::recorded(|| {
+            drop(norm.forward(input).sum().backward());
+        });
+        recorded.declared_again("batch norm")
+    }
+
+    /// The gradients of the input and the scale read the input, the input's the scale too.
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_normalization_backward_computes_every_gradient() {
+        let device = Device::default().autodiff();
+        let input = Tensor::<3>::zeros([2, 2, 3], &device).require_grad();
+
+        // The 12 values of the output's gradient and of the input, and the 2 of the scale.
+        assert_eq!(
+            normalized_backward(input),
+            Some(Bounds {
+                read: (12 + 12 + 2) * 4,
+                write: (12 + 2 + 2) * 4,
+                flops: 0,
+            })
+        );
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_normalization_backward_skips_an_input_that_needs_no_gradient() {
+        let device = Device::default().autodiff();
+        let input = Tensor::<3>::zeros([2, 2, 3], &device);
+
+        assert_eq!(
+            normalized_backward(input),
+            Some(Bounds {
+                read: (12 + 12) * 4,
+                write: (2 + 2) * 4,
+                flops: 0,
+            })
+        );
+    }
 
     #[test]
     #[should_panic(expected = "num_features must be greater than zero.")]

@@ -23,6 +23,7 @@ use proc_macro::TokenStream;
 /// #[compute(bounds = Self::bounds)]                             // and a floor
 /// #[compute(bounds = self.bounds(&x))]                          // priced by an expression
 /// #[compute(label = self.role, bounds = Self::bounds)]          // a role named by the parent
+/// #[compute(bounds = Self::bounds, backward = Self::backward_bounds)] // and its backward's floor
 /// #[compute(label = "attention core", variant = self.kernel().name())]
 /// ```
 ///
@@ -45,8 +46,12 @@ use proc_macro::TokenStream;
 ///   On a sharded compute device of several members the instrument prices a second run, at the
 ///   lead's share, where `burn::instrument::tensor_bytes` and `tensor_dims` answer for the lead's
 ///   shards (see `burn::instrument::pricing_lead`).
+/// * `backward`: the floor of this entry's backward, written and evaluated as `bounds` is, right
+///   after it. Omitted, the backward's floor is `Bounds::backward` of `bounds`. A layer whose
+///   backward computes only the gradients autodiff needs reads them with
+///   `burn::instrument::gradient_bytes`.
 ///
-/// The method must take `self` (the type names the component), and with a bare-path `bounds` bind each
+/// The method must take `self` (the type names the component), and with a bare-path floor bind each
 /// parameter to a plain name (the path is handed them by name). It may be an inherent method, a
 /// trait method's implementation or a provided trait method, but not a required one (it has no
 /// body to wrap), an `async fn` (its body runs across polls that interleave on one thread) or a
