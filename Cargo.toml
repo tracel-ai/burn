@@ -41,7 +41,6 @@ colored = "3.1.1"
 console_error_panic_hook = "0.1.7"
 crc32fast = "1.5.2"
 csv = "1.4.0"
-dashmap = "6.2.1"
 data-encoding = { version = "2.11.1", default-features = false, features = [
     "alloc",
 ] }
@@ -50,7 +49,6 @@ encoding_rs = "0.8.42"
 enumset = { version = "1.1.14", default-features = false }
 fake = "5.1.0"
 flate2 = "1.1.10"
-float-cmp = "0.10.0"
 futures = "0.3"
 futures-util = "0.3"
 gemm = { version = "0.19", default-features = false }
@@ -60,25 +58,17 @@ hashbrown = "0.17"
 hound = "3.5.1"
 image = "0.25.10"
 indicatif = "0.18.6"
-insta = "1.48.0"
 # No `portmapper` (NAT port mapping) or `metrics` by default; applications can enable them.
 iroh = { version = "1.6.0", default-features = false, features = ["fast-apple-datapath", "tls-ring"] }
 iroh-relay = "1.6.0"
-js-sys = "0.3.106"
 libm = "0.2.16"
 log = { default-features = false, version = "0.4.34" }
-lzma-rust2 = "0.21.0"
-opentelemetry = "0.33.0"
-opentelemetry-aws = "0.21.0"
-opentelemetry-otlp = "0.33.0"
-opentelemetry_sdk = "0.33.0"
 parking_lot = { version = "0.13.0", default-features = false }
 paste = "1"
 planus = { version = "=1.1" }
 polars = { version = "0.55.2", features = ["lazy", "strings"] }
 # Dataset adapters only need the DataFrame types, not the query or file-format engines.
 polars-core = { version = "0.55.2", default-features = false }
-pretty_assertions = "1.4.1"
 proc-macro-crate = "3.5"
 proc-macro2 = "1.0.107"
 quote = "1.0.47"
@@ -145,7 +135,6 @@ text_placeholder = "0.5.1"
 #
 # The following packages disable the "std" feature for no_std compatibility
 #
-cfg-if = "1.0.5"
 derive-new = { version = "0.7.0", default-features = false }
 
 bon = "3.10.1"
@@ -171,7 +160,6 @@ socket2 = { version = "0.6.5", features = ["all"] }
 uuid = { version = "1.26.1", default-features = false }
 
 byteorder = { version = "1.5.0", default-features = false }
-libc = "0.2.189"
 nvml-wrapper = "0.13.0"
 sysinfo = "0.40.4"
 systemstat = "0.2.7"
