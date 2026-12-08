@@ -1439,6 +1439,10 @@ See [optimizer-step metrics](./building-blocks/metric.md#optimizer-step-metrics)
 - Optimizer checkpoints restore each state tensor in its saved numeric dtype, so training can
   resume when an optimizer's accumulator precision differs from the device default.
 
+- `ModuleOptimizer` checkpoints restore each parameter's state directly on its first update device.
+  This avoids temporary allocations on the default device in multi-GPU training and supports
+  external-only builds. Saving again preserves state still waiting for an update.
+
 - Add `GradientClipping::GlobalNorm(max_norm)` to limit the joint L2 norm of accumulated
   floating-point gradients across all parameter groups before optimizer updates. When using
   `GlobalNorm`, pass `None` for clipping in each `with_group` call.
@@ -1491,6 +1495,11 @@ See [optimizer-step metrics](./building-blocks/metric.md#optimizer-step-metrics)
   [#6028](https://github.com/tracel-ai/burn/pull/6028))
 
 ### Checkpoints
+
+#### Burnpack file loading
+
+- Lazy tensor reads stay tied to the opened checkpoint after its path is removed or atomically
+  replaced. Pending optimizer state can still be restored after checkpoint pruning.
 
 #### Burnpack reader limits
 

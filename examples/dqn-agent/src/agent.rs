@@ -373,8 +373,8 @@ impl<M: DiscreteActionModel> Policy for DQN<M> {
 /// The learner state, persisted as a single burnpack checkpoint file.
 ///
 /// It bundles the policy and target [`ModuleRecord`]s together with the optimizer
-/// [`OptimizerRecord`]. All three are device-free; the optimizer tensors are re-materialized on a
-/// device when the agent loads the record (see [`DqnLearningAgent::load_record`]).
+/// [`OptimizerRecord`]. All three are device-independent. The optimizer restores each parameter's
+/// state on the device used for its first update.
 pub struct DqnLearningRecord {
     policy_model: ModuleRecord,
     target_model: ModuleRecord,

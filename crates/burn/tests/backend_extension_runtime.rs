@@ -724,6 +724,63 @@ mod external {
         assert_eq!(x.try_into_vec_as::<f32>().unwrap(), [2.0, 7.0]);
     }
 
+    #[cfg(all(feature = "optim", feature = "std", not(target_family = "wasm")))]
+    mod optimizer_checkpoints {
+        use super::*;
+        use burn::module::{Param, ParamId};
+        use burn::optim::{AdamConfig, GradientsParams, MultiGradientsParams};
+
+        #[test]
+        fn adam_resumes_on_an_external_update_device_without_a_default() {
+            // A subprocess keeps the deliberately unusable default local to this test.
+            const CHILD: &str = "BURN_TEST_EXTERNAL_ADAM_RESUME_CHILD";
+            if std::env::var_os(CHILD).is_none() {
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "external::optimizer_checkpoints::adam_resumes_on_an_external_update_device_without_a_default",
+                    ])
+                    .env(CHILD, "1")
+                    .env("BURN_DEVICE", "invalid")
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+                return;
+            }
+
+            let first = Device::external::<Flex>(FlexDevice).unwrap();
+            let second = Device::external::<Flex>(FlexDevice).unwrap();
+            let id = ParamId::new();
+            let param = Param::initialized(
+                id,
+                Tensor::<1>::from_floats([1.], &first.clone().autodiff()),
+            );
+            let mut uninterrupted = AdamConfig::new().init();
+            let param = uninterrupted.step(0.01, param, gradient(id, 2., &first));
+            let mut resumed = AdamConfig::new()
+                .init()
+                .from_bytes(uninterrupted.into_bytes().unwrap())
+                .unwrap();
+
+            let multi_grads = || MultiGradientsParams {
+                grads: vec![(gradient(id, -1., &first), second.clone())],
+            };
+            let expected = uninterrupted.step_multi(0.01, param.clone(), multi_grads());
+            let actual = resumed.step_multi(0.01, param, multi_grads());
+            assert_eq!(actual.val().device(), second);
+            actual
+                .val()
+                .into_data()
+                .assert_eq(&expected.val().into_data(), true);
+        }
+
+        fn gradient(id: ParamId, value: f32, device: &Device) -> GradientsParams {
+            let mut grads = GradientsParams::new();
+            grads.register(id, Tensor::<1>::from_floats([value], device));
+            grads
+        }
+    }
+
     #[test]
     fn threads_can_consume_shared_inputs_on_one_registration() {
         let device = Device::external::<Flex>(FlexDevice).unwrap();

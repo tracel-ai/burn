@@ -167,20 +167,24 @@ fn in_memory_round_trip() {
     assert_eq!(read_f32(&tensors[0]), vec![1.5, 2.5, 3.5]);
 }
 
-// Reading from a file backs each tensor with a file-backed `Bytes::view` window, read lazily on
-// access.
 #[cfg(feature = "std")]
 #[test]
-fn file_backed_tensors() {
+fn file_backed_tensors_read_original_data_after_checkpoint_replacement() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("zc.bpk");
-    Writer::new(vec![f32_tensor("w", &[1.5, 2.5, 3.5], &[3], None)])
+    let path = dir.path().join("checkpoint.bpk");
+    let original = [1.5, 2.5, 3.5];
+    Writer::new(vec![f32_tensor("w", &original, &[3], None)])
         .write_to_file(&path)
         .unwrap();
 
     let reader = Reader::from_file(&path).unwrap();
     let tensors = reader.into_tensors().unwrap();
-    assert_eq!(read_f32(&tensors[0]), vec![1.5, 2.5, 3.5]);
+
+    Writer::new(vec![f32_tensor("w", &[-1.0, -2.0, -3.0], &[3], None)])
+        .write_to_file(&path)
+        .unwrap();
+
+    assert_eq!(read_f32(&tensors[0]), original);
 }
 
 // A `shared()` tensor exposes zero-copy `view` windows, so the writer streams it
