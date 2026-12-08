@@ -36,8 +36,8 @@ impl WorkerLimits {
         if let Some(arch) = fingerprint.strip_prefix("hip-kernel_gfx11") {
             return Some(Self::rdna3(arch));
         }
-        if fingerprint == "hip-kernel_gfx1201" {
-            return Some(Self::navi48());
+        if fingerprint.starts_with("hip-kernel_gfx120") {
+            return Some(Self::rdna4());
         }
         let sm: u32 = fingerprint
             .strip_prefix("ptx_sm")?
@@ -57,9 +57,9 @@ impl WorkerLimits {
         Self::work_group_processor(registers_per_lane)
     }
 
-    /// An RDNA4 work-group processor of Navi 48 (`gfx1201`), laid out as Navi 31's: 768 KB of
-    /// registers and 128 KB of LDS a work-group processor, as AMD's GPU specifications list them.
-    fn navi48() -> Self {
+    /// An RDNA4 work-group processor (`gfx1200`, `gfx1201`), laid out as Navi 31's: 768 KiB of
+    /// registers and 128 KiB of LDS a work-group processor, as AMD's GPU specifications list them.
+    fn rdna4() -> Self {
         Self::work_group_processor(1536)
     }
 
@@ -111,11 +111,10 @@ mod tests {
     }
 
     #[test]
-    fn navi48_is_read_off_the_hip_target() {
-        assert_eq!(
-            WorkerLimits::of_target("hip-kernel_gfx1201"),
-            WorkerLimits::of_target("hip-kernel_gfx1100")
-        );
+    fn rdna4_is_read_off_the_hip_target() {
+        let navi31 = WorkerLimits::of_target("hip-kernel_gfx1100");
+        assert_eq!(WorkerLimits::of_target("hip-kernel_gfx1200"), navi31);
+        assert_eq!(WorkerLimits::of_target("hip-kernel_gfx1201"), navi31);
     }
 
     #[test]
@@ -146,7 +145,6 @@ mod tests {
     fn an_architecture_without_numbers_has_no_limits() {
         assert_eq!(WorkerLimits::of_target("ptx_sm75"), None);
         assert_eq!(WorkerLimits::of_target("hip-kernel_gfx942"), None);
-        assert_eq!(WorkerLimits::of_target("hip-kernel_gfx1200"), None);
         assert_eq!(WorkerLimits::of_target("spirv"), None);
     }
 }
