@@ -3249,13 +3249,12 @@ where
     K: Basic,
 {
     /// Returns the size of the tensor's only dimension, including zero for an empty tensor.
+    #[expect(
+        clippy::len_without_is_empty,
+        reason = "This accessor is shorthand for reading the sole dimension of a rank-1 tensor"
+    )]
     pub fn len(&self) -> usize {
         self.dims()[0]
-    }
-
-    /// Returns `true` if the tensor has zero elements.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
     }
 }
 
@@ -3887,9 +3886,7 @@ mod tests {
         let empty = Tensor::<1, Bool>::empty([0], &device);
 
         assert_eq!(tensor.len(), 3);
-        assert!(!tensor.is_empty());
         assert_eq!(empty.len(), 0);
-        assert!(empty.is_empty());
     }
 
     #[test]

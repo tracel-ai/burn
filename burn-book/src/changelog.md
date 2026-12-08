@@ -938,8 +938,7 @@ own a random generator.
 
 #### Tensor length
 
-- Use `tensor.len()` to get the size of a rank-1 tensor and `tensor.is_empty()` to check whether
-  that size is zero.
+- Use `tensor.len()` as shorthand for `tensor.dims()[0]` on rank-1 tensors.
 
 #### Tensor one-hot encoding
 
