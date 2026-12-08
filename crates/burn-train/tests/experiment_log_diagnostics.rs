@@ -1,4 +1,8 @@
-use super::{ApplicationLoggerInstaller, FileApplicationLoggerInstaller};
+//! Each test uses a child process to isolate global logging state.
+
+#![cfg(any(unix, windows))]
+
+use burn_train::{ApplicationLoggerInstaller, FileApplicationLoggerInstaller};
 use std::{fs, process::Command};
 
 #[test]
@@ -58,9 +62,8 @@ fn run_in_child(test: &str, run: impl FnOnce()) -> Option<String> {
         return None;
     }
 
-    let (_, module) = module_path!().split_once("::").unwrap();
     let output = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &format!("{module}::{test}"), "--nocapture"])
+        .args(["--exact", test, "--nocapture"])
         .env(CHILD, "1")
         .output()
         .unwrap();

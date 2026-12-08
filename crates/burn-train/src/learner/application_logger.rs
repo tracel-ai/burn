@@ -162,6 +162,3 @@ fn install_global_subscriber() -> Option<InstalledLog> {
         installed_log_tracer,
     })
 }
-
-#[cfg(all(test, any(unix, windows)))]
-mod tests;
