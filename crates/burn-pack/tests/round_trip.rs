@@ -195,7 +195,7 @@ fn shared_tensor_chunked_write_round_trip() {
     let len = 8 * 1024 * 1024 + 4096;
     let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
 
-    let bytes = Bytes::from_bytes_vec(data.clone()).shared();
+    let bytes = Bytes::from_bytes_vec(data.clone()).into_shared();
     let tensor = Tensor::new("big".to_string(), DType::U8, vec![len], None, bytes);
 
     let packed = Writer::new(vec![tensor]).into_bytes().unwrap();

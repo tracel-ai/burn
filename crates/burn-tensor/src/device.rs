@@ -811,6 +811,27 @@ impl Device {
         Dispatch::memory_cleanup(self.as_dispatch());
     }
 
+    /// Release what the process holds on this device, its memory, compiled kernels and driver
+    /// context included.
+    ///
+    /// # Assumptions
+    ///
+    /// No tensor of the device is alive, and no thread holds back the drop of one it dropped
+    /// while panicking.
+    ///
+    /// # Guarantees
+    ///
+    /// On success, the next use of the device starts it again. Every other device keeps
+    /// serving, another backend's device of the same index included.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ExecutionError`] when the device does not reach the release in time. It may
+    /// still hold what it held.
+    pub fn release(&self) -> Result<(), ExecutionError> {
+        Dispatch::release_device(self.as_dispatch())
+    }
+
     /// What this device is, as its driver states it, without opening it: its name, the sort of
     /// hardware, the memory it can use, the architecture its kernels compile for and the
     /// driver's version. Cheap enough to describe every device a machine has. A remote device is
