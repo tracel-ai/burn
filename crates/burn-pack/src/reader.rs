@@ -13,6 +13,8 @@ use super::base::MAX_FILE_SIZE;
 #[cfg(feature = "std")]
 use alloc::vec;
 #[cfg(feature = "std")]
+use burn_std::OpenedFile;
+#[cfg(feature = "std")]
 use std::fs::File;
 #[cfg(feature = "std")]
 use std::io::Read;
@@ -105,13 +107,18 @@ impl Reader {
 
     /// Load a pack from a file.
     ///
-    /// Only the header and metadata are read up front; the whole file is wrapped in a single
-    /// lazy [`Bytes::from_file`] source, and each tensor's data is a [`Bytes::view`] window into
-    /// it, read from disk only when accessed. This integrates with the Burn ecosystem's file
-    /// allocation (pinned-memory staging) for fast file-to-GPU transfers.
-    ///
     /// If `path` has no extension and does not exist as given, the canonical
     /// [`crate::EXTENSION`] (`.bpk`) is appended.
+    ///
+    /// # Assumptions
+    ///
+    /// The opened file's contents remain intact until the tensor data has been read.
+    ///
+    /// # Guarantees
+    ///
+    /// Only the header and metadata are read up front. Tensor data is read lazily through
+    /// [`Bytes::view`] windows into the opened file, even if the path is removed or atomically
+    /// replaced. The windows support pinned-memory staging for file-to-GPU transfers.
     #[cfg(feature = "std")]
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self, Error> {
         let path = path.as_ref();
@@ -129,6 +136,7 @@ impl Reader {
     /// Unlike [`from_file`](Self::from_file), this never appends [`crate::EXTENSION`] when the
     /// requested path has no extension and does not probe for a fallback path. It is useful when
     /// a higher-level caller has already applied its own path policy.
+    /// The file lifetime and lazy loading follow [`from_file`](Self::from_file).
     #[cfg(feature = "std")]
     pub fn from_file_exact<P: AsRef<Path>>(path: P) -> Result<Self, Error> {
         Self::from_resolved_file(path.as_ref())
@@ -149,7 +157,8 @@ impl Reader {
         file.read_exact(&mut metadata_bytes).map_err(io_err)?;
         let metadata = parse_metadata(&metadata_bytes)?;
 
-        let source = Source::File(Bytes::from_file(path, file_size, 0));
+        let opened = OpenedFile::new(file, path);
+        let source = Source::File(Bytes::from_opened_file(&opened, file_size, 0));
         Self::assemble(&header, metadata, source, file_size as usize)
     }
 

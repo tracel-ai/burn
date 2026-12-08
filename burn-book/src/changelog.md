@@ -1437,6 +1437,11 @@ See [optimizer-step metrics](./building-blocks/metric.md#optimizer-step-metrics)
 
 ### Checkpoints
 
+#### Burnpack file loading
+
+- Lazy tensor reads stay tied to the opened checkpoint after its path is removed or atomically
+  replaced. Pending optimizer state can still be restored after checkpoint pruning.
+
 #### Burnpack reader limits
 
 - Add configurable `burn_pack::ReaderLimits` through `Reader::with_limits`.
