@@ -138,9 +138,10 @@ Evaluation reports the same fields in the `EvaluationResult` returned by `eval` 
 ## Artifacts
 
 Training artifacts are saved under the directory passed to `SupervisedTraining::new`. The default
-file logger uses `experiment.log` in the first directory where Burn opens it successfully. Burn
-reports open failures on stderr, and a later run can try a different directory. If the application
-already owns the global tracing subscriber, that subscriber handles logging.
+file logger uses `experiment.log` in the first directory where Burn opens it successfully. Training
+reports open failures through the application's `log` logger if it has one, or on stderr otherwise.
+A later run can try a different directory. If the application already owns the global tracing
+subscriber, that subscriber handles logging.
 
 This example shows the layout for burnpack checkpoints and the accuracy and loss metrics.
 

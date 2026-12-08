@@ -18,11 +18,13 @@ pub trait ApplicationLoggerInstaller {
 
 /// This struct is used to install a local file application logger to output logs to a given file path.
 ///
-/// It installs nothing in a process whose application holds the global tracing subscriber: the
-/// application logs through its own, and a process holds only one. Once installed, the logger stays
-/// for the whole process. A failed file open is reported on stderr and a later install can retry
-/// with any path. After the first successful open, an install for a different path fails and names
-/// both paths.
+/// # Guarantees
+///
+/// If the application already holds the global tracing subscriber, that subscriber handles
+/// logging. Otherwise, Burn claims the subscriber before opening the file and retains it for the
+/// life of the process. A failed open returns an error and a later install can retry with any path.
+/// If Burn registered `LogTracer` as the global `log` logger, it also reports the error on stderr.
+/// After the first successful open, an install for a different path fails and names both paths.
 pub struct FileApplicationLoggerInstaller {
     path: PathBuf,
 }
@@ -42,24 +44,28 @@ impl ApplicationLoggerInstaller for FileApplicationLoggerInstaller {
         if installed.is_none() {
             *installed = install_global_subscriber();
         }
-        let Some(file) = installed.as_ref() else {
+        let Some(logger) = installed.as_ref() else {
             return Ok(());
         };
-        if let Some(path) = file.path() {
+        if let Some(path) = logger.file.path() {
             if path != self.path {
                 return Err(format!(
-                    "The experiment logs already go to '{}', not to '{}'.",
-                    path.display(),
-                    self.path.display()
+                    "The experiment logs already go to {path:?}, not to {:?}.",
+                    self.path
                 ));
             }
             return Ok(());
         }
 
-        if let Err(error) = file.open(&self.path) {
+        if let Err(error) = logger.file.open(&self.path) {
+            let report_to_stderr = logger.installed_log_tracer;
             drop(installed);
-            let message = format!("Failed to open '{}': {error}", self.path.display());
-            let _ = writeln!(io::stderr().lock(), "{message}");
+
+            let message = format!("Failed to open {:?}: {error}", self.path);
+            if report_to_stderr {
+                // LogTracer would send the caller's warning to the unopened file writer.
+                let _ = writeln!(io::stderr().lock(), "{message}");
+            }
             return Err(message);
         }
 
@@ -81,7 +87,12 @@ impl ApplicationLoggerInstaller for FileApplicationLoggerInstaller {
 }
 
 /// The file logger that holds the process's global tracing subscriber, once burn installed one.
-static INSTALLED_LOG: Mutex<Option<LogFile>> = Mutex::new(None);
+static INSTALLED_LOG: Mutex<Option<InstalledLog>> = Mutex::new(None);
+
+struct InstalledLog {
+    pub file: LogFile,
+    pub installed_log_tracer: bool,
+}
 
 struct OpenedLog {
     path: PathBuf,
@@ -120,8 +131,8 @@ impl<'a> MakeWriter<'a> for LogFile {
     }
 }
 
-/// Returns the writer if Burn claims the process-wide subscriber.
-fn install_global_subscriber() -> Option<LogFile> {
+/// Returns the installation state if Burn claims the process-wide subscriber.
+fn install_global_subscriber() -> Option<InstalledLog> {
     let file = LogFile::default();
     let layer = tracing_subscriber::fmt::layer()
         .with_ansi(false)
@@ -142,8 +153,15 @@ fn install_global_subscriber() -> Option<LogFile> {
     }
     // This fails when the application has a `log` logger of its own, which then keeps the records
     // of the `log` crate: the file gets only the tracing events.
-    let _ = tracing_log::LogTracer::builder()
+    let installed_log_tracer = tracing_log::LogTracer::builder()
         .with_max_level(LevelFilter::current().as_log())
-        .init();
-    Some(file)
+        .init()
+        .is_ok();
+    Some(InstalledLog {
+        file,
+        installed_log_tracer,
+    })
 }
+
+#[cfg(all(test, any(unix, windows)))]
+mod tests;

@@ -23,8 +23,8 @@ fn experiment_log_stays_in_the_first_file() {
         .unwrap_err();
     log::info!("logged after every install");
 
-    assert!(err.contains(&first.display().to_string()));
-    assert!(err.contains(&second.display().to_string()));
+    assert!(err.contains(&format!("{first:?}")));
+    assert!(err.contains(&format!("{second:?}")));
     let logs = std::fs::read_to_string(&first).unwrap();
     assert!(logs.contains("logged after every install"));
     assert!(!second.exists());

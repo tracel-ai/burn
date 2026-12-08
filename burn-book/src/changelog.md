@@ -1350,9 +1350,10 @@ For example, update custom progress logger implementations:
 - Training no longer warns "Failed to install the experiment logger" in an application that has
   installed a global tracing subscriber of its own. The file logger now installs nothing there, and
   the application's subscriber keeps receiving every log.
-- If opening the experiment log fails, Burn reports the error on stderr and a later run can retry
-  with another path. Runs keep writing to the first log file opened successfully. When a run asks
-  for a different file after that, the warning names both paths.
+- If opening the experiment log fails, training reports the error through the application's `log`
+  logger if it has one, or on stderr otherwise. A later run can retry with another path. Runs keep
+  writing to the first log file opened successfully. When a run asks for a different file after that,
+  the warning names both paths.
 - The file logger uses native filesystem paths, including paths with non-UTF-8 filenames.
 - In an application that logs through a `log` logger of its own, the experiment log file now gets
   the tracing events without a warning, and the application's logger keeps the `log` records.

@@ -27,7 +27,7 @@ fn experiment_log_recovers_after_a_failed_open() {
     assert!(
         stderr
             .lines()
-            .any(|line| line.starts_with("Failed to open '") && line.contains("directory.log':")),
+            .any(|line| line.starts_with("Failed to open ") && line.contains("directory.log\":")),
         "{stderr}"
     );
 }
