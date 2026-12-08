@@ -119,6 +119,16 @@ impl Reader {
     /// Only the header and metadata are read up front. Tensor data is read lazily through
     /// [`Bytes::view`] windows into the opened file, even if the path is removed or atomically
     /// replaced. The windows support pinned-memory staging for file-to-GPU transfers.
+    ///
+    /// The reader and any file-backed tensor bytes it yields keep the file handle open. After the
+    /// path is removed or replaced, the original file can still occupy disk space until that handle
+    /// closes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if opening the file, obtaining its size, or reading its header or metadata
+    /// fails. Also returns an error if the header or metadata is invalid, the format version is
+    /// unsupported, or the file is too short to contain the declared tensor data.
     #[cfg(feature = "std")]
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self, Error> {
         let path = path.as_ref();
@@ -136,7 +146,19 @@ impl Reader {
     /// Unlike [`from_file`](Self::from_file), this never appends [`crate::EXTENSION`] when the
     /// requested path has no extension and does not probe for a fallback path. It is useful when
     /// a higher-level caller has already applied its own path policy.
-    /// The file lifetime and lazy loading follow [`from_file`](Self::from_file).
+    ///
+    /// # Assumptions
+    ///
+    /// The opened file's contents remain intact until the tensor data has been read.
+    ///
+    /// # Guarantees
+    ///
+    /// Lazy loading and file handle lifetime follow [`from_file`](Self::from_file).
+    ///
+    /// # Errors
+    ///
+    /// Returns the same file I/O and format validation errors as [`from_file`](Self::from_file),
+    /// using the exact path provided.
     #[cfg(feature = "std")]
     pub fn from_file_exact<P: AsRef<Path>>(path: P) -> Result<Self, Error> {
         Self::from_resolved_file(path.as_ref())
