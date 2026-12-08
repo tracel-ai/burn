@@ -473,11 +473,17 @@ impl Display for GroupLayout {
         // under another patience is not an answer to this autotune. A round without one races
         // every candidate, as layouts named before patience did.
         match self.patience {
-            Some(patience) => write!(
-                f,
-                "-patience{}x{}",
-                patience.min_measured_count, patience.max_miss_count
-            ),
+            Some(patience) => {
+                write!(
+                    f,
+                    "-patience{}x{}",
+                    patience.min_measured_count, patience.max_miss_count
+                )?;
+                if patience.wait_for_priority_drop {
+                    f.write_str("-band")?;
+                }
+                Ok(())
+            }
             None => Ok(()),
         }
     }
@@ -622,6 +628,32 @@ mod tests {
                 ending_alone: Vec::new(),
                 measured: None,
                 patience: Patience::for_level(&AutotuneLevel::Balanced),
+            }
+            .to_string()
+        );
+        // A patience that finishes a tied priority band reaches candidates one that stops inside
+        // the band skips.
+        assert_ne!(
+            GroupLayout {
+                groups: vec![("tile", shipped)],
+                ending_alone: Vec::new(),
+                measured: None,
+                patience: Some(Patience {
+                    min_measured_count: 10,
+                    max_miss_count: 20,
+                    wait_for_priority_drop: false,
+                }),
+            }
+            .to_string(),
+            GroupLayout {
+                groups: vec![("tile", shipped)],
+                ending_alone: Vec::new(),
+                measured: None,
+                patience: Some(Patience {
+                    min_measured_count: 10,
+                    max_miss_count: 20,
+                    wait_for_priority_drop: true,
+                }),
             }
             .to_string()
         );

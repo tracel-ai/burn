@@ -163,13 +163,19 @@ fn many_queries(
         )
         .prioritized(
             &routines,
-            AttentionTuneCandidate::list(HypercubeShufflePartialAttentionRoutine::new(), predictor),
-            AttentionTuneCandidate::launch_split_keys,
+            SplitKeysAttentionTuneCandidate::list(
+                HypercubeShufflePartialAttentionRoutine::new(),
+                predictor,
+            ),
+            SplitKeysAttentionTuneCandidate::launch,
         )
         .prioritized(
             &routines,
-            AttentionTuneCandidate::list(HypercubeFragmentPartialAttentionRoutine, predictor),
-            AttentionTuneCandidate::launch_split_keys,
+            SplitKeysAttentionTuneCandidate::list(
+                HypercubeFragmentPartialAttentionRoutine,
+                predictor,
+            ),
+            SplitKeysAttentionTuneCandidate::launch,
         )
         .prioritized(
             &routines,
@@ -214,8 +220,11 @@ fn one_query(
         )
         .prioritized(
             &routines,
-            AttentionTuneCandidate::list(HypercubeShufflePartialAttentionRoutine::new(), predictor),
-            AttentionTuneCandidate::launch_split_keys,
+            SplitKeysAttentionTuneCandidate::list(
+                HypercubeShufflePartialAttentionRoutine::new(),
+                predictor,
+            ),
+            SplitKeysAttentionTuneCandidate::launch,
         )
         .prioritized(
             &routines,
@@ -291,7 +300,31 @@ where
     }
 }
 
-impl<R, M: AttentionMicrokernel, SM> AttentionTuneCandidate<R>
+/// One partial attention routine at one of its settings, merged by a second launch
+/// ([`SplitKeysAttention`](cubek::attention::kernels::SplitKeysAttention)).
+///
+/// Its priority sums both launches' predicted times — the partial routine's and the split-keys
+/// merge's — against the attention's roofline ([`Predictor::priority_of_launches`]).
+#[derive(Debug, Clone)]
+struct SplitKeysAttentionTuneCandidate<R: Routine> {
+    candidate: AttentionRoutineCandidate<R>,
+    predictor: Predictor,
+}
+
+impl<R: Routine + Copy> SplitKeysAttentionTuneCandidate<R> {
+    /// Every setting `routine` lists on `predictor`'s device, its default first.
+    fn list(routine: R, predictor: &Predictor) -> Vec<Self> {
+        AttentionRoutineCandidate::list(routine, predictor.hardware())
+            .into_iter()
+            .map(|candidate| Self {
+                candidate,
+                predictor: predictor.clone(),
+            })
+            .collect()
+    }
+}
+
+impl<R, M: AttentionMicrokernel, SM> SplitKeysAttentionTuneCandidate<R>
 where
     R: PartialAttentionRoutine<M, SM>
         + Routine<Microkernel = M, Blueprint = AttentionBlueprint<M, SM>>
@@ -299,8 +332,47 @@ where
 {
     /// The attention `inputs` state, written by the partial routine at its setting and merged
     /// ([`AttentionRoutineCandidate::launch_split_keys`]).
-    fn launch_split_keys(&self, inputs: AttentionTuneInputs) -> Result<(), String> {
+    fn launch(&self, inputs: AttentionTuneInputs) -> Result<(), String> {
         self.candidate.launch_split_keys(inputs)
+    }
+}
+
+impl<R, M: AttentionMicrokernel, SM: PartialEq> TuneCandidate for SplitKeysAttentionTuneCandidate<R>
+where
+    R: PartialAttentionRoutine<M, SM>
+        + Routine<
+            Problem = AttentionRoutineProblem,
+            Microkernel = M,
+            Blueprint = AttentionBlueprint<M, SM>,
+        > + Copy,
+{
+    type Strategy = R::Settings;
+    type Key = AttentionKey;
+    type Blueprint = AttentionRoutinePrepared<M, SM>;
+
+    fn strategy(&self) -> &R::Settings {
+        self.candidate.settings()
+    }
+
+    /// Both launches' estimates timed at the device's peaks, against the attention's roofline;
+    /// last where either launch declines the problem.
+    fn priority(&self, key: &AttentionKey) -> CandidatePriority {
+        let Ok(problem) = AttentionRoutineProblem::try_from(key) else {
+            return CandidatePriority::LAST;
+        };
+        let Some(estimates) = self.candidate.estimates_split_keys(key) else {
+            return CandidatePriority::LAST;
+        };
+        let arithmetic = Arithmetic::product(self.predictor.hardware(), problem.elements.query);
+        self.predictor.priority_of_launches(
+            &estimates,
+            cubek::std::routine::EstimatedProblem::demand(&problem),
+            arithmetic,
+        )
+    }
+
+    fn blueprint(&self, key: &AttentionKey) -> Option<AttentionRoutinePrepared<M, SM>> {
+        self.candidate.prepared(key)
     }
 }
 

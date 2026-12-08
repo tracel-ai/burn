@@ -5,7 +5,8 @@ use super::base::{MatmulProduct, RoutineIdentity};
 use crate::tune::{Arithmetic, CandidateIdentity, CandidatePriority, Predictor, TuneCandidate};
 use cubek::matmul::kernels::plan::MatmulCall;
 use cubek::matmul::kernels::{
-    MatmulPackedCandidate, MatmulRoutine, MatmulRoutineProblem, MatmulTuneKey,
+    MatmulBlueprint, MatmulPackedCandidate, MatmulRoutine, MatmulRoutinePrepared,
+    MatmulRoutineProblem, MatmulTuneKey,
 };
 use cubek::microkernel::matmul::MatmulMicrokernel;
 use cubek::std::routine::Routine;
@@ -81,13 +82,14 @@ impl<R: Routine + Copy> MatmulPackedTuneCandidate<R> {
     }
 }
 
-impl<R: Routine<Problem = MatmulRoutineProblem>> TuneCandidate for MatmulPackedTuneCandidate<R>
+impl<R, M: MatmulMicrokernel, SM: PartialEq> TuneCandidate for MatmulPackedTuneCandidate<R>
 where
+    R: Routine<Problem = MatmulRoutineProblem, Microkernel = M, Blueprint = MatmulBlueprint<M, SM>>,
     R::Settings: core::fmt::Display,
 {
     type Strategy = R::Settings;
     type Key = MatmulTuneKey;
-    type Blueprint = ();
+    type Blueprint = MatmulRoutinePrepared<M, SM>;
 
     fn strategy(&self) -> &R::Settings {
         self.candidate.settings()
@@ -110,5 +112,9 @@ where
         };
         let arithmetic = Arithmetic::product(self.predictor.hardware(), key.shape().elem);
         self.predictor.priority_of(Some(estimate), arithmetic)
+    }
+
+    fn blueprint(&self, key: &MatmulTuneKey) -> Option<MatmulRoutinePrepared<M, SM>> {
+        self.candidate.prepared(key)
     }
 }
