@@ -18,8 +18,9 @@ model
 ```
 
 `model.save_file(path)` is shorthand for `model.into_record().save(path)`. Both write `model.bpk`
-when given `"model"`. On load, `ModuleRecord::load("model")` reads `model` if that file exists and
-otherwise reads `model.bpk`. Both saving and loading use a path with an explicit extension as given.
+when given `"model"`. `ModuleRecord::load("model")` falls back to `model.bpk` only when the `model`
+path is absent. Pass `"model.bpk"` to load that checkpoint directly. Both saving and loading use
+a path with an explicit extension as given.
 
 Now that you have a trained model saved to your disk, you can just as easily load it back.
 
