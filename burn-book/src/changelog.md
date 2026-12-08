@@ -1042,6 +1042,10 @@ own a random generator.
 - Add `Tensor::round_to(decimals)` for rounding to a specified number of decimal places.
   ([#5842](https://github.com/tracel-ai/burn/pull/5842))
 
+#### Tensor sign
+
+- CubeCL backends preserve the sign of subnormal `f32` inputs to `Tensor::sign`, including on WebGPU.
+
 #### Tensor slicing
 
 - Allow more CubeCL slices to share their source buffer, avoiding copies of KV-cache prefixes.

@@ -1,6 +1,7 @@
 use crate::engine::codegen::{DynElem, DynSize};
 
 use super::{io::*, ir::*};
+use burn_backend::cubecl::float_sign;
 use burn_std::quantization::inner_level;
 use burn_std::quantization::{QuantScheme, QuantStore, QuantValue};
 use cubecl::{
@@ -253,6 +254,7 @@ fn fuse(
             FuseOp::Sqrt(op) => sqrt::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::IsNan(op) => is_nan::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::BoolOr(op) => bool_or::<N>(inputs, outputs, locals, pos, op, config),
+            FuseOp::Sign(op) => sign::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::Abs(op) => abs::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::Log(op) => log::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::Log1p(op) => log1p::<E, N>(inputs, outputs, locals, pos, op, config),
@@ -1228,6 +1230,7 @@ unary_func!(sin, Vector::<C, N>::sin, Float);
 unary_func!(tanh, Vector::<C, N>::tanh, Float);
 unary_func!(erf, Vector::<C, N>::erf, Float);
 unary_func!(recip, Vector::<C, N>::recip, Float);
+unary_func!(sign, float_sign::<C, N>, Float);
 unary_func!(abs, Vector::<C, N>::abs, Numeric);
 
 #[cfg(test)]

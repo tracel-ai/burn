@@ -104,7 +104,7 @@ where
 /// Use comptime enum to implement all unary operations that don't have any input argument in the
 /// kernel definition.
 pub(crate) mod unary_basic {
-    use cubecl::num_traits::{One, Zero};
+    use burn_backend::cubecl::float_sign;
 
     use super::*;
 
@@ -165,17 +165,7 @@ pub(crate) mod unary_basic {
                 BasicFloatUnaryKind::Log1p => Vector::log1p(input),
                 BasicFloatUnaryKind::Sqrt => Vector::sqrt(input),
                 BasicFloatUnaryKind::Abs => Vector::abs(input),
-                BasicFloatUnaryKind::Sign => {
-                    let zero = Vector::zero();
-                    let one = Vector::one();
-                    let minus_one = Vector::new(F::new(-1.0));
-
-                    let is_positive = input.greater_than(&zero);
-                    let is_negative = input.less_than(&zero);
-                    let sign = select_many(is_negative, minus_one, zero);
-
-                    select_many(is_positive, one, sign)
-                }
+                BasicFloatUnaryKind::Sign => float_sign(input),
                 BasicFloatUnaryKind::Cos => Vector::cos(input),
                 BasicFloatUnaryKind::Sin => Vector::sin(input),
                 BasicFloatUnaryKind::Tan => Vector::tan(input),
