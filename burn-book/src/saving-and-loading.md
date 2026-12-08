@@ -17,8 +17,10 @@ model
     .expect("Should be able to save the model");
 ```
 
-Note that the `.bpk` file extension is appended automatically when the path has none, so only the
-file path and base name need to be provided.
+`model.save_file(path)` is shorthand for `model.into_record().save(path)`. Both write `model.bpk`
+when given `"model"`. `ModuleRecord::load("model")` falls back to `model.bpk` only when the `model`
+path is absent. Pass `"model.bpk"` to load that checkpoint directly. Both saving and loading use
+a path with an explicit extension as given.
 
 Now that you have a trained model saved to your disk, you can just as easily load it back.
 
@@ -30,6 +32,11 @@ let record = ModuleRecord::load(model_path)
 // Apply the loaded weights to a model.
 model = model.load_record(record);
 ```
+
+Parameter names are relative to the module you save. For the [`Head` enum](./building-blocks/module.md),
+saving `Head::Small(linear)` records `Small.weight`, while saving `linear` directly records `weight`.
+Load the first checkpoint into a `Head::Small` value and the second into a `Linear`. Loading the
+wrapped checkpoint directly into a `Linear` reports `weight` as missing.
 
 The record is backend-independent: weights saved with one backend can be loaded on another. If you
 need to convert precision, call `model.cast(dtype)` before taking the record, or use
