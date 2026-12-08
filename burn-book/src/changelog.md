@@ -267,6 +267,16 @@ with `measure_memory`, and may implement `device_description`, `measure_telemetr
   ([#6560](https://github.com/tracel-ai/burn/pull/6560))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
+#### Device release
+
+- `Device::release()` releases everything the process holds on a device: its memory, compiled
+  kernels, etc. The next use of the device starts it again. On fusion, the fusion server for the
+  device is released first, then the inner backend's device. Other runtimes' services on the
+  same device id keep serving. `Backend::release_device` carries the call, returns an error when
+  the device does not reach the release in time, and does nothing by default.
+  ([#6750](https://github.com/tracel-ai/burn/pull/6750))
+  [@Charles23R](https://github.com/Charles23R)
+
 #### Device transfers
 
 - Fix concurrent CUDA transfers between devices returning another transfer's data or deadlocking.
@@ -464,6 +474,12 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
 
 - Fusion autotune copies only the handles of the tensors its queue maps, not every live tensor's, so
   a launch that is not yet tuned no longer costs a pass over every live handle.
+
+- Fix `memory_cleanup` on fusion keeping the memory of tensors dropped while their stream still
+  had work queued: fusion now drains every stream, those of other threads included, before the
+  backend cleans up.
+  ([#6750](https://github.com/tracel-ai/burn/pull/6750))
+  [@Charles23R](https://github.com/Charles23R)
 
 #### Graph capture
 
@@ -936,6 +952,10 @@ own a random generator.
   Larger indices are still rejected. Third-party backends must accept these shapes in
   `*_gather` and `*_scatter`. ([#6381](https://github.com/tracel-ai/burn/pull/6381))
 
+#### Tensor length
+
+- Use `tensor.len()` as shorthand for `tensor.dims()[0]` on rank-1 tensors.
+
 #### Tensor one-hot encoding
 
 - Return off-value rows from `one_hot_fill` for out-of-range indices, including NaN and infinity.
@@ -1367,8 +1387,11 @@ For example, update custom progress logger implementations:
 - Training no longer warns "Failed to install the experiment logger" in an application that has
   installed a global tracing subscriber of its own. The file logger now installs nothing there, and
   the application's subscriber keeps receiving every log.
-- A later training run in the same process keeps writing to the experiment log file the first run
-  opened. When it asks for another file, the warning names both paths.
+- If opening the experiment log fails, training reports the error through the application's `log`
+  logger if it has one, or on stderr otherwise. A later run can retry with another path. Runs keep
+  writing to the first log file opened successfully. When a run asks for a different file after that,
+  the warning names both paths.
+- The file logger uses native filesystem paths, including paths with non-UTF-8 filenames.
 - In an application that logs through a `log` logger of its own, the experiment log file now gets
   the tracing events without a warning, and the application's logger keeps the `log` records.
 

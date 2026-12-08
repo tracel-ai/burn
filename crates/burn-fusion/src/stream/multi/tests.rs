@@ -693,6 +693,29 @@ fn consuming_read_timing_does_not_change_composition() {
     }
 }
 
+/// A drain of every stream runs what each one queued, the stream of a thread that never waited
+/// on its work among them, not only the caller's.
+#[test]
+fn drain_all_empties_every_streams_queue() {
+    let mut setup = TestSetup::new();
+    let home = setup.id;
+    let other = StreamId::allocate();
+    setup.register_exp(TensorId::new(0), TensorId::new(1));
+    setup.id = other;
+    setup.register_exp(TensorId::new(2), TensorId::new(3));
+
+    setup.streams.drain_all(&mut setup.handles);
+
+    let pending = |id: StreamId| {
+        setup
+            .streams
+            .streams
+            .get(&id)
+            .map_or(0, |stream| stream.queue.global.len())
+    };
+    assert_eq!((pending(home), pending(other)), (0, 0));
+}
+
 #[test]
 fn read_of_unmaterialized_tensor_must_drain() {
     let mut setup = TestSetup::new();

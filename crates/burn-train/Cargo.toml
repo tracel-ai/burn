@@ -39,7 +39,6 @@ dirs = { workspace = true, optional = true }
 
 log = { workspace = true }
 tracing-subscriber = { workspace = true }
-tracing-appender = { workspace = true }
 tracing-core = { workspace = true }
 tracing-log = { workspace = true }
 
