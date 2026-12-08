@@ -1400,6 +1400,14 @@ For example, update custom progress logger implementations:
 - In an application that logs through a `log` logger of its own, the experiment log file now gets
   the tracing events without a warning, and the application's logger keeps the `log` records.
 
+#### File downloads
+
+- Retry interrupted file downloads up to five times. With a strong ETag, first request the remaining
+  bytes from the URL that served the file. If that URL rejects the range or repeatedly fails, try
+  resuming through the original URL before restarting the download. Honor `Retry-After` delays on
+  HTTP 429 and 503 and stop if the server asks for more than 30 seconds.
+  ([#6604](https://github.com/tracel-ai/burn/pull/6604))
+
 #### LBFGS optimizer
 
 - Keep LBFGS parameter updates aligned when some parameters have no gradients, including when
