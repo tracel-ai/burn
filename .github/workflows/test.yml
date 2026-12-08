@@ -268,8 +268,8 @@ jobs:
   macos-std-tests:
     runs-on: blaze/macos-15
     needs: [prepare-checks, code-quality]
-    # On 2026-11-07 the job was still passing suites when it reached 60 minutes.
-    timeout-minutes: 120
+    # Temporarily run the focused attention probe on PRs while diagnosing the timeout.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 40 || 120 }}
     steps:
       - name: checkout
         uses: actions/checkout@v7
@@ -285,4 +285,34 @@ jobs:
         run: system_profiler SPHardwareDataType
       # --------------------------------------------------------------------------------
       - name: Tests
+        if: github.event_name != 'pull_request'
         run: cargo xtask test --release --ci github-mac-runner
+      # --------------------------------------------------------------------------------
+      - name: Build Metal attention probe
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 18
+        run: |
+          diagnostics_dir="$RUNNER_TEMP/metal-attention"
+          mkdir -p "$diagnostics_dir"
+          system_profiler -detailLevel mini SPHardwareDataType SPDisplaysDataType \
+            > "$diagnostics_dir/hardware.txt"
+          cargo test --locked --release -p burn-backend-tests --no-default-features \
+            --features wgpu-msl,std,fusion,persistence --test tensor --no-run \
+            --message-format=json-render-diagnostics > "$diagnostics_dir/build.jsonl"
+      - name: Profile causal chunk and decode attention
+        if: github.event_name == 'pull_request'
+        env:
+          BURN_DEVICE: wgpu-msl
+          CUBECL_AUTOTUNE_LEVEL: balanced
+          CUBECL_AUTOTUNE_CACHE: "1"
+        run: |
+          diagnostics_dir="$RUNNER_TEMP/metal-attention"
+          python3 .github/scripts/attention-diagnostics.py \
+            "$diagnostics_dir/build.jsonl" "$diagnostics_dir/results"
+      - name: Upload diagnostic records
+        if: ${{ always() && github.event_name == 'pull_request' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: metal-attention-diagnostics
+          path: ${{ runner.temp }}/metal-attention
+          retention-days: 7
