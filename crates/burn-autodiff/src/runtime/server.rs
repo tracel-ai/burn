@@ -8,7 +8,7 @@ use crate::{
     collections::HashMap,
     grads::{BackwardMode, Gradients},
     graph::{
-        NodeRef, StepBoxed,
+        NodeRef, Parent, Step, StepBoxed,
         traversal::{GraphTraversal, TraversalItem},
     },
     scope::{StepScope, installed_capturer},
@@ -21,7 +21,15 @@ use burn_backend::tensor::FloatTensor;
 #[cfg(feature = "std")]
 use crate::grads::GradSyncContext;
 
+/// A step with the scope its operation was recorded in. A leaf's step, and one the installed
+/// capturer gave no scope, have none.
 type ScopedStep = (StepBoxed, Option<StepScope>);
+
+impl TraversalItem for ScopedStep {
+    fn parents(&self) -> &[Parent] {
+        Step::parents(self.0.as_ref())
+    }
+}
 
 struct TapeResult {
     /// The steps to run, by depth, each with the scope its operation was recorded in.
@@ -33,11 +41,8 @@ struct TapeResult {
 
 #[derive(Default)]
 pub struct AutodiffServer {
-    steps: HashMap<NodeId, StepBoxed>,
+    steps: HashMap<NodeId, ScopedStep>,
     actions_builder: HashMap<NodeId, CheckpointerBuilder>,
-    /// The scope each operation was recorded in, looked up by the operation's node. A leaf, and
-    /// an operation the installed capturer gave no scope, have none.
-    scopes: HashMap<NodeId, StepScope>,
     memory_management: GraphMemoryManagement,
 }
 
@@ -53,7 +58,6 @@ impl AutodiffServer {
     pub fn extend(&mut self, other: AutodiffServer) {
         self.steps.extend(other.steps);
         self.actions_builder.extend(other.actions_builder);
-        self.scopes.extend(other.scopes);
         self.memory_management.extend(other.memory_management);
     }
 
@@ -65,12 +69,10 @@ impl AutodiffServer {
 
         self.memory_management.register(rc, parents);
 
-        self.steps.insert(node_id, step);
-        self.actions_builder.insert(node_id, actions);
         let capturer = installed_capturer().filter(|_| !leaf);
-        if let Some(scope) = capturer.and_then(|capturer| capturer.capture()) {
-            self.scopes.insert(node_id, scope);
-        }
+        let scope = capturer.and_then(|capturer| capturer.capture());
+        self.steps.insert(node_id, (step, scope));
+        self.actions_builder.insert(node_id, actions);
     }
 
     pub fn backward<NC: NodeCleaner, B: Backend>(
@@ -121,7 +123,6 @@ impl AutodiffServer {
             .free_unavailable_nodes(|node_id: &NodeId| {
                 self.steps.remove(node_id);
                 self.actions_builder.remove(node_id);
-                self.scopes.remove(node_id);
                 NC::clean(&mut cleaner, node_id);
             });
         for node_id in consumed {
@@ -133,7 +134,6 @@ impl AutodiffServer {
         self.memory_management.free_unused_roots(|node_id| {
             self.steps.remove(node_id);
             self.actions_builder.remove(node_id);
-            self.scopes.remove(node_id);
             on_free_graph(node_id);
         });
     }
@@ -143,7 +143,7 @@ impl AutodiffServer {
         nodes: &[NodeId],
         #[cfg(feature = "std")] root_backend: core::any::TypeId,
     ) -> TapeResult {
-        let root_depth = self.steps[&nodes[0]].depth();
+        let root_depth = self.steps[&nodes[0]].0.depth();
         let mut tape = (0..root_depth + 1)
             .map(|_| Vec::with_capacity(1))
             .collect::<Vec<_>>();
@@ -159,12 +159,11 @@ impl AutodiffServer {
         // Ancestry and duplicate visits were already handled by collect_steps. Reuse its
         // order instead of walking the graph again; the same IDs are used for cleanup.
         for &id in nodes {
-            let step = self
+            let (step, scope) = self
                 .steps
                 .remove(&id)
                 .expect("Validated steps must remain registered until tape construction");
             self.memory_management.consume_node(id);
-            let scope = self.scopes.remove(&id);
 
             let depth = step.depth();
 
