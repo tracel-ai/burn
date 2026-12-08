@@ -24,7 +24,7 @@ burn-std = { workspace = true }
 burn-backend = { workspace = true }
 
 derive-new = { workspace = true }
-spin = { workspace = true }
+spin = { workspace = true, features = ["once"] }
 parking_lot = { workspace = true, optional = true }
 hashbrown = { workspace = true }
 num-traits = { workspace = true }

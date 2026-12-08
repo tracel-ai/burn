@@ -59,6 +59,8 @@ mod backend;
 
 pub(crate) mod runtime;
 
+pub mod scope;
+
 pub use backend::*;
 
 /// A facade around for HashMap and HashSet.

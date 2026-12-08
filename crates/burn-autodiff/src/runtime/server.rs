@@ -11,6 +11,7 @@ use crate::{
         NodeRef, StepBoxed,
         traversal::{GraphTraversal, TraversalItem},
     },
+    scope::{StepScope, installed_capturer},
     tensor::NodeRefCount,
 };
 use alloc::vec::Vec;
@@ -22,8 +23,11 @@ use crate::{distributed::DistributedGradientRegistration, grads::GradSyncContext
 #[cfg(feature = "std")]
 use burn_backend::TensorMetadata;
 
+type ScopedStep = (StepBoxed, Option<StepScope>);
+
 struct TapeResult {
-    tape: Vec<Vec<StepBoxed>>,
+    /// The steps to run, by depth, each with the scope its operation was recorded in.
+    tape: Vec<Vec<ScopedStep>>,
     checkpointer: Checkpointer,
     #[cfg(feature = "std")]
     distributed: Option<GradSyncContext>,
@@ -33,6 +37,9 @@ struct TapeResult {
 pub struct AutodiffServer {
     steps: HashMap<NodeId, StepBoxed>,
     actions_builder: HashMap<NodeId, CheckpointerBuilder>,
+    /// The scope each operation was recorded in, looked up by the operation's node. A leaf, and
+    /// an operation the installed capturer gave no scope, have none.
+    scopes: HashMap<NodeId, StepScope>,
     memory_management: GraphMemoryManagement,
 }
 
@@ -48,17 +55,24 @@ impl AutodiffServer {
     pub fn extend(&mut self, other: AutodiffServer) {
         self.steps.extend(other.steps);
         self.actions_builder.extend(other.actions_builder);
+        self.scopes.extend(other.scopes);
         self.memory_management.extend(other.memory_management);
     }
 
     pub fn register(&mut self, rc: NodeRefCount, step: StepBoxed, actions: CheckpointerBuilder) {
         let parents = step.parents();
+        // A step with no parents is a leaf's, which does no work in the backward.
+        let leaf = parents.is_empty();
         let node_id = *rc.as_ref();
 
         self.memory_management.register(rc, parents);
 
         self.steps.insert(node_id, step);
         self.actions_builder.insert(node_id, actions);
+        let capturer = installed_capturer().filter(|_| !leaf);
+        if let Some(scope) = capturer.and_then(|capturer| capturer.capture()) {
+            self.scopes.insert(node_id, scope);
+        }
     }
 
     pub fn backward<NC: NodeCleaner, B: Backend>(
@@ -146,6 +160,7 @@ impl AutodiffServer {
             .free_unavailable_nodes(|node_id: &NodeId| {
                 self.steps.remove(node_id);
                 self.actions_builder.remove(node_id);
+                self.scopes.remove(node_id);
                 NC::clean(&mut cleaner, node_id);
             });
         for node_id in consumed {
@@ -157,6 +172,7 @@ impl AutodiffServer {
         self.memory_management.free_unused_roots(|node_id| {
             self.steps.remove(node_id);
             self.actions_builder.remove(node_id);
+            self.scopes.remove(node_id);
             on_free_graph(node_id);
         });
     }
@@ -182,6 +198,7 @@ impl AutodiffServer {
                 .remove(&id)
                 .expect("Validated steps must remain registered until tape construction");
             self.memory_management.consume_node(id);
+            let scope = self.scopes.remove(&id);
 
             let depth = step.depth();
 
@@ -198,7 +215,7 @@ impl AutodiffServer {
                     })
                     .filter(|s| *s != id);
                 tree.insert(id, parents.collect());
-                steps.push(step);
+                steps.push((step, scope));
             }
 
             if let Some(node_builder) = self.actions_builder.remove(&id) {
@@ -216,15 +233,18 @@ impl AutodiffServer {
     }
 
     fn execute_steps(
-        tape: Vec<Vec<StepBoxed>>,
+        tape: Vec<Vec<ScopedStep>>,
         mut grads: Gradients,
         mut checkpointer: Checkpointer,
     ) -> Gradients {
-        tape.into_iter().rev().for_each(|steps| {
-            steps
-                .into_iter()
-                .for_each(|step| step.step(&mut grads, &mut checkpointer))
+        let mut placer = installed_capturer().map(|capturer| capturer.placer());
+        tape.into_iter().rev().flatten().for_each(|(step, scope)| {
+            if let Some(placer) = placer.as_mut() {
+                placer.place(scope.as_ref());
+            }
+            step.step(&mut grads, &mut checkpointer)
         });
+        drop(placer);
 
         // For checkpointing tests
         #[cfg(feature = "export_tests")]
