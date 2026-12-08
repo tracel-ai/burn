@@ -17,9 +17,6 @@ use cubecl::ir::{ElemType, FloatKind, IntKind, UIntKind};
 pub mod autotune;
 mod device;
 mod execution;
-mod sign;
-
-pub use sign::float_sign;
 
 pub use cubecl::throughput::{
     LinkKey, LinkRoute, MemoryAccess, ThroughputError, ThroughputKey, ThroughputMode,
