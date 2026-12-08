@@ -1138,6 +1138,8 @@ version 14).
 - Add opt-in `#[config(into)]` fields to accept convertible values in generated constructors and
   setters. Unannotated fields retain their exact argument types; stored types and serialization
   are unchanged.
+- A derived `Config`'s `new` initializes each field it takes as is with field shorthand, so
+  clippy's `redundant_field_names` no longer warns on every config a crate derives.
 
 #### Convolution
 
