@@ -324,7 +324,8 @@ Reports also include the measured cost of a kernel launch.
   [@nathanielsimard](https://github.com/nathanielsimard)
 
 - A sharded report no longer scores a component at the lead when any of its entries declines a
-  lead floor, rather than holding all of its time to the floor of the entries that declared one.
+  lead floor, rather than holding all of its time to the floor of the entries that declared one,
+  nor a component stating no arithmetic whose part with arithmetic declines one.
   `Component::lead_entries` counts the entries that declared one.
   **Breaking:** Add `lead_entries` to existing `Component` struct literals. Rerun measurements saved
   with version 9 or earlier to read them with the version 10 reader.

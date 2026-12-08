@@ -427,10 +427,19 @@ impl HeldBounds {
     }
 
     /// False only at the lead, for a `component` some of whose entries declined the floor the
-    /// others declared: its [`bounds`](Self::bounds) are a floor of only part of its time.
-    pub(crate) fn of_every_entry(self, component: &Component) -> bool {
+    /// others declared, or that states no arithmetic of its own while a part with arithmetic at
+    /// the device declined its lead floor in an entry: its [`bounds`](Self::bounds), with its
+    /// parts' arithmetic, are a floor of only part of its work.
+    pub(crate) fn of_all_its_work(self, component: &Component) -> bool {
+        let every_entry = |component: &Component| component.lead_entries == component.entries;
+        let computes = |bounds: Option<Bounds>| bounds.is_some_and(|bounds| bounds.flops > 0);
+        let parts = || {
+            (component.children.iter())
+                .filter(|part| computes(part.bounds))
+                .all(every_entry)
+        };
         match self {
-            Self::Lead => component.lead_entries == component.entries,
+            Self::Lead => every_entry(component) && (computes(component.lead_bounds) || parts()),
             Self::Device | Self::Neither => true,
         }
     }
