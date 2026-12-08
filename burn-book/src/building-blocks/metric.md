@@ -245,7 +245,7 @@ impl Metric for LossMetric {
         loss: &Self::Input,
         _metadata: &MetricMetadata,
     ) -> Result<SerializedEntry, TensorReadError> {
-        let [batch_size] = loss.tensor.dims();
+        let batch_size = loss.tensor.len();
         let loss = loss
             .tensor
             .clone()
