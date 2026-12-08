@@ -1025,6 +1025,66 @@ fn members_at_once_leave_a_component_an_entry_declined_at_the_lead_no_floor_or_s
     assert!(report.roofline().score_of(project).is_none());
 }
 
+/// [`at_once`] with its `project` under a `model` that prices only its traffic, `project`'s
+/// floor at the device carrying `flops` and declined at the lead by one of its two entries.
+fn at_once_under_a_model(flops: u64) -> Measurement {
+    let mut measurement = at_once();
+    let mut project = measurement.breakdown.tree.remove(0);
+    project.entries = 2;
+    project.bounds = project.bounds.map(|bounds| Bounds { flops, ..bounds });
+    measurement.breakdown.tree = vec![Component {
+        label: "model".to_string(),
+        bounds: Some(lead_bounds()),
+        lead_bounds: Some(lead_bounds()),
+        lead_entries: 1,
+        children: vec![project],
+        ..component()
+    }];
+    measurement
+}
+
+#[test]
+fn members_at_once_leave_a_composite_no_lead_floor_where_a_part_with_arithmetic_declined_one() {
+    let measurement = at_once_under_a_model(1_000_000);
+    let report = Report::new(&measurement);
+
+    let model = &measurement.breakdown.tree[0];
+    assert!(report.roofline().floor_of(model).is_none());
+    assert!(report.roofline().score_of(model).is_none());
+}
+
+#[test]
+fn members_at_once_floor_a_composite_at_the_lead_where_only_a_part_without_arithmetic_declined() {
+    let measurement = at_once_under_a_model(0);
+    let report = Report::new(&measurement);
+
+    assert!(
+        report
+            .roofline()
+            .floor_of(&measurement.breakdown.tree[0])
+            .is_some()
+    );
+}
+
+#[test]
+fn members_at_once_floor_a_composite_stating_its_own_arithmetic_at_the_lead_though_a_part_declined()
+{
+    let mut measurement = at_once_under_a_model(1_000_000);
+    let model = &mut measurement.breakdown.tree[0];
+    model.lead_bounds = model.lead_bounds.map(|bounds| Bounds {
+        flops: 2_000_000,
+        ..bounds
+    });
+    let report = Report::new(&measurement);
+
+    assert!(
+        report
+            .roofline()
+            .floor_of(&measurement.breakdown.tree[0])
+            .is_some()
+    );
+}
+
 #[test]
 fn members_at_once_wait_for_what_the_leads_kernels_leave_of_the_clean_run() {
     let measurement = at_once();
