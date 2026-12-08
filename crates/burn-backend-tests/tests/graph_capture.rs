@@ -200,4 +200,30 @@ mod cube {
         drop(graph);
         assert_eq!(output, vec![runs as f32; 1024 * runs]);
     }
+
+    /// A reduction (both unfused and fused with an element-wise producer) captures into a
+    /// hardware graph and replays to the eager result without host-write refusals.
+    #[test]
+    #[serial]
+    fn captured_reduction_matches_eager() {
+        let device = Device::default();
+        // Long reduced axis so last-arrival hypercube reductions allocate arrival counters.
+        let input = TestTensor::<2>::ones([3, 70_001], &device).div_scalar(70_001.0);
+        let expected_unfused = input.clone().sum_dim(1).into_data();
+        let expected_fused = input.clone().mul_scalar(2.0).sum_dim(1).into_data();
+
+        let mut unfused = burn_tensor::capture(&device, || input.clone().sum_dim(1));
+        assert!(unfused.is_hardware(), "{:?}", unfused.capture_error());
+        for _ in 0..3 {
+            let out = unsafe { unfused.replay() }.clone().into_data();
+            out.assert_approx_eq::<FloatElem>(&expected_unfused, Tolerance::rel_abs(1e-3, 1e-3));
+        }
+
+        let mut fused = burn_tensor::capture(&device, || input.clone().mul_scalar(2.0).sum_dim(1));
+        assert!(fused.is_hardware(), "{:?}", fused.capture_error());
+        for _ in 0..3 {
+            let out = unsafe { fused.replay() }.clone().into_data();
+            out.assert_approx_eq::<FloatElem>(&expected_fused, Tolerance::rel_abs(1e-3, 1e-3));
+        }
+    }
 }
