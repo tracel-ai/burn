@@ -1362,12 +1362,6 @@ For example, update custom progress logger implementations:
 - Add `ImageFolderDataset::class_name` to look up the class name of a label.
   ([#6310](https://github.com/tracel-ai/burn/pull/6310))
 
-#### File downloads
-
-- Retry interrupted file downloads. Resume only when the server supplies a strong ETag and a valid
-  byte range. Otherwise, retry from the beginning.
-  ([#6604](https://github.com/tracel-ai/burn/pull/6604))
-
 #### Experiment log file
 
 - Training no longer warns "Failed to install the experiment logger" in an application that has
@@ -1377,6 +1371,14 @@ For example, update custom progress logger implementations:
   opened. When it asks for another file, the warning names both paths.
 - In an application that logs through a `log` logger of its own, the experiment log file now gets
   the tracing events without a warning, and the application's logger keeps the `log` records.
+
+#### File downloads
+
+- Retry interrupted file downloads up to five times. With a strong ETag, first request the remaining
+  bytes from the URL that served the file. If that URL rejects the range or repeatedly fails, try
+  resuming through the original URL before restarting the download. Honor `Retry-After` delays on
+  HTTP 429 and 503 and stop if the server asks for more than 30 seconds.
+  ([#6604](https://github.com/tracel-ai/burn/pull/6604))
 
 #### LBFGS optimizer
 

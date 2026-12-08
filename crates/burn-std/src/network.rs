@@ -2,9 +2,16 @@
 
 /// Network download utilities.
 pub mod downloader {
+    use std::time::{Duration, SystemTime};
+
     use indicatif::{ProgressBar, ProgressState, ProgressStyle};
-    use reqwest::header::{CONTENT_RANGE, ETAG, HeaderValue, IF_RANGE, RANGE};
-    use reqwest::{Client, Response, StatusCode, Url};
+    use reqwest::header::{
+        AUTHORIZATION, CONTENT_RANGE, ETAG, HeaderValue, IF_RANGE, RANGE, RETRY_AFTER,
+    };
+    use reqwest::{Client, Request, RequestBuilder, Response, StatusCode, Url};
+
+    const MAX_RETRIES: u32 = 5;
+    const MAX_RETRY_DELAY_SECS: u64 = 30;
 
     fn strong_etag(response: &Response) -> Option<HeaderValue> {
         let etag = response.headers().get(ETAG)?;
@@ -44,260 +51,347 @@ pub mod downloader {
         Some(end)
     }
 
-    /// Download the file at the specified url.
-    /// File download progress is reported with the help of a [progress bar](indicatif).
-    ///
-    /// # Arguments
-    ///
-    /// * `url` - The file URL to download.
-    /// * `message` - The message to display on the progress bar during download.
-    ///
-    /// # Returns
-    ///
-    /// A vector of bytes containing the downloaded file data.
-    ///
-    /// A connection that drops mid-body is retried. A strong ETag allows the next attempt
-    /// to request the remaining bytes with `Range` and `If-Range`. Otherwise the retry
-    /// starts a fresh download.
-    #[tokio::main(flavor = "current_thread")]
-    pub async fn download_file_as_bytes(url: &str, message: &str) -> Vec<u8> {
-        const ATTEMPTS: u32 = 5;
-        let client = Client::new();
-        let msg = message.to_owned();
-        let mut bytes: Vec<u8> = Vec::new();
-        let mut total_size = 0u64;
-        let mut progress: Option<ProgressBar> = None;
-        let mut last_error = String::new();
-        let mut validator: Option<(Url, HeaderValue)> = None;
+    fn retry_delay(value: &HeaderValue, now: SystemTime) -> Option<Duration> {
+        let value = value.to_str().ok()?.trim();
+        if value.is_empty() {
+            return None;
+        }
+        if value.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Some(Duration::from_secs(value.parse().unwrap_or(u64::MAX)));
+        }
+        let deadline = httpdate::parse_http_date(value).ok()?;
+        Some(deadline.duration_since(now).unwrap_or_default())
+    }
 
-        for _attempt in 1..=ATTEMPTS {
-            if validator.is_none() || bytes.len() as u64 == total_size {
-                bytes.clear();
-            }
-            let mut request = client.get(url);
-            let offset = bytes.len() as u64;
-            let resume = validator.as_ref().filter(|_| offset != 0);
-            if let Some((_, etag)) = resume {
-                request = request
-                    .header(RANGE, format!("bytes={offset}-"))
-                    .header(IF_RANGE, etag);
-            }
+    enum ResponseBody {
+        Full(u64),
+        Partial(u64),
+    }
 
-            let mut response = match request.send().await {
-                Ok(response) => response,
-                Err(err) => {
-                    last_error = err.to_string();
-                    continue;
-                }
+    #[derive(Debug, thiserror::Error)]
+    enum AttemptError {
+        #[error("{0}")]
+        Send(reqwest::Error),
+        #[error("unexpected HTTP status {status}")]
+        Status {
+            status: StatusCode,
+            retry_after: Option<Duration>,
+        },
+        #[error("full response missing a content length")]
+        MissingLength,
+        #[error("invalid partial response")]
+        InvalidPartial,
+        #[error("response exceeded its declared byte range")]
+        OverlongBody,
+        #[error("response ended before its declared length")]
+        ShortBody,
+        #[error("{0}")]
+        Read(reqwest::Error),
+    }
+
+    impl AttemptError {
+        fn from_status(response: &Response) -> Self {
+            let status = response.status();
+            let retry_after = (status == StatusCode::TOO_MANY_REQUESTS
+                || status == StatusCode::SERVICE_UNAVAILABLE)
+                .then(|| retry_delay(response.headers().get(RETRY_AFTER)?, SystemTime::now()))
+                .flatten();
+            Self::Status {
+                status,
+                retry_after,
+            }
+        }
+
+        fn retry_via_original(&self, reserve_restart: bool) -> bool {
+            match self {
+                Self::Send(error) => reserve_restart || error.is_connect() || error.is_redirect(),
+                Self::Status { status, .. } => reserve_restart || rejects_range(*status),
+                Self::InvalidPartial | Self::MissingLength => true,
+                Self::OverlongBody | Self::ShortBody | Self::Read(_) => false,
+            }
+        }
+
+        fn requires_full_response(&self) -> bool {
+            match self {
+                Self::Status { status, .. } => rejects_range(*status),
+                Self::InvalidPartial | Self::MissingLength | Self::OverlongBody => true,
+                Self::Send(_) | Self::ShortBody | Self::Read(_) => false,
+            }
+        }
+
+        async fn wait_to_retry(&self) {
+            let Self::Status {
+                status,
+                retry_after: Some(delay),
+            } = self
+            else {
+                return;
             };
+            assert!(
+                *delay <= Duration::from_secs(MAX_RETRY_DELAY_SECS),
+                "download failed: HTTP status {status} requested a retry delay longer than {MAX_RETRY_DELAY_SECS} seconds"
+            );
+            tokio::time::sleep(*delay).await;
+        }
+    }
 
-            let body_end = match response.status() {
-                StatusCode::OK => {
-                    // A full response replaces any buffered prefix.
-                    bytes.clear();
-                    validator = None;
-                    if let Some(bar) = progress.take() {
-                        bar.finish_and_clear();
-                    }
-                    let Some(length) = response.content_length() else {
-                        last_error = "full response missing a content length".into();
-                        continue;
-                    };
-                    total_size = length;
-                    validator = strong_etag(&response).map(|etag| (response.url().clone(), etag));
-                    total_size
-                }
-                StatusCode::PARTIAL_CONTENT => {
-                    // A conforming If-Range response can omit the ETag.
-                    let same_representation = resume.is_some_and(|(url, etag)| {
-                        response.url() == url
-                            && response
-                                .headers()
-                                .get(ETAG)
-                                .is_none_or(|value| value == etag)
-                    });
-                    match range_end(&response, offset, total_size) {
-                        Some(end) if same_representation => end,
-                        _ => {
-                            validator = None;
-                            last_error = "invalid partial response".into();
-                            continue;
-                        }
-                    }
-                }
-                status => {
-                    if status == StatusCode::RANGE_NOT_SATISFIABLE {
-                        validator = None;
-                    }
-                    last_error = format!("unexpected HTTP status {status}");
-                    continue;
-                }
-            };
+    fn rejects_range(status: StatusCode) -> bool {
+        status.is_redirection()
+            || (status.is_client_error()
+                && !matches!(
+                    status,
+                    StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
+                ))
+    }
 
-            if bytes.is_empty() {
-                bytes.reserve(total_size as usize);
-                let bar = ProgressBar::new(total_size);
-                bar.set_style(
-                    ProgressStyle::with_template(
-                        "{msg}\n    {wide_bar:.cyan/blue} {bytes}/{total_bytes} ({eta})",
-                    )
-                    .unwrap()
-                    .with_key(
-                        "eta",
-                        |state: &ProgressState, w: &mut dyn std::fmt::Write| {
-                            write!(w, "{:.1}s", state.eta().as_secs_f64()).unwrap()
-                        },
-                    )
-                    .progress_chars("▬  "),
-                );
-                bar.set_message(msg.clone());
-                progress = Some(bar);
+    struct Downloader<'a> {
+        client: Client,
+        original: Request,
+        message: &'a str,
+        bytes: Vec<u8>,
+        total_bytes: u64,
+        progress: Option<ProgressBar>,
+        validator: Option<(Url, HeaderValue)>,
+        resume_via_original: bool,
+        retries: u32,
+    }
+
+    impl<'a> Downloader<'a> {
+        fn new(url: &str, message: &'a str) -> Self {
+            let url = Url::parse(url).expect("invalid download URL");
+            let client = Client::new();
+            // Reqwest extracts Basic Auth from the input URL when it builds the request.
+            let original = client
+                .get(url)
+                .build()
+                .unwrap_or_else(|err| panic!("invalid download request: {}", err.without_url()));
+            Self {
+                client,
+                original,
+                message,
+                bytes: Vec::new(),
+                total_bytes: 0,
+                progress: None,
+                validator: None,
+                resume_via_original: false,
+                retries: 0,
             }
+        }
 
+        async fn download(mut self) -> Vec<u8> {
             loop {
-                match response.chunk().await {
-                    Ok(Some(chunk)) => {
-                        if chunk.len() as u64 > body_end - bytes.len() as u64 {
-                            validator = None;
-                            last_error = "response exceeded its declared byte range".into();
-                            break;
-                        }
-                        bytes.extend_from_slice(&chunk);
-                        if let Some(bar) = progress.as_ref() {
-                            bar.set_position(bytes.len() as u64);
-                        }
-                    }
-                    Ok(None) if bytes.len() as u64 == total_size => {
-                        if let Some(bar) = progress.as_ref() {
-                            bar.finish_with_message(msg.clone());
-                        }
-                        return bytes;
-                    }
-                    Ok(None) => {
-                        if (bytes.len() as u64) < body_end {
-                            last_error = "response ended before its declared length".into();
-                        }
-                        break;
-                    }
-                    Err(err) => {
-                        last_error = err.to_string();
-                        break;
-                    }
+                let target = self.cached_url();
+                let used_cached_url = target.is_some();
+                let request = self.request(target.unwrap_or(self.original.url()));
+                match self.attempt(request).await {
+                    Ok(true) => return self.finish(),
+                    Ok(false) => continue,
+                    Err(error) => self.retry(error, used_cached_url).await,
                 }
             }
         }
 
-        panic!("download of {url} failed after {ATTEMPTS} attempts: {last_error}");
+        fn offset(&self) -> u64 {
+            self.bytes.len() as u64
+        }
+
+        fn resume(&self) -> Option<&(Url, HeaderValue)> {
+            self.validator
+                .as_ref()
+                .filter(|_| (1..self.total_bytes).contains(&self.offset()))
+        }
+
+        fn cached_url(&self) -> Option<&Url> {
+            let (url, _) = self.resume()?;
+            (!self.resume_via_original && url != self.original.url()).then_some(url)
+        }
+
+        fn request(&self, url: &Url) -> RequestBuilder {
+            let mut request = self.client.get(url.clone());
+            let original_auth = self
+                .original
+                .headers()
+                .get(AUTHORIZATION)
+                .filter(|_| url.origin() == self.original.url().origin());
+            if let Some(auth) = original_auth {
+                request = request.header(AUTHORIZATION, auth);
+            }
+            let Some((_, etag)) = self.resume() else {
+                return request;
+            };
+            request
+                .header(RANGE, format!("bytes={}-", self.offset()))
+                .header(IF_RANGE, etag)
+        }
+
+        async fn attempt(&mut self, request: RequestBuilder) -> Result<bool, AttemptError> {
+            let mut response = request
+                .send()
+                .await
+                .map_err(|err| AttemptError::Send(err.without_url()))?;
+            let body_end_bytes = match self.response_body(&response)? {
+                ResponseBody::Full(length_bytes) => self.start_body(&response, length_bytes),
+                ResponseBody::Partial(end_bytes) => end_bytes,
+            };
+            self.read_body(&mut response, body_end_bytes).await
+        }
+
+        fn response_body(&self, response: &Response) -> Result<ResponseBody, AttemptError> {
+            let status = response.status();
+            if status == StatusCode::OK || status == StatusCode::NON_AUTHORITATIVE_INFORMATION {
+                return response
+                    .content_length()
+                    .map(ResponseBody::Full)
+                    .ok_or(AttemptError::MissingLength);
+            }
+            if status == StatusCode::PARTIAL_CONTENT {
+                return self
+                    .partial_end(response)
+                    .map(ResponseBody::Partial)
+                    .ok_or(AttemptError::InvalidPartial);
+            }
+            Err(AttemptError::from_status(response))
+        }
+
+        fn partial_end(&self, response: &Response) -> Option<u64> {
+            let (url, etag) = self.resume()?;
+            // A conforming If-Range response can omit the ETag.
+            if response.url() != url || response.headers().get(ETAG).is_some_and(|v| v != etag) {
+                return None;
+            }
+            range_end(response, self.offset(), self.total_bytes)
+        }
+
+        fn start_body(&mut self, response: &Response, length_bytes: u64) -> u64 {
+            self.bytes.clear();
+            self.bytes.reserve(length_bytes as usize);
+            self.total_bytes = length_bytes;
+            self.validator = strong_etag(response).map(|etag| (response.url().clone(), etag));
+            self.resume_via_original = false;
+
+            if let Some(bar) = self.progress.take() {
+                bar.finish_and_clear();
+            }
+            self.progress = Some(download_progress(length_bytes, self.message));
+            length_bytes
+        }
+
+        async fn read_body(
+            &mut self,
+            response: &mut Response,
+            body_end_bytes: u64,
+        ) -> Result<bool, AttemptError> {
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|err| AttemptError::Read(err.without_url()))?
+            {
+                if chunk.len() as u64 > body_end_bytes - self.offset() {
+                    return Err(AttemptError::OverlongBody);
+                }
+                self.bytes.extend_from_slice(&chunk);
+                if let Some(bar) = self.progress.as_ref() {
+                    bar.set_position(self.offset());
+                }
+            }
+
+            if self.offset() < body_end_bytes {
+                return Err(AttemptError::ShortBody);
+            }
+            Ok(self.offset() == self.total_bytes)
+        }
+
+        async fn retry(&mut self, error: AttemptError, used_cached_url: bool) {
+            assert!(
+                self.retries < MAX_RETRIES,
+                "download failed after {MAX_RETRIES} retries: {error}"
+            );
+            self.retries += 1;
+            self.choose_retry_route(&error, used_cached_url);
+            error.wait_to_retry().await;
+        }
+
+        fn choose_retry_route(&mut self, error: &AttemptError, used_cached_url: bool) {
+            // Leave one more retry for a full GET if the original URL resolves to a
+            // different serving URL and the returned range cannot be used.
+            let reserve_restart = self.retries >= MAX_RETRIES - 1;
+            if used_cached_url && error.retry_via_original(reserve_restart) {
+                self.resume_via_original = true;
+                return;
+            }
+            if error.requires_full_response() {
+                self.validator = None;
+            }
+        }
+
+        fn finish(self) -> Vec<u8> {
+            if let Some(bar) = self.progress {
+                bar.finish_with_message(self.message.to_owned());
+            }
+            self.bytes
+        }
+    }
+
+    fn download_progress(total_bytes: u64, message: &str) -> ProgressBar {
+        let bar = ProgressBar::new(total_bytes);
+        bar.set_style(
+            ProgressStyle::with_template(
+                "{msg}\n    {wide_bar:.cyan/blue} {bytes}/{total_bytes} ({eta})",
+            )
+            .unwrap()
+            .with_key(
+                "eta",
+                |state: &ProgressState, w: &mut dyn std::fmt::Write| {
+                    write!(w, "{:.1}s", state.eta().as_secs_f64()).unwrap()
+                },
+            )
+            .progress_chars("▬  "),
+        );
+        bar.set_message(message.to_owned());
+        bar
+    }
+
+    /// Download the file at `url` and display `message` on its progress bar.
+    ///
+    /// # Assumptions
+    ///
+    /// Call this function outside a Tokio runtime, with a valid HTTP or HTTPS URL.
+    /// A full response must have a known body length.
+    ///
+    /// # Guarantees
+    ///
+    /// Returns the complete file as bytes. The downloader retries up to five times.
+    /// With a strong ETag it requests the remaining bytes from the serving URL.
+    /// If a direct resume is rejected or the serving URL fails repeatedly, it retries
+    /// through the original URL. It appends a partial response only when the serving URL,
+    /// byte range, and validator agree with the buffered prefix.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the runtime or URL assumptions are violated, if the download fails after
+    /// five retries, or if a rate-limited or unavailable server requests a retry delay
+    /// longer than 30 seconds.
+    #[tokio::main(flavor = "current_thread")]
+    pub async fn download_file_as_bytes(url: &str, message: &str) -> Vec<u8> {
+        Downloader::new(url, message).download().await
     }
 
     #[cfg(test)]
-    mod tests {
-        use super::download_file_as_bytes;
-        use std::io::{Read, Write};
-        use std::net::{TcpListener, TcpStream};
-        use std::thread;
-        use std::time::{Duration, Instant};
+    mod tests;
 
-        fn accept_within(listener: &TcpListener, timeout: Duration) -> TcpStream {
-            let start = Instant::now();
-            loop {
-                match listener.accept() {
-                    Ok((stream, _)) => return stream,
-                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                        if start.elapsed() > timeout {
-                            panic!("timed out waiting for a download connection");
-                        }
-                        thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(err) => panic!("accept failed: {err}"),
-                }
-            }
-        }
-
-        fn read_headers(stream: &mut TcpStream) -> String {
-            let mut buf = Vec::new();
-            let mut byte = [0u8; 1];
-            while stream.read(&mut byte).unwrap_or(0) == 1 {
-                buf.push(byte[0]);
-                if buf.ends_with(b"\r\n\r\n") {
-                    break;
-                }
-            }
-            String::from_utf8_lossy(&buf).into_owned()
-        }
-
-        const FIRST: &str = "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nETag: \"v1\"\r\nConnection: close\r\n\r\nhello";
-        const REMAINDER: &str = "HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\nContent-Range: bytes 5-10/11\r\nConnection: close\r\n\r\n world";
-        const FULL: &str =
-            "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\ngoodbye all";
-
-        fn download(responses: Vec<&'static str>, expected: &[u8]) -> Vec<String> {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.set_nonblocking(true).unwrap();
-            let address = listener.local_addr().unwrap();
-            let server = thread::spawn(move || {
-                let timeout = Duration::from_secs(5);
-                responses
-                    .into_iter()
-                    .map(|response| {
-                        let mut stream = accept_within(&listener, timeout);
-                        stream.set_read_timeout(Some(timeout)).unwrap();
-                        let headers = read_headers(&mut stream).to_ascii_lowercase();
-                        stream.write_all(response.as_bytes()).unwrap();
-                        headers
-                    })
-                    .collect()
-            });
-
-            let got = download_file_as_bytes(&format!("http://{address}/model.bin"), "model");
-            assert_eq!(got, expected);
-            server.join().unwrap()
-        }
-
-        fn assert_resume(headers: &str) {
-            assert!(headers.contains("\r\nrange: bytes=5-\r\n"));
-            assert!(headers.contains("\r\nif-range: \"v1\"\r\n"));
-        }
+    #[cfg(test)]
+    mod retry_delay_tests {
+        use super::retry_delay;
+        use reqwest::header::HeaderValue;
+        use std::time::{Duration, UNIX_EPOCH};
 
         #[test]
-        fn resumes_after_dropped_connection() {
-            let requests = download(vec![FIRST, REMAINDER], b"hello world");
-            assert_resume(&requests[1]);
-        }
-
-        #[test]
-        fn ignores_http_error_body_when_resuming() {
-            let error = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 6\r\nConnection: close\r\n\r\nFAILED";
-            let requests = download(vec![FIRST, error, REMAINDER], b"hello world");
-            assert_resume(&requests[2]);
-        }
-
-        #[test]
-        fn replaces_partial_body_when_range_is_ignored() {
-            let requests = download(vec![FIRST, FULL], b"goodbye all");
-            assert_resume(&requests[1]);
-        }
-
-        #[test]
-        fn rejects_partial_response_at_wrong_offset() {
-            let wrong_offset = "HTTP/1.1 206 Partial Content\r\nContent-Length: 7\r\nContent-Range: bytes 4-10/11\r\nConnection: close\r\n\r\no world";
-            let requests = download(vec![FIRST, wrong_offset, FULL], b"goodbye all");
-            assert!(!requests[2].contains("\r\nrange:"));
-        }
-
-        #[test]
-        fn rejects_partial_response_with_changed_etag() {
-            let changed = "HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\nContent-Range: bytes 5-10/11\r\nETag: \"v2\"\r\nConnection: close\r\n\r\nye all";
-            let requests = download(vec![FIRST, changed, FULL], b"goodbye all");
-            assert_resume(&requests[1]);
-            assert!(!requests[2].contains("\r\nrange:"));
-        }
-
-        #[test]
-        fn restarts_after_disconnect_without_a_strong_etag() {
-            let first = "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nETag: W/\"v1\"\r\nConnection: close\r\n\r\nhello";
-            let requests = download(vec![first, FULL], b"goodbye all");
-            assert!(!requests[1].contains("\r\nrange:"));
+        fn reads_an_http_date_in_retry_after() {
+            let header = HeaderValue::from_static("Thu, 01 Jan 1970 00:00:10 GMT");
+            assert_eq!(
+                retry_delay(&header, UNIX_EPOCH),
+                Some(Duration::from_secs(10))
+            );
         }
     }
 }
