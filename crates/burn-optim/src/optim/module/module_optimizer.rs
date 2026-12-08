@@ -652,6 +652,60 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_resume_places_custom_state_before_update() {
+        #[derive(Clone)]
+        struct StagingOptimizer;
+
+        #[derive(Clone, crate::RecordState)]
+        struct StagedState {
+            pub placed: bool,
+        }
+
+        impl Optimizer for StagingOptimizer {
+            type State<const D: usize> = StagedState;
+
+            fn step<const D: usize>(
+                &self,
+                lr: crate::LearningRate,
+                tensor: Tensor<D>,
+                grad: Tensor<D>,
+                state: Option<StagedState>,
+            ) -> (Tensor<D>, Option<StagedState>) {
+                let tensor = if state.is_some_and(|state| state.placed) {
+                    tensor - grad.mul_scalar(lr)
+                } else {
+                    tensor
+                };
+                (tensor, Some(StagedState { placed: false }))
+            }
+
+            fn to_device<const D: usize>(mut state: StagedState, _: &Device) -> StagedState {
+                state.placed = true;
+                state
+            }
+        }
+
+        let device = Device::default();
+        let id = ParamId::new();
+        let param = Param::initialized(
+            id,
+            Tensor::<1>::from_floats([4.], &device.clone().autodiff()),
+        );
+        let gradients = || {
+            let mut grads = GradientsParams::new();
+            grads.register(id, Tensor::<1>::from_floats([2.], &device));
+            grads
+        };
+        let mut optimizer = ModuleOptimizer::from(StagingOptimizer);
+        let param = optimizer.step(0.5, param, gradients());
+        let mut resumed =
+            ModuleOptimizer::from(StagingOptimizer).load_record(optimizer.to_record());
+
+        let updated = resumed.step(0.5, param, gradients());
+        updated.val().into_data().assert_eq(&[3.0_f32].into(), true);
+    }
+
+    #[test]
     fn checkpoint_after_partial_update_preserves_pending_state() {
         let model = scalar_params(DType::F32);
         let mut uninterrupted = AdamConfig::new().init();

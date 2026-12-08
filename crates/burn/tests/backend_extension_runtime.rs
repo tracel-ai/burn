@@ -724,20 +724,14 @@ mod external {
         assert_eq!(x.try_into_vec_as::<f32>().unwrap(), [2.0, 7.0]);
     }
 
-    #[cfg(feature = "optim")]
+    #[cfg(all(feature = "optim", feature = "std", not(target_family = "wasm")))]
     mod optimizer_checkpoints {
         use super::*;
         use burn::module::{Param, ParamId};
-        use burn::optim::{
-            GradientsParams, LearningRate, ModuleOptimizer, Optimizer, RecordState, StateSink,
-            StateSource,
-        };
+        use burn::optim::{AdamConfig, GradientsParams, MultiGradientsParams};
 
-        #[cfg(all(feature = "std", not(target_family = "wasm")))]
         #[test]
         fn adam_resumes_on_an_external_update_device_without_a_default() {
-            use burn::optim::{AdamConfig, MultiGradientsParams};
-
             // A subprocess keeps the deliberately unusable default local to this test.
             const CHILD: &str = "BURN_TEST_EXTERNAL_ADAM_RESUME_CHILD";
             if std::env::var_os(CHILD).is_none() {
@@ -780,74 +774,10 @@ mod external {
                 .assert_eq(&expected.val().into_data(), true);
         }
 
-        #[test]
-        fn custom_optimizer_places_restored_state_before_its_first_update() {
-            let device = Device::external::<Flex>(FlexDevice).unwrap();
-            let id = ParamId::new();
-            let param = Param::initialized(
-                id,
-                Tensor::<1>::from_floats([1.], &device.clone().autodiff()),
-            );
-            let mut uninterrupted = ModuleOptimizer::from(StagingOptimizer);
-            let param = uninterrupted.step(0.125, param, gradient(id, 2., &device));
-            let mut resumed =
-                ModuleOptimizer::from(StagingOptimizer).load_record(uninterrupted.to_record());
-
-            let expected = uninterrupted.step(0.125, param.clone(), gradient(id, -1., &device));
-            let actual = resumed.step(0.125, param, gradient(id, -1., &device));
-            actual
-                .val()
-                .into_data()
-                .assert_eq(&expected.val().into_data(), true);
-        }
-
         fn gradient(id: ParamId, value: f32, device: &Device) -> GradientsParams {
             let mut grads = GradientsParams::new();
             grads.register(id, Tensor::<1>::from_floats([value], device));
             grads
-        }
-
-        #[derive(Clone)]
-        struct StagingOptimizer;
-
-        impl Optimizer for StagingOptimizer {
-            type State<const D: usize> = StagedGradient<D>;
-
-            fn step<const D: usize>(
-                &self,
-                lr: LearningRate,
-                tensor: Tensor<D>,
-                grad: Tensor<D>,
-                state: Option<Self::State<D>>,
-            ) -> (Tensor<D>, Option<Self::State<D>>) {
-                let update = match state {
-                    Some(state) => grad + state.0,
-                    None => grad,
-                };
-                (
-                    tensor - update.clone().mul_scalar(lr),
-                    Some(StagedGradient(update)),
-                )
-            }
-
-            fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> {
-                StagedGradient(state.0.to_device(device))
-            }
-        }
-
-        #[derive(Clone)]
-        struct StagedGradient<const D: usize>(Tensor<D>);
-
-        impl<const D: usize> RecordState for StagedGradient<D> {
-            fn state_flatten(&self, prefix: &str, out: &mut StateSink) {
-                out.push_tensor(prefix, "gradient", self.0.clone().into_data());
-            }
-
-            fn state_unflatten(prefix: &str, source: &mut StateSource, _: &Device) -> Option<Self> {
-                source
-                    .restore_tensor(prefix, "gradient", &Device::flex())
-                    .map(Self)
-            }
         }
     }
 
