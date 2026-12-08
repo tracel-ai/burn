@@ -1,6 +1,7 @@
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use tracing_appender::rolling::{RollingFileAppender, RollingWriter, Rotation};
 use tracing_core::{Dispatch, Level, LevelFilter};
 use tracing_log::AsLog;
 use tracing_subscriber::filter::filter_fn;
@@ -17,10 +18,13 @@ pub trait ApplicationLoggerInstaller {
 
 /// This struct is used to install a local file application logger to output logs to a given file path.
 ///
-/// It installs nothing in a process whose application holds the global tracing subscriber: the
-/// application logs through its own, and a process holds only one. Once installed, the logger stays
-/// for the whole process: a later install for the same file keeps writing to it, and one for another
-/// file fails, naming both.
+/// # Guarantees
+///
+/// If the application already holds the global tracing subscriber, that subscriber handles
+/// logging. Otherwise, Burn claims the subscriber before opening the file and retains it for the
+/// life of the process. A failed open returns an error and a later install can retry with any path.
+/// If Burn registered `LogTracer` as the global `log` logger, it also reports the error on stderr.
+/// After the first successful open, an install for a different path fails and names both paths.
 pub struct FileApplicationLoggerInstaller {
     path: PathBuf,
 }
@@ -37,31 +41,33 @@ impl FileApplicationLoggerInstaller {
 impl ApplicationLoggerInstaller for FileApplicationLoggerInstaller {
     fn install(&self) -> Result<(), String> {
         let mut installed = INSTALLED_LOG.lock().unwrap_or_else(PoisonError::into_inner);
-        let file = match installed.as_ref() {
-            Some(log) if log.path != self.path => {
+        if installed.is_none() {
+            *installed = install_global_subscriber();
+        }
+        let Some(logger) = installed.as_ref() else {
+            return Ok(());
+        };
+        if let Some(path) = logger.file.path() {
+            if path != self.path {
                 return Err(format!(
-                    "The experiment logs already go to '{}', not to '{}'.",
-                    log.path.display(),
-                    self.path.display()
+                    "The experiment logs already go to {path:?}, not to {:?}.",
+                    self.path
                 ));
             }
-            Some(log) => log.file.clone(),
-            None => {
-                let file = LogFile::default();
-                if !install_global_subscriber(file.clone()) {
-                    return Ok(());
-                }
-                *installed = Some(InstalledLog {
-                    path: self.path.clone(),
-                    file: file.clone(),
-                });
-                file
-            }
-        };
-        if file.is_open() {
             return Ok(());
         }
-        file.open(&self.path)?;
+
+        if let Err(error) = logger.file.open(&self.path) {
+            let report_to_stderr = logger.installed_log_tracer;
+            drop(installed);
+
+            let message = format!("Failed to open {:?}: {error}", self.path);
+            if report_to_stderr {
+                // LogTracer would send the caller's warning to the unopened file writer.
+                let _ = writeln!(io::stderr().lock(), "{message}");
+            }
+            return Err(message);
+        }
 
         let hook = std::panic::take_hook();
         let file_path = self.path.to_owned();
@@ -84,49 +90,53 @@ impl ApplicationLoggerInstaller for FileApplicationLoggerInstaller {
 static INSTALLED_LOG: Mutex<Option<InstalledLog>> = Mutex::new(None);
 
 struct InstalledLog {
+    pub file: LogFile,
+    pub installed_log_tracer: bool,
+}
+
+struct OpenedLog {
     path: PathBuf,
-    file: LogFile,
+    file: File,
 }
 
 /// The file a file logger writes to, opened only once the logger holds the global subscriber, so
 /// that a process whose application holds it gets no empty file.
 #[derive(Clone, Default)]
-struct LogFile(Arc<OnceLock<RollingFileAppender>>);
+struct LogFile(Arc<OnceLock<OpenedLog>>);
 
 impl LogFile {
-    fn is_open(&self) -> bool {
-        self.0.get().is_some()
+    fn path(&self) -> Option<&Path> {
+        self.0.get().map(|log| log.path.as_path())
     }
 
-    fn open(&self, path: &Path) -> Result<(), String> {
-        let file_name = path
-            .file_name()
-            .ok_or_else(|| format!("The path '{}' should point to a file.", path.display()))?;
-        let file = RollingFileAppender::builder()
-            .rotation(Rotation::NEVER)
-            .filename_prefix(file_name.to_string_lossy())
-            .build(path.parent().unwrap_or_else(|| Path::new(".")))
-            .map_err(|err| format!("Failed to open '{}': {err}", path.display()))?;
-        // Only the caller holding `INSTALLED_LOG` opens the file, so it was still unset.
-        let _ = self.0.set(file);
+    fn open(&self, path: &Path) -> io::Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let file = OpenOptions::new().create(true).append(true).open(path)?;
+        // Only the installer holding INSTALLED_LOG can set the destination.
+        let _ = self.0.set(OpenedLog {
+            path: path.to_owned(),
+            file,
+        });
         Ok(())
     }
 }
 
 impl<'a> MakeWriter<'a> for LogFile {
-    type Writer = OptionalWriter<RollingWriter<'a>>;
+    type Writer = OptionalWriter<&'a File>;
 
     fn make_writer(&'a self) -> Self::Writer {
-        self.0.get().map(|file| file.make_writer()).into()
+        self.0.get().map(|log| &log.file).into()
     }
 }
 
-/// Makes a subscriber writing to `file` the global one, and returns whether it could: it can't when
-/// the application already holds that slot.
-fn install_global_subscriber(file: LogFile) -> bool {
+/// Returns the installation state if Burn claims the process-wide subscriber.
+fn install_global_subscriber() -> Option<InstalledLog> {
+    let file = LogFile::default();
     let layer = tracing_subscriber::fmt::layer()
         .with_ansi(false)
-        .with_writer(file)
+        .with_writer(file.clone())
         .with_filter(LevelFilter::INFO)
         .with_filter(filter_fn(|m| {
             if let Some(path) = m.module_path() {
@@ -139,12 +149,16 @@ fn install_global_subscriber(file: LogFile) -> bool {
         }));
     if tracing_core::dispatcher::set_global_default(Dispatch::new(registry().with(layer))).is_err()
     {
-        return false;
+        return None;
     }
     // This fails when the application has a `log` logger of its own, which then keeps the records
     // of the `log` crate: the file gets only the tracing events.
-    let _ = tracing_log::LogTracer::builder()
+    let installed_log_tracer = tracing_log::LogTracer::builder()
         .with_max_level(LevelFilter::current().as_log())
-        .init();
-    true
+        .init()
+        .is_ok();
+    Some(InstalledLog {
+        file,
+        installed_log_tracer,
+    })
 }
