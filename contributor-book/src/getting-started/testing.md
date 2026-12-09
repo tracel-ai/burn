@@ -73,6 +73,9 @@ The previous-Rust Linux job checks workspace and opt-in feature compatibility, t
 no-std target configurations. Stable Rust runs the no-std builds and execution tests separately.
 The macOS and GPU suites keep their existing optimized profiles.
 
+The GCP CUDA, Vulkan, and WGPU suites run nightly on `main`. Use the `ci:test-gpu` label to
+request the same suites on a pull request.
+
 Coverage is collected by the three Linux test shards on pushes to `main`; PR tests run without
 instrumentation. Each shard must produce a report containing workspace crate sources before it
 can be uploaded. The coverage upload job combines the three reports.
