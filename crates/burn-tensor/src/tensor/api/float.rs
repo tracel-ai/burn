@@ -1036,12 +1036,15 @@ where
         Self::new(K::exp(self.primitive))
     }
 
-    /// Applies element wise exponential minus one operation.
-    ///
-    /// Provides higher precision than `tensor.exp() - 1` for values close to zero.
+    /// Computes the element-wise exponential minus one.
     ///
     #[cfg_attr(doc, doc = r#"$y_i = e^{x_i} - 1$"#)]
-    #[cfg_attr(not(doc), doc = "`y_i = expm1(x_i)`")]
+    #[cfg_attr(not(doc), doc = "`y_i = exp(x_i) - 1`")]
+    ///
+    /// # Guarantees
+    ///
+    /// The result has the input shape. Floating-point inputs keep their dtype.
+    /// Quantized inputs are dequantized to the device's floating-point dtype before computation.
     pub fn expm1(self) -> Self {
         Self::new(K::expm1(self.primitive))
     }

@@ -766,7 +766,7 @@ whose tensors are split over `devices` (crate `burn-shard`).
 
 #### Exponential minus one
 
-- Add `Tensor::expm1` to compute `exp(x) - 1` element-wise with full precision near zero.
+- Add `Tensor::expm1` to compute `exp(x) - 1` element-wise.
   **Breaking for third-party backends:** Implement the new required `FloatTensorOps::float_expm1`
   method, and handle `FloatOperationIr::Expm1` in exhaustive matches on `burn-ir`.
   ([#6338](https://github.com/tracel-ai/burn/issues/6338))
