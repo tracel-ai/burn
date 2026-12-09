@@ -153,7 +153,7 @@ impl<K: AutotuneKey, I: TuneInputs, O: 'static, Id: Identity> Autotune<K, I, O, 
             groups: Vec::new(),
             ending_alone: Vec::new(),
             measured,
-            patience: autotune_patience(1),
+            patience: autotune_patience(),
         };
         Self {
             set,
