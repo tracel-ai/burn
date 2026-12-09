@@ -94,6 +94,40 @@ impl<T: PrimInt> TryFrom<RangeInclusive<T>> for IntRange {
     }
 }
 
+#[rustversion::since(1.96)]
+impl<T: PrimInt> IntRangeArg for core::range::Range<T> {
+    type Error = IntRangeError<T>;
+
+    fn try_into_int_range(self, step: usize) -> Result<IntRange, Self::Error> {
+        Range::from(self).try_into_int_range(step)
+    }
+}
+
+impl<T: PrimInt> IntRangeArg for core::range::RangeInclusive<T> {
+    type Error = IntRangeError<T>;
+
+    fn try_into_int_range(self, step: usize) -> Result<IntRange, Self::Error> {
+        RangeInclusive::from(self).try_into_int_range(step)
+    }
+}
+
+#[rustversion::since(1.96)]
+impl<T: PrimInt> TryFrom<core::range::Range<T>> for IntRange {
+    type Error = IntRangeError<T>;
+
+    fn try_from(range: core::range::Range<T>) -> Result<Self, Self::Error> {
+        range.try_into_int_range(1)
+    }
+}
+
+impl<T: PrimInt> TryFrom<core::range::RangeInclusive<T>> for IntRange {
+    type Error = IntRangeError<T>;
+
+    fn try_from(range: core::range::RangeInclusive<T>) -> Result<Self, Self::Error> {
+        range.try_into_int_range(1)
+    }
+}
+
 fn try_endpoint<T: PrimInt>(endpoint: T) -> Result<i64, IntRangeError<T>> {
     endpoint.to_i64().ok_or(IntRangeError::Endpoint(endpoint))
 }
@@ -205,6 +239,28 @@ impl IntRange {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
+
+    #[rustversion::since(1.96)]
+    #[test]
+    fn core_range_excludes_end() {
+        let range = core::range::Range::from(2usize..6);
+        let unit_step = IntRange::try_from(range).unwrap();
+        let stepped = range.try_into_int_range(2).unwrap();
+
+        assert_eq!(unit_step.iter().collect::<Vec<_>>(), [2, 3, 4, 5]);
+        assert_eq!(stepped.iter().collect::<Vec<_>>(), [2, 4]);
+    }
+
+    #[test]
+    fn core_range_inclusive_emits_end_when_step_lands_on_it() {
+        let range = core::range::RangeInclusive::from(2..=6);
+        let unit_step = IntRange::try_from(range).unwrap();
+        let stepped = range.try_into_int_range(2).unwrap();
+
+        assert_eq!(unit_step.iter().collect::<Vec<_>>(), [2, 3, 4, 5, 6]);
+        assert_eq!(stepped.iter().collect::<Vec<_>>(), [2, 4, 6]);
+    }
 
     #[test]
     fn rejects_unrepresentable_endpoints() {

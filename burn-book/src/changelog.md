@@ -838,6 +838,9 @@ whose tensors are split over `devices` (crate `burn-shard`).
   `let start = 1i64 << 31`.
   For endpoints using `try_into()`, pass the integer directly or specify the target type.
 
+- `Tensor::arange` and `Tensor::arange_step` also accept the copyable
+  `core::range::RangeInclusive` on Rust 1.95 and `core::range::Range` on Rust 1.96 and later.
+
 #### Mask filling
 
 - Fix `mask_fill` gradients not being reduced to the input shape when the input is broadcast to a
@@ -918,6 +921,11 @@ Remote clients reserve keys locally without waiting for queued service work.
 Capture preserves explicit backend keys. Implicit random operations (`Tensor::random` and
 `random_like`) during capture are unsupported and panic; capture does not allocate seeds or
 own a random generator.
+
+#### Slicing
+
+- Tensor slicing and the `s!` macro accept copyable `core::range` types directly.
+  `RangeInclusive` is supported on Rust 1.95 and the other types on Rust 1.96 and later.
 
 #### Sorting
 

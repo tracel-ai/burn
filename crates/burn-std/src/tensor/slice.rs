@@ -90,7 +90,8 @@ where
 ///
 /// ## Range Types
 ///
-/// All standard Rust range types are supported:
+/// All standard Rust range types are supported, including `core::range` types
+/// available on your Rust version:
 /// * **`a..b`** - From `a` (inclusive) to `b` (exclusive)
 /// * **`a..=b`** - From `a` to `b` (both inclusive)
 /// * **`a..`** - From `a` to the end
@@ -603,6 +604,33 @@ impl From<RangeFull> for Slice {
     }
 }
 
+#[rustversion::since(1.96)]
+impl<I: AsIndex> From<core::range::Range<I>> for Slice {
+    fn from(range: core::range::Range<I>) -> Self {
+        Self::from(Range::from(range))
+    }
+}
+
+impl<I: AsIndex + Copy> From<core::range::RangeInclusive<I>> for Slice {
+    fn from(range: core::range::RangeInclusive<I>) -> Self {
+        Self::from(RangeInclusive::from(range))
+    }
+}
+
+#[rustversion::since(1.96)]
+impl<I: AsIndex> From<core::range::RangeFrom<I>> for Slice {
+    fn from(range: core::range::RangeFrom<I>) -> Self {
+        Self::from(RangeFrom::from(range))
+    }
+}
+
+#[rustversion::since(1.96)]
+impl<I: AsIndex> From<core::range::RangeToInclusive<I>> for Slice {
+    fn from(range: core::range::RangeToInclusive<I>) -> Self {
+        Self::from(RangeToInclusive::from(range))
+    }
+}
+
 impl From<usize> for Slice {
     fn from(i: usize) -> Self {
         Slice::index(i as isize)
@@ -713,6 +741,33 @@ mod tests {
     use super::*;
     use alloc::string::ToString;
     use alloc::vec;
+
+    #[rustversion::since(1.96)]
+    #[test]
+    fn core_range_preserves_exclusive_end_with_step() {
+        let range = core::range::Range::from(2..6);
+        assert_eq!(s![range; 2], Slice::new(2, Some(6), 2));
+    }
+
+    #[test]
+    fn core_range_inclusive_keeps_last_element_with_negative_end() {
+        let range = core::range::RangeInclusive { start: 2, last: -1 };
+        assert_eq!(Slice::from(range).to_range(5), 2..5);
+    }
+
+    #[rustversion::since(1.96)]
+    #[test]
+    fn core_range_from_slices_to_end() {
+        let range = core::range::RangeFrom::from(-2..);
+        assert_eq!(Slice::from(range).to_range(5), 3..5);
+    }
+
+    #[rustversion::since(1.96)]
+    #[test]
+    fn core_range_to_inclusive_slices_from_start_through_end() {
+        let range = core::range::RangeToInclusive::from(..=2);
+        assert_eq!(Slice::from(range).to_range(5), 0..3);
+    }
 
     #[test]
     fn test_slice_to_str() {

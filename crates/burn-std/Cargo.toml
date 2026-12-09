@@ -37,6 +37,8 @@ half = { workspace = true, features = ["bytemuck"] }
 num-traits = { workspace = true }
 rand = { workspace = true, default-features = false }
 rand_distr = { workspace = true }
+# Enable conversions for each core::range type on the Rust version that stabilized it.
+rustversion = "1"
 serde = { workspace = true }
 smallvec = { workspace = true, features = ["serde"] }
 spin = { workspace = true }

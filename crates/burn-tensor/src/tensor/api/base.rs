@@ -1293,6 +1293,8 @@ where
     /// This method provides flexible tensor slicing with support for various range types,
     /// negative indices, and stepped slicing. The method accepts both single slices and
     /// arrays of slices, with the [`s!`] macro providing convenient syntax for complex patterns.
+    /// You can reuse a copyable range such as `core::range::RangeInclusive::from(1..=3)`
+    /// across slice calls.
     ///
     /// # Arguments
     ///
