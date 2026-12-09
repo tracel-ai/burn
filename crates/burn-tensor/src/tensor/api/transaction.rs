@@ -80,7 +80,12 @@ impl Transaction {
 
     /// Executes the transaction asynchronously and returns the [data](TensorData) in the same order
     /// in which they were [registered](Self::register).
-    pub async fn execute_async(self) -> Result<Vec<TensorData>, ExecutionError> {
-        self.into_op().execute_async().await
+    ///
+    /// Reads the tensors as of this call. The caller may queue more work on the same stream
+    /// before awaiting the result.
+    pub fn execute_async(
+        self,
+    ) -> impl core::future::Future<Output = Result<Vec<TensorData>, ExecutionError>> + Send {
+        self.into_op().execute_async()
     }
 }
