@@ -39,6 +39,8 @@ pub enum CiTestType {
     GithubMacRunner,
     /// The Metal backend suite with fusion.
     GithubMacRunnerFusion,
+    /// The fused Metal tensor and autodiff tests in both precisions.
+    GithubMacRunnerFusionTensorOps,
     /// The Metal backend suite without fusion, plus the GPU autotune tests.
     GithubMacRunnerNoFusion,
     GcpCudaRunner,
@@ -290,7 +292,7 @@ fn run_gpu_autotune_tests(runtime: &str, release: bool) -> anyhow::Result<()> {
 ///
 /// The suites run on wgpu's Metal path: cubecl's own Metal runtime needs Metal 3, which the
 /// GitHub macOS runners' paravirtual device lacks.
-fn handle_macos_tests(release: bool, fusion: bool) -> anyhow::Result<()> {
+fn handle_macos_tests(release: bool, fusion: bool, test_options: &[&str]) -> anyhow::Result<()> {
     set_burn_device("wgpu-msl");
 
     let mut packages = vec!["burn-backend-tests", "burn-linalg", "burn-signal"];
@@ -326,7 +328,13 @@ fn handle_macos_tests(release: bool, fusion: bool) -> anyhow::Result<()> {
         "burn-vision/default",
         "burn-vision/wgpu-msl",
     ]);
-    run_test_group(&packages, &features, release, "Metal with fusion")
+    run_test_group_with_options(
+        &packages,
+        &features,
+        release,
+        "Metal with fusion",
+        test_options,
+    )
 }
 
 fn run_test_group(
@@ -334,6 +342,16 @@ fn run_test_group(
     features: &[&str],
     release: bool,
     description: &str,
+) -> anyhow::Result<()> {
+    run_test_group_with_options(packages, features, release, description, &[])
+}
+
+fn run_test_group_with_options(
+    packages: &[&str],
+    features: &[&str],
+    release: bool,
+    description: &str,
+    test_options: &[&str],
 ) -> anyhow::Result<()> {
     // An empty discovered group must not turn into an implicit workspace test.
     if packages.is_empty() {
@@ -348,6 +366,7 @@ fn run_test_group(
     if release {
         args.push("--release");
     }
+    args.extend_from_slice(test_options);
 
     // custom_crates_tests loops over packages and invokes Cargo once per package.
     // One invocation is required here for Cargo to unify their dependency features.
@@ -620,15 +639,31 @@ pub(crate) fn handle_command(
                 }
                 CiTestType::GithubMacRunner => {
                     run_gpu_autotune_tests("wgpu-msl", args.release)?;
-                    handle_macos_tests(args.release, true)?;
-                    handle_macos_tests(args.release, false)?;
+                    handle_macos_tests(args.release, true, &[])?;
+                    handle_macos_tests(args.release, false, &[])?;
                 }
                 CiTestType::GithubMacRunnerFusion => {
-                    handle_macos_tests(args.release, true)?;
+                    handle_macos_tests(args.release, true, &[])?;
+                }
+                CiTestType::GithubMacRunnerFusionTensorOps => {
+                    handle_macos_tests(
+                        args.release,
+                        true,
+                        &[
+                            "--test",
+                            "autodiff",
+                            "--test",
+                            "autodiff_f16",
+                            "--test",
+                            "tensor",
+                            "--test",
+                            "tensor_f16",
+                        ],
+                    )?;
                 }
                 CiTestType::GithubMacRunnerNoFusion => {
                     run_gpu_autotune_tests("wgpu-msl", args.release)?;
-                    handle_macos_tests(args.release, false)?;
+                    handle_macos_tests(args.release, false, &[])?;
                 }
                 CiTestType::GcpCudaRunner => {
                     run_gpu_autotune_tests("cuda", args.release)?;
