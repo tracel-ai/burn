@@ -37,6 +37,8 @@ pub enum CiTestType {
     // Other runners
     GithubRunner,
     GithubMacRunner,
+    GithubMacRunnerFusion,
+    GithubMacRunnerNoFusion,
     GcpCudaRunner,
     GcpVulkanRunner,
     GcpWgpuRunner,
@@ -280,17 +282,22 @@ fn run_gpu_autotune_tests(runtime: &str, release: bool) -> anyhow::Result<()> {
     )
 }
 
+enum MacosTestSuite {
+    Fusion,
+    NoFusion,
+}
+
 /// Compile compatible Metal suites together instead of rebuilding their shared GPU stack
 /// for every package. Keep defaults out of the non-fusion group: the WGPU, core, and
 /// vision defaults enable fusion transitively.
 ///
 /// The suites run on wgpu's Metal path: cubecl's own Metal runtime needs Metal 3, which the
 /// GitHub macOS runners' paravirtual device lacks.
-fn handle_macos_tests(release: bool) -> anyhow::Result<()> {
+fn handle_macos_tests(release: bool, suite: MacosTestSuite) -> anyhow::Result<()> {
     set_burn_device("wgpu-msl");
 
-    let packages = ["burn-backend-tests", "burn-linalg", "burn-signal"];
-    let features = [
+    let mut packages = vec!["burn-backend-tests", "burn-linalg", "burn-signal"];
+    let mut features = vec![
         "burn-backend-tests/wgpu-msl",
         "burn-backend-tests/std",
         "burn-linalg/wgpu-msl",
@@ -302,10 +309,12 @@ fn handle_macos_tests(release: bool) -> anyhow::Result<()> {
         "burn-signal/autotune",
     ];
 
-    let mut fusion_packages = packages.to_vec();
-    fusion_packages.extend(["burn-wgpu", "burn-core", "burn-vision"]);
-    let mut fusion_features = features.to_vec();
-    fusion_features.extend([
+    if matches!(suite, MacosTestSuite::NoFusion) {
+        return run_test_group(&packages, &features, release, "Metal without fusion");
+    }
+
+    packages.extend(["burn-wgpu", "burn-core", "burn-vision"]);
+    features.extend([
         "burn-backend-tests/fusion",
         "burn-linalg/fusion",
         "burn-signal/fusion",
@@ -320,13 +329,7 @@ fn handle_macos_tests(release: bool) -> anyhow::Result<()> {
         "burn-vision/default",
         "burn-vision/wgpu-msl",
     ]);
-    run_test_group(
-        &fusion_packages,
-        &fusion_features,
-        release,
-        "Metal with fusion",
-    )?;
-    run_test_group(&packages, &features, release, "Metal without fusion")
+    run_test_group(&packages, &features, release, "Metal with fusion")
 }
 
 fn run_test_group(
@@ -620,7 +623,15 @@ pub(crate) fn handle_command(
                 }
                 CiTestType::GithubMacRunner => {
                     run_gpu_autotune_tests("wgpu-msl", args.release)?;
-                    handle_macos_tests(args.release)?;
+                    handle_macos_tests(args.release, MacosTestSuite::Fusion)?;
+                    handle_macos_tests(args.release, MacosTestSuite::NoFusion)?;
+                }
+                CiTestType::GithubMacRunnerFusion => {
+                    handle_macos_tests(args.release, MacosTestSuite::Fusion)?;
+                }
+                CiTestType::GithubMacRunnerNoFusion => {
+                    run_gpu_autotune_tests("wgpu-msl", args.release)?;
+                    handle_macos_tests(args.release, MacosTestSuite::NoFusion)?;
                 }
                 CiTestType::GcpCudaRunner => {
                     run_gpu_autotune_tests("cuda", args.release)?;
