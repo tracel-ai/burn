@@ -10,7 +10,8 @@
 
 use alloc::string::String;
 use burn_std::{
-    BoolStore, DType, QuantScheme, QuantStore, QuantValue, distributed::ReduceOperation,
+    BoolStore, DType, QuantScheme, QuantStore, QuantValue, ScaleDtype,
+    distributed::ReduceOperation,
 };
 use cubecl::ir::{ElemType, FloatKind, IntKind, UIntKind};
 
@@ -155,6 +156,37 @@ pub fn dtype_to_storage_type(dtype: DType) -> ElemType {
             ..
         }) => ElemType::Float(FloatKind::E2M1x2),
         _ => dtype_to_elem_type(dtype),
+    }
+}
+
+/// Convert a burn [`QuantValue`] into the cubecl [`ElemType`] used for scaled MMA probes.
+pub fn scaled_mma_value_to_elem_type(value: QuantValue) -> ElemType {
+    match value {
+        QuantValue::E2M1 => ElemType::Float(FloatKind::E2M1x2),
+        QuantValue::E4M3 => ElemType::Float(FloatKind::E4M3),
+        QuantValue::E5M2 => ElemType::Float(FloatKind::E5M2),
+        QuantValue::F16 => ElemType::Float(FloatKind::F16),
+        QuantValue::BF16 => ElemType::Float(FloatKind::BF16),
+        QuantValue::F32 => ElemType::Float(FloatKind::F32),
+        QuantValue::Q8F | QuantValue::Q8S => ElemType::Int(IntKind::I8),
+        QuantValue::Q4F
+        | QuantValue::Q4S
+        | QuantValue::Q2F
+        | QuantValue::Q2S
+        | QuantValue::Index8
+        | QuantValue::Index4
+        | QuantValue::Index2 => ElemType::UInt(UIntKind::U8),
+    }
+}
+
+/// Convert a burn [`ScaleDtype`] into the cubecl [`ElemType`] used for scaled MMA probes.
+pub fn scale_dtype_to_elem_type(scales: ScaleDtype) -> ElemType {
+    match scales {
+        ScaleDtype::UE4M3 => ElemType::Float(FloatKind::E4M3),
+        ScaleDtype::UE8M0 => ElemType::Float(FloatKind::UE8M0),
+        ScaleDtype::F32 => ElemType::Float(FloatKind::F32),
+        ScaleDtype::F16 => ElemType::Float(FloatKind::F16),
+        ScaleDtype::BF16 => ElemType::Float(FloatKind::BF16),
     }
 }
 

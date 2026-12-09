@@ -144,6 +144,7 @@ impl RotaryEncoding {
             read: instrument::tensor_bytes(x) + frequencies as u64,
             write: instrument::tensor_bytes(x),
             flops: 0,
+            fp4_flops: 0,
         })
     }
 
@@ -318,6 +319,7 @@ mod tests {
                 read: (2 * 3 * 4 + 3 * 4 * 2) * 4,
                 write: 2 * 3 * 4 * 4,
                 flops: 0,
+                fp4_flops: 0,
             })
         );
     }

@@ -86,6 +86,7 @@ impl Embedding {
             read: instrument::tensor_bytes(input) + indices.len() as u64 * row,
             write: batch_size * seq_length * row,
             flops: 0,
+            fp4_flops: 0,
         })
     }
 
@@ -130,6 +131,7 @@ mod tests {
                 read: 2 * 3 * index + 3 * 8 * 4,
                 write: 2 * 3 * 8 * 4,
                 flops: 0,
+                fp4_flops: 0,
             })
         );
     }

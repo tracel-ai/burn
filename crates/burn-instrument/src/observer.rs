@@ -388,6 +388,7 @@ mod tests {
                     read: 6,
                     write: 2,
                     flops: 2,
+                    fp4_flops: 0,
                 }),
             });
             let _inner = observing.enter(Declaration {

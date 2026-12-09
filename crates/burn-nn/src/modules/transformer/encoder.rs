@@ -174,6 +174,7 @@ impl TransformerEncoder {
                 .iter()
                 .map(|layer| layer.flops(&input.tensor))
                 .sum(),
+            fp4_flops: 0,
         }
     }
 
@@ -262,6 +263,7 @@ impl TransformerEncoderLayer {
                 + bounds::parameters(self),
             write: instrument::tensor_bytes(input),
             flops: self.flops(input),
+            fp4_flops: 0,
         }
     }
 

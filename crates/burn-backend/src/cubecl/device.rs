@@ -53,6 +53,25 @@ impl From<PeakKey> for cube::ThroughputKey {
                     },
                 },
             },
+            PeakKey::ScaledMatmul {
+                value,
+                accumulator,
+                scales,
+                tile,
+                scales_factor,
+            } => cube::ThroughputMode::ComputeScaledMma {
+                dtype: super::scaled_mma_value_to_elem_type(value),
+                config: cube::ComputeScaledMmaConfig {
+                    accumulator_type: super::dtype_to_elem_type(accumulator),
+                    scales_type: super::scale_dtype_to_elem_type(scales),
+                    cmma_dims: cube::CmmaDims {
+                        m: tile.m as usize,
+                        n: tile.n as usize,
+                        k: tile.k as usize,
+                    },
+                    scales_factor,
+                },
+            },
             PeakKey::Launch => cube::ThroughputMode::Launch,
         };
         Self { mode }

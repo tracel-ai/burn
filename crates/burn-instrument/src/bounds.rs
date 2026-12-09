@@ -44,6 +44,11 @@ pub struct Bounds {
     /// quantized component's achieved compute is not comparable to a float run of the same
     /// shape.
     pub flops: u64,
+    /// Multiply-add FLOPs run on block-scaled FP4 matrix hardware, at 2 per multiply-add.
+    ///
+    /// Kept apart from [`flops`](Self::flops) because block-scaled FP4 runs at its own hardware
+    /// ceiling rather than the float tensor-core rate.
+    pub fp4_flops: u64,
 }
 
 impl Bounds {
@@ -53,6 +58,11 @@ impl Bounds {
     /// since each direction has its own.
     pub fn bytes(self) -> u64 {
         self.read + self.write
+    }
+
+    /// Everything the component computes, float and block-scaled FP4 together.
+    pub fn total_flops(self) -> u64 {
+        self.flops + self.fp4_flops
     }
 
     /// Whether this moves no more than `ceiling` in **either** direction: the relation a
@@ -73,6 +83,7 @@ impl core::ops::Add for Bounds {
             read: self.read + other.read,
             write: self.write + other.write,
             flops: self.flops + other.flops,
+            fp4_flops: self.fp4_flops + other.fp4_flops,
         }
     }
 }
@@ -222,7 +233,8 @@ mod tests {
             lead.priced(Some(Bounds {
                 read,
                 write: 0,
-                flops: 0
+                flops: 0,
+                fp4_flops: 0,
             })),
             None
         );
@@ -240,6 +252,7 @@ mod tests {
             read: columns as u64,
             write: 0,
             flops: 0,
+            fp4_flops: 0,
         };
         assert_eq!(lead.priced(Some(floor)), Some(floor));
     }
@@ -252,11 +265,13 @@ mod tests {
             read: 100,
             write: 20,
             flops: 0,
+            fp4_flops: 0,
         };
         let shifted = Bounds {
             read: 20,
             write: 100,
             flops: 0,
+            fp4_flops: 0,
         };
         assert_eq!(shifted.bytes(), parts.bytes(), "the total is untouched");
         assert!(!shifted.moves_within(parts));
@@ -265,6 +280,7 @@ mod tests {
             read: 90,
             write: 15,
             flops: 0,
+            fp4_flops: 0,
         };
         assert!(fused.moves_within(parts));
         assert!(parts.moves_within(parts), "the relation is not strict");
@@ -279,11 +295,13 @@ mod tests {
                 read: 8,
                 write: 2,
                 flops: 4,
+                fp4_flops: 10,
             },
             Bounds {
                 read: 5,
                 write: 1,
                 flops: 2,
+                fp4_flops: 6,
             },
         ];
         let sum: Bounds = parts.into_iter().sum();
@@ -292,7 +310,8 @@ mod tests {
             Bounds {
                 read: 13,
                 write: 3,
-                flops: 6
+                flops: 6,
+                fp4_flops: 16,
             }
         );
     }
