@@ -16,8 +16,8 @@ impl Tensor<1, Int> {
     /// Creates a one-dimensional integer tensor from a bounded range.
     ///
     /// Both `start..end` and `start..=end` are accepted, including `usize` endpoints such as
-    /// `0..tensor.dims()[0]`. This also accepts `core::range::Range` on Rust 1.96 and later
-    /// and `core::range::RangeInclusive` on Rust 1.95 and later.
+    /// `0..tensor.dims()[0]`. The copyable `core::range::Range` and
+    /// `core::range::RangeInclusive` types are also accepted.
     /// A preconfigured [`IntRange`] uses its own step.
     ///
     /// # Panics

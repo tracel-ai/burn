@@ -9,6 +9,7 @@ license.workspace = true
 name = "burn-std"
 readme = "README.md"
 repository = "https://github.com/tracel-ai/burn/tree/main/crates/burn-std"
+rust-version = "1.96"
 version.workspace = true
 
 [lints]
@@ -37,8 +38,6 @@ half = { workspace = true, features = ["bytemuck"] }
 num-traits = { workspace = true }
 rand = { workspace = true, default-features = false }
 rand_distr = { workspace = true }
-# Enable conversions for each core::range type on the Rust version that stabilized it.
-rustversion = "1"
 serde = { workspace = true }
 smallvec = { workspace = true, features = ["serde"] }
 spin = { workspace = true }

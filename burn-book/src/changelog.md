@@ -8,6 +8,12 @@ Changes for the next release. For published releases, see
 <!-- Keep subject groups stable and feature subsections alphabetical within each group.
 See CONTRIBUTING.md#changelog for entry guidance. -->
 
+### Build and compatibility
+
+#### Rust toolchain
+
+- The minimum supported Rust version is now 1.96. Upgrade to Rust 1.96 or later to build Burn.
+
 ### Runtime and backends
 
 #### Autodiff
@@ -831,15 +837,13 @@ whose tensors are split over `devices` (crate `burn-shard`).
 #### Integer ranges
 
 - `Tensor::arange` and `Tensor::arange_step` accept exclusive and inclusive ranges with integer
-  endpoints, including `usize` tensor dimensions. `Tensor::arange` also accepts an `IntRange`
-  with a configured step.
+  endpoints, including `usize` tensor dimensions and the copyable `core::range::Range` and
+  `core::range::RangeInclusive` types. `Tensor::arange` also accepts an `IntRange` with a
+  configured step.
   **Migration.** Use a suffix such as `3_000_000_000i64` for literals outside the `i32` range.
   If an endpoint expression relies on `i64` arithmetic, type an operand explicitly, as in
   `let start = 1i64 << 31`.
   For endpoints using `try_into()`, pass the integer directly or specify the target type.
-
-- `Tensor::arange` and `Tensor::arange_step` also accept the copyable
-  `core::range::RangeInclusive` on Rust 1.95 and later, and `core::range::Range` on Rust 1.96 and later.
 
 #### Mask filling
 
@@ -924,9 +928,8 @@ own a random generator.
 
 #### Slicing
 
-- Tensor slicing and the `s!` macro accept copyable `core::range` types directly.
-  `RangeInclusive` is supported on Rust 1.95 and later. `Range`, `RangeFrom`, and
-  `RangeToInclusive` are supported on Rust 1.96 and later.
+- Tensor slicing and the `s!` macro accept copyable `core::range` types directly, including
+  `Range`, `RangeFrom`, `RangeInclusive`, and `RangeToInclusive`.
 
 #### Sorting
 

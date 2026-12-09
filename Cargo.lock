@@ -1460,7 +1460,6 @@ dependencies = [
  "rand 0.10.4",
  "rand_distr",
  "reqwest 0.13.5",
- "rustversion",
  "serde",
  "serde_json",
  "smallvec",

@@ -94,7 +94,6 @@ impl<T: PrimInt> TryFrom<RangeInclusive<T>> for IntRange {
     }
 }
 
-#[rustversion::since(1.96)]
 impl<T: PrimInt> IntRangeArg for core::range::Range<T> {
     type Error = IntRangeError<T>;
 
@@ -111,7 +110,6 @@ impl<T: PrimInt> IntRangeArg for core::range::RangeInclusive<T> {
     }
 }
 
-#[rustversion::since(1.96)]
 impl<T: PrimInt> TryFrom<core::range::Range<T>> for IntRange {
     type Error = IntRangeError<T>;
 
@@ -249,7 +247,6 @@ mod tests {
     use super::*;
     use alloc::vec::Vec;
 
-    #[rustversion::since(1.96)]
     #[test]
     fn core_range_excludes_end() {
         let range = core::range::Range::from(2usize..6);
