@@ -1,7 +1,8 @@
 //! The floors of a run, taken in a run of their own so the one timed evaluates none.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::Mutex;
+
+use super::devices::DeviceList;
 
 use crate::{Bounds, BoundsScope, ComponentObserver, Declaration};
 
@@ -30,13 +31,10 @@ pub struct Floors {
 
 impl Floors {
     /// The floors of a run priced for the device, and of the same run priced for its lead.
-    pub fn new(device: Pricing, lead: Option<Pricing>) -> Self {
+    pub fn new(device: &Pricing, lead: Option<&Pricing>) -> Self {
         Self {
-            device: device.floors.take().into_iter(),
-            lead: lead
-                .map(|lead| lead.floors.take())
-                .unwrap_or_default()
-                .into_iter(),
+            device: device.taken().into_iter(),
+            lead: lead.map(Pricing::taken).unwrap_or_default().into_iter(),
         }
     }
 
@@ -50,27 +48,33 @@ impl Floors {
 }
 
 /// Records the floor of every entry of a pricing run.
-#[derive(Clone)]
 pub struct Pricing {
     /// Each entry's floor, in the order entered.
-    floors: Rc<RefCell<Vec<Option<Bounds>>>>,
+    floors: Mutex<Vec<Option<Bounds>>>,
     /// The share the entries evaluate their bounds for.
     scope: BoundsScope,
+    /// Flushed by a thread leaving the run: see [`ComponentObserver::left`].
+    devices: DeviceList,
 }
 
 impl Pricing {
-    /// Records a pricing run of `scope`'s share.
-    pub fn new(scope: BoundsScope) -> Self {
+    /// Records a pricing run on `devices` of `scope`'s share.
+    pub fn new(scope: BoundsScope, devices: DeviceList) -> Self {
         Self {
-            floors: Rc::default(),
+            floors: Mutex::default(),
             scope,
+            devices,
         }
+    }
+
+    fn taken(&self) -> Vec<Option<Bounds>> {
+        std::mem::take(&mut self.floors.lock().expect("no entry panicked pricing"))
     }
 }
 
 impl ComponentObserver for Pricing {
     fn enter(&self, declared: Declaration<'_>) {
-        self.floors.borrow_mut().push(declared.bounds);
+        (self.floors.lock().expect("no entry panicked pricing")).push(declared.bounds);
     }
 
     fn exit(&self) {}
@@ -78,11 +82,23 @@ impl ComponentObserver for Pricing {
     fn bounds_scope(&self) -> BoundsScope {
         self.scope
     }
+
+    /// A fused device's sync drains only the calling thread's queue, so what the thread left
+    /// queued would otherwise run inside the timed run.
+    fn left(&self) {
+        self.devices
+            .flush("the device takes the work of a thread leaving the run");
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use burn_tensor::Device;
+
+    fn flex() -> DeviceList {
+        DeviceList::new(&[Device::flex()])
+    }
 
     /// An entry of `pricing` that declared `read` bytes.
     fn declare(pricing: &Pricing, read: u64) {
@@ -101,13 +117,13 @@ mod tests {
     #[test]
     fn an_entry_takes_its_floors_from_the_device_and_the_leads_runs() {
         let (device, lead) = (
-            Pricing::new(BoundsScope::Whole),
-            Pricing::new(BoundsScope::Lead),
+            Pricing::new(BoundsScope::Whole, flex()),
+            Pricing::new(BoundsScope::Lead, flex()),
         );
         declare(&device, 4);
         declare(&lead, 2);
 
-        let floors = Floors::new(device, Some(lead)).next();
+        let floors = Floors::new(&device, Some(&lead)).next();
 
         assert_eq!(floors.bounds.map(|bounds| bounds.read), Some(4));
         assert_eq!(floors.lead_bounds.map(|bounds| bounds.read), Some(2));
@@ -115,10 +131,10 @@ mod tests {
 
     #[test]
     fn a_run_not_priced_at_the_lead_declares_no_lead_floor() {
-        let device = Pricing::new(BoundsScope::Whole);
+        let device = Pricing::new(BoundsScope::Whole, flex());
         declare(&device, 4);
 
-        let floors = Floors::new(device, None).next();
+        let floors = Floors::new(&device, None).next();
 
         assert_eq!(floors.lead_bounds, None);
     }

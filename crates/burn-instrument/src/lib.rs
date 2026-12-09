@@ -36,10 +36,11 @@
 //! the tuner launches are recorded as untagged kernels, and the stall while it measures them as
 //! the wait of the component that ran next.
 //!
-//! A run is one thread's work. On a fused device, the operations every thread registers go
-//! through one fusion server, which follows the instrumented thread's components, so another
-//! thread's work on the device during the run is recorded under whichever component the
-//! instrumented thread had open.
+//! A run is one thread's work, and the work of the threads that join it: a thread handed the run's
+//! [`SharedObservation`] by [`Observing::share`] enters its components under the one open where it
+//! joined, while the threads it joined wait for it. On a fused device, the operations every thread
+//! registers go through one fusion server, which follows the run's components, so the work of a
+//! thread that did not join is recorded under whichever component the run had open.
 //!
 //! ```rust,ignore
 //! let measurement = Instrument::new(&device).measure(|| model.forward(input.clone()));

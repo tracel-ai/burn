@@ -371,6 +371,14 @@ Reports also include the measured cost of a kernel launch.
   ([#6632](https://github.com/tracel-ai/burn/pull/6632))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
+- A thread can join an instrumented run: `Observing::share` hands out the run's
+  `SharedObservation`, and `SharedObservation::join` observes another thread with it, so a model
+  that runs each card's layers on that card's own thread is measured whole. Its components nest
+  under the one open where it joined, and its kernels land under them.
+  `ComponentObservation::shared` installs an observer that threads can join.
+  ([#PR](https://github.com/tracel-ai/burn/pull/PR))
+  [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+
 - A sharded compute device is measured at its lead, its first member, on the assumption that its
   members are one hardware: `Peaks::new` probes the lead, and `Kernel::members` and
   `Kernel::member_launches` keep each member's part of a kernel's time and launches.

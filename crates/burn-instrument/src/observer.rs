@@ -1,5 +1,7 @@
 #[cfg(feature = "instrument")]
 use alloc::boxed::Box;
+#[cfg(feature = "instrument")]
+use alloc::sync::Arc;
 
 use crate::Bounds;
 
@@ -10,9 +12,9 @@ use crate::Bounds;
 ///
 /// A callback must not install or end a `ComponentObservation` on its thread, nor call an
 /// annotated method: the thread's observer slot is borrowed while it runs.
-// Neither `Send` nor `Sync`: an observer lives in the slot of the thread that installed it and is
-// never shared, so requiring either would force interior mutability on implementors that do not
-// need it.
+// Neither `Send` nor `Sync`: an observer lives in the slot of the thread that installed it, so
+// requiring either would force interior mutability on implementors that do not need it. One that
+// other threads join asks for both where it is installed, in `ComponentObservation::shared`.
 pub trait ComponentObserver {
     /// A component was entered, at the path formed by every tag still open.
     fn enter(&self, declared: Declaration<'_>);
@@ -29,6 +31,12 @@ pub trait ComponentObserver {
     fn bounds_scope(&self) -> BoundsScope {
         BoundsScope::Whole
     }
+    /// Another thread joined this observation by [`SharedObservation::join`]: called on that
+    /// thread, before it enters anything.
+    fn joined(&self) {}
+    /// A thread that joined this observation left it: called on that thread, once every tag it
+    /// opened has closed.
+    fn left(&self) {}
 }
 
 /// An observer shared with whoever reads it once the run is over, installed as the observer
@@ -46,6 +54,12 @@ impl<O: ComponentObserver + ?Sized> ComponentObserver for std::sync::Arc<O> {
     }
     fn bounds_scope(&self) -> BoundsScope {
         (**self).bounds_scope()
+    }
+    fn joined(&self) {
+        (**self).joined();
+    }
+    fn left(&self) {
+        (**self).left();
     }
 }
 
@@ -87,7 +101,7 @@ std::thread_local! {
     /// global flag would let one thread arm the annotations of another holding no observer, or
     /// let a run ending on one thread stop the observation of a run still going on another.
     static OBSERVED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
-    static OBSERVER: core::cell::RefCell<Option<Box<dyn ComponentObserver>>> =
+    static OBSERVER: core::cell::RefCell<Option<Installed>> =
         const { core::cell::RefCell::new(None) };
     /// The share the bounds being evaluated on this thread are for.
     static SCOPE: core::cell::Cell<BoundsScope> =
@@ -214,7 +228,10 @@ pub fn observing() -> Option<Observing> {
 pub struct ComponentObservation {
     /// The observer this one replaced, put back on drop.
     #[cfg(feature = "instrument")]
-    replaced: Option<Box<dyn ComponentObserver>>,
+    replaced: Option<Installed>,
+    /// The observation this thread joined, told on drop that it left.
+    #[cfg(feature = "instrument")]
+    joined: Option<SharedObservation>,
     _thread: core::marker::PhantomData<*const ()>,
 }
 
@@ -226,16 +243,26 @@ impl ComponentObservation {
     /// observer then sees the components again: each guard puts back what it replaced, so guards
     /// drop in the reverse order they were made, as scopes drop them.
     pub fn new(observer: Box<dyn ComponentObserver>) -> Self {
-        Self::replace(Some(observer))
+        Self::replace(Some(Installed {
+            observer,
+            shared: None,
+        }))
+    }
+
+    /// Install `observer` for this thread, as [`new`](Self::new) does, where other threads can
+    /// join it: see [`Observing::share`].
+    pub fn shared(observer: Arc<dyn ComponentObserver + Send + Sync>) -> Self {
+        SharedObservation { observer }.install()
     }
 
     /// `None` suspends observation until the guard restores it, including on unwind.
-    fn replace(observer: Option<Box<dyn ComponentObserver>>) -> Self {
-        let enabled = observer.is_some();
-        let replaced = OBSERVER.with(|slot| slot.replace(observer));
+    fn replace(installed: Option<Installed>) -> Self {
+        let enabled = installed.is_some();
+        let replaced = OBSERVER.with(|slot| slot.replace(installed));
         OBSERVED.with(|observed| observed.set(enabled));
         Self {
             replaced,
+            joined: None,
             _thread: core::marker::PhantomData,
         }
     }
@@ -244,6 +271,9 @@ impl ComponentObservation {
 #[cfg(feature = "instrument")]
 impl Drop for ComponentObservation {
     fn drop(&mut self) {
+        if let Some(joined) = self.joined.take() {
+            joined.observer.left();
+        }
         let replaced = self.replaced.take();
         OBSERVED.with(|observed| observed.set(replaced.is_some()));
         // Dropped outside the slot's borrow, so an observer whose drop touches the slot does not
@@ -253,11 +283,62 @@ impl Drop for ComponentObservation {
     }
 }
 
+/// What a thread's observer slot holds.
+#[cfg(feature = "instrument")]
+struct Installed {
+    observer: Box<dyn ComponentObserver>,
+    /// The same observer, where it was installed for other threads to join.
+    shared: Option<SharedObservation>,
+}
+
+/// An observation other threads can join, for a run that hands part of its work to another
+/// thread: see [`Observing::share`].
+///
+/// Every thread that joins enters its components on the one observer, which nests them under
+/// whatever is open when they arrive. So a thread that joins runs while the threads it joined
+/// wait for it, as a model split by layers runs each card's layers on that card's thread in turn.
+///
+/// A fused device's sync drains only the calling thread's queue. An instrument flushes what a
+/// thread queued as it leaves, but a run nothing observes has to read or flush that thread's work
+/// itself, or its clean wall leaves it out.
+#[cfg(feature = "instrument")]
+#[derive(Clone)]
+pub struct SharedObservation {
+    observer: Arc<dyn ComponentObserver + Send + Sync>,
+}
+
+#[cfg(feature = "instrument")]
+impl SharedObservation {
+    /// Observe this thread with the shared observer until the guard drops, as
+    /// [`ComponentObservation::new`] does.
+    pub fn join(&self) -> ComponentObservation {
+        self.observer.joined();
+        let mut observation = self.clone().install();
+        observation.joined = Some(self.clone());
+        observation
+    }
+
+    fn install(self) -> ComponentObservation {
+        ComponentObservation::replace(Some(Installed {
+            observer: Box::new(Arc::clone(&self.observer)),
+            shared: Some(self),
+        }))
+    }
+}
+
 /// The observation of this thread, handed to an annotated method by [`observing`].
 #[derive(Clone, Copy, Debug)]
 pub struct Observing;
 
 impl Observing {
+    /// This thread's observation, for another thread to join, or `None` where its observer was
+    /// not installed by [`ComponentObservation::shared`].
+    #[cfg(feature = "instrument")]
+    pub fn share(self) -> Option<SharedObservation> {
+        OBSERVER
+            .with(|slot| (slot.borrow().as_ref()).and_then(|installed| installed.shared.clone()))
+    }
+
     /// Open a tag for the component being entered. It closes when the returned guard drops, so
     /// an early return cannot leave one open.
     ///
@@ -326,8 +407,8 @@ impl Observing {
     fn with_observer(call: impl FnOnce(&dyn ComponentObserver)) {
         #[cfg(feature = "instrument")]
         OBSERVER.with(|slot| {
-            if let Some(observer) = slot.borrow().as_ref() {
-                call(observer.as_ref());
+            if let Some(installed) = slot.borrow().as_ref() {
+                call(installed.observer.as_ref());
             }
         });
     }
@@ -351,7 +432,7 @@ impl Drop for Tag {
 #[cfg(all(test, feature = "instrument"))]
 mod tests {
     use super::*;
-    use crate::observed::installed;
+    use crate::observed::{Entered, installed};
 
     /// A thread no observer was installed on is not observed, so annotated methods take the one-read
     /// path.
@@ -491,5 +572,44 @@ mod tests {
             bounds: None,
         }));
         assert_eq!(mine.events(), ["+attention:-:-", "-"]);
+    }
+
+    fn declared(label: &'static str) -> Declaration<'static> {
+        Declaration {
+            label,
+            variant: None,
+            site: "test::forward",
+            bounds: None,
+        }
+    }
+
+    #[test]
+    fn a_thread_that_joins_enters_under_the_component_open_where_it_joined() {
+        let seen: &'static Entered = Box::leak(Box::default());
+        let _observation = ComponentObservation::shared(Arc::new(seen));
+        let block = observing()
+            .expect("installed above")
+            .enter(declared("block"));
+        let shared = observing()
+            .and_then(Observing::share)
+            .expect("installed shared");
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let joined = shared.join();
+                drop(observing().expect("joined").enter(declared("layer")));
+                drop(joined);
+                assert!(observing().is_none(), "a thread that left is not observed");
+            });
+        });
+        drop(block);
+
+        assert_eq!(seen.events(), ["+block:-:-", "+layer:-:-", "-", "-"]);
+    }
+
+    #[test]
+    fn an_observer_installed_unshared_cannot_be_joined() {
+        let (_seen, _observation) = installed();
+        assert!(observing().and_then(Observing::share).is_none());
     }
 }

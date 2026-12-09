@@ -259,6 +259,22 @@ impl ComponentObserver for RunRecorder {
         self.cursor.point_at(back_to);
     }
 
+    /// A thread joining the run launches under the component open where it joined.
+    fn joined(&self) {
+        let open = self.locked().tree.innermost();
+        LaunchCursor::point_thread_at(open.map_or(Attribution::Untagged, Attribution::Component));
+    }
+
+    /// A fused device's sync drains only the calling thread's queue, so what the thread left
+    /// queued is flushed here or would run after the run. Its cursor is a thread-local, so one
+    /// left pointing into this recorder's arena would record a later run's launches at an index
+    /// that means something else there.
+    fn left(&self) {
+        self.devices
+            .flush("the device takes the work of a thread leaving the run");
+        LaunchCursor::point_thread_at(Attribution::Untagged);
+    }
+
     /// The floors came from the pricing run.
     fn prices(&self) -> bool {
         false
@@ -576,6 +592,28 @@ mod tests {
             recorder.breakdown().tree[0].kernels[0].members,
             [Duration::ZERO, Duration::from_micros(13)]
         );
+    }
+
+    #[test]
+    fn a_thread_joining_the_run_launches_under_the_component_open_until_it_leaves() {
+        let recorder = recorder();
+        recorder.enter(declared("block"));
+        let open = LaunchCursor::current();
+
+        let (joined, left) = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    recorder.joined();
+                    let joined = LaunchCursor::current();
+                    recorder.left();
+                    (joined, LaunchCursor::current())
+                })
+                .join()
+                .expect("the joining thread ran")
+        });
+
+        assert_ne!(open, Attribution::Untagged);
+        assert_eq!((joined, left), (open, Attribution::Untagged));
     }
 
     /// Finishing leaves the calling thread attributing nothing, so a launch

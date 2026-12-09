@@ -219,7 +219,7 @@ impl Instrument {
         // Built here rather than in `new`, so its epoch is the run's.
         let recorder = Arc::new(RunRecorder::new(&self.devices, floors));
         let watching = Watching::new(&recorder, self.claim);
-        let observation = ComponentObservation::new(Box::new(Arc::clone(&recorder)));
+        let observation = ComponentObservation::shared(recorder.clone());
         let output = model();
         drop(observation);
         let breakdown = recorder.finish(watching);
@@ -233,14 +233,14 @@ impl Instrument {
     fn price<T>(&self, model: &mut impl FnMut() -> T) -> Floors {
         let device = self.priced(model, BoundsScope::Whole);
         let lead = (self.devices.sharded()).then(|| self.priced(model, BoundsScope::Lead));
-        Floors::new(device, lead)
+        Floors::new(&device, lead.as_deref())
     }
 
     /// One pricing run of `model`, its output held to the sync, for `scope`'s share.
-    fn priced<T>(&self, model: &mut impl FnMut() -> T, scope: BoundsScope) -> Pricing {
+    fn priced<T>(&self, model: &mut impl FnMut() -> T, scope: BoundsScope) -> Arc<Pricing> {
         self.devices.seed(Self::SEED);
-        let pricing = Pricing::new(scope);
-        let observation = ComponentObservation::new(Box::new(pricing.clone()));
+        let pricing = Arc::new(Pricing::new(scope, self.devices.clone()));
+        let observation = ComponentObservation::shared(pricing.clone());
         let output = model();
         drop(observation);
         self.devices.sync("the device answers");
@@ -393,6 +393,41 @@ mod tests {
             (parent.bounds.unwrap().read, child.bounds.unwrap().read),
             (1000, 100)
         );
+    }
+
+    /// A model that hands a layer to another thread, as one split across cards runs each card's
+    /// layers on its own thread.
+    struct Handoff;
+
+    impl Handoff {
+        #[compute(label = "layer", bounds = Bounds { read: 4, write: 0, flops: 0 })]
+        fn layer(&self) {}
+
+        #[compute(bounds = Bounds { read: 8, write: 0, flops: 0 })]
+        fn forward(&self) {
+            let shared = crate::observing().and_then(crate::Observing::share);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let _joined = shared.as_ref().map(crate::SharedObservation::join);
+                    self.layer();
+                });
+            });
+        }
+    }
+
+    #[test]
+    fn a_component_entered_on_a_thread_that_joined_the_run_is_priced_under_the_one_it_joined() {
+        let _serial = serial();
+        let breakdown = Instrument::new(&Device::flex()).breakdown(|| Handoff.forward());
+
+        let [forward] = breakdown.tree.as_slice() else {
+            panic!("one root: {:?}", breakdown.tree);
+        };
+        let [layer] = forward.children.as_slice() else {
+            panic!("the layer nests under the forward: {forward:?}");
+        };
+        assert_eq!(layer.label, "layer");
+        assert_eq!(layer.bounds.map(|bounds| bounds.read), Some(4));
     }
 
     /// No samples is no clean wall, rather than a wall of zero that the report
