@@ -527,6 +527,9 @@ impl TraceOperationFuser {
             FloatOperationIr::Log1p(desc) => self.fuse_unary_ops(desc, |input, out| {
                 FuseOp::Log1p(UnaryFuseArgs { input, out })
             }),
+            FloatOperationIr::Expm1(desc) => self.fuse_unary_ops(desc, |input, out| {
+                FuseOp::Expm1(UnaryFuseArgs { input, out })
+            }),
             FloatOperationIr::Cos(desc) => {
                 self.fuse_unary_ops(desc, |input, out| FuseOp::Cos(UnaryFuseArgs { input, out }))
             }

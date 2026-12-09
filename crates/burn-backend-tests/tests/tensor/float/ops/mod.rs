@@ -75,6 +75,7 @@ mod einsum;
 mod erf;
 mod exp;
 mod expand;
+mod expm1;
 mod finite;
 mod flatten;
 mod flip;

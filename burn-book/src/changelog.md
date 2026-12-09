@@ -811,6 +811,13 @@ whose tensors are split over `devices` (crate `burn-shard`).
   boolean dtype, which made later boolean ops on the result panic.
   ([#6456](https://github.com/tracel-ai/burn/pull/6456))
 
+#### Exponential minus one
+
+- Add `Tensor::expm1` to compute `exp(x) - 1` element-wise.
+  **Breaking for third-party backends:** Implement the new required `FloatTensorOps::float_expm1`
+  method, and handle `FloatOperationIr::Expm1` in exhaustive matches on `burn-ir`.
+  ([#6338](https://github.com/tracel-ai/burn/issues/6338))
+
 #### Flex32 tensor data
 
 - Preserve the Flex32 dtype during tensor uploads, `TensorData` conversions, and filled-data

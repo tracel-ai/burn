@@ -282,6 +282,7 @@ impl<'a> OpClass<'a> {
             FloatOperationIr::Exp(desc)
             | FloatOperationIr::Log(desc)
             | FloatOperationIr::Log1p(desc)
+            | FloatOperationIr::Expm1(desc)
             | FloatOperationIr::Erf(desc)
             | FloatOperationIr::Sqrt(desc)
             | FloatOperationIr::Cos(desc)

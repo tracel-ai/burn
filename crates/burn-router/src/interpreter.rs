@@ -1480,6 +1480,9 @@ impl<B: IrBackend> TensorInterpreter<B> {
                 FloatOperationIr::Log1p(desc) => {
                     unary_float_ops!(handles, desc, B::float_log1p)
                 }
+                FloatOperationIr::Expm1(desc) => {
+                    unary_float_ops!(handles, desc, B::float_expm1)
+                }
                 FloatOperationIr::Erf(desc) => {
                     unary_float_ops!(handles, desc, B::float_erf)
                 }

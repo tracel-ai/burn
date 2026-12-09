@@ -150,6 +150,8 @@ pub enum FloatOperationIr {
     Log(UnaryOpIr),
     /// Operation corresponding to [log1p](burn_backend::ops::FloatTensorOps::float_log1p).
     Log1p(UnaryOpIr),
+    /// Operation corresponding to [expm1](burn_backend::ops::FloatTensorOps::float_expm1).
+    Expm1(UnaryOpIr),
     /// Operation corresponding to [erf](burn_backend::ops::FloatTensorOps::float_erf).
     Erf(UnaryOpIr),
     /// Operation corresponding to [powf_scalar](burn_backend::ops::FloatTensorOps::float_powf_scalar).
@@ -3450,6 +3452,7 @@ impl FloatOperationIr {
             FloatOperationIr::Exp(repr) => Box::new([&repr.input].into_iter()),
             FloatOperationIr::Log(repr) => Box::new([&repr.input].into_iter()),
             FloatOperationIr::Log1p(repr) => Box::new([&repr.input].into_iter()),
+            FloatOperationIr::Expm1(repr) => Box::new([&repr.input].into_iter()),
             FloatOperationIr::Erf(repr) => Box::new([&repr.input].into_iter()),
             FloatOperationIr::Recip(repr) => Box::new([&repr.input].into_iter()),
             FloatOperationIr::PowfScalar(repr) => Box::new([&repr.lhs].into_iter()),
@@ -3497,6 +3500,7 @@ impl FloatOperationIr {
             FloatOperationIr::Exp(repr) => Box::new([&repr.out].into_iter()),
             FloatOperationIr::Log(repr) => Box::new([&repr.out].into_iter()),
             FloatOperationIr::Log1p(repr) => Box::new([&repr.out].into_iter()),
+            FloatOperationIr::Expm1(repr) => Box::new([&repr.out].into_iter()),
             FloatOperationIr::Erf(repr) => Box::new([&repr.out].into_iter()),
             FloatOperationIr::Recip(repr) => Box::new([&repr.out].into_iter()),
             FloatOperationIr::PowfScalar(repr) => Box::new([&repr.out].into_iter()),
@@ -3551,6 +3555,9 @@ impl FloatOperationIr {
                 repr.input.mark_read_only(nodes, &mut output);
             }
             FloatOperationIr::Log1p(repr) => {
+                repr.input.mark_read_only(nodes, &mut output);
+            }
+            FloatOperationIr::Expm1(repr) => {
                 repr.input.mark_read_only(nodes, &mut output);
             }
             FloatOperationIr::Erf(repr) => {
@@ -3667,6 +3674,10 @@ impl FloatOperationIr {
                 v.visit_tensor_mut(&mut repr.out);
             }
             FloatOperationIr::Log1p(repr) => {
+                v.visit_tensor_mut(&mut repr.input);
+                v.visit_tensor_mut(&mut repr.out);
+            }
+            FloatOperationIr::Expm1(repr) => {
                 v.visit_tensor_mut(&mut repr.input);
                 v.visit_tensor_mut(&mut repr.out);
             }

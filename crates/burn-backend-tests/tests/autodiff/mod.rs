@@ -40,6 +40,7 @@ mod einsum;
 mod erf;
 mod exp;
 mod expand;
+mod expm1;
 mod flip;
 mod floor;
 mod fmod;
