@@ -2,6 +2,10 @@
 //! ([`CandidatePriority`]), what a family says of each of its candidates to place it
 //! ([`TuneCandidate`]), and the one rule that takes a candidate out of a round ([`priority_of`]).
 
+use alloc::collections::VecDeque;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use burn_std::sync::Mutex;
 use core::fmt::Display;
 use core::time::Duration;
 
@@ -187,6 +191,80 @@ pub fn priority_of<C: TuneCandidate>(
     (!repeats_an_earlier_candidate).then(|| candidate.priority(key))
 }
 
+/// Places each candidate of a list for a key without recomputing earlier candidates' blueprints
+/// for every position: the duplicate mask of each recent key is computed once in one pass over
+/// the list, then indexed by position.
+pub(super) struct PriorityResolver<K, C> {
+    /// The candidates in list order (Position Usage).
+    candidates: Arc<[C]>,
+    /// Duplicate masks of the keys resolved last, oldest first: looked up by key (Keyed Usage)
+    /// and oldest dropped once full (Arrival Usage). Each mask has one entry per candidate in
+    /// list order (Position Usage), `true` where an earlier candidate compiles the same launch.
+    repeats: Mutex<VecDeque<(K, Arc<[bool]>)>>,
+}
+
+impl<K: PartialEq + Clone, C: TuneCandidate<Key = K>> PriorityResolver<K, C> {
+    /// The most keys kept: a model's handful of shapes per autotune set.
+    const CAPACITY: usize = 16;
+
+    /// A resolver over `candidates`, having checked no key yet.
+    pub(super) fn new(candidates: Arc<[C]>) -> Self {
+        Self {
+            candidates,
+            repeats: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    /// Where `candidates[position]` goes in a round for `key`, or `None` where an earlier
+    /// candidate of the list compiles the same launch — the same answer as [`priority_of`],
+    /// asking each candidate for its blueprint once a key rather than once per later candidate.
+    pub(super) fn resolve(&self, position: usize, key: &K) -> Option<CandidatePriority> {
+        let repeats = self.repeats_for(key);
+        (!repeats[position]).then(|| self.candidates[position].priority(key))
+    }
+}
+
+impl<K: PartialEq + Clone, C: TuneCandidate<Key = K>> PriorityResolver<K, C> {
+    /// The duplicate mask for `key`, read from cache or computed in one pass over the list.
+    fn repeats_for(&self, key: &K) -> Arc<[bool]> {
+        if let Some((_, mask)) = self.repeats.lock().iter().find(|(kept, _)| kept == key) {
+            return mask.clone();
+        }
+        let mask = repeats_of(&self.candidates, key);
+        let mut repeats = self.repeats.lock();
+        if let Some((_, kept)) = repeats.iter().find(|(k, _)| k == key) {
+            return kept.clone();
+        }
+        if repeats.len() == Self::CAPACITY {
+            repeats.pop_front();
+        }
+        repeats.push_back((key.clone(), mask.clone()));
+        mask
+    }
+}
+
+/// For each candidate in `candidates`, whether an earlier candidate compiles the same launch for
+/// `key`, asking each candidate for its blueprint once.
+fn repeats_of<C: TuneCandidate>(candidates: &[C], key: &C::Key) -> Arc<[bool]> {
+    let mut seen: Vec<C::Blueprint> = Vec::new();
+    candidates
+        .iter()
+        .map(|candidate| record_blueprint(&mut seen, candidate.blueprint(key)))
+        .collect()
+}
+
+/// Whether `compiled` matches a blueprint already in `seen`; otherwise records it in `seen`.
+fn record_blueprint<B: PartialEq>(seen: &mut Vec<B>, compiled: Option<B>) -> bool {
+    let Some(blueprint) = compiled else {
+        return false;
+    };
+    if seen.contains(&blueprint) {
+        return true;
+    }
+    seen.push(blueprint);
+    false
+}
+
 /// Whether the device the tests run on timed every one of `priorities`, so a test of how the
 /// prediction orders them has something to compare: a launch is
 /// [`UNPREDICTED`](CandidatePriority::UNPREDICTED) on a device that does not say how many workers
@@ -307,5 +385,60 @@ mod tests {
             CandidatePriority::above_floor(floor, Duration::ZERO),
             CandidatePriority::FIRST
         );
+    }
+
+    #[test]
+    fn resolver_matches_priority_of_and_reads_each_blueprint_once() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Counted {
+            lowered: u32,
+            compiles: Option<u8>,
+            blueprint_calls: Arc<AtomicUsize>,
+        }
+
+        impl TuneCandidate for Counted {
+            type Strategy = u32;
+            type Key = u32;
+            type Blueprint = u8;
+
+            fn strategy(&self) -> &u32 {
+                &self.lowered
+            }
+
+            fn priority(&self, _key: &u32) -> CandidatePriority {
+                CandidatePriority::FIRST.lowered(self.lowered)
+            }
+
+            fn blueprint(&self, _key: &u32) -> Option<u8> {
+                self.blueprint_calls.fetch_add(1, Ordering::Relaxed);
+                self.compiles
+            }
+        }
+
+        let blueprint_calls = Arc::new(AtomicUsize::new(0));
+        let make = |lowered, compiles| Counted {
+            lowered,
+            compiles,
+            blueprint_calls: blueprint_calls.clone(),
+        };
+        let candidates: Arc<[Counted]> = Arc::from([
+            make(3, Some(1)),
+            make(0, Some(1)),
+            make(2, None),
+            make(1, Some(2)),
+            make(4, None),
+            make(5, Some(2)),
+        ]);
+        let resolver = PriorityResolver::new(candidates.clone());
+        let resolved: Vec<_> = (0..candidates.len())
+            .map(|position| resolver.resolve(position, &7))
+            .collect();
+
+        assert_eq!(blueprint_calls.load(Ordering::Relaxed), candidates.len());
+        let expected: Vec<_> = (0..candidates.len())
+            .map(|position| priority_of(&candidates, position, &7))
+            .collect();
+        assert_eq!(resolved, expected);
     }
 }
