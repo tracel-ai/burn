@@ -36,6 +36,9 @@ impl WorkerLimits {
         if let Some(arch) = fingerprint.strip_prefix("hip-kernel_gfx11") {
             return Some(Self::rdna3(arch));
         }
+        if fingerprint.starts_with("hip-kernel_gfx120") {
+            return Some(Self::rdna4());
+        }
         let sm: u32 = fingerprint
             .strip_prefix("ptx_sm")?
             .trim_end_matches(|c: char| c.is_ascii_alphabetic())
@@ -44,14 +47,25 @@ impl WorkerLimits {
         Self::nvidia(sm)
     }
 
-    /// An RDNA3 or RDNA3.5 work-group processor: the worker HIP counts, two compute units of
-    /// two wave32 SIMDs each, sixteen waves a SIMD, 64 KB of LDS a compute unit. The register
-    /// file is 1536 registers a lane on Navi 31 and 32 (`gfx1100`, `gfx1101`), 1024 on the rest.
+    /// An RDNA3 or RDNA3.5 work-group processor, the worker HIP counts. The register file is 1536
+    /// registers a lane on Navi 31 and 32 (`gfx1100`, `gfx1101`), 1024 on the rest.
     fn rdna3(arch: &str) -> Self {
         let registers_per_lane = match arch.starts_with("00") || arch.starts_with("01") {
             true => 1536,
             false => 1024,
         };
+        Self::work_group_processor(registers_per_lane)
+    }
+
+    /// An RDNA4 work-group processor (`gfx1200`, `gfx1201`), laid out as Navi 31's: 768 KiB of
+    /// registers and 128 KiB of LDS a work-group processor, as AMD's GPU specifications list them.
+    fn rdna4() -> Self {
+        Self::work_group_processor(1536)
+    }
+
+    /// A work-group processor of two compute units of two wave32 SIMDs each, sixteen waves a
+    /// SIMD, 64 KB of LDS a compute unit, and `registers_per_lane` registers a lane of a SIMD.
+    fn work_group_processor(registers_per_lane: u32) -> Self {
         const SIMDS: u32 = 4;
         const WAVE: u32 = 32;
         Self {
@@ -94,6 +108,13 @@ mod tests {
         let navi31 = WorkerLimits::of_target("hip-kernel_gfx1100").expect("rdna3");
         assert_eq!(halo.units_count, 2048);
         assert!(navi31.registers_count > halo.registers_count);
+    }
+
+    #[test]
+    fn rdna4_is_read_off_the_hip_target() {
+        let navi31 = WorkerLimits::of_target("hip-kernel_gfx1100");
+        assert_eq!(WorkerLimits::of_target("hip-kernel_gfx1200"), navi31);
+        assert_eq!(WorkerLimits::of_target("hip-kernel_gfx1201"), navi31);
     }
 
     #[test]

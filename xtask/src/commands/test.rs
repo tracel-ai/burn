@@ -39,12 +39,8 @@ pub enum CiTestType {
     GithubMacRunner,
     /// The Metal backend suite with fusion.
     GithubMacRunnerFusion,
-    /// Autodiff tests from the fused Metal suite.
-    GithubMacRunnerFusionAutodiff,
-    /// Tensor and fusion tests from the fused Metal suite.
-    GithubMacRunnerFusionTensor,
-    /// The remaining unit, integration, and doc tests from the fused Metal suite.
-    GithubMacRunnerFusionOther,
+    /// The fused Metal tensor and autodiff tests in both precisions.
+    GithubMacRunnerFusionTensorOps,
     /// The Metal backend suite without fusion, plus the GPU autotune tests.
     GithubMacRunnerNoFusion,
     GcpCudaRunner,
@@ -339,34 +335,6 @@ fn handle_macos_tests(release: bool, fusion: bool, test_options: &[&str]) -> any
         "Metal with fusion",
         test_options,
     )
-}
-
-fn run_macos_fusion_shard(release: bool, shard: &CiTestType) -> anyhow::Result<()> {
-    const AUTODIFF_FILTER: &str = "autodiff::";
-    const TENSOR_FILTERS: &[&str] = &["tensor::", "f16::", "fusion::"];
-
-    let mut test_options = vec!["--tests", "--"];
-    match shard {
-        CiTestType::GithubMacRunnerFusionAutodiff => test_options.push(AUTODIFF_FILTER),
-        CiTestType::GithubMacRunnerFusionTensor => {
-            test_options.extend_from_slice(TENSOR_FILTERS);
-            test_options.extend(["--skip", AUTODIFF_FILTER]);
-        }
-        CiTestType::GithubMacRunnerFusionOther => {
-            for filter in [AUTODIFF_FILTER]
-                .into_iter()
-                .chain(TENSOR_FILTERS.iter().copied())
-            {
-                test_options.extend(["--skip", filter]);
-            }
-        }
-        _ => unreachable!("only fused Metal shards have test filters"),
-    }
-    handle_macos_tests(release, true, &test_options)?;
-    if *shard == CiTestType::GithubMacRunnerFusionOther {
-        handle_macos_tests(release, true, &["--doc"])?;
-    }
-    Ok(())
 }
 
 fn run_test_group(
@@ -677,10 +645,21 @@ pub(crate) fn handle_command(
                 CiTestType::GithubMacRunnerFusion => {
                     handle_macos_tests(args.release, true, &[])?;
                 }
-                CiTestType::GithubMacRunnerFusionAutodiff
-                | CiTestType::GithubMacRunnerFusionTensor
-                | CiTestType::GithubMacRunnerFusionOther => {
-                    run_macos_fusion_shard(args.release, &args.ci)?;
+                CiTestType::GithubMacRunnerFusionTensorOps => {
+                    handle_macos_tests(
+                        args.release,
+                        true,
+                        &[
+                            "--test",
+                            "autodiff",
+                            "--test",
+                            "autodiff_f16",
+                            "--test",
+                            "tensor",
+                            "--test",
+                            "tensor_f16",
+                        ],
+                    )?;
                 }
                 CiTestType::GithubMacRunnerNoFusion => {
                     run_gpu_autotune_tests("wgpu-msl", args.release)?;
