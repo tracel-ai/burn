@@ -178,6 +178,7 @@ mod tests {
                 kind: cubek::matmul::kernels::select::problem::OperandKind::Quantized(scheme),
                 layout: OperandLayout::Along(K),
                 batching: MatmulBatching::Shared,
+                roles: Default::default(),
             },
         )
     }
