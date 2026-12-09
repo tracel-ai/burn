@@ -53,8 +53,8 @@
 
 use super::roofline::{Bounded, ReadCold};
 use super::{CandidatePriority, GroupPriority, Roofline, TuneCandidate, priority_of};
+use burn_backend::cubecl::autotune::autotune_patience;
 use core::fmt::Display;
-use cubecl::config::{CubeClRuntimeConfig, RuntimeConfig};
 use cubecl::tune::{
     AutotuneKey, BoundReach, InputGenerator, KeyGenerator, OrderedSettings, Patience, Tunable,
     TunableSet, TuneGroup, TuneInputs,
@@ -153,7 +153,7 @@ impl<K: AutotuneKey, I: TuneInputs, O: 'static, Id: Identity> Autotune<K, I, O, 
             groups: Vec::new(),
             ending_alone: Vec::new(),
             measured,
-            patience: Patience::for_level(&CubeClRuntimeConfig::get().autotune.level),
+            patience: autotune_patience(),
         };
         Self {
             set,
@@ -409,8 +409,8 @@ struct GroupLayout {
     /// — named in the layout tunable for the reason
     /// [`measured_on`](Autotune::measured_on) gives.
     measured: Option<&'static str>,
-    /// When a round stops measuring each group, read from the configured level when the
-    /// autotune is built ([`Patience::for_level`]); `None` races every candidate.
+    /// When a round stops measuring each group, read when the autotune is built. `None` races
+    /// every candidate.
     patience: Option<Patience>,
 }
 

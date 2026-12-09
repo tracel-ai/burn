@@ -268,7 +268,14 @@ jobs:
   macos-std-tests:
     runs-on: blaze/macos-15
     needs: [prepare-checks, code-quality]
-    # On 2026-11-07 the job was still passing suites when it reached 60 minutes.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: fusion
+            ci-type: github-mac-runner-fusion
+          - suite: no-fusion
+            ci-type: github-mac-runner-no-fusion
     timeout-minutes: 120
     steps:
       - name: checkout
@@ -284,5 +291,23 @@ jobs:
       - name: Device check
         run: system_profiler SPHardwareDataType
       # --------------------------------------------------------------------------------
-      - name: Tests
-        run: cargo xtask test --release --ci github-mac-runner
+      - name: Metal with fusion
+        if: matrix.suite == 'fusion'
+        env:
+          BURN_CI_AUTOTUNE_CANDIDATES: "2"
+          CUBECL_AUTOTUNE_CACHE: "0"
+        run: |
+          # Limit speculative compilation to the candidate budget. Keep the backend
+          # tests' bounds validation and skip writing the full shader source.
+          printf '[compilation]\nparallelism = 2\n' > cubecl.toml
+          config=crates/burn-backend-tests/cubecl.toml
+          awk '
+            /^\[compilation\]$/ { print; print "parallelism = 2"; next }
+            /^logger = .*level = "full"/ { sub(/"full"/, "\"disabled\"") }
+            { print }
+          ' "$config" > "$RUNNER_TEMP/backend-tests-cubecl.toml"
+          cp "$RUNNER_TEMP/backend-tests-cubecl.toml" "$config"
+          time cargo xtask test --release --ci "${{ matrix.ci-type }}"
+      - name: Metal without fusion and GPU autotune
+        if: matrix.suite == 'no-fusion'
+        run: cargo xtask test --release --ci "${{ matrix.ci-type }}"
