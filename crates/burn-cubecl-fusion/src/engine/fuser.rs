@@ -699,6 +699,10 @@ impl TraceOperationFuser {
             NumericOperationIr::DivScalar(desc) => self.fuse_scalar_ops(desc, |lhs, rhs, out| {
                 FuseOp::Div(BinaryFuseArgs { lhs, rhs, out })
             }),
+            NumericOperationIr::Sign(desc) if desc.input.dtype.is_float() => self
+                .fuse_unary_ops(desc, |input, out| {
+                    FuseOp::Sign(UnaryFuseArgs { input, out })
+                }),
             NumericOperationIr::Abs(desc) => {
                 self.fuse_unary_ops(desc, |input, out| FuseOp::Abs(UnaryFuseArgs { input, out }))
             }

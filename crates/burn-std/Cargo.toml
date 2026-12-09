@@ -9,6 +9,7 @@ license.workspace = true
 name = "burn-std"
 readme = "README.md"
 repository = "https://github.com/tracel-ai/burn/tree/main/crates/burn-std"
+rust-version = "1.96"
 version.workspace = true
 
 [lints]

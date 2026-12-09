@@ -1929,6 +1929,23 @@ impl<B: FusionBackend> FloatTensorOps<Self> for Fusion<B> {
             .output()
     }
 
+    fn float_sign(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
+        unary_float_ops!(SignOps, B::float_sign);
+
+        let streams = StreamId::current();
+
+        let client = tensor.client.clone();
+        let desc = UnaryOpIr::create(tensor.into_ir(), || client.create_empty_handle());
+
+        client
+            .register(
+                streams,
+                OperationIr::NumericFloat(desc.out.dtype, NumericOperationIr::Sign(desc.clone())),
+                SignOps::<B>::new(desc),
+            )
+            .output()
+    }
+
     fn float_cos(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
         unary_float_ops!(CosOps, B::float_cos);
 
