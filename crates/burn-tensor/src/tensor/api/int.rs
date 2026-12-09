@@ -16,7 +16,9 @@ impl Tensor<1, Int> {
     /// Creates a one-dimensional integer tensor from a bounded range.
     ///
     /// Both `start..end` and `start..=end` are accepted, including `usize` endpoints such as
-    /// `0..tensor.dims()[0]`. A preconfigured [`IntRange`] uses its own step.
+    /// `0..tensor.dims()[0]`. The copyable `core::range::Range` and
+    /// `core::range::RangeInclusive` types are also accepted.
+    /// A preconfigured [`IntRange`] uses its own step.
     ///
     /// # Panics
     ///
@@ -34,8 +36,8 @@ impl Tensor<1, Int> {
 
     /// Creates a one-dimensional integer tensor from a bounded range with a positive step.
     ///
-    /// Accepts exclusive and inclusive Rust ranges. An inclusive endpoint is emitted when
-    /// the step lands on it.
+    /// Accepts the exclusive and inclusive range types supported by [`Self::arange`].
+    /// An inclusive endpoint is emitted when the step lands on it.
     ///
     /// # Panics
     ///
