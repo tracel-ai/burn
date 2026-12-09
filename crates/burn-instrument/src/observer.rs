@@ -31,7 +31,7 @@ pub trait ComponentObserver {
     fn bounds_scope(&self) -> BoundsScope {
         BoundsScope::Whole
     }
-    /// Another thread joined this observation by [`SharedObservation::join`]: called on that
+    /// Another thread joined this observation by `SharedObservation::join`: called on that
     /// thread, before it enters anything.
     fn joined(&self) {}
     /// A thread that joined this observation left it: called on that thread, once every tag it
@@ -271,15 +271,16 @@ impl ComponentObservation {
 #[cfg(feature = "instrument")]
 impl Drop for ComponentObservation {
     fn drop(&mut self) {
-        if let Some(joined) = self.joined.take() {
-            joined.observer.left();
-        }
         let replaced = self.replaced.take();
         OBSERVED.with(|observed| observed.set(replaced.is_some()));
         // Dropped outside the slot's borrow, so an observer whose drop touches the slot does not
         // find it borrowed.
         let ended = OBSERVER.with(|slot| slot.replace(replaced));
         drop(ended);
+        // After the slot is restored, so a panicking callback cannot leave the thread observed.
+        if let Some(joined) = self.joined.take() {
+            joined.observer.left();
+        }
     }
 }
 

@@ -89,8 +89,9 @@ fn assert_each_card_timed(cards: &[Device], mut run: impl FnMut() -> Tensor<2>) 
     let _serial = SERIAL
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    // Once before the run, so the kernels are compiled.
-    drop(run());
+    // Once before the run, so the kernels are compiled: read back, since a fused card's sync
+    // drains only this thread's queue and leaves a joined thread's work unrun.
+    run().into_data();
     for card in cards {
         card.sync().expect("the card answers before the run");
     }
