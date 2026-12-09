@@ -1,16 +1,18 @@
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use burn_backend::Backend;
 use burn_backend::{
     AutodiffBackend, Distribution, Scalar, TensorData, TensorMetadata, TensorPrimitive,
     distributed::ReduceOperation,
     ops::{
-        BoolTensorOps, CollectiveOps, FloatTensorOps, IntTensorOps, QTensorOps,
+        BoolTensorOps, CollectiveOps, FloatTensorOps, IntTensorOps, QTensorOps, ReadFuture,
         TransactionPrimitive,
     },
     quantization::QuantPropagation,
 };
 use burn_dispatch::Dispatch;
-use burn_std::{DType, ExecutionError, IndexingUpdateOp, IntDType, PadMode, Shape, Slice};
+use burn_std::{DType, IndexingUpdateOp, IntDType, PadMode, Shape, Slice};
+use core::pin::Pin;
 
 use crate::{
     Device, Float,
@@ -284,11 +286,11 @@ impl BasicOps for Float {
         }
     }
 
-    async fn into_data_async(tensor: BridgeTensor) -> Result<TensorData, ExecutionError> {
+    fn into_data_async(tensor: BridgeTensor) -> Pin<Box<dyn ReadFuture<TensorData>>> {
         let (kind, tensor) = tensor.into_parts();
         match kind {
-            BridgeKind::Float => Dispatch::float_into_data(tensor).await,
-            BridgeKind::QFloat => Dispatch::q_into_data(tensor).await,
+            BridgeKind::Float => Dispatch::float_into_data(tensor),
+            BridgeKind::QFloat => Dispatch::q_into_data(tensor),
             _ => panic!("Should be Float primitive kind"),
         }
     }
