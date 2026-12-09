@@ -1040,9 +1040,6 @@ where
     ///
     #[cfg_attr(doc, doc = r#"$y_i = e^{x_i} - 1$"#)]
     #[cfg_attr(not(doc), doc = "`y_i = exp(x_i) - 1`")]
-    ///
-    /// The result has the input shape. Floating-point inputs keep their dtype.
-    /// Quantized inputs are dequantized to the device's floating-point dtype before computation.
     pub fn expm1(self) -> Self {
         Self::new(K::expm1(self.primitive))
     }
