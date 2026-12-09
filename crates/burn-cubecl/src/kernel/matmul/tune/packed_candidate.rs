@@ -154,7 +154,7 @@ mod tests {
     use cubecl::ir::{ElemType, FloatKind};
     use cubecl::quant::scheme::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype};
     use cubek::matmul::kernels::{
-        MatmulBatching, OperandKey, OperandLayout, PlaneShuffleMatmulRoutine,
+        MatmulBatching, OperandKey, PlaneShuffleMatmulRoutine,
     };
     use cubek::std::devices;
     use cubek::std::matmul_dimensions::K;
@@ -176,8 +176,7 @@ mod tests {
             OperandKey::float(Some(K), MatmulBatching::Shared),
             OperandKey {
                 kind: cubek::matmul::kernels::select::problem::OperandKind::Quantized(scheme),
-                layout: OperandLayout::Along(K),
-                batching: MatmulBatching::Shared,
+                ..OperandKey::float(Some(K), MatmulBatching::Shared)
             },
         )
     }
