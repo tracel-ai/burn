@@ -307,7 +307,27 @@ jobs:
             printf '\n[autotune.bench]\nmin_sample_count = 1\nmax_sample_count = 1\nshort_circuit_sample_count = 1\n' >> "$runtime_config"
           done
           cp "$RUNNER_TEMP/backend-tests-cubecl.toml" "$config"
-          time cargo xtask test --release --ci github-mac-runner-fusion
-      - name: Metal without fusion and GPU autotune
+          time cargo xtask test --release --ci github-mac-runner-fusion-tensor-ops
+      - name: Metal runtime and extensions
         if: matrix.suite == 'no-fusion'
+        run: |
+          # Cargo still selects all the usual targets and supplies their runtime
+          # environment. The four tensor binaries run on the dedicated fused job.
+          runner="$RUNNER_TEMP/metal-runtime-runner"
+          cat > "$runner" <<'SH'
+          #!/bin/sh
+          binary=${1##*/}
+          case "${binary%-*}" in
+            autodiff|autodiff_f16|tensor|tensor_f16)
+              printf 'Covered by the fused tensor job: %s\n' "$binary"
+              exit 0
+              ;;
+          esac
+          exec "$@"
+          SH
+          chmod +x "$runner"
+          host=$(rustc -vV | awk '/^host: / { gsub(/-/, "_", $2); print toupper($2) }')
+          env "CARGO_TARGET_${host}_RUNNER=$runner" cargo xtask test --release --ci github-mac-runner-fusion
+      - name: Metal without fusion and GPU autotune
+        if: ${{ matrix.suite == 'no-fusion' && !cancelled() }}
         run: cargo xtask test --release --ci github-mac-runner-no-fusion
