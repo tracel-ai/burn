@@ -104,7 +104,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     // Hygienic, as the bounds are evaluated in their scope and may read a parameter of that name.
     let label_binding = syn::Ident::new("__burn_instrument_label", Span::mixed_site());
     let variant_binding = syn::Ident::new("__burn_instrument_variant", Span::mixed_site());
-    let prices_lead_binding = syn::Ident::new("__burn_instrument_prices_lead", Span::mixed_site());
+    let scope_binding = syn::Ident::new("__burn_instrument_scope", Span::mixed_site());
     // Bound first, so the tag outlives every local of the body and closes on every return. The
     // declaration is evaluated before the body runs, so a parameter it reads has not been moved.
     // The names are the macro's own, so they cannot hide a parameter the declaration reads.
@@ -120,16 +120,18 @@ pub fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             ) {
                 (#label_binding, #variant_binding) => {
                     // Asked before observation is suspended, which leaves no observer to answer.
-                    let #prices_lead_binding = __burn_instrument_observing.prices_lead();
+                    let #scope_binding = __burn_instrument_observing.bounds_scope();
                     let __burn_instrument_bounds: ::core::option::Option<burn::instrument::Bounds> =
                         match __burn_instrument_observing.prices() {
                             true => {
                                 let __burn_instrument_suspended =
                                     __burn_instrument_observing.suspend();
-                                match #prices_lead_binding {
+                                match #scope_binding {
                                     // Sizes read at the lead's share, in the lead's pricing run.
-                                    true => __burn_instrument_observing.price_lead().priced(#bounds),
-                                    false => #bounds,
+                                    burn::instrument::BoundsScope::Lead => {
+                                        __burn_instrument_observing.lead_scope().floor(#bounds)
+                                    }
+                                    burn::instrument::BoundsScope::Whole => #bounds,
                                 }
                             },
                             false => None,

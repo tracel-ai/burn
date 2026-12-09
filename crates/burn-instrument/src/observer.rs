@@ -24,11 +24,10 @@ pub trait ComponentObserver {
     fn prices(&self) -> bool {
         true
     }
-    /// Whether the components entered evaluate their bounds at the lead's share (see
-    /// [`pricing_lead`]): what an observer of a pricing run of a sharded compute device's lead
-    /// asks for.
-    fn prices_lead(&self) -> bool {
-        false
+    /// Which share the components entered evaluate their bounds for (see [`bounds_scope`]): the
+    /// lead's is what an observer of a pricing run of a sharded compute device's lead asks for.
+    fn bounds_scope(&self) -> BoundsScope {
+        BoundsScope::Whole
     }
 }
 
@@ -45,8 +44,8 @@ impl<O: ComponentObserver + ?Sized> ComponentObserver for std::sync::Arc<O> {
     fn prices(&self) -> bool {
         (**self).prices()
     }
-    fn prices_lead(&self) -> bool {
-        (**self).prices_lead()
+    fn bounds_scope(&self) -> BoundsScope {
+        (**self).bounds_scope()
     }
 }
 
@@ -90,43 +89,54 @@ std::thread_local! {
     static OBSERVED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     static OBSERVER: core::cell::RefCell<Option<Box<dyn ComponentObserver>>> =
         const { core::cell::RefCell::new(None) };
-    /// Whether the bounds being evaluated on this thread price the lead's share.
-    static PRICING_LEAD: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
-    /// Whether those bounds have asked [`pricing_lead`] since the share was set.
+    /// The share the bounds being evaluated on this thread are for.
+    static SCOPE: core::cell::Cell<BoundsScope> =
+        const { core::cell::Cell::new(BoundsScope::Whole) };
+    /// Whether those bounds have asked [`bounds_scope`] since the share was set.
     static LEAD_ASKED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
-    /// Whether the bounds of the entry about to be made passed [`LeadPricing::priced`].
+    /// Whether the bounds of the entry about to be made passed [`LeadScope::floor`].
     static LEAD_FLOOR: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
-/// Whether the bounds being evaluated price the lead's share: the work of the first member of a
-/// sharded compute device, whose times and peaks a report reads such a run by.
+/// Which share of a sharded compute device's work a component's bounds describe.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BoundsScope {
+    /// The whole device's work.
+    #[default]
+    Whole,
+    /// The work of the device's lead, its first member, whose times and peaks a report reads the
+    /// device by.
+    Lead,
+}
+
+/// The share the bounds being evaluated describe.
 ///
-/// On a sharded compute device of several members, the instrument prices a run twice, for the
-/// device and for the lead. [`tensor_dims`](crate::tensor_dims) and
-/// [`tensor_bytes`](crate::tensor_bytes) answer for the share being priced, so one declaration
-/// prices both; a floor that cannot price the lead's share of what it was handed returns `None`
-/// where this is `true`.
+/// On a sharded compute device of several members, the instrument evaluates a run's bounds twice,
+/// for the whole device and for its lead. [`tensor_dims`](crate::tensor_dims) and
+/// [`tensor_bytes`](crate::tensor_bytes) answer for the share in scope, so one declaration holds
+/// both; a floor that cannot give the lead's share of what it was handed returns `None` where this
+/// is [`BoundsScope::Lead`].
 ///
 /// # Guarantees
 ///
-/// `false` everywhere but in a component's `bounds` evaluated in the lead's pricing run, and
-/// inside [`price_at_lead`]. A lead floor is kept only where its evaluation asked this, itself or
-/// through [`tensor_dims`](crate::tensor_dims): one that never asked priced the device, not the
-/// lead. [`tensor_bytes`](crate::tensor_bytes) answers without asking, since a floor written for
-/// one device reads its bytes through it and its shapes whole.
-pub fn pricing_lead() -> bool {
-    let pricing = lead_share_priced();
+/// [`BoundsScope::Whole`] everywhere but in a component's `bounds` evaluated in the lead's pricing
+/// run, and inside [`bounds_at_lead`]. A lead floor is kept only where its evaluation asked this,
+/// itself or through [`tensor_dims`](crate::tensor_dims): one that never asked gave the device's
+/// floor, not the lead's. [`tensor_bytes`](crate::tensor_bytes) answers without asking, since a
+/// floor written for one device reads its bytes through it and its shapes whole.
+pub fn bounds_scope() -> BoundsScope {
+    let scope = scope_unasked();
     #[cfg(feature = "instrument")]
-    LEAD_ASKED.with(|asked| asked.set(asked.get() || pricing));
-    pricing
+    LEAD_ASKED.with(|asked| asked.set(asked.get() || scope == BoundsScope::Lead));
+    scope
 }
 
-/// Whether the lead's share is being priced, read without asking [`pricing_lead`].
-pub(crate) fn lead_share_priced() -> bool {
+/// The share in scope, read without asking [`bounds_scope`].
+pub(crate) fn scope_unasked() -> BoundsScope {
     #[cfg(feature = "instrument")]
-    return PRICING_LEAD.with(core::cell::Cell::get);
+    return SCOPE.with(core::cell::Cell::get);
     #[cfg(not(feature = "instrument"))]
-    false
+    BoundsScope::Whole
 }
 
 /// Whether the entry being made has a lead floor, which only the next entry may claim.
@@ -137,29 +147,29 @@ fn take_lead_floor() -> bool {
     false
 }
 
-/// What `price` returns with the lead's share priced, as a component's bounds are in the lead's
+/// What `bounds` returns with the lead's share in scope, as a component's bounds are in the lead's
 /// pricing run of a sharded compute device: how a floor's share at the lead is read outside an
 /// instrumented run, as a test of it does.
 #[cfg(feature = "instrument")]
-pub fn price_at_lead<T>(price: impl FnOnce() -> T) -> T {
-    let _lead = Observing.price_lead();
-    price()
+pub fn bounds_at_lead<T>(bounds: impl FnOnce() -> T) -> T {
+    let _lead = Observing.lead_scope();
+    bounds()
 }
 
-/// The lead's share, priced on this thread until the guard drops, which restores the pricing it
-/// was made inside. See [`pricing_lead`].
+/// The lead's share, in scope on this thread until the guard drops, which restores the scope it
+/// was made inside. See [`bounds_scope`].
 #[doc(hidden)]
-#[must_use = "the lead's share is priced only while this guard lives"]
-pub struct LeadPricing {
-    /// Whether the share was priced, and asked for, when this guard was made.
+#[must_use = "the lead's share is in scope only while this guard lives"]
+pub struct LeadScope {
+    /// The scope, and whether it was asked for, when this guard was made.
     #[cfg(feature = "instrument")]
-    enclosing: (bool, bool),
+    enclosing: (BoundsScope, bool),
     _thread: core::marker::PhantomData<*const ()>,
 }
 
-impl LeadPricing {
-    /// `bounds`, where their evaluation asked [`pricing_lead`], as the floor of the next entry.
-    pub fn priced(self, bounds: Option<Bounds>) -> Option<Bounds> {
+impl LeadScope {
+    /// `bounds`, where their evaluation asked [`bounds_scope`], as the floor of the next entry.
+    pub fn floor(self, bounds: Option<Bounds>) -> Option<Bounds> {
         #[cfg(feature = "instrument")]
         return bounds.filter(|_| {
             let asked = LEAD_ASKED.with(core::cell::Cell::get);
@@ -172,10 +182,10 @@ impl LeadPricing {
 }
 
 #[cfg(feature = "instrument")]
-impl Drop for LeadPricing {
+impl Drop for LeadScope {
     fn drop(&mut self) {
-        let (pricing, asked) = self.enclosing;
-        PRICING_LEAD.with(|lead| lead.set(pricing));
+        let (scope, asked) = self.enclosing;
+        SCOPE.with(|current| current.set(scope));
         LEAD_ASKED.with(|inner| inner.set(asked || inner.get()));
     }
 }
@@ -252,12 +262,13 @@ impl Observing {
     /// an early return cannot leave one open.
     ///
     /// In the lead's pricing run of a sharded compute device, `declared` keeps its bounds only
-    /// where `#[compute]` priced them at the lead's share: an entry made by hand has no lead floor.
+    /// where `#[compute]` evaluated them at the lead's share: an entry made by hand has no lead floor.
     #[inline]
     pub fn enter(self, declared: Declaration<'_>) -> Tag {
         Self::with_observer(|observer| {
             let lead_floor = take_lead_floor();
-            let bounds = (declared.bounds).filter(|_| lead_floor || !observer.prices_lead());
+            let whole = observer.bounds_scope() == BoundsScope::Whole;
+            let bounds = (declared.bounds).filter(|_| lead_floor || whole);
             observer.enter(Declaration { bounds, ..declared })
         });
         Tag {
@@ -274,24 +285,24 @@ impl Observing {
         prices
     }
 
-    /// Whether the component being entered evaluates its bounds at the lead's share. See
-    /// [`ComponentObserver::prices_lead`].
+    /// Which share the component being entered evaluates its bounds for. See
+    /// [`ComponentObserver::bounds_scope`].
     #[inline]
-    pub fn prices_lead(self) -> bool {
-        let mut prices = false;
-        Self::with_observer(|observer| prices = observer.prices_lead());
-        prices
+    pub fn bounds_scope(self) -> BoundsScope {
+        let mut scope = BoundsScope::Whole;
+        Self::with_observer(|observer| scope = observer.bounds_scope());
+        scope
     }
 
-    /// Price the lead's share until the guard drops, while a component's bounds are evaluated in
-    /// the lead's pricing run. See [`pricing_lead`].
+    /// Put the lead's share in scope until the guard drops, while a component's bounds are
+    /// evaluated in the lead's pricing run. See [`bounds_scope`].
     #[doc(hidden)]
     #[inline]
-    pub fn price_lead(self) -> LeadPricing {
-        LeadPricing {
+    pub fn lead_scope(self) -> LeadScope {
+        LeadScope {
             #[cfg(feature = "instrument")]
             enclosing: (
-                PRICING_LEAD.with(|lead| lead.replace(true)),
+                SCOPE.with(|scope| scope.replace(BoundsScope::Lead)),
                 LEAD_ASKED.with(|asked| asked.replace(false)),
             ),
             _thread: core::marker::PhantomData,
