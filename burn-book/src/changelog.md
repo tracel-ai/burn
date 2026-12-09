@@ -381,7 +381,12 @@ Reports also include the measured cost of a kernel launch.
   `bounds_scope` is left unscored there.
   `tensor_bytes` counts a quantized tensor as its layout stores it, padded words and every scale
   included.
-  ([#6651](https://github.com/tracel-ai/burn/pull/6651))
+  **Breaking (since 0.23.0-pre.3):** `pricing_lead()` is `bounds_scope()`, which returns
+  `BoundsScope::Whole` or `BoundsScope::Lead` rather than a `bool`, and `price_at_lead` is
+  `bounds_at_lead`. A `ComponentObserver` implements `bounds_scope` in place of `prices_lead`, and
+  `Observing::prices_lead` is `Observing::bounds_scope`.
+  ([#6651](https://github.com/tracel-ai/burn/pull/6651),
+  [#6797](https://github.com/tracel-ai/burn/pull/6797))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
 - `Breakdown::reshardings` names the ops behind a run's collectives on a sharded compute device:
