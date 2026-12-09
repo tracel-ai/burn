@@ -40,12 +40,12 @@ macro_rules! make_ops {
 /// The backward of batch normalization over the batch's statistics, run whole by the backend:
 /// decomposed here, its reductions over several axes would not fuse with its elementwise work.
 #[derive(new, Debug)]
-struct BatchNormTrainBackwardOps<B: FusionBackend> {
+struct BatchNormTrainBackwardOperation<B: FusionBackend> {
     desc: CustomOpIr,
     _b: PhantomData<B>,
 }
 
-impl<B: FusionBackend> Operation<B::FusionRuntime> for BatchNormTrainBackwardOps<B> {
+impl<B: FusionBackend> Operation<B::FusionRuntime> for BatchNormTrainBackwardOperation<B> {
     fn execute(
         &self,
         handles: &mut HandleContainer<B::Handle>,
@@ -110,7 +110,7 @@ impl<B: FusionBackend> ModuleOps<Fusion<B>> for Fusion<B> {
             .register(
                 stream,
                 OperationIr::Custom(desc.clone()),
-                BatchNormTrainBackwardOps::<B>::new(desc),
+                BatchNormTrainBackwardOperation::<B>::new(desc),
             )
             .try_into()
             .expect("three gradients");

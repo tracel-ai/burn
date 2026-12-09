@@ -1,8 +1,7 @@
 /// Module with convolution operations.
 pub mod conv;
 
-/// Module with batch normalization out of tensor operations.
-pub mod batch_norm;
+mod batch_norm;
 
 /// Module with linear operations.
 pub mod linear;

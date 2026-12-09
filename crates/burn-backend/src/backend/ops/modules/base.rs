@@ -123,6 +123,44 @@ pub struct BatchNormTrainBackward<B: Backend> {
     pub beta_grad: FloatTensor<B>,
 }
 
+impl<B: Backend> BatchNormTrainBackward<B> {
+    /// Composes the gradients of [batch_norm_train](ModuleOps::batch_norm_train) out of
+    /// primitive tensor operations, for backends delegating unsupported cases from their own
+    /// override.
+    ///
+    /// # Assumptions
+    ///
+    /// - `x` and `output_grad` have the same shape `[batch, channels, ...]` with rank at least 2.
+    /// - `gamma`, `mean`, and `variance` have shape `[channels]`.
+    /// - All five tensors live on the same device and share one float dtype.
+    /// - `mean` and `variance` are the batch statistics returned by
+    ///   [batch_norm_train](ModuleOps::batch_norm_train), with `variance + epsilon > 0` where
+    ///   `x` is non-empty.
+    ///
+    /// # Guarantees
+    ///
+    /// - Returns `x_grad` with `x`'s shape and `gamma_grad`/`beta_grad` with shape `[channels]`,
+    ///   on the same device and float dtype as `x`.
+    /// - Empty inputs (`channels == 0` or zero samples per channel) yield an empty `x_grad` and
+    ///   zero `gamma_grad`/`beta_grad` without dividing by zero.
+    /// - `DType::F16` reductions accumulate in `f32` so large reductions neither overflow sums
+    ///   nor underflow small variances.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `x` has rank less than 2.
+    pub fn composed(
+        x: FloatTensor<B>,
+        gamma: FloatTensor<B>,
+        mean: FloatTensor<B>,
+        variance: FloatTensor<B>,
+        epsilon: f64,
+        output_grad: FloatTensor<B>,
+    ) -> Self {
+        batch_norm::batch_norm_train_backward::<B>(x, gamma, mean, variance, epsilon, output_grad)
+    }
+}
+
 /// Results from [max_pool2d](ModuleOps::max_pool2d_with_indices).
 #[derive(new)]
 pub struct MaxPool2dWithIndices<B: Backend> {
@@ -192,14 +230,30 @@ pub trait ModuleOps<B: Backend> {
     /// Applies batch normalization with the statistics of the batch itself,
     /// and returns them.
     ///
-    /// The input has shape `[batch, channels, ...]`; `gamma` and `beta` have
-    /// shape `[channels]`, as do the returned mean and biased variance — what
-    /// a training path feeds its running statistics.
-    ///
     /// An autodiff backend differentiates this as one operation, through
     /// [batch_norm_train_backward](ModuleOps::batch_norm_train_backward),
     /// rather than through the reductions and broadcasts that computing the
     /// statistics out of tensor operations would record.
+    ///
+    /// # Assumptions
+    ///
+    /// - `x` has shape `[batch, channels, ...]` with rank at least 2.
+    /// - `gamma` and `beta` have shape `[channels]`.
+    /// - All three tensors live on the same device and share one float dtype.
+    /// - `variance + epsilon > 0` for non-empty batches.
+    ///
+    /// # Guarantees
+    ///
+    /// - `output` has `x`'s shape and `mean`/`variance` have shape `[channels]`, on the same
+    ///   device and float dtype as `x`.
+    /// - `mean` and `variance` are the per-channel batch mean and biased variance (excluding
+    ///   `epsilon`) with `output = (x - mean) / sqrt(variance + epsilon) * gamma + beta`.
+    /// - `DType::F16` reductions avoid overflowing intermediate sums or underflowing small
+    ///   variances.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `x` has rank less than 2.
     fn batch_norm_train(
         x: FloatTensor<B>,
         gamma: FloatTensor<B>,
@@ -211,7 +265,29 @@ pub trait ModuleOps<B: Backend> {
 
     /// Gradients of [batch_norm_train](ModuleOps::batch_norm_train) with
     /// respect to its input, `gamma` and `beta`, given the gradient of its
-    /// output. `mean` and `variance` are the statistics it returned.
+    /// output.
+    ///
+    /// # Assumptions
+    ///
+    /// - `x` and `output_grad` have the same shape `[batch, channels, ...]` with rank at least 2.
+    /// - `gamma`, `mean`, and `variance` have shape `[channels]`.
+    /// - All five tensors live on the same device and share one float dtype.
+    /// - `mean` and `variance` are the statistics returned by
+    ///   [batch_norm_train](ModuleOps::batch_norm_train), with `variance + epsilon > 0` where
+    ///   `x` is non-empty.
+    /// - Not called on an autodiff backend (higher-order differentiation is not supported).
+    ///
+    /// # Guarantees
+    ///
+    /// - Returns `x_grad` with `x`'s shape and `gamma_grad`/`beta_grad` with shape `[channels]`,
+    ///   on the same device and float dtype as `x`.
+    /// - Empty inputs (`channels == 0` or zero samples per channel) yield an empty `x_grad` and
+    ///   zero `gamma_grad`/`beta_grad`.
+    /// - `DType::F16` reductions avoid overflowing intermediate sums on large batches.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `x` has rank less than 2, or if called on an autodiff backend.
     fn batch_norm_train_backward(
         x: FloatTensor<B>,
         gamma: FloatTensor<B>,
