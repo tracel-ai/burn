@@ -49,6 +49,11 @@ The standard Linux and Windows jobs run the host-only cases. For a local CUDA de
 cargo test -p burn-cubecl --lib --features cuda tune::
 ```
 
+The macOS fusion and non-fusion suites run independently. The fusion job measures up to two
+successful candidates per ordered Burn autotune group and allows two candidates per compile
+window. It keeps the full fusion test selection and disables the persistent autotune cache.
+The dedicated GPU autotune tests run alongside the non-fusion suite with the default policy.
+
 Linux and Windows standard tests use four shards:
 
 | Shard | Validation |

@@ -267,9 +267,14 @@ jobs:
 
   macos-std-tests:
     runs-on: blaze/macos-15
-    needs: [prepare-checks, code-quality]
-    # Temporarily profile the slow Metal test groups on PRs while diagnosing the timeout.
-    timeout-minutes: ${{ github.event_name == 'pull_request' && 90 || 120 }}
+    needs: prepare-checks
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: fusion
+            ci-type: github-mac-runner-fusion
+    timeout-minutes: 120
     steps:
       - name: checkout
         uses: actions/checkout@v7
@@ -284,36 +289,20 @@ jobs:
       - name: Device check
         run: system_profiler SPHardwareDataType
       # --------------------------------------------------------------------------------
-      - name: Tests
-        if: github.event_name != 'pull_request'
-        run: cargo xtask test --release --ci github-mac-runner
-      # --------------------------------------------------------------------------------
-      - name: Build Metal diagnostic binaries
-        if: github.event_name == 'pull_request'
-        timeout-minutes: 18
-        run: |
-          diagnostics_dir="$RUNNER_TEMP/metal-attention"
-          mkdir -p "$diagnostics_dir"
-          system_profiler -detailLevel mini SPHardwareDataType SPDisplaysDataType \
-            > "$diagnostics_dir/hardware.txt"
-          cargo test --locked --release -p burn-backend-tests --no-default-features \
-            --features wgpu-msl,std,fusion,persistence \
-            --test tensor --test autodiff --test autodiff_f16 --no-run \
-            --message-format=json-render-diagnostics > "$diagnostics_dir/build.jsonl"
-      - name: Profile Metal test groups
-        if: github.event_name == 'pull_request'
+      - name: Metal with fusion
+        if: matrix.suite == 'fusion'
         env:
-          BURN_DEVICE: wgpu-msl
-          CUBECL_AUTOTUNE_LEVEL: balanced
-          CUBECL_AUTOTUNE_CACHE: "1"
+          BURN_CI_AUTOTUNE_CANDIDATES: "2"
+          CUBECL_AUTOTUNE_CACHE: "0"
         run: |
-          diagnostics_dir="$RUNNER_TEMP/metal-attention"
-          python3 .github/scripts/attention-diagnostics.py \
-            "$diagnostics_dir/build.jsonl" "$diagnostics_dir/results"
-      - name: Upload diagnostic records
-        if: ${{ always() && github.event_name == 'pull_request' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: metal-attention-diagnostics
-          path: ${{ runner.temp }}/metal-attention
-          retention-days: 7
+          # Limit speculative compilation to the candidate budget. Keep the backend
+          # tests' bounds validation and skip writing the full shader source.
+          printf '[compilation]\nparallelism = 2\n' > cubecl.toml
+          config=crates/burn-backend-tests/cubecl.toml
+          awk '
+            /^\[compilation\]$/ { print; print "parallelism = 2"; next }
+            /^logger = .*level = "full"/ { sub(/"full"/, "\"disabled\"") }
+            { print }
+          ' "$config" > "$RUNNER_TEMP/backend-tests-cubecl.toml"
+          cp "$RUNNER_TEMP/backend-tests-cubecl.toml" "$config"
+          time cargo xtask test --release --ci "${{ matrix.ci-type }}"

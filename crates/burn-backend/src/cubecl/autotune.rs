@@ -15,16 +15,36 @@ use cubecl::{
 /// their order of registration.
 pub const RACED_PRIORITY: i8 = 0;
 
+/// How far Burn's ordered groups race. The CI budget limits successful measurements per group,
+/// while candidates that reject the problem leave room for others. CI disables the persistent
+/// cache so winners chosen under the budget are used only by the current process.
+pub fn autotune_patience() -> Option<Patience> {
+    #[cfg(feature = "std")]
+    if let Some(limit) = std::env::var("BURN_CI_AUTOTUNE_CANDIDATES")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|&limit| limit >= 2)
+    {
+        return Some(Patience {
+            min_measured_count: limit,
+            max_miss_count: 0,
+            wait_for_priority_drop: false,
+        });
+    }
+
+    Patience::for_level(&CubeClRuntimeConfig::get().autotune.level)
+}
+
 /// The group a table built on a [`TunableSet`] directly races its candidates in: one group at
-/// one priority, its members measured in the order they are added, with the patience the
-/// configured level gives every table ([`Patience::for_level`]), read when the group is built.
+/// one priority, its members measured in the order they are added, with [`autotune_patience`]
+/// read when the group is built.
 /// A member joins it at [`RACED_PRIORITY`].
 pub fn raced_group<K: AutotuneKey>(name: &str) -> TuneGroup<K> {
     TuneGroup::ordered(
         name,
         |_key| RACED_PRIORITY,
         OrderedSettings {
-            patience: Patience::for_level(&CubeClRuntimeConfig::get().autotune.level),
+            patience: autotune_patience(),
             bound_reach: BoundReach::Batch,
         },
     )
@@ -55,13 +75,13 @@ where
     set.with_bounds(Arc::new(AtConfiguredLevel(bounds)))
 }
 
-/// The fractions of peak the configured level settles for, or `None` at `Full`.
+/// The fractions of peak the configured autotune settles for, or `None` at `Full`.
 fn configured_thresholds() -> Option<Thresholds> {
     let config = CubeClRuntimeConfig::get();
 
     match &config.autotune.level {
         AutotuneLevel::Full => None,
-        level => Some(Thresholds::for_level(level)),
+        _ => Some(Thresholds::for_config(&config.autotune)),
     }
 }
 
