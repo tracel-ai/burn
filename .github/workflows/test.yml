@@ -271,11 +271,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - suite: fusion
-            ci-type: github-mac-runner-fusion
-          - suite: no-fusion
-            ci-type: github-mac-runner-no-fusion
+        suite: [fusion, no-fusion]
     timeout-minutes: 120
     steps:
       - name: checkout
@@ -285,7 +281,7 @@ jobs:
         uses: tracel-ai/github-actions/install-rust@v12
         with:
           rust-toolchain: stable
-          cache-key: stable-macos
+          cache-key: ${{ matrix.suite == 'fusion' && 'stable-macos' || 'stable-macos-no-fusion' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # --------------------------------------------------------------------------------
       - name: Device check
@@ -307,7 +303,7 @@ jobs:
             { print }
           ' "$config" > "$RUNNER_TEMP/backend-tests-cubecl.toml"
           cp "$RUNNER_TEMP/backend-tests-cubecl.toml" "$config"
-          time cargo xtask test --release --ci "${{ matrix.ci-type }}"
+          time cargo xtask test --release --ci github-mac-runner-fusion
       - name: Metal without fusion and GPU autotune
         if: matrix.suite == 'no-fusion'
-        run: cargo xtask test --release --ci "${{ matrix.ci-type }}"
+        run: cargo xtask test --release --ci github-mac-runner-no-fusion
