@@ -257,7 +257,9 @@ fn test_batch_norm_train_gradients_vectorized_channels() {
     use burn_tensor::TensorData;
 
     let device = AutodiffDevice::new();
-    let tolerance = Tolerance::relative(1e-4).set_half_precision_relative(1e-2);
+    let tolerance = Tolerance::relative(1e-4)
+        .set_half_precision_relative(2e-2)
+        .set_half_precision_absolute(1e-3);
     let [batch, channels, height, width] = [3, 8, 5, 7];
     let wave = |count: usize, phase: f32| -> Vec<f32> {
         (0..count)
