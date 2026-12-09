@@ -267,8 +267,8 @@ impl Observing {
     pub fn enter(self, declared: Declaration<'_>) -> Tag {
         Self::with_observer(|observer| {
             let lead_floor = take_lead_floor();
-            let whole = observer.bounds_scope() == BoundsScope::Whole;
-            let bounds = (declared.bounds).filter(|_| lead_floor || whole);
+            let bounds = (declared.bounds)
+                .filter(|_| lead_floor || observer.bounds_scope() == BoundsScope::Whole);
             observer.enter(Declaration { bounds, ..declared })
         });
         Tag {
