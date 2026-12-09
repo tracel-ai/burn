@@ -299,9 +299,10 @@ struct Installed {
 /// whatever is open when they arrive. So a thread that joins runs while the threads it joined
 /// wait for it, as a model split by layers runs each card's layers on that card's thread in turn.
 ///
-/// A fused device's sync drains only the calling thread's queue. An instrument flushes what a
-/// thread queued as it leaves, but a run nothing observes has to read or flush that thread's work
-/// itself, or its clean wall leaves it out.
+/// A device's sync waits only for the calling thread's work. An instrument flushes what a thread
+/// queued as it leaves, so it does not fuse with what the thread queues on a later visit. A run
+/// nothing observes has to read that thread's work, or sync its devices from it, or its clean wall
+/// leaves the work out.
 #[cfg(feature = "instrument")]
 #[derive(Clone)]
 pub struct SharedObservation {
