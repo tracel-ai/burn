@@ -720,4 +720,75 @@ mod tests {
             }
         }
     }
+
+    /// Splitting a decode GQA group across two cubes (`rows=2` on a group of 4) ranks alongside
+    /// unsplit `rows=4` settings when both cubes share a wave and their concurrent stage fits in
+    /// the last-level cache.
+    #[test]
+    fn split_group_decode_setting_ranks_with_unsplit_when_wave_coherent() {
+        use crate::tune::Peaks;
+        use core::time::Duration;
+        use cubek::std::routine::EstimatedProblem;
+
+        let mut hw = devices::rtx_pro_6000();
+        std::sync::Arc::make_mut(&mut hw.properties)
+            .identity
+            .fingerprint = "ptx_sm120".to_string();
+        let predictor = Predictor::described(hw.clone());
+        let bf16 = ElemType::Float(FloatKind::BF16);
+        let e4m3 = ElemType::Float(FloatKind::E4M3);
+        let key = AttentionKey::new(
+            AttentionKeyElements {
+                query: bf16,
+                key: e4m3,
+                value: e4m3,
+            },
+            32,
+            8,
+            128,
+            1,
+            262_144,
+            1,
+            AttentionVisibility::Causal {
+                queries: QueryPlacement::Last,
+            },
+            ScoreScale::standard(128),
+            None,
+            false,
+            false,
+        );
+        let problem = AttentionRoutineProblem::try_from(&key).expect("problem");
+        let demand = problem.demand();
+        let peaks = Peaks {
+            memory_bytes_per_s: 1.60e12,
+            cache_bytes_per_s: 5.5e12,
+            shared_bytes_per_s: 24.0e12,
+            vector_ops_per_s: 90.0e12,
+            matrix_ops_per_s: Some(350.0e12),
+            launch_overhead: Duration::from_micros(4),
+        };
+
+        let candidates = AttentionTuneCandidate::list(
+            HypercubeLastArrivalShuffleAttentionRoutine::new(),
+            &predictor,
+        );
+        let best_priority = |rows_tag: &str| {
+            candidates
+                .iter()
+                .filter(|c| c.strategy().to_string().contains(rows_tag))
+                .filter_map(|c| {
+                    let est = predictor.estimate::<HypercubeLastArrivalShuffleAttentionRoutine>(
+                        &problem,
+                        c.strategy(),
+                    )?;
+                    let predicted = peaks.time_of(&est, demand, &hw)?;
+                    let floor = peaks.floor_of(demand)?;
+                    Some(CandidatePriority::above_floor(predicted, floor))
+                })
+                .max()
+                .expect("at least one setting")
+        };
+
+        assert_eq!(best_priority("rows=2 "), best_priority("rows=4 "));
+    }
 }

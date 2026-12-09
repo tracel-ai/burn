@@ -33,7 +33,9 @@ use cubecl::std::throughput::{
 use cubecl::throughput::{CmmaDims, MemoryAccess, ResourceBound, ThroughputKey};
 use cubecl::tile::stage::Pipelining;
 use cubecl::tune::Work;
-use cubek::std::microkernel::{ArithmeticInstruction, GlobalStream, KernelEstimate, UnitWork};
+use cubek::std::microkernel::{
+    ArithmeticInstruction, CubeStaging, GlobalStream, KernelEstimate, UnitWork,
+};
 use cubek::std::{Hardware, Instructions, manual_mma};
 
 /// The instructions a family's kernels compute on: what their arithmetic is measured against.
@@ -138,17 +140,23 @@ impl Peaks {
         }
     }
 
-    /// The bytes the cubes of `estimate` resident on `hw` at once read over their walk, no more
-    /// than the problem of `demand` holds: the working set what one cube reads again is found in,
-    /// which decides the level of the cache that serves it.
+    /// The bytes the cubes of `estimate` resident on `hw` at once read over their walk — or,
+    /// where streams declare cross-cube sharing, the concurrent working set of one stage across
+    /// the active wave — no more than the problem of `demand` holds: the working set what one
+    /// cube reads again is found in, which decides the level of the cache that serves it.
     pub fn reread_footprint(estimate: &KernelEstimate, demand: Work, hw: &Hardware) -> u64 {
-        let reads = estimate.staging.as_ref().map_or(0.0, |staging| {
-            transacted_bytes(&staging.reads, hw.transaction_bytes())
-        });
+        let Some(staging) = estimate.staging.as_ref() else {
+            return 0;
+        };
         let resident = Residency::of(estimate, hw, WorkerLimits::of(hw))
             .map_or(1, |residency| residency.device_cubes);
-        let active = estimate.cubes.unwrap_or(1).min(resident);
-        ((active as f64 * reads) as u64).min(demand.bytes as u64)
+        let active = estimate.cubes.unwrap_or(1).min(resident) as f64;
+        let transaction = hw.transaction_bytes();
+        let working_set = match has_shared_reads(&staging.reads) {
+            true => concurrent_stage_working_set(staging, active, resident, transaction),
+            false => active * transacted_bytes(&staging.reads, transaction),
+        };
+        (working_set as u64).min(demand.bytes as u64)
     }
 
     /// The time no kernel of a problem of `demand` beats: its bytes moved once and its
@@ -227,22 +235,12 @@ impl Peaks {
         let cubes = estimate.cubes?.max(1);
         let residency = Residency::of(estimate, hw, limits)?;
         let active = cubes.min(residency.device_cubes) as f64;
-        let transaction = hw.transaction_bytes();
-        let read = transacted_bytes(&staging.reads, transaction);
-        let written = transacted_bytes(&staging.writes, transaction);
-
-        // Reads in flight: a stage's share of a cube's reads, times the stages its pipelining
-        // keeps in flight, wherever each waits: a stage loaded ahead into registers takes no
-        // slot, yet its reads are in the air all the same.
-        let stage_reads = read / staging.stages.max(1) as f64;
-        let in_flight = active * stage_reads * stages_in_flight(staging.pipelining) as f64;
-        let bandwidth_share = latency_hidden(in_flight, hw);
-        // What the cubes request past the problem's own bytes, one reading again what another
-        // read, comes from the cache.
-        let requested = cubes as f64 * (read + written);
-        let from_memory = requested.min(demand.bytes as f64);
-        let memory = time_at(from_memory / bandwidth_share, self.memory_bytes_per_s)?;
-        let cache = optional_time(requested - from_memory, self.cache_bytes_per_s)?;
+        let (memory, cache, bandwidth_share) = match has_shared_reads(&staging.reads) {
+            true => {
+                self.predict_shared_traffic(staging, cubes, active, residency.device_cubes, hw)?
+            }
+            false => self.predict_unshared_traffic(staging, cubes, active, demand, hw)?,
+        };
 
         // A drain atomic serializes its plane: every unit of it waits on one shared address.
         let plane = f64::from(hw.properties.hardware.plane_size_max.max(1));
@@ -279,6 +277,50 @@ impl Peaks {
             Some(ArithmeticInstruction::Matrix) => self.matrix_ops_per_s,
             _ => Some(self.vector_ops_per_s),
         }
+    }
+
+    /// Memory and cache time when no read stream declares cross-cube sharing: traffic up to the
+    /// problem's own bytes comes from memory, and re-reads past it come from cache.
+    fn predict_unshared_traffic(
+        &self,
+        staging: &CubeStaging,
+        cubes: u64,
+        active: f64,
+        demand: Work,
+        hw: &Hardware,
+    ) -> Option<(Duration, Duration, f64)> {
+        let transaction = hw.transaction_bytes();
+        let read = transacted_bytes(&staging.reads, transaction);
+        let written = transacted_bytes(&staging.writes, transaction);
+        let stage_reads = read / staging.stages.max(1) as f64;
+        let in_flight = active * stage_reads * stages_in_flight(staging.pipelining) as f64;
+        let bandwidth_share = latency_hidden(in_flight, hw);
+        let requested = cubes as f64 * (read + written);
+        let from_memory = requested.min(demand.bytes as f64);
+        let memory = time_at(from_memory / bandwidth_share, self.memory_bytes_per_s)?;
+        let cache = optional_time(requested - from_memory, self.cache_bytes_per_s)?;
+        Some((memory, cache, bandwidth_share))
+    }
+
+    /// Memory and cache time when read streams declare cross-cube sharing: wave-coherent shared
+    /// reads charge memory once and run the remaining reads concurrently on the cache bus at the
+    /// cache's bandwidth, while out-of-wave or cache-overflowing shares charge full memory traffic.
+    fn predict_shared_traffic(
+        &self,
+        staging: &CubeStaging,
+        cubes: u64,
+        active: f64,
+        device_cubes: u64,
+        hw: &Hardware,
+    ) -> Option<(Duration, Duration, f64)> {
+        let traffic = shared_read_traffic(staging, cubes, active, device_cubes, hw);
+        let bandwidth_share = latency_hidden(traffic.in_flight_bytes, hw);
+        let dram = time_at(
+            traffic.memory_bytes / bandwidth_share,
+            self.memory_bytes_per_s,
+        )?;
+        let l2 = optional_time(traffic.concurrent_cache_bytes, self.cache_bytes_per_s)?;
+        Some((dram.max(l2), Duration::ZERO, bandwidth_share))
     }
 }
 
@@ -464,15 +506,104 @@ fn optional_time(amount: f64, per_s: f64) -> Option<Duration> {
     }
 }
 
+/// Memory and concurrent cache traffic of a kernel whose read streams declare cross-cube sharing.
+#[derive(Debug, Clone, Copy)]
+struct SharedReadTraffic {
+    /// Bytes fetched from memory across the whole grid.
+    memory_bytes: f64,
+    /// Bytes served concurrently from cache across the whole grid.
+    concurrent_cache_bytes: f64,
+    /// Distinct memory bytes in flight across the active wave.
+    in_flight_bytes: f64,
+}
+
+/// Whether any read stream declares sharing across multiple cubes.
+fn has_shared_reads(reads: &[GlobalStream]) -> bool {
+    reads.iter().any(|stream| stream.sharing.is_shared())
+}
+
+/// Bytes one stage of the active wave keeps live across all read streams, counting each
+/// wave-coherent shared stream once per sharing group.
+fn concurrent_stage_working_set(
+    staging: &CubeStaging,
+    active: f64,
+    device_cubes: u64,
+    transaction: usize,
+) -> f64 {
+    let stages = staging.stages.max(1) as f64;
+    let in_flight_stages = stages_in_flight(staging.pipelining) as f64;
+    staging
+        .reads
+        .iter()
+        .map(|stream| {
+            let stage_bytes = transacted_stream(stream, transaction) / stages * in_flight_stages;
+            let unique_active = match stream.sharing.is_shared()
+                && stream.sharing.span_cubes_count <= device_cubes
+            {
+                true => (active / stream.sharing.cubes_count as f64).max(1.0),
+                false => active,
+            };
+            unique_active * stage_bytes
+        })
+        .sum()
+}
+
+/// Split a staging's reads and writes into memory traffic and wave-coherent cache traffic: a
+/// shared stream whose sharing cubes fit inside one resident wave (`span_cubes_count <=
+/// device_cubes`) and whose wave's concurrent stage working set fits inside the last-level cache
+/// charges memory once and the rest to cache; otherwise every cube's read charges memory.
+fn shared_read_traffic(
+    staging: &CubeStaging,
+    cubes: u64,
+    active: f64,
+    device_cubes: u64,
+    hw: &Hardware,
+) -> SharedReadTraffic {
+    let transaction = hw.transaction_bytes();
+    let stages = staging.stages.max(1) as f64;
+    let in_flight_stages = stages_in_flight(staging.pipelining) as f64;
+    let working_set = concurrent_stage_working_set(staging, active, device_cubes, transaction);
+    let fits_in_cache = hw
+        .properties
+        .hardware
+        .last_level_cache_size
+        .is_none_or(|cache_bytes| working_set <= cache_bytes as f64);
+
+    let mut memory_per_cube = transacted_bytes(&staging.writes, transaction);
+    let mut cache_per_cube = 0.0;
+    let mut read_memory_per_cube = 0.0;
+    for stream in &staging.reads {
+        let bytes = transacted_stream(stream, transaction);
+        let coherent = fits_in_cache
+            && stream.sharing.is_shared()
+            && stream.sharing.span_cubes_count <= device_cubes;
+        let unique = match coherent {
+            true => bytes / stream.sharing.cubes_count as f64,
+            false => bytes,
+        };
+        read_memory_per_cube += unique;
+        memory_per_cube += unique;
+        cache_per_cube += bytes - unique;
+    }
+    SharedReadTraffic {
+        memory_bytes: cubes as f64 * memory_per_cube,
+        concurrent_cache_bytes: cubes as f64 * cache_per_cube,
+        in_flight_bytes: active * (read_memory_per_cube / stages) * in_flight_stages,
+    }
+}
+
+/// Bytes one stream moves in whole transactions of `transaction` bytes.
+fn transacted_stream(stream: &GlobalStream, transaction: usize) -> f64 {
+    let run = stream.run_bytes.max(1);
+    stream.bytes as f64 * (run.div_ceil(transaction) * transaction) as f64 / run as f64
+}
+
 /// Bytes `streams` move in whole transactions of `transaction` bytes: each run rounded up to the
 /// transactions it touches.
 fn transacted_bytes(streams: &[GlobalStream], transaction: usize) -> f64 {
     streams
         .iter()
-        .map(|stream| {
-            let run = stream.run_bytes.max(1);
-            stream.bytes as f64 * (run.div_ceil(transaction) * transaction) as f64 / run as f64
-        })
+        .map(|stream| transacted_stream(stream, transaction))
         .sum()
 }
 
@@ -523,10 +654,7 @@ mod tests {
             demand: None,
             staging: Some(CubeStaging {
                 operations: 0.0,
-                reads: vec![GlobalStream {
-                    bytes,
-                    run_bytes: 1024,
-                }],
+                reads: vec![GlobalStream::unshared(bytes, 1024)],
                 writes: Vec::new(),
                 stages: 1,
                 slot_count: 1,
@@ -868,5 +996,104 @@ mod tests {
             bytes: 200,
         };
         assert_close(peaks.floor_of(demand).unwrap(), Duration::from_nanos(305));
+    }
+
+    /// A shared stream whose sharing cubes fit in one wave and whose concurrent stage working set
+    /// fits in the last-level cache charges memory once and runs the remaining reads concurrently
+    /// on the cache bus: at sharing=2 with a 4x faster cache it stays memory-bound, while at
+    /// sharing=8 (7x cache reads against 4x cache bandwidth) it becomes cache-bound.
+    #[test]
+    fn wave_coherent_shared_reads_charge_memory_once_and_bound_by_cache_when_heavy() {
+        use cubek::std::microkernel::StreamSharing;
+
+        let hw = devices::rtx_pro_6000();
+        let limits = LIMITS;
+        let shared = |sharing: u64, cubes: u64| {
+            let mut kernel = reading(cubes, 2 * 1024 * 1024);
+            let staging = kernel.staging.as_mut().unwrap();
+            staging.stages = 128;
+            staging.reads[0].sharing = StreamSharing::new(sharing, sharing);
+            kernel
+        };
+
+        let unshared = PEAKS
+            .predict(&shared(1, 256), ANY_DEMAND, &hw, Some(limits))
+            .expect("unshared");
+        let pair = PEAKS
+            .predict(&shared(2, 512), ANY_DEMAND, &hw, Some(limits))
+            .expect("pair");
+        let heavy = PEAKS
+            .predict(&shared(8, 2048), ANY_DEMAND, &hw, Some(limits))
+            .expect("heavy");
+
+        assert_close(pair.memory, unshared.memory);
+        assert_eq!(pair.cache, Duration::ZERO);
+        // 2048 cubes * 2 MiB * (7/8) / 4 B/ns = 896 MiB ns, vs 512 MiB ns DRAM -> 1.75x slower.
+        assert_close(heavy.memory, unshared.memory.mul_f64(7.0 / 4.0));
+    }
+
+    /// A shared stream whose sharing cubes span past one resident wave falls back to full memory
+    /// traffic.
+    #[test]
+    fn out_of_wave_shared_reads_charge_full_memory() {
+        use cubek::std::microkernel::StreamSharing;
+
+        let hw = devices::rtx_pro_6000();
+        let limits = LIMITS;
+        let mut kernel = reading(512, 2 * 1024 * 1024);
+        let device_cubes = Residency::of(&kernel, &hw, Some(limits))
+            .expect("residency")
+            .device_cubes;
+        let staging = kernel.staging.as_mut().unwrap();
+        staging.stages = 128;
+        staging.reads[0].sharing = StreamSharing::new(2, device_cubes + 1);
+
+        let predicted = PEAKS
+            .predict(&kernel, ANY_DEMAND, &hw, Some(limits))
+            .expect("predicted");
+        assert_close(
+            predicted.memory,
+            Duration::from_nanos(512 * 2 * 1024 * 1024),
+        );
+    }
+
+    /// A shared stream whose concurrent stage working set exceeds the last-level cache falls back
+    /// to full memory traffic.
+    #[test]
+    fn shared_reads_exceeding_last_level_cache_charge_full_memory() {
+        use cubek::std::microkernel::StreamSharing;
+
+        let hw = devices::rtx_pro_6000();
+        let limits = LIMITS;
+        let mut kernel = reading(512, 2 * 1024 * 1024);
+        let staging = kernel.staging.as_mut().unwrap();
+        // One stage holds the entire 2 MiB per cube -> 256 distinct copies = 512 MiB > 128 MiB L2.
+        staging.stages = 1;
+        staging.reads[0].sharing = StreamSharing::new(2, 2);
+
+        let predicted = PEAKS
+            .predict(&kernel, ANY_DEMAND, &hw, Some(limits))
+            .expect("predicted");
+        assert_close(
+            predicted.memory,
+            Duration::from_nanos(512 * 2 * 1024 * 1024),
+        );
+    }
+
+    /// `reread_footprint` of a shared streaming kernel is one stage of the active wave rather than
+    /// the whole walk, so cache bandwidth is probed at L2 rather than DRAM.
+    #[test]
+    fn shared_reread_footprint_is_one_concurrent_stage() {
+        use cubek::std::microkernel::StreamSharing;
+
+        let hw = devices::rtx_pro_6000();
+        let mut kernel = reading(512, 2 * 1024 * 1024);
+        let staging = kernel.staging.as_mut().unwrap();
+        staging.stages = 128;
+        staging.reads[0].sharing = StreamSharing::new(2, 2);
+
+        let footprint = Peaks::reread_footprint(&kernel, ANY_DEMAND, &hw);
+        // 512 active cubes / 2 sharing * (2 MiB / 128 stages) = 4 MiB.
+        assert_eq!(footprint, 4 * 1024 * 1024);
     }
 }
