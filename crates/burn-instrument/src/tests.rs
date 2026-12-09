@@ -58,9 +58,9 @@ impl Mixer {
 
     /// The floor of mixing `x`, of which the lead of a sharded compute device does half.
     fn shared_bounds(&self, x: &u32) -> Bounds {
-        let x = match crate::pricing_lead() {
-            true => *x as u64 / 2,
-            false => *x as u64,
+        let x = match crate::bounds_scope() {
+            crate::BoundsScope::Lead => *x as u64 / 2,
+            crate::BoundsScope::Whole => *x as u64,
         };
         Bounds {
             read: x * 4,
@@ -396,33 +396,33 @@ fn the_leads_pricing_run_prices_its_share_with_the_same_bounds() {
 
 #[test]
 fn the_leads_share_ends_with_the_bounds_it_priced() {
-    let mut after = true;
+    let mut after = crate::BoundsScope::Lead;
     entered_at_lead(|| {
         Mixer { scale: 3 }.split(8);
-        after = crate::pricing_lead();
+        after = crate::bounds_scope();
     });
 
-    assert!(!after);
+    assert_eq!(after, crate::BoundsScope::Whole);
 }
 
 #[test]
-fn a_lead_pricing_inside_another_leaves_the_enclosing_one_priced() {
-    let enclosing = crate::price_at_lead(|| {
-        crate::price_at_lead(|| ());
-        crate::pricing_lead()
+fn a_lead_scope_inside_another_leaves_the_enclosing_one_in_scope() {
+    let enclosing = crate::bounds_at_lead(|| {
+        crate::bounds_at_lead(|| ());
+        crate::bounds_scope()
     });
 
-    assert!(enclosing);
+    assert_eq!(enclosing, crate::BoundsScope::Lead);
 }
 
 #[test]
-fn a_lead_pricing_inside_another_keeps_what_the_enclosing_one_asked() {
-    let lead = crate::Observing.price_lead();
-    crate::pricing_lead();
+fn a_lead_scope_inside_another_keeps_what_the_enclosing_one_asked() {
+    let lead = crate::Observing.lead_scope();
+    crate::bounds_scope();
 
-    crate::price_at_lead(|| ());
+    crate::bounds_at_lead(|| ());
 
-    assert!(lead.priced(Some(Bounds::default())).is_some());
+    assert!(lead.floor(Some(Bounds::default())).is_some());
 }
 
 #[test]

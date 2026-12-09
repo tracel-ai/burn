@@ -374,14 +374,19 @@ Reports also include the measured cost of a kernel launch.
 - A sharded compute device is measured at its lead, its first member, on the assumption that its
   members are one hardware: `Peaks::new` probes the lead, and `Kernel::members` and
   `Kernel::member_launches` keep each member's part of a kernel's time and launches.
-  `#[compute(bounds = ...)]` is priced for the lead's share too, where `tensor_dims` and
-  `tensor_bytes` read the lead's shards (`pricing_lead` says which share is priced), and
+  `#[compute(bounds = ...)]` is evaluated for the lead's share too, where `tensor_dims` and
+  `tensor_bytes` read the lead's shards (`bounds_scope` says which share is in scope), and
   `Tensor::shard_dims` reads every member's. A report times each component on the lead and holds it
   to its lead's floor; one whose bounds read no shape through `tensor_dims` and never call
-  `pricing_lead` is left unscored there.
+  `bounds_scope` is left unscored there.
   `tensor_bytes` counts a quantized tensor as its layout stores it, padded words and every scale
   included.
-  ([#6651](https://github.com/tracel-ai/burn/pull/6651))
+  **Breaking (since 0.23.0-pre.3):** `pricing_lead()` is `bounds_scope()`, which returns
+  `BoundsScope::Whole` or `BoundsScope::Lead` rather than a `bool`, and `price_at_lead` is
+  `bounds_at_lead`. A `ComponentObserver` implements `bounds_scope` in place of `prices_lead`, and
+  `Observing::prices_lead` is `Observing::bounds_scope`.
+  ([#6651](https://github.com/tracel-ai/burn/pull/6651),
+  [#6797](https://github.com/tracel-ai/burn/pull/6797))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
 - `Breakdown::reshardings` names the ops behind a run's collectives on a sharded compute device:

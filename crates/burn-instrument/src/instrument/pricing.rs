@@ -3,15 +3,15 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::{Bounds, ComponentObserver, Declaration};
+use crate::{Bounds, BoundsScope, ComponentObserver, Declaration};
 
 /// What one entry of the pricing runs declared.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Priced {
     /// See [`Declaration::bounds`].
     pub bounds: Option<Bounds>,
-    /// The same declaration priced at the lead's share, by a pricing run of the lead (see
-    /// [`pricing_lead`](crate::pricing_lead)).
+    /// The same declaration at the lead's share, by a pricing run of the lead (see
+    /// [`bounds_scope`](crate::bounds_scope)).
     pub lead_bounds: Option<Bounds>,
 }
 
@@ -54,16 +54,16 @@ impl Floors {
 pub struct Pricing {
     /// Each entry's floor, in the order entered.
     floors: Rc<RefCell<Vec<Option<Bounds>>>>,
-    /// Whether the entries price their bounds at the lead's share.
-    lead: bool,
+    /// The share the entries evaluate their bounds for.
+    scope: BoundsScope,
 }
 
 impl Pricing {
-    /// Records a pricing run, of the lead's share where `lead`.
-    pub fn new(lead: bool) -> Self {
+    /// Records a pricing run of `scope`'s share.
+    pub fn new(scope: BoundsScope) -> Self {
         Self {
             floors: Rc::default(),
-            lead,
+            scope,
         }
     }
 }
@@ -75,8 +75,8 @@ impl ComponentObserver for Pricing {
 
     fn exit(&self) {}
 
-    fn prices_lead(&self) -> bool {
-        self.lead
+    fn bounds_scope(&self) -> BoundsScope {
+        self.scope
     }
 }
 
@@ -100,7 +100,10 @@ mod tests {
 
     #[test]
     fn an_entry_takes_its_floors_from_the_device_and_the_leads_runs() {
-        let (device, lead) = (Pricing::new(false), Pricing::new(true));
+        let (device, lead) = (
+            Pricing::new(BoundsScope::Whole),
+            Pricing::new(BoundsScope::Lead),
+        );
         declare(&device, 4);
         declare(&lead, 2);
 
@@ -112,7 +115,7 @@ mod tests {
 
     #[test]
     fn a_run_not_priced_at_the_lead_declares_no_lead_floor() {
-        let device = Pricing::new(false);
+        let device = Pricing::new(BoundsScope::Whole);
         declare(&device, 4);
 
         let floors = Floors::new(device, None).next();

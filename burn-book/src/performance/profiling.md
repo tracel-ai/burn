@@ -126,14 +126,14 @@ impl Projection {
   it off for a component that will be fused into its neighbour. A floor nothing can reach is worse
   than none.
 
-On a sharded compute device of several members, the run is priced twice: for the device, and for
-the lead, its first member, given how the operands are split. `tensor_dims` and `tensor_bytes`
-answer for the share being priced, a split operand reading as the lead's shard and a replicated
-one whole. They give what the lead holds as the component is entered, not what an operation
-inside redistributes, so the floor above returns `None` where the product gathers or cuts an
-operand first.
-A floor that cannot price the lead's share returns `None` there too, and one that neither reads a
-shape through `tensor_dims` nor asks `pricing_lead()` leaves the component timed and not scored
+On a sharded compute device of several members, the bounds are evaluated twice: for the device,
+and for the lead, its first member, given how the operands are split. `tensor_dims` and
+`tensor_bytes` answer for the share in scope (`bounds_scope()`), a split operand reading as the
+lead's shard and a replicated one whole. They give what the lead holds as the component is
+entered, not what an operation inside redistributes, so the floor above returns `None` where the
+product gathers or cuts an operand first.
+A floor that cannot give the lead's share returns `None` there too, and one that neither reads a
+shape through `tensor_dims` nor asks `bounds_scope()` leaves the component timed and not scored
 on the lead.
 
 ## Measuring a model

@@ -2,8 +2,8 @@ use burn_tensor::kind::Basic;
 use burn_tensor::quantization::quantized_data_len;
 use burn_tensor::{DType, Shape, Tensor};
 
-use crate::observer::lead_share_priced;
-use crate::pricing_lead;
+use crate::observer::scope_unasked;
+use crate::{BoundsScope, bounds_scope};
 
 /// What one component must move and compute to run **alone**, at best: with nothing of its own
 /// reaching global memory twice.
@@ -85,28 +85,30 @@ impl core::iter::Sum for Bounds {
 
 /// The bytes a tensor occupies **as it is stored**: for a quantized tensor, its packed values
 /// plus its scales, not the width its elements read back as. Any kind of tensor: indices and
-/// masks are traffic too. While the lead's share is priced ([`pricing_lead`]), the bytes of the
+/// masks are traffic too. While the lead's share is in scope ([`bounds_scope`]), the bytes of the
 /// lead's shard, read without asking for it: bytes alone do not make a floor the lead's.
 ///
 /// Why [`Bounds`] are declared by the component rather than computed for it: the component holds
 /// the tensor and so knows its scheme, and no caller has to restate it.
 pub fn tensor_bytes<const D: usize, K: Basic>(tensor: &Tensor<D, K>) -> u64 {
-    stored_bytes(&dims_priced(tensor, lead_share_priced()), tensor.dtype())
+    stored_bytes(&scoped_dims(tensor, scope_unasked()), tensor.dtype())
 }
 
-/// The shape [`Bounds`] are declared from: `tensor`'s, or while the lead's share is priced
-/// ([`pricing_lead`]), its shard on the lead, as [`Tensor::shard_dims`] gives it.
+/// The shape [`Bounds`] are declared from: `tensor`'s, or while the lead's share is in scope
+/// ([`bounds_scope`]), its shard on the lead, as [`Tensor::shard_dims`] gives it.
 ///
-/// A floor that reads shapes through this and sizes through [`tensor_bytes`] prices a sharded
-/// compute device's lead with the same declaration as the device: a split operand reads as the
+/// A floor that reads shapes through this and sizes through [`tensor_bytes`] holds for a sharded
+/// compute device's lead with the same declaration as for the device: a split operand reads as the
 /// lead's shard, a replicated one whole.
 pub fn tensor_dims<const D: usize, K: Basic>(tensor: &Tensor<D, K>) -> [usize; D] {
-    dims_priced(tensor, pricing_lead())
+    scoped_dims(tensor, bounds_scope())
 }
 
-/// `tensor`'s shape, or its shard on the lead where `lead`.
-fn dims_priced<const D: usize, K: Basic>(tensor: &Tensor<D, K>, lead: bool) -> [usize; D] {
-    let lead = lead.then(|| tensor.shard_dims()).flatten();
+/// `tensor`'s shape in `scope`.
+fn scoped_dims<const D: usize, K: Basic>(tensor: &Tensor<D, K>, scope: BoundsScope) -> [usize; D] {
+    let lead = (scope == BoundsScope::Lead)
+        .then(|| tensor.shard_dims())
+        .flatten();
     match lead.as_deref() {
         Some([lead, ..]) => *lead,
         _ => tensor.dims(),
@@ -173,7 +175,7 @@ mod tests {
     fn the_lead_reads_its_shard_of_a_split_tensor() {
         let tensor = over_two_members(burn_tensor::Sharding::Split { dim: 1 });
 
-        assert_eq!(crate::price_at_lead(|| tensor_dims(&tensor)), [2, 3]);
+        assert_eq!(crate::bounds_at_lead(|| tensor_dims(&tensor)), [2, 3]);
     }
 
     #[cfg(feature = "instrument")]
@@ -181,7 +183,7 @@ mod tests {
     fn the_leads_bytes_are_those_of_its_shard() {
         let tensor = over_two_members(burn_tensor::Sharding::Split { dim: 1 });
 
-        let lead = crate::price_at_lead(|| tensor_bytes(&tensor));
+        let lead = crate::bounds_at_lead(|| tensor_bytes(&tensor));
 
         assert_eq!(lead, tensor_bytes(&tensor) / 2);
     }
@@ -191,7 +193,7 @@ mod tests {
     fn the_lead_reads_a_replicated_tensor_whole() {
         let tensor = over_two_members(burn_tensor::Sharding::Replicated);
 
-        assert_eq!(crate::price_at_lead(|| tensor_dims(&tensor)), [2, 6]);
+        assert_eq!(crate::bounds_at_lead(|| tensor_dims(&tensor)), [2, 6]);
     }
 
     #[cfg(feature = "instrument")]
@@ -207,19 +209,19 @@ mod tests {
     fn a_tensor_on_one_device_reads_whole_at_the_lead() {
         let tensor = Tensor::<2>::zeros([3, 4], &Default::default());
 
-        assert_eq!(crate::price_at_lead(|| tensor_dims(&tensor)), [3, 4]);
+        assert_eq!(crate::bounds_at_lead(|| tensor_dims(&tensor)), [3, 4]);
     }
 
     #[cfg(feature = "instrument")]
     #[test]
     fn bytes_alone_do_not_make_a_floor_the_leads() {
         let tensor = over_two_members(burn_tensor::Sharding::Split { dim: 1 });
-        let lead = crate::Observing.price_lead();
+        let lead = crate::Observing.lead_scope();
 
         let read = tensor_bytes(&tensor);
 
         assert_eq!(
-            lead.priced(Some(Bounds {
+            lead.floor(Some(Bounds {
                 read,
                 write: 0,
                 flops: 0
@@ -232,7 +234,7 @@ mod tests {
     #[test]
     fn a_shape_read_at_the_lead_makes_a_floor_the_leads() {
         let tensor = over_two_members(burn_tensor::Sharding::Split { dim: 1 });
-        let lead = crate::Observing.price_lead();
+        let lead = crate::Observing.lead_scope();
 
         let [_, columns] = tensor_dims(&tensor);
 
@@ -241,7 +243,7 @@ mod tests {
             write: 0,
             flops: 0,
         };
-        assert_eq!(lead.priced(Some(floor)), Some(floor));
+        assert_eq!(lead.floor(Some(floor)), Some(floor));
     }
 
     /// A declaration that moved traffic from reads to writes inside one unchanged total is
