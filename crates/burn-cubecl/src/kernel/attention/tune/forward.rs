@@ -399,12 +399,11 @@ where
     /// the device offers the query's element; last where the key states no problem a routine
     /// serves.
     fn priority(&self, key: &AttentionKey) -> CandidatePriority {
-        let Ok(problem) = AttentionRoutineProblem::try_from(key) else {
+        let Some(estimate) = self.candidate.estimate(key) else {
             return CandidatePriority::LAST;
         };
-        let arithmetic = Arithmetic::product(self.predictor.hardware(), problem.elements.query);
-        self.predictor
-            .predict_priority::<R>(&problem, self.candidate.settings(), arithmetic)
+        let arithmetic = Arithmetic::product(self.predictor.hardware(), key.elements().query);
+        self.predictor.priority_of(Some(estimate), arithmetic)
     }
 
     fn blueprint(&self, key: &AttentionKey) -> Option<AttentionRoutinePrepared<M, SM>> {
