@@ -18,25 +18,17 @@ pub const RACED_PRIORITY: i8 = 0;
 /// How far Burn's ordered groups race. The CI budget limits successful measurements per group,
 /// while candidates that reject the problem leave room for others. CI disables the persistent
 /// cache so winners chosen under the budget are used only by the current process.
-/// `minimum_candidates` is the number of successful candidates the group needs to retain.
-pub fn autotune_patience(minimum_candidates: usize) -> Option<Patience> {
-    let ci_budget: Option<usize> = {
-        #[cfg(feature = "std")]
-        {
-            std::env::var("BURN_CI_AUTOTUNE_CANDIDATES")
-                .ok()
-                .and_then(|value| value.parse().ok())
-                .filter(|&limit| limit > 0)
-        }
-        #[cfg(not(feature = "std"))]
-        {
-            None
-        }
-    };
-
-    if let Some(limit) = ci_budget {
+/// A budget of at least two leaves room for fused matmul and reduction, which try their fallback
+/// first.
+pub fn autotune_patience() -> Option<Patience> {
+    #[cfg(feature = "std")]
+    if let Some(limit) = std::env::var("BURN_CI_AUTOTUNE_CANDIDATES")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|&limit| limit >= 2)
+    {
         return Some(Patience {
-            min_measured_count: limit.max(minimum_candidates),
+            min_measured_count: limit,
             max_miss_count: 0,
             wait_for_priority_drop: false,
         });
@@ -54,8 +46,7 @@ pub fn raced_group<K: AutotuneKey>(name: &str) -> TuneGroup<K> {
         name,
         |_key| RACED_PRIORITY,
         OrderedSettings {
-            // Fused matmul and reduction register their unfused fallback first.
-            patience: autotune_patience(2),
+            patience: autotune_patience(),
             bound_reach: BoundReach::Batch,
         },
     )

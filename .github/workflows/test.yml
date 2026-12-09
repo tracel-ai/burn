@@ -292,17 +292,20 @@ jobs:
       - name: Metal with fusion
         if: matrix.suite == 'fusion'
         env:
-          BURN_CI_AUTOTUNE_CANDIDATES: "1"
+          BURN_CI_AUTOTUNE_CANDIDATES: "2"
           CUBECL_AUTOTUNE_CACHE: "0"
         run: |
-          # Limit speculative compilation to the candidate budget. Keep the backend
-          # tests' bounds validation and skip writing the full shader source.
-          printf '[compilation]\nparallelism = 1\n' > cubecl.toml
+          # Keep all four compiler workers available for kernels needed by the tests.
+          # Preserve bounds validation and skip writing full shader source.
+          printf '[compilation]\nparallelism = 4\n' > cubecl.toml
           config=crates/burn-backend-tests/cubecl.toml
           awk '
-            /^\[compilation\]$/ { print; print "parallelism = 1"; next }
+            /^\[compilation\]$/ { print; print "parallelism = 4"; next }
             /^logger = .*level = "full"/ { sub(/"full"/, "\"disabled\"") }
             { print }
           ' "$config" > "$RUNNER_TEMP/backend-tests-cubecl.toml"
+          for runtime_config in cubecl.toml "$RUNNER_TEMP/backend-tests-cubecl.toml"; do
+            printf '\n[autotune.bench]\nmin_sample_count = 2\nmax_sample_count = 2\n' >> "$runtime_config"
+          done
           cp "$RUNNER_TEMP/backend-tests-cubecl.toml" "$config"
           time cargo xtask test --release --ci "${{ matrix.ci-type }}"
