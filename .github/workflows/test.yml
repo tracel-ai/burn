@@ -271,7 +271,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [fusion, no-fusion]
+        suite: [fusion-autodiff, fusion-tensor, fusion-other, no-fusion]
     timeout-minutes: 120
     steps:
       - name: checkout
@@ -281,32 +281,29 @@ jobs:
         uses: tracel-ai/github-actions/install-rust@v12
         with:
           rust-toolchain: stable
-          cache-key: ${{ matrix.suite == 'fusion' && 'stable-macos' || 'stable-macos-no-fusion' }}
+          cache-key: ${{ matrix.suite == 'no-fusion' && 'stable-macos-no-fusion' || 'stable-macos' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # --------------------------------------------------------------------------------
       - name: Device check
         run: system_profiler SPHardwareDataType
       # --------------------------------------------------------------------------------
       - name: Metal with fusion
-        if: matrix.suite == 'fusion'
+        if: matrix.suite != 'no-fusion'
         env:
           BURN_CI_AUTOTUNE_CANDIDATES: "2"
           CUBECL_AUTOTUNE_CACHE: "0"
         run: |
-          # Keep all four compiler workers available for kernels needed by the tests.
-          # Preserve bounds validation and skip writing full shader source.
-          printf '[compilation]\nparallelism = 4\n' > cubecl.toml
+          # Match the compile window to the candidate budget. Keep bounds validation
+          # and skip writing full shader source.
+          printf '[compilation]\nparallelism = 2\n' > cubecl.toml
           config=crates/burn-backend-tests/cubecl.toml
           awk '
-            /^\[compilation\]$/ { print; print "parallelism = 4"; next }
+            /^\[compilation\]$/ { print; print "parallelism = 2"; next }
             /^logger = .*level = "full"/ { sub(/"full"/, "\"disabled\"") }
             { print }
           ' "$config" > "$RUNNER_TEMP/backend-tests-cubecl.toml"
-          for runtime_config in cubecl.toml "$RUNNER_TEMP/backend-tests-cubecl.toml"; do
-            printf '\n[autotune.bench]\nmin_sample_count = 2\nmax_sample_count = 2\n' >> "$runtime_config"
-          done
           cp "$RUNNER_TEMP/backend-tests-cubecl.toml" "$config"
-          time cargo xtask test --release --ci github-mac-runner-fusion
+          time cargo xtask test --release --ci "github-mac-runner-${{ matrix.suite }}"
       - name: Metal without fusion and GPU autotune
         if: matrix.suite == 'no-fusion'
         run: cargo xtask test --release --ci github-mac-runner-no-fusion
