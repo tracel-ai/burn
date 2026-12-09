@@ -27,7 +27,8 @@
 //! component observer, the cubecl runtime's launch observer and the fusion server's observer,
 //! runs the model, and returns its [`Breakdown`]: the component tree, each component's kernels,
 //! and what the device spent on them. Nothing is drained at a component boundary, so an
-//! instrumented run launches the kernels a clean run launches. Each launch is
+//! instrumented run launches the kernels a clean run launches, save that the work a thread that
+//! joined the run queued is flushed as it leaves. Each launch is
 //! recorded under the component that registered its work, on whichever thread issues it; on a
 //! fused device, a kernel that carried out several components' work is recorded on the closest
 //! component containing all of them and names the ones it fused.

@@ -184,7 +184,9 @@ impl Instrument {
     /// held until then.
     ///
     /// Instrumented, the model runs the graph it runs in production — nothing
-    /// is drained at a boundary — so call it on work already synced: an
+    /// is drained at a boundary, save what a thread that joined the run queued
+    /// as it leaves (see [`SharedObservation`](crate::SharedObservation)) — so
+    /// call it on work already synced: an
     /// operation queued before it would be watched too. Run it once
     /// beforehand, so the tuner's work is not recorded as the run's, and keep
     /// other threads off the device while it runs: see the

@@ -30,6 +30,7 @@ impl Stage {
 
 #[test]
 fn each_card_of_a_run_split_across_two_is_timed_as_a_member() {
+    let _serial = serial();
     let cards = cards();
     let [first, second] = cards.as_slice() else {
         panic!("two cards of the runtime are needed");
@@ -46,6 +47,7 @@ fn each_card_of_a_run_split_across_two_is_timed_as_a_member() {
 
 #[test]
 fn a_card_whose_layers_run_on_a_thread_that_joined_the_run_is_timed_as_a_member() {
+    let _serial = serial();
     let cards = cards();
     let [first, second] = cards.as_slice() else {
         panic!("two cards of the runtime are needed");
@@ -82,13 +84,15 @@ fn cards() -> Vec<Device> {
         .collect()
 }
 
-/// One instrument at a time: the tests of this file run alongside each other.
-static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// One test at a time, from its first tensor: an instrument watches every launch in the process.
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 fn assert_each_card_timed(cards: &[Device], mut run: impl FnMut() -> Tensor<2>) {
-    let _serial = SERIAL
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     // Once before the run, so the kernels are compiled: read back, since a fused card's sync
     // drains only this thread's queue and leaves a joined thread's work unrun.
     run().into_data();
