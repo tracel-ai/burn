@@ -839,7 +839,7 @@ whose tensors are split over `devices` (crate `burn-shard`).
   For endpoints using `try_into()`, pass the integer directly or specify the target type.
 
 - `Tensor::arange` and `Tensor::arange_step` also accept the copyable
-  `core::range::RangeInclusive` on Rust 1.95 and `core::range::Range` on Rust 1.96 and later.
+  `core::range::RangeInclusive` on Rust 1.95 and later, and `core::range::Range` on Rust 1.96 and later.
 
 #### Mask filling
 
@@ -925,7 +925,8 @@ own a random generator.
 #### Slicing
 
 - Tensor slicing and the `s!` macro accept copyable `core::range` types directly.
-  `RangeInclusive` is supported on Rust 1.95 and the other types on Rust 1.96 and later.
+  `RangeInclusive` is supported on Rust 1.95 and later. `Range`, `RangeFrom`, and
+  `RangeToInclusive` are supported on Rust 1.96 and later.
 
 #### Sorting
 

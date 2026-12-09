@@ -115,6 +115,10 @@ impl<T: PrimInt> IntRangeArg for core::range::RangeInclusive<T> {
 impl<T: PrimInt> TryFrom<core::range::Range<T>> for IntRange {
     type Error = IntRangeError<T>;
 
+    /// # Errors
+    ///
+    /// Returns an error if an endpoint does not fit in `i64` or the number of
+    /// values exceeds `usize`.
     fn try_from(range: core::range::Range<T>) -> Result<Self, Self::Error> {
         range.try_into_int_range(1)
     }
@@ -123,6 +127,10 @@ impl<T: PrimInt> TryFrom<core::range::Range<T>> for IntRange {
 impl<T: PrimInt> TryFrom<core::range::RangeInclusive<T>> for IntRange {
     type Error = IntRangeError<T>;
 
+    /// # Errors
+    ///
+    /// Returns an error if an endpoint does not fit in `i64` or the number of
+    /// values exceeds `usize`.
     fn try_from(range: core::range::RangeInclusive<T>) -> Result<Self, Self::Error> {
         range.try_into_int_range(1)
     }

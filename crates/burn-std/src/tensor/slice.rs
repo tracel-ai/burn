@@ -540,7 +540,7 @@ fn convert_signed_index(index: isize, size: usize) -> usize {
 fn handle_signed_inclusive_end(end: isize) -> Option<isize> {
     match end {
         -1 => None,
-        end => Some(end + 1),
+        end => end.checked_add(1),
     }
 }
 
@@ -752,6 +752,15 @@ mod tests {
     #[test]
     fn core_range_inclusive_keeps_last_element_with_negative_end() {
         let range = core::range::RangeInclusive { start: 2, last: -1 };
+        assert_eq!(Slice::from(range).to_range(5), 2..5);
+    }
+
+    #[test]
+    fn core_range_inclusive_clamps_maximum_end() {
+        let range = core::range::RangeInclusive {
+            start: 2,
+            last: isize::MAX,
+        };
         assert_eq!(Slice::from(range).to_range(5), 2..5);
     }
 
