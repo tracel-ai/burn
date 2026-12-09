@@ -30,29 +30,47 @@ impl<S: RecordState, A: RecordState> RecordState for PrecisionState<S, A> {
     }
 
     fn state_unflatten(prefix: &str, src: &mut StateSource, device: &Device) -> Option<Self> {
-        let path = join_path(prefix, MASTER_KEY);
-        src.with_recorded_dtypes(prefix, |src| {
-            let expected = match src.take_scalar(prefix, HAS_AUXILIARY_KEY) {
-                Some(Scalar::Bool(true)) => true,
-                None => false,
-                Some(_) => return None,
-            };
-            let auxiliary = if expected || src.has_record(&path) {
-                Some(src.restore_required(prefix, MASTER_KEY, |src| {
-                    src.restore_optional(&path, |src| A::state_unflatten(&path, src, device))
-                })?)
-            } else {
-                None
-            };
-            let statistics = match src.take_scalar(prefix, STATELESS_KEY) {
-                None => Some(S::state_unflatten(prefix, src, device)?),
-                Some(Scalar::Bool(true)) if auxiliary.is_some() => None,
-                Some(_) => return None,
-            };
-            Some(Self {
-                statistics,
-                auxiliary,
-            })
-        })
+        read_precision_state(
+            prefix,
+            src,
+            |path, src| S::state_unflatten(path, src, device),
+            |path, src| A::state_unflatten(path, src, device),
+        )
     }
+
+    fn state_validate(prefix: &str, src: &mut StateSource) -> Option<()> {
+        read_precision_state(prefix, src, S::state_validate, A::state_validate).map(|_| ())
+    }
+}
+
+fn read_precision_state<S, A>(
+    prefix: &str,
+    src: &mut StateSource,
+    read_statistics: impl FnOnce(&str, &mut StateSource) -> Option<S>,
+    read_auxiliary: impl FnOnce(&str, &mut StateSource) -> Option<A>,
+) -> Option<PrecisionState<S, A>> {
+    let path = join_path(prefix, MASTER_KEY);
+    src.with_recorded_dtypes(prefix, |src| {
+        let expected = match src.take_scalar(prefix, HAS_AUXILIARY_KEY) {
+            Some(Scalar::Bool(true)) => true,
+            None => false,
+            Some(_) => return None,
+        };
+        let auxiliary = if expected || src.has_record(&path) {
+            Some(src.restore_required(prefix, MASTER_KEY, |src| {
+                src.restore_optional(&path, |src| read_auxiliary(&path, src))
+            })?)
+        } else {
+            None
+        };
+        let statistics = match src.take_scalar(prefix, STATELESS_KEY) {
+            None => Some(read_statistics(prefix, src)?),
+            Some(Scalar::Bool(true)) if auxiliary.is_some() => None,
+            Some(_) => return None,
+        };
+        Some(PrecisionState {
+            statistics,
+            auxiliary,
+        })
+    })
 }

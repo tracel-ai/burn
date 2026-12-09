@@ -120,7 +120,9 @@ impl<M: LearnerModel> Learner<M> {
     }
 
     /// Load compatible per-parameter optimizer state from a record.
-    /// Supervised checkpoint resume uses [`ModuleOptimizer::try_load_record`] instead.
+    ///
+    /// Each parameter's state is restored on its update device when it first receives a gradient.
+    /// Supervised checkpoint resume checks the record using [`ModuleOptimizer::try_load_record`].
     pub fn load_optim(&mut self, record: OptimizerRecord) {
         self.optim = self.optim.clone().load_record(record);
     }
@@ -191,10 +193,13 @@ impl<M: LearnerModel> LearningCheckpointer<M> {
 
     /// Load a training checkpoint.
     ///
-    /// No device is taken: checkpoints are device-free burnpack records (file-backed bytes). On
-    /// load, the model keeps the device of the learner's existing parameters, and the optimizer
-    /// state is migrated to each parameter's device on the next step. The training device is fixed
-    /// earlier, when the learner's model is created/forked.
+    /// Checkpoints are device-independent burnpack records. On load, the model uses the devices of
+    /// the learner's existing parameters. Each parameter's optimizer state is restored on the
+    /// device selected for its first update.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a checkpoint cannot be read or its model or optimizer record is incompatible.
     pub fn load_checkpoint(&self, mut learner: Learner<M>, epoch: usize) -> Learner<M> {
         self.restore(&mut learner, epoch)
             .expect("Cannot resume learner from checkpoint");

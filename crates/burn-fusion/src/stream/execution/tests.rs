@@ -122,29 +122,31 @@ fn should_support_complex_stream() {
     stream.assert_number_of_operations(1);
     stream.assert_number_of_executions(0);
 
-    // No optimization found for the first two operations.
+    // No optimization found for the first op; the closing `operation_1` stays queued
+    // because `builder_1` starts on it.
     stream.add(operation_1());
-    stream.assert_number_of_operations(0);
+    stream.assert_number_of_operations(1);
     stream.assert_number_of_executions(1);
     stream.assert_last_executed(plan_id_1);
     stream.assert_plan(
         plan_id_1,
         ExecutionPlan {
-            operations: vec![operation_1(), operation_1()],
-            triggers: vec![ExecutionTrigger::Always],
-            optimization: BlockOptimization::new(ExecutionStrategy::operations(2), Vec::new()),
+            operations: vec![operation_1()],
+            triggers: vec![ExecutionTrigger::OnOperations(vec![operation_1()])],
+            optimization: BlockOptimization::new(ExecutionStrategy::operations(1), Vec::new()),
         },
     );
 
-    // Nothing to execute.
+    // Another `operation_1` triggers `plan_id_1` again and leaves the new `operation_1` queued.
     stream.add(operation_1());
     stream.assert_number_of_operations(1);
-    stream.assert_number_of_executions(1);
+    stream.assert_number_of_executions(2);
+    stream.assert_last_executed(plan_id_1);
 
     // Now we should trigger the first optimization builder.
     stream.add(operation_2());
     stream.assert_number_of_operations(0);
-    stream.assert_number_of_executions(2);
+    stream.assert_number_of_executions(3);
     stream.assert_last_executed(plan_id_2);
     stream.assert_plan(
         plan_id_2,
@@ -161,12 +163,12 @@ fn should_support_complex_stream() {
     // Nothing to execute.
     stream.add(operation_2());
     stream.assert_number_of_operations(1);
-    stream.assert_number_of_executions(2);
+    stream.assert_number_of_executions(3);
 
     // Now we should trigger the second optimization builder.
     stream.add(operation_2());
     stream.assert_number_of_operations(0);
-    stream.assert_number_of_executions(3);
+    stream.assert_number_of_executions(4);
     stream.assert_last_executed(plan_id_3);
     stream.assert_plan(
         plan_id_3,
@@ -183,12 +185,12 @@ fn should_support_complex_stream() {
     // Nothing to execute.
     stream.add(operation_1());
     stream.assert_number_of_operations(1);
-    stream.assert_number_of_executions(3);
+    stream.assert_number_of_executions(4);
 
     // Now we should trigger the first optimization builder (second plan).
     stream.add(operation_2());
     stream.assert_number_of_operations(0);
-    stream.assert_number_of_executions(4);
+    stream.assert_number_of_executions(5);
     stream.assert_last_executed(plan_id_2);
     stream.assert_plan(
         plan_id_2,
@@ -205,12 +207,12 @@ fn should_support_complex_stream() {
     // Nothing to execute.
     stream.add(operation_2());
     stream.assert_number_of_operations(1);
-    stream.assert_number_of_executions(4);
+    stream.assert_number_of_executions(5);
 
     // Now we should trigger the first optimization builder (third plan).
     stream.add(operation_2());
     stream.assert_number_of_operations(0);
-    stream.assert_number_of_executions(5);
+    stream.assert_number_of_executions(6);
     stream.assert_last_executed(plan_id_3);
 }
 

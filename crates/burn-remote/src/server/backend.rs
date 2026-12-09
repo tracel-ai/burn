@@ -2,7 +2,7 @@
 use core::future::Future;
 
 use burn_backend::tensor::Device;
-use burn_ir::{BackendIr, CustomOpIr, HandleContainer};
+use burn_ir::{CustomOpIr, HandleContainer, IrBackend};
 use burn_router::CustomOpRegistry;
 use tokio_util::sync::CancellationToken;
 
@@ -23,8 +23,8 @@ use crate::{
 /// A server hosting devices of backend `B`.
 ///
 /// `burn::server::RemoteServer` serves Burn's own backends, picking the backend from its devices;
-/// this serves any [`BackendIr`] backend, one outside Burn included. Custom operations are typed by
-/// `B`, since their handlers call into `B`'s primitives.
+/// this serves any [`trait@IrBackend`], including an application-provided backend. Custom operations
+/// are typed by `B`, since their handlers call into `B`'s primitives.
 ///
 /// ```rust,ignore
 /// BackendServer::<MyBackend>::new([MyDevice::default()])
@@ -46,12 +46,12 @@ use crate::{
 /// graph, so `B`'s graphs must keep the memory their launches touched in place for as long as
 /// they live: never freed, reused or moved, whatever happens to the tensors. CubeCL's graphs do.
 /// A backend whose graphs do not must not record one, and answer the capture with an error.
-pub struct BackendServer<B: BackendIr> {
+pub struct BackendServer<B: IrBackend> {
     devices: Vec<Device<B>>,
     settings: ServerSettings,
 }
 
-impl<B: BackendIr> BackendServer<B> {
+impl<B: IrBackend> BackendServer<B> {
     /// Host `devices`. A client picks one by its position in this list.
     pub fn new(devices: impl IntoIterator<Item = Device<B>>) -> Self {
         Self {

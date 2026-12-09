@@ -2,10 +2,9 @@ use burn_backend::ops::ReadFuture;
 use std::marker::PhantomData;
 
 use burn_backend::{
-    DType, ExecutionError, FloatDType, Shape, Slice, TensorData, TensorMetadata, TensorPrimitive,
-    get_or_init_device_settings,
+    DType, ExecutionError, FloatDType, Shape, Slice, TensorData, TensorPrimitive,
     ops::QTensorOps,
-    quantization::{QuantPropagation, QuantScheme, QuantizationParametersPrimitive},
+    quantization::{QuantScheme, QuantizationParametersPrimitive},
     tensor::{Device, FloatTensor, IntTensor, QuantizedTensor},
 };
 use burn_ir::{
@@ -458,12 +457,14 @@ impl<B: FusionBackend> QTensorOps<Self> for Fusion<B> {
             .output()
     }
 
-    fn q_matmul(lhs: TensorPrimitive<Self>, rhs: TensorPrimitive<Self>) -> TensorPrimitive<Self> {
+    fn q_matmul(
+        lhs: TensorPrimitive<Self>,
+        rhs: TensorPrimitive<Self>,
+        out_dtype: DType,
+    ) -> TensorPrimitive<Self> {
         #[derive(new, Debug)]
         struct MatmulOps<B: FusionBackend> {
             desc: MatmulOpIr,
-            lhs_quantized: bool,
-            rhs_quantized: bool,
             _b: PhantomData<B>,
         }
 
@@ -472,86 +473,32 @@ impl<B: FusionBackend> QTensorOps<Self> for Fusion<B> {
                 &self,
                 handles: &mut HandleContainer<B::Handle>,
             ) -> Result<(), ExecutionError> {
-                let lhs = match self.lhs_quantized {
-                    true => {
-                        TensorPrimitive::QFloat(handles.get_quantized_tensor::<B>(&self.desc.lhs))
-                    }
-                    false => TensorPrimitive::Float(handles.get_float_tensor::<B>(&self.desc.lhs)),
-                };
-                let rhs = match self.rhs_quantized {
-                    true => {
-                        TensorPrimitive::QFloat(handles.get_quantized_tensor::<B>(&self.desc.rhs))
-                    }
-                    false => TensorPrimitive::Float(handles.get_float_tensor::<B>(&self.desc.rhs)),
-                };
-                let output = B::q_matmul(lhs, rhs);
-                match output {
-                    TensorPrimitive::Float(output) => {
-                        handles.register_float_tensor::<B>(&self.desc.out.id, output);
-                    }
-                    TensorPrimitive::QFloat(output) => {
-                        handles.register_quantized_tensor::<B>(&self.desc.out.id, output);
-                    }
-                }
-
+                let lhs = handles.get_float_primitive::<B>(&self.desc.lhs);
+                let rhs = handles.get_float_primitive::<B>(&self.desc.rhs);
+                let output = B::q_matmul(lhs, rhs, self.desc.out.dtype);
+                handles.register_float_primitive::<B>(&self.desc.out.id, output);
                 Ok(())
             }
         }
 
-        let mut propagation = QuantPropagation::Inhibit;
-        let mut scheme = QuantScheme::default();
         let streams = StreamId::current();
-        let mut lhs_quantized = false;
-        let mut rhs_quantized = false;
-
-        let client = match &lhs {
-            TensorPrimitive::Float(lhs) => lhs.client.clone(),
-            TensorPrimitive::QFloat(lhs) => lhs.client.clone(),
-        };
-
-        let settings = get_or_init_device_settings::<Self>(client.device());
-
-        if let TensorPrimitive::QFloat(lhs) = &lhs {
-            propagation = settings.quantization.propagation;
-            scheme = lhs.scheme();
-            lhs_quantized = true;
-        }
-        if let TensorPrimitive::QFloat(rhs) = &rhs {
-            propagation = settings.quantization.propagation;
-            scheme = rhs.scheme();
-            rhs_quantized = true;
-        }
-
-        let dtype = match propagation {
-            QuantPropagation::Propagate => DType::QFloat(scheme),
-            QuantPropagation::Inhibit => match (&lhs, &rhs) {
-                (TensorPrimitive::Float(t), _) | (_, TensorPrimitive::Float(t)) => t.dtype,
-                _ => settings.float_dtype.into(),
-            },
-        };
-
-        let lhs = match lhs {
-            TensorPrimitive::Float(lhs) => lhs.into_ir(),
-            TensorPrimitive::QFloat(lhs) => lhs.into_ir(),
-        };
-        let rhs = match rhs {
-            TensorPrimitive::Float(rhs) => rhs.into_ir(),
-            TensorPrimitive::QFloat(rhs) => rhs.into_ir(),
-        };
-
-        let desc = MatmulOpIr::create_mixed(lhs, rhs, dtype, || client.create_empty_handle());
-
+        let [lhs, rhs] = [lhs, rhs].map(|operand| match operand {
+            TensorPrimitive::Float(t) | TensorPrimitive::QFloat(t) => t,
+        });
+        let client = lhs.client.clone();
+        let desc = MatmulOpIr::create_mixed(lhs.into_ir(), rhs.into_ir(), out_dtype, || {
+            client.create_empty_handle()
+        });
         let out = client
             .register(
                 streams,
-                OperationIr::Float(dtype, FloatOperationIr::Matmul(desc.clone())),
-                MatmulOps::<B>::new(desc, lhs_quantized, rhs_quantized),
+                OperationIr::Float(out_dtype, FloatOperationIr::Matmul(desc.clone())),
+                MatmulOps::<B>::new(desc),
             )
             .output();
-
-        match propagation {
-            QuantPropagation::Propagate => TensorPrimitive::QFloat(out),
-            QuantPropagation::Inhibit => TensorPrimitive::Float(out),
+        match out_dtype {
+            DType::QFloat(_) => TensorPrimitive::QFloat(out),
+            _ => TensorPrimitive::Float(out),
         }
     }
 }

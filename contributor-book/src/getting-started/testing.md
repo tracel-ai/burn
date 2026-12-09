@@ -53,7 +53,7 @@ Linux and Windows standard tests use four shards:
 
 | Shard | Validation |
 | --- | --- |
-| `backends` | Flex backend and extension tests, CPU transfer integration tests, dispatch unit tests, and Flex FFT kernels |
+| `backends` | Flex backend and extension tests, CPU transfer integration tests, dispatch and router unit tests, and Flex FFT kernels |
 | `crates` | Workspace tests with Flex, backend-free feature checks, and graph capture tests |
 | `crates-features` | Dataset features, vision and training features, and remote FFT tests on Linux |
 | `examples` | Compilation checks for the example packages |

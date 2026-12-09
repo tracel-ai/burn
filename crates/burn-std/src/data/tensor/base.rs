@@ -1431,30 +1431,24 @@ mod tests {
         use alloc::boxed::Box;
 
         #[derive(Debug)]
-        struct FailingController;
+        struct FailingProvider;
 
-        impl AllocationController for FailingController {
-            fn alloc_align(&self) -> usize {
-                align_of::<f32>()
+        impl MemoryProvider for FailingProvider {
+            fn facts(&self) -> MemoryFacts {
+                MemoryFacts {
+                    align_bytes: align_of::<f32>(),
+                    capacity_bytes: size_of::<f32>(),
+                    property: AllocationProperty::Other,
+                    may_alias_mutable_storage: false,
+                    detach_align_bytes: None,
+                }
             }
 
-            fn property(&self) -> AllocationProperty {
-                AllocationProperty::Other
-            }
-
-            fn capacity(&self) -> usize {
-                size_of::<f32>()
-            }
-
-            fn may_alias_mutable_storage(&self) -> bool {
-                false
-            }
-
-            fn memory(&self, _policy: AccessPolicy) -> Result<&[MaybeUninit<u8>], AccessError> {
+            fn provide(&self, _policy: AccessPolicy) -> Result<&[MaybeUninit<u8>], AccessError> {
                 Err(AccessError::Read("test read failure".into()))
             }
 
-            unsafe fn memory_mut(
+            unsafe fn provide_mut(
                 &mut self,
                 _policy: AccessPolicy,
             ) -> Result<&mut [MaybeUninit<u8>], AccessError> {
@@ -1462,9 +1456,8 @@ mod tests {
             }
         }
 
-        // SAFETY: The controller never exposes its inaccessible storage as initialized memory.
-        let bytes =
-            unsafe { Bytes::from_controller(Box::new(FailingController), size_of::<f32>()) };
+        // SAFETY: The provider never serves its inaccessible storage, nor hands it over.
+        let bytes = unsafe { Bytes::from_provider(Box::new(FailingProvider), size_of::<f32>()) };
         let data = TensorData::from_bytes(bytes, [1], DType::F32);
 
         assert!(matches!(

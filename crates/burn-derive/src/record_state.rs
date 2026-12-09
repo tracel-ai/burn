@@ -126,13 +126,16 @@ fn try_derive_impl(
 
     let mut flatten = Vec::new();
     let mut ctor = Vec::new();
+    let mut validate = Vec::new();
 
     for field in fields {
         let ident = field.ident.as_ref().unwrap();
         let leaf = ident.to_string();
         let ty = &field.ty;
 
-        let (write, read) = match classify(ty)? {
+        let kind = classify(ty)?;
+        validate.push(validate_field(ty, &kind, &leaf));
+        let (write, read) = match kind {
             FieldKind::Tensor => (
                 quote! {
                     out.push_tensor(prefix, #leaf, self.#ident.clone().into_data());
@@ -256,10 +259,66 @@ fn try_derive_impl(
                 ) -> Option<Self> {
                     Some(Self { #(#ctor),* })
                 }
+
+                fn state_validate(
+                    prefix: &str,
+                    src: &mut __optim::StateSource,
+                ) -> Option<()> {
+                    #(#validate)*
+                    Some(())
+                }
             }
         };
     }
     .into())
+}
+
+fn validate_field(ty: &Type, kind: &FieldKind, leaf: &str) -> proc_macro2::TokenStream {
+    match kind {
+        FieldKind::Tensor | FieldKind::Nested => quote! {
+            src.restore_required(prefix, #leaf, |src| {
+                <#ty as __optim::RecordState>::state_validate(&__optim::join_path(prefix, #leaf), src)
+            })?;
+        },
+        FieldKind::OptionTensor | FieldKind::OptionNested(_) => {
+            let inner = single_generic_arg(ty).expect("optional field has an inner type");
+            quote! {
+                let __path = __optim::join_path(prefix, #leaf);
+                src.restore_optional(&__path, |src| {
+                    <#inner as __optim::RecordState>::state_validate(&__path, src)
+                });
+            }
+        }
+        FieldKind::VecTensor => {
+            let inner = single_generic_arg(ty).expect("vector field has an inner type");
+            quote! {
+                let __len = src.restore_required(prefix, concat!(#leaf, ".len"), |src| {
+                    <usize as ::core::convert::TryFrom<_>>::try_from(
+                        src.take_scalar(prefix, concat!(#leaf, ".len"))?,
+                    ).ok()
+                })?;
+                for __index in 0..__len {
+                    let __leaf = __optim::join_index(#leaf, __index);
+                    src.restore_required(prefix, &__leaf, |src| {
+                        <#inner as __optim::RecordState>::state_validate(
+                            &__optim::join_path(prefix, &__leaf),
+                            src,
+                        )
+                    })?;
+                }
+            }
+        }
+        FieldKind::Scalar => quote! {
+            src.restore_required(prefix, #leaf, |src| {
+                <#ty as ::core::convert::TryFrom<_>>::try_from(src.take_scalar(prefix, #leaf)?).ok()
+            })?;
+        },
+        FieldKind::OptionScalar(inner) => quote! {
+            src.restore_optional(&__optim::join_path(prefix, #leaf), |src| {
+                <#inner as ::core::convert::TryFrom<_>>::try_from(src.take_scalar(prefix, #leaf)?).ok()
+            });
+        },
+    }
 }
 
 // Resolve renames for the crate exporting the derive. A second package name supports

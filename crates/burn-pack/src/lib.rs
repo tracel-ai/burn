@@ -77,7 +77,7 @@
 //! │ Tensor data section                                          │
 //! │   each tensor's bytes start on a 256-byte boundary           │
 //! │   ([`TENSOR_ALIGNMENT`]) for aligned, lazy file-backed       │
-//! │   loading (see [`Bytes::from_file`]).                         │
+//! │   loading (see [`Reader::from_file`]).                        │
 //! │   tensors sliced zero-copy.                                   │
 //! └──────────────────────────────────────────────────────────────┘
 //! ```

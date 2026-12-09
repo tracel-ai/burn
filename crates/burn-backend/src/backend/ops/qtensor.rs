@@ -117,9 +117,9 @@ macro_rules! dequant_op_flow {
 ///
 ///
 /// ## [`TensorPrimitive<B>`]
-/// If the method returns a `TensorPrimitive<B>` enum, the return type should align with propagation
-/// strategy specified in the quantization scheme. The output should remain quantized ([`TensorPrimitive::QFloat`])
-/// returned in floating-point form ([`TensorPrimitive::Float`]).
+/// Operations returning `TensorPrimitive<B>` can produce a quantized or floating-point tensor.
+/// An explicit output dtype selects the representation. Operations without one follow the
+/// device's quantization propagation setting.
 ///
 /// This distinction allows for fine-grained control over mixed-precision flows while still operating
 /// through a unified API.
@@ -507,61 +507,29 @@ pub trait QTensorOps<B: Backend> {
         dequant_op_flow!(float_op | tensor | B::float_div_scalar(tensor, rhs), lhs)
     }
 
-    /// Multiplies two tensors together using matrix multiplication.
+    /// Multiplies two tensors, at least one of which is quantized.
     ///
-    /// # Arguments
-    ///
-    /// * `lhs` - The left hand side tensor.
-    /// * `rhs` - The right hand side tensor.
-    ///
-    /// # Returns
-    ///
-    /// The result of multiplying the two tensors together using matrix multiplication.
-    fn q_matmul(lhs: TensorPrimitive<B>, rhs: TensorPrimitive<B>) -> TensorPrimitive<B> {
-        let mut propagation = QuantPropagation::Inhibit;
-        let mut scheme = QuantScheme::default();
-
-        // Pick a target dtype for any dequantization. If either operand is already
-        // a Float tensor, take its dtype so a Float-QFloat (or QFloat-Float) pair
-        // ends up matching after dequantize and `float_matmul` doesn't see a
-        // dtype mismatch. Only when both operands are QFloat do we fall back to
-        // the device default.
-        let target_dtype: Option<FloatDType> = match (&lhs, &rhs) {
-            (TensorPrimitive::Float(t), _) | (_, TensorPrimitive::Float(t)) => {
-                Some(t.dtype().into())
-            }
-            _ => None,
+    /// A floating `out_dtype` requests the matrix product in that dtype. A
+    /// `DType::QFloat(scheme)` requests a quantized result with that scheme and
+    /// leaves intermediate precision to the backend. Kernels may read packed inputs directly.
+    /// The caller resolves quantization propagation before calling this method.
+    fn q_matmul(
+        lhs: TensorPrimitive<B>,
+        rhs: TensorPrimitive<B>,
+        out_dtype: DType,
+    ) -> TensorPrimitive<B> {
+        let dtype = lhs.matmul_float_dtype(&rhs, out_dtype);
+        let to_float = |operand: TensorPrimitive<B>| match operand {
+            TensorPrimitive::QFloat(t) => Self::dequantize(t, dtype),
+            TensorPrimitive::Float(t) if t.dtype() == DType::from(dtype) => t,
+            TensorPrimitive::Float(t) => B::float_cast(t, dtype),
         };
-
-        let lhs = match lhs {
-            TensorPrimitive::Float(lhs) => lhs,
-            TensorPrimitive::QFloat(lhs) => {
-                let settings = get_or_init_device_settings::<B>(&lhs.device());
-                propagation = settings.quantization.propagation;
-                scheme = lhs.scheme();
-                let float_dtype = target_dtype.unwrap_or(settings.float_dtype);
-
-                Self::dequantize(lhs, float_dtype)
+        let product = B::float_matmul(to_float(lhs), to_float(rhs));
+        match out_dtype {
+            DType::QFloat(scheme) => {
+                TensorPrimitive::QFloat(Self::quantize_dynamic(product, &scheme))
             }
-        };
-        let rhs = match rhs {
-            TensorPrimitive::Float(rhs) => rhs,
-            TensorPrimitive::QFloat(rhs) => {
-                let settings = get_or_init_device_settings::<B>(&rhs.device());
-                propagation = settings.quantization.propagation;
-                scheme = rhs.scheme();
-                let float_dtype = target_dtype.unwrap_or(settings.float_dtype);
-
-                Self::dequantize(rhs, float_dtype)
-            }
-        };
-
-        let out_f = B::float_matmul(lhs, rhs);
-        match propagation {
-            QuantPropagation::Propagate => {
-                TensorPrimitive::QFloat(<Self>::quantize_dynamic(out_f, &scheme))
-            }
-            QuantPropagation::Inhibit => TensorPrimitive::Float(out_f),
+            _ => TensorPrimitive::Float(product),
         }
     }
 
@@ -1031,9 +999,7 @@ pub trait QTensorOps<B: Backend> {
         k: usize,
         out_dtype: IntDType,
     ) -> (QuantizedTensor<B>, IntTensor<B>) {
-        let device = tensor.device();
-        let dtype = get_or_init_device_settings::<B>(&device).int_dtype;
-        let k_indices = B::int_arange(0..k as i64, &device, dtype);
+        let k_indices = B::int_arange(0..k as i64, &tensor.device(), out_dtype);
         let (values, indices) = Self::q_sort_with_indices(tensor, dim, true, out_dtype);
 
         (
@@ -1086,7 +1052,7 @@ pub trait QTensorOps<B: Backend> {
     ///
     /// A tensor with the maximum elements of `tensor` along `dim`.
     fn q_max_dim(tensor: QuantizedTensor<B>, dim: usize) -> QuantizedTensor<B> {
-        let int_dtype = get_or_init_device_settings::<B>(&tensor.device()).int_dtype;
+        let int_dtype = crate::internal_index_dtype::<B>(&tensor.device(), tensor.shape()[dim]);
         let index = B::q_argmax(tensor.clone(), dim, int_dtype);
 
         B::q_gather(dim, tensor, index)
@@ -1140,7 +1106,7 @@ pub trait QTensorOps<B: Backend> {
     ///
     /// A tensor with the minimum elements of `tensor` along `dim`.
     fn q_min_dim(tensor: QuantizedTensor<B>, dim: usize) -> QuantizedTensor<B> {
-        let int_dtype = get_or_init_device_settings::<B>(&tensor.device()).int_dtype;
+        let int_dtype = crate::internal_index_dtype::<B>(&tensor.device(), tensor.shape()[dim]);
         let index = B::q_argmin(tensor.clone(), dim, int_dtype);
 
         B::q_gather(dim, tensor, index)
@@ -1194,7 +1160,7 @@ pub trait QTensorOps<B: Backend> {
     ///
     /// A tensor with the maximum elements of `tensor` along `dim`.
     fn q_max_abs_dim(tensor: QuantizedTensor<B>, dim: usize) -> QuantizedTensor<B> {
-        let int_dtype = get_or_init_device_settings::<B>(&tensor.device()).int_dtype;
+        let int_dtype = crate::internal_index_dtype::<B>(&tensor.device(), tensor.shape()[dim]);
         let index = B::q_argmax(B::q_abs(tensor.clone()), dim, int_dtype);
 
         B::q_gather(dim, tensor, index)

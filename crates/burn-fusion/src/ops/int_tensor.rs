@@ -14,6 +14,7 @@ use burn_backend::{
     tensor::{BoolTensor, Device, FloatTensor, IndexingUpdateOp, IntTensor},
 };
 use burn_ir::*;
+use burn_std::IntRange;
 use std::marker::PhantomData;
 
 impl<B: FusionBackend> IntTensorOps<Self> for Fusion<B> {
@@ -1432,31 +1433,35 @@ impl<B: FusionBackend> IntTensorOps<Self> for Fusion<B> {
             .output()
     }
 
-    fn int_arange_step(
-        range: std::ops::Range<i64>,
-        step: usize,
-        device: &Device<Self>,
-        dtype: IntDType,
-    ) -> IntTensor<Self> {
-        // Build `arange` from fusable ops (`int_full` of ones → `cumsum` → affine) instead of the
-        // host-materialized `from_data` default. This keeps it *inside* the fusion graph: for the
-        // remote backend it means no per-call `Init` op shipping the index data over the network —
-        // the indices are computed on the device and ride the cached graph like any other op.
-        // (`int_arange` delegates here, so this covers both.)
-        //
-        // Match the default impl's contract: `range.step_by(0)` panics, so a zero step is a misuse
-        // we surface loudly rather than silently returning an empty tensor.
-        assert!(step != 0, "arange step must be non-zero");
-        if range.end <= range.start {
-            return Self::int_full(Shape::new([0]), 0i64.into(), device, dtype);
+    fn int_arange_step(range: IntRange, device: &Device<Self>, dtype: IntDType) -> IntTensor<Self> {
+        #[derive(new, Debug)]
+        struct ArangeOps<B: FusionBackend> {
+            desc: ArangeOpIr,
+            device: Device<B>,
         }
 
-        let count = ((range.end - range.start) as usize).div_ceil(step);
-        // `ones.cumsum` is `[1, 2, ..., count]`; map the 1-based index `k` to `start + (k - 1) * step`.
-        let ones = Self::int_full(Shape::new([count]), 1i64.into(), device, dtype);
-        let counting = Self::int_cumsum(ones, 0);
-        let scaled = Self::int_mul_scalar(counting, (step as i64).into());
-        Self::int_add_scalar(scaled, (range.start - step as i64).into())
+        impl<B: FusionBackend> Operation<B::FusionRuntime> for ArangeOps<B> {
+            fn execute(
+                &self,
+                handles: &mut HandleContainer<B::Handle>,
+            ) -> Result<(), ExecutionError> {
+                let range = self.desc.range();
+                let output = B::int_arange_step(range, &self.device, self.desc.out.dtype.into());
+                handles.register_int_tensor::<B>(&self.desc.out.id, output);
+                Ok(())
+            }
+        }
+
+        let client = get_client::<B>(device);
+        let desc = ArangeOpIr::create(range, dtype, || client.create_empty_handle());
+
+        client
+            .register(
+                StreamId::current(),
+                OperationIr::Int(IntOperationIr::Arange(desc.clone())),
+                ArangeOps::<B>::new(desc, device.clone()),
+            )
+            .output()
     }
 
     fn int_cumprod(tensor: IntTensor<Self>, dim: usize) -> IntTensor<Self> {
@@ -1561,37 +1566,49 @@ impl<B: FusionBackend> IntTensorOps<Self> for Fusion<B> {
             .output()
     }
 
-    fn int_argmax(tensor: IntTensor<Self>, dim: usize) -> IntTensor<Self> {
-        reduce_ops!(ArgMaxOps, int, |tensor, axis, _| B::int_argmax(
-            tensor, axis
-        ));
+    fn int_argmax(tensor: IntTensor<Self>, dim: usize, indices_dtype: IntDType) -> IntTensor<Self> {
+        reduce_ops!(ArgMaxOps, int => int, |input, axis, _, dtype| B::int_argmax(input, axis, dtype));
 
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
-        let desc = ReduceDimOpIr::create(tensor.into_ir(), dim, 1, || client.create_empty_handle());
+        let desc =
+            ReduceDimOpIr::create_arg(tensor.into_ir(), dim, 1, indices_dtype.into(), || {
+                client.create_empty_handle()
+            });
 
         client
             .register(
                 streams,
-                OperationIr::NumericInt(desc.out.dtype, NumericOperationIr::ArgMax(desc.clone())),
+                OperationIr::NumericInt(desc.input.dtype, NumericOperationIr::ArgMax(desc.clone())),
                 ArgMaxOps::<B>::new(desc),
             )
             .output()
     }
 
-    fn int_argtopk(tensor: IntTensor<Self>, dim: usize, k: usize) -> IntTensor<Self> {
-        reduce_ops!(ArgTopKOps, int, B::int_argtopk);
+    fn int_argtopk(
+        tensor: IntTensor<Self>,
+        dim: usize,
+        k: usize,
+        indices_dtype: IntDType,
+    ) -> IntTensor<Self> {
+        reduce_ops!(ArgTopKOps, int => int, B::int_argtopk);
 
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
-        let desc = ReduceDimOpIr::create(tensor.into_ir(), dim, k, || client.create_empty_handle());
+        let desc =
+            ReduceDimOpIr::create_arg(tensor.into_ir(), dim, k, indices_dtype.into(), || {
+                client.create_empty_handle()
+            });
 
         client
             .register(
                 streams,
-                OperationIr::NumericInt(desc.out.dtype, NumericOperationIr::ArgTopK(desc.clone())),
+                OperationIr::NumericInt(
+                    desc.input.dtype,
+                    NumericOperationIr::ArgTopK(desc.clone()),
+                ),
                 ArgTopKOps::<B>::new(desc),
             )
             .output()
@@ -1614,20 +1631,21 @@ impl<B: FusionBackend> IntTensorOps<Self> for Fusion<B> {
             .output()
     }
 
-    fn int_argmin(tensor: IntTensor<Self>, dim: usize) -> IntTensor<Self> {
-        reduce_ops!(ArgMinOps, int, |tensor, axis, _| B::int_argmin(
-            tensor, axis
-        ));
+    fn int_argmin(tensor: IntTensor<Self>, dim: usize, indices_dtype: IntDType) -> IntTensor<Self> {
+        reduce_ops!(ArgMinOps, int => int, |input, axis, _, dtype| B::int_argmin(input, axis, dtype));
 
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
-        let desc = ReduceDimOpIr::create(tensor.into_ir(), dim, 1, || client.create_empty_handle());
+        let desc =
+            ReduceDimOpIr::create_arg(tensor.into_ir(), dim, 1, indices_dtype.into(), || {
+                client.create_empty_handle()
+            });
 
         client
             .register(
                 streams,
-                OperationIr::NumericInt(desc.out.dtype, NumericOperationIr::ArgMin(desc.clone())),
+                OperationIr::NumericInt(desc.input.dtype, NumericOperationIr::ArgMin(desc.clone())),
                 ArgMinOps::<B>::new(desc),
             )
             .output()
@@ -1798,6 +1816,7 @@ impl<B: FusionBackend> IntTensorOps<Self> for Fusion<B> {
         tensor: IntTensor<Self>,
         dim: usize,
         k: usize,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Self>, IntTensor<Self>) {
         // Forwarded explicitly rather than left to the trait default: the default would run
         // its own sort here and never reach the backend's fused top-k.
@@ -1813,8 +1832,12 @@ impl<B: FusionBackend> IntTensorOps<Self> for Fusion<B> {
                 handles: &mut HandleContainer<B::Handle>,
             ) -> Result<(), ExecutionError> {
                 let tensor = handles.get_int_tensor::<B>(&self.desc.tensor);
-                let (output, indices) =
-                    B::int_topk_with_indices(tensor, self.desc.dim, self.desc.k);
+                let (output, indices) = B::int_topk_with_indices(
+                    tensor,
+                    self.desc.dim,
+                    self.desc.k,
+                    self.desc.out_indices.dtype.into(),
+                );
 
                 handles.register_int_tensor::<B>(&self.desc.out.id, output);
                 handles.register_int_tensor::<B>(&self.desc.out_indices.id, indices);
@@ -1826,15 +1849,18 @@ impl<B: FusionBackend> IntTensorOps<Self> for Fusion<B> {
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
-        let dtype = tensor.dtype;
-        let desc = TopKWithIndicesOpIr::create(tensor.into_ir(), dim, k, dtype, || {
-            client.create_empty_handle()
-        });
+        let desc =
+            TopKWithIndicesOpIr::create(tensor.into_ir(), dim, k, indices_dtype.into(), || {
+                client.create_empty_handle()
+            });
 
         client
             .register(
                 streams,
-                OperationIr::NumericInt(dtype, NumericOperationIr::TopKWithIndices(desc.clone())),
+                OperationIr::NumericInt(
+                    desc.tensor.dtype,
+                    NumericOperationIr::TopKWithIndices(desc.clone()),
+                ),
                 TopKWithIndicesOps::<B>::new(desc),
             )
             .outputs()
@@ -1844,6 +1870,7 @@ impl<B: FusionBackend> IntTensorOps<Self> for Fusion<B> {
     fn int_max_dim_with_indices(
         tensor: IntTensor<Self>,
         dim: usize,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Self>, IntTensor<Self>) {
         #[derive(new, Debug)]
         struct MaxDimWithIndicesOps<B: FusionBackend> {
@@ -1857,7 +1884,11 @@ impl<B: FusionBackend> IntTensorOps<Self> for Fusion<B> {
                 handles: &mut HandleContainer<B::Handle>,
             ) -> Result<(), ExecutionError> {
                 let tensor = handles.get_int_tensor::<B>(&self.desc.tensor);
-                let (output, indices) = B::int_max_dim_with_indices(tensor, self.desc.dim);
+                let (output, indices) = B::int_max_dim_with_indices(
+                    tensor,
+                    self.desc.dim,
+                    self.desc.out_indices.dtype.into(),
+                );
 
                 handles.register_int_tensor::<B>(&self.desc.out.id, output);
                 handles.register_int_tensor::<B>(&self.desc.out_indices.id, indices);
@@ -1869,15 +1900,18 @@ impl<B: FusionBackend> IntTensorOps<Self> for Fusion<B> {
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
-        let dtype = tensor.dtype;
-        let desc = ReduceDimWithIndicesOpIr::create(tensor.into_ir(), dim, dtype, || {
-            client.create_empty_handle()
-        });
+        let desc =
+            ReduceDimWithIndicesOpIr::create(tensor.into_ir(), dim, indices_dtype.into(), || {
+                client.create_empty_handle()
+            });
 
         client
             .register(
                 streams,
-                OperationIr::NumericInt(dtype, NumericOperationIr::MaxDimWithIndices(desc.clone())),
+                OperationIr::NumericInt(
+                    desc.tensor.dtype,
+                    NumericOperationIr::MaxDimWithIndices(desc.clone()),
+                ),
                 MaxDimWithIndicesOps::<B>::new(desc),
             )
             .outputs()
@@ -1962,6 +1996,7 @@ impl<B: FusionBackend> IntTensorOps<Self> for Fusion<B> {
     fn int_min_dim_with_indices(
         tensor: IntTensor<Self>,
         dim: usize,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Self>, IntTensor<Self>) {
         #[derive(new, Debug)]
         struct MinDimWithIndicesOps<B: FusionBackend> {
@@ -1975,7 +2010,11 @@ impl<B: FusionBackend> IntTensorOps<Self> for Fusion<B> {
                 handles: &mut HandleContainer<B::Handle>,
             ) -> Result<(), ExecutionError> {
                 let tensor = handles.get_int_tensor::<B>(&self.desc.tensor);
-                let (output, indices) = B::int_min_dim_with_indices(tensor, self.desc.dim);
+                let (output, indices) = B::int_min_dim_with_indices(
+                    tensor,
+                    self.desc.dim,
+                    self.desc.out_indices.dtype.into(),
+                );
 
                 handles.register_int_tensor::<B>(&self.desc.out.id, output);
                 handles.register_int_tensor::<B>(&self.desc.out_indices.id, indices);
@@ -1983,19 +2022,21 @@ impl<B: FusionBackend> IntTensorOps<Self> for Fusion<B> {
                 Ok(())
             }
         }
-
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
-        let dtype = tensor.dtype;
-        let desc = ReduceDimWithIndicesOpIr::create(tensor.into_ir(), dim, dtype, || {
-            client.create_empty_handle()
-        });
+        let desc =
+            ReduceDimWithIndicesOpIr::create(tensor.into_ir(), dim, indices_dtype.into(), || {
+                client.create_empty_handle()
+            });
 
         client
             .register(
                 streams,
-                OperationIr::NumericInt(dtype, NumericOperationIr::MinDimWithIndices(desc.clone())),
+                OperationIr::NumericInt(
+                    desc.tensor.dtype,
+                    NumericOperationIr::MinDimWithIndices(desc.clone()),
+                ),
                 MinDimWithIndicesOps::<B>::new(desc),
             )
             .outputs()

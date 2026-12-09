@@ -324,6 +324,9 @@ pub struct Component {
     /// on a sharded compute device leaves it unscored.
     #[serde(deserialize_with = "Option::deserialize")]
     pub lead_bounds: Option<Bounds>,
+    /// How many entries declared a [`lead_bounds`](Self::lead_bounds). Fewer than
+    /// [`entries`](Self::entries) leaves it a floor of part of the component's time.
+    pub lead_entries: usize,
     /// How many times the run entered it.
     pub entries: usize,
     /// The components it entered, in first-seen order.
@@ -580,6 +583,7 @@ mod tests {
                 flops: 60,
             }),
             lead_bounds: None,
+            lead_entries: 0,
             entries: 1,
             children: vec![
                 Component {
@@ -592,6 +596,7 @@ mod tests {
                         flops: 40,
                     }),
                     lead_bounds: None,
+                    lead_entries: 0,
                     entries: 1,
                     children: Vec::new(),
                     kernels: Vec::new(),
@@ -607,6 +612,7 @@ mod tests {
                         flops: 20,
                     }),
                     lead_bounds: None,
+                    lead_entries: 0,
                     entries: 1,
                     children: Vec::new(),
                     kernels: Vec::new(),
@@ -648,6 +654,7 @@ mod tests {
             sites: Vec::new(),
             bounds: None,
             lead_bounds: None,
+            lead_entries: 0,
             entries: 1,
             children: Vec::new(),
             kernels,
@@ -702,6 +709,7 @@ mod tests {
             sites: Vec::new(),
             bounds: None,
             lead_bounds: None,
+            lead_entries: 0,
             entries: 1,
             children: Vec::new(),
             kernels: Vec::new(),
@@ -771,6 +779,7 @@ mod tests {
             sites: Vec::new(),
             bounds: None,
             lead_bounds: None,
+            lead_entries: 0,
             entries: 1,
             children: Vec::new(),
             kernels,

@@ -5,7 +5,7 @@ use burn::{
     tensor::{Device, Tensor},
 };
 
-use crate::{LearningRate, RecordState, StateSink, StateSource};
+use crate::{LearningRate, RecordState, StateSink, StateSource, join_path};
 
 use super::{ModuleOptimizer, Optimizer, precision::ComputePrecision};
 
@@ -89,26 +89,45 @@ impl<const D: usize> RecordState for AdafactorState<D> {
     }
 
     fn state_unflatten(prefix: &str, src: &mut StateSource, device: &Device) -> Option<Self> {
-        let time = src.restore_required(prefix, "time", |src| {
-            usize::try_from(src.take_scalar(prefix, "time")?).ok()
-        })?;
-        let second_moment = src.restore_required(prefix, "second_moment", |src| {
-            src.restore_tensor(prefix, "second_moment", device)
-        })?;
-        // A matrix or higher-rank parameter always has both factored moments.
-        let column_second_moment = if D >= 2 {
-            Some(src.restore_required(prefix, "column_second_moment", |src| {
-                src.restore_tensor(prefix, "column_second_moment", device)
-            })?)
-        } else {
-            None
-        };
+        let (time, second_moment, column_second_moment) =
+            read_adafactor_state::<D, _>(prefix, src, |src, leaf| {
+                src.restore_tensor(prefix, leaf, device)
+            })?;
         Some(Self {
             time,
             second_moment,
             column_second_moment,
         })
     }
+
+    fn state_validate(prefix: &str, src: &mut StateSource) -> Option<()> {
+        read_adafactor_state::<D, _>(prefix, src, |src, leaf| {
+            Tensor::<D>::state_validate(&join_path(prefix, leaf), src)
+        })
+        .map(|_| ())
+    }
+}
+
+fn read_adafactor_state<const D: usize, T>(
+    prefix: &str,
+    src: &mut StateSource,
+    read_moment: impl Fn(&mut StateSource, &str) -> Option<T>,
+) -> Option<(usize, T, Option<T>)> {
+    let time = src.restore_required(prefix, "time", |src| {
+        usize::try_from(src.take_scalar(prefix, "time")?).ok()
+    })?;
+    let second_moment = src.restore_required(prefix, "second_moment", |src| {
+        read_moment(src, "second_moment")
+    })?;
+    // A matrix or higher-rank parameter always has both factored moments.
+    let column_second_moment = if D >= 2 {
+        Some(src.restore_required(prefix, "column_second_moment", |src| {
+            read_moment(src, "column_second_moment")
+        })?)
+    } else {
+        None
+    };
+    Some((time, second_moment, column_second_moment))
 }
 
 impl AdafactorConfig {

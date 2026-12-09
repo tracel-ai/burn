@@ -192,6 +192,13 @@ pub trait DynOptimizer: Send + Sync {
         src: &mut StateSource,
         device: &Device,
     ) -> Option<DynState>;
+
+    /// Validate a parameter's saved state without acquiring a device.
+    #[doc(hidden)]
+    fn state_validate(&self, _rank: usize, prefix: &str, src: &mut StateSource) -> Option<()> {
+        src.defer_validation(prefix);
+        Some(())
+    }
 }
 
 impl<O: Optimizer> DynOptimizer for O {
@@ -242,6 +249,12 @@ impl<O: Optimizer> DynOptimizer for O {
         dispatch_rank!(rank, D => {
             let state = <O::State<D> as RecordState>::state_unflatten(prefix, src, device)?;
             Some(DynState::create(state, D))
+        }, _ => None)
+    }
+
+    fn state_validate(&self, rank: usize, prefix: &str, src: &mut StateSource) -> Option<()> {
+        dispatch_rank!(rank, D => {
+            <O::State<D> as RecordState>::state_validate(prefix, src)
         }, _ => None)
     }
 }

@@ -149,6 +149,7 @@ mod tests {
             let out = CubeBackend::q_matmul(
                 TensorPrimitive::Float(input.clone()),
                 TensorPrimitive::QFloat(weight),
+                FloatDType::BF16.into(),
             );
             let TensorPrimitive::Float(out) = out else {
                 unreachable!("a product against a float input is float")

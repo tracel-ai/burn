@@ -70,8 +70,7 @@ The optimizer and learning rate scheduler expose the same shape of API, used to 
 training:
 
 ```rust, ignore
-// Optimizer state (no device needed on load; state migrates to each parameter's device on the
-// next step).
+// Optimizer state is restored on each parameter's update device when it first receives a gradient.
 optimizer.save("optim")?;
 let optimizer = optimizer.load("optim")?;
 

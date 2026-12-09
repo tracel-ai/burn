@@ -2,20 +2,20 @@ use burn_backend::{
     ExecutionError, Shape, Slice, TensorData, TensorMetadata, distributed::ReduceOperation,
     ops::DimSplit,
 };
-use burn_ir::{BackendIr, HandleKind};
+use burn_ir::{HandleKind, IrBackend};
 use burn_std::future::{DynFut, block_on};
 
 use crate::{Resharding, ShardMember, Sharding, ShardingError};
 
 /// One tensor as the backend holds it over the sharded compute device: its shard on every member, in member order.
-pub enum ShardedTensor<B: BackendIr> {
+pub enum ShardedTensor<B: IrBackend> {
     Float(Vec<B::FloatTensorPrimitive>),
     Int(Vec<B::IntTensorPrimitive>),
     Bool(Vec<B::BoolTensorPrimitive>),
     Quantized(Vec<B::QuantizedTensorPrimitive>),
 }
 
-impl<B: BackendIr> ShardedTensor<B> {
+impl<B: IrBackend> ShardedTensor<B> {
     /// # Panics
     ///
     /// When `handles` is empty, or when they are not all of one kind.
@@ -311,13 +311,13 @@ impl<B: BackendIr> ShardedTensor<B> {
 
 /// A quantized tensor's value read to the host, where its codes and scales cut and join along a
 /// dim as they are: a backend's quantized slice and concatenation requantize.
-struct QuantizedOnHost<B: BackendIr> {
+struct QuantizedOnHost<B: IrBackend> {
     /// Each member's device, in member order.
     devices: Vec<B::Device>,
     whole: TensorData,
 }
 
-impl<B: BackendIr> QuantizedOnHost<B> {
+impl<B: IrBackend> QuantizedOnHost<B> {
     /// Reads a replicated tensor from its first member alone.
     fn from_replicated(shards: Vec<B::QuantizedTensorPrimitive>) -> Self {
         let devices = shards.iter().map(TensorMetadata::device).collect();
@@ -403,7 +403,7 @@ impl<B: BackendIr> QuantizedOnHost<B> {
     }
 }
 
-fn read<B: BackendIr>(tensor: HandleKind<B>) -> DynFut<Result<TensorData, ExecutionError>> {
+fn read<B: IrBackend>(tensor: HandleKind<B>) -> DynFut<Result<TensorData, ExecutionError>> {
     match tensor {
         HandleKind::Float(tensor) => Box::pin(B::float_into_data(tensor)),
         HandleKind::Int(tensor) => Box::pin(B::int_into_data(tensor)),
@@ -413,7 +413,7 @@ fn read<B: BackendIr>(tensor: HandleKind<B>) -> DynFut<Result<TensorData, Execut
 }
 
 /// A slice can be a view that keeps the whole buffer alive, so a shard copies into its own.
-fn owned_float_slice<B: BackendIr>(
+fn owned_float_slice<B: IrBackend>(
     tensor: B::FloatTensorPrimitive,
     slices: &[Slice],
 ) -> B::FloatTensorPrimitive {
@@ -422,7 +422,7 @@ fn owned_float_slice<B: BackendIr>(
     B::float_slice_assign(owned, &whole(&view.shape()), view)
 }
 
-fn owned_int_slice<B: BackendIr>(
+fn owned_int_slice<B: IrBackend>(
     tensor: B::IntTensorPrimitive,
     slices: &[Slice],
 ) -> B::IntTensorPrimitive {
@@ -431,7 +431,7 @@ fn owned_int_slice<B: BackendIr>(
     B::int_slice_assign(owned, &whole(&view.shape()), view)
 }
 
-fn owned_bool_slice<B: BackendIr>(
+fn owned_bool_slice<B: IrBackend>(
     tensor: B::BoolTensorPrimitive,
     slices: &[Slice],
 ) -> B::BoolTensorPrimitive {

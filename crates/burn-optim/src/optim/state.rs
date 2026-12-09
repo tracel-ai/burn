@@ -94,16 +94,38 @@ impl StateSink {
 ///
 /// Tensors are taken (removed) by name so the same source can feed several parameters in turn;
 /// scalars are looked up by name and left in place.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct StateSource {
     precision: LoadPrecision,
     checked: bool,
     invalid_field: Option<String>,
-    tensors: BTreeMap<String, TensorData>,
+    tensors: BTreeMap<String, RecordedTensor>,
     scalars: BTreeMap<String, RecordedScalar>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
+enum RecordedTensor {
+    Data(TensorData),
+    Metadata { rank: usize, dtype: DType },
+}
+
+impl RecordedTensor {
+    fn metadata(&self) -> (usize, DType) {
+        match self {
+            Self::Data(data) => (data.rank(), data.dtype()),
+            Self::Metadata { rank, dtype } => (*rank, *dtype),
+        }
+    }
+
+    fn into_data(self) -> Option<TensorData> {
+        match self {
+            Self::Data(data) => Some(data),
+            Self::Metadata { .. } => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 struct RecordedScalar {
     value: Scalar,
     read: bool,
@@ -126,7 +148,30 @@ impl StateSource {
 
     /// Register a tensor under its full `name`.
     pub fn insert_tensor(&mut self, name: String, data: TensorData) {
-        self.tensors.insert(name, data);
+        self.tensors.insert(name, RecordedTensor::Data(data));
+    }
+
+    pub(crate) fn insert_scalar(&mut self, name: String, value: Scalar) {
+        self.scalars
+            .insert(name, RecordedScalar { value, read: false });
+    }
+
+    pub(crate) fn to_sink(&self) -> StateSink {
+        StateSink {
+            tensors: self
+                .tensors
+                .iter()
+                .filter_map(|(name, tensor)| match tensor {
+                    RecordedTensor::Data(data) => Some((name.clone(), data.clone())),
+                    RecordedTensor::Metadata { .. } => None,
+                })
+                .collect(),
+            scalars: self
+                .scalars
+                .iter()
+                .map(|(name, scalar)| (name.clone(), scalar.value))
+                .collect(),
+        }
     }
 
     /// Whether a component has a leaf or a presence marker at or below its path.
@@ -136,7 +181,26 @@ impl StateSource {
 
     /// Take the tensor named `{prefix}.{leaf}`, if present.
     pub fn take_tensor(&mut self, prefix: &str, leaf: &str) -> Option<TensorData> {
-        self.tensors.remove(&join_path(prefix, leaf))
+        self.tensors
+            .remove(&join_path(prefix, leaf))
+            .and_then(RecordedTensor::into_data)
+    }
+
+    pub(super) fn metadata_only(&self) -> Self {
+        let tensors = self
+            .tensors
+            .iter()
+            .map(|(name, tensor)| {
+                let (rank, dtype) = tensor.metadata();
+                (name.clone(), RecordedTensor::Metadata { rank, dtype })
+            })
+            .collect();
+        Self {
+            tensors,
+            scalars: self.scalars.clone(),
+            checked: true,
+            ..Self::default()
+        }
     }
 
     pub(super) fn check_fields(&mut self) {
@@ -236,24 +300,13 @@ impl StateSource {
         leaf: &str,
         device: &Device,
     ) -> Option<Tensor<D, K>> {
-        let data = self.take_tensor(prefix, leaf)?;
+        let data = self.read_tensor::<D, K>(prefix, leaf)?.into_data()?;
         let dtype = data.dtype();
-        if data.rank() != D {
-            return None;
-        }
         let compatible = match K::KIND {
             Kind::Float => dtype.is_float(),
             Kind::Int => dtype.is_int() || dtype.is_uint(),
             Kind::Bool => false, // Bool storage is device-specific.
         };
-        if self.checked || !matches!(self.precision, LoadPrecision::Compatible) {
-            let kind_matches = compatible
-                || (K::KIND == Kind::Bool && dtype.is_bool())
-                || (K::KIND == Kind::Float && matches!(dtype, DType::QFloat(_)));
-            if !kind_matches {
-                return None;
-            }
-        }
         Some(match self.precision {
             LoadPrecision::ImportStatistics
                 if K::KIND == Kind::Float && matches!(dtype, DType::QFloat(_)) =>
@@ -268,6 +321,33 @@ impl StateSource {
             _ if compatible => Tensor::from_data(data, (device, dtype)),
             _ => Tensor::from_data(data, device),
         })
+    }
+
+    fn read_tensor<const D: usize, K: Basic>(
+        &mut self,
+        prefix: &str,
+        leaf: &str,
+    ) -> Option<RecordedTensor> {
+        let tensor = self.tensors.remove(&join_path(prefix, leaf))?;
+        let (rank, dtype) = tensor.metadata();
+        let kind_matches = match K::KIND {
+            Kind::Float => dtype.is_float() || matches!(dtype, DType::QFloat(_)),
+            Kind::Int => dtype.is_int() || dtype.is_uint(),
+            Kind::Bool => dtype.is_bool(),
+        };
+        let check_kind = self.checked || !matches!(self.precision, LoadPrecision::Compatible);
+        (rank == D && (!check_kind || kind_matches)).then_some(tensor)
+    }
+
+    pub(crate) fn defer_validation(&mut self, path: &str) {
+        let descendant = join_path(path, "");
+        self.tensors
+            .retain(|name, _| name != path && !name.starts_with(&descendant));
+        for (name, scalar) in &mut self.scalars {
+            if name == path || name.starts_with(&descendant) {
+                scalar.read = true;
+            }
+        }
     }
 
     /// Read the scalar named `{prefix}.{leaf}`, if present.
@@ -315,6 +395,14 @@ pub trait RecordState: Sized + Send + Sync + 'static {
     /// A scalar leaf that is present but holds an incompatible [`Scalar`] variant (e.g. a
     /// hand-edited or forward-version file) is treated the same as absent.
     fn state_unflatten(prefix: &str, src: &mut StateSource, device: &Device) -> Option<Self>;
+
+    /// Check recorded leaves without creating tensors. The derive implements this check.
+    /// A manual reader may defer its checks until the state is restored on the update device.
+    #[doc(hidden)]
+    fn state_validate(prefix: &str, src: &mut StateSource) -> Option<()> {
+        src.defer_validation(prefix);
+        Some(())
+    }
 }
 
 /// A single tensor occupies the component's own record path.
@@ -326,6 +414,10 @@ impl<const D: usize, K: Basic + 'static> RecordState for Tensor<D, K> {
     fn state_unflatten(prefix: &str, src: &mut StateSource, device: &Device) -> Option<Self> {
         src.restore_tensor("", prefix, device)
     }
+
+    fn state_validate(prefix: &str, src: &mut StateSource) -> Option<()> {
+        src.read_tensor::<D, K>("", prefix).map(|_| ())
+    }
 }
 
 /// The empty state — for stateless values (e.g. a constant learning rate scheduler).
@@ -333,6 +425,10 @@ impl RecordState for () {
     fn state_flatten(&self, _prefix: &str, _out: &mut StateSink) {}
 
     fn state_unflatten(_prefix: &str, _src: &mut StateSource, _device: &Device) -> Option<Self> {
+        Some(())
+    }
+
+    fn state_validate(_prefix: &str, _src: &mut StateSource) -> Option<()> {
         Some(())
     }
 }

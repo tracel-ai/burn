@@ -89,7 +89,7 @@ The low-level [`Optimizer`](#implementing-an-optimizer) trait updates one tensor
 1. It traverses trainable parameters through `Module::map`.
 2. It finds and consumes each parameter's gradient by `ParamId`.
 3. It chooses the optimizer and learning rate assigned to that parameter group.
-4. It moves optimizer state to the parameter's device when necessary.
+4. It restores checkpoint state or moves live state to the gradient's device when necessary.
 5. It calls the per-tensor optimizer and stores the returned state.
 6. It preserves whether the updated parameter requires gradients.
 
@@ -292,14 +292,14 @@ when estimating peak memory.
 
 Resume from a matching model checkpoint with the same group definitions and storage policy.
 Checkpoints persist the stored tensors in their actual dtypes and include any master weights.
-The load device must support these representations. Float and native quantized tensor mappers
+The update device must support these representations. Float and native quantized tensor mappers
 preserve the original record names, so an ordinary checkpoint can seed their statistics and
 the model can supply the initial master. To import compatible statistics from a precision
 checkpoint into a bare optimizer, use `load_record`. This discards auxiliary weights and converts
-floating statistics to the load device's default float dtype, decoding native quantized tensors
-as needed. A parameter whose floating statistic is stored as custom integer codes starts fresh
+floating statistics to the update device's default float dtype when first used, decoding native
+quantized tensors as needed. A parameter whose floating statistic is stored as custom integer codes starts fresh
 when the receiving optimizer lacks its decoder.
-Choose a load dtype suitable for the bare optimizer's update. For mixed-dtype groups, select the
+Choose a device default dtype suitable for the bare optimizer's update. For mixed-dtype groups, select the
 compute dtype explicitly.
 An ordinary custom optimizer loading its own quantized state retains the recorded scheme.
 For a custom codec, include any scales, layout information, and format version needed to
@@ -331,20 +331,17 @@ let optimizer = AdamConfig::new().init().load("optimizer")?;
 ```
 
 An optimizer record is keyed by `ParamId`. It contains named tensor leaves, typed scalar leaves, the
-tensor rank, and the parameter path used to restore parameter-group routing. State tensors are moved
-to the corresponding parameter device on the next step, so loading does not require a device
-argument. The `Learner` handles optimizer checkpoints automatically when checkpointers are enabled.
+tensor rank, and the parameter path used to restore parameter-group routing. Each parameter’s
+optimizer state is restored directly on the device that applies its first update. With
+`step_multi`, this is the device selected to accumulate that parameter’s gradients. The update
+device must support the recorded representation. A new checkpoint includes any state still
+waiting for an update. The `Learner` handles checkpoints when checkpointers are enabled.
 
-Use `ModuleOptimizer::try_load_record` to resume from an in-memory record. It returns a
-validation error identifying the parameter when its recorded state cannot be reconstructed.
-New records mark a saved AMSGrad maximum so a missing maximum is detected during resume.
-In older records, its presence can only be inferred from the saved leaves.
-The file and byte loaders also check the record. To reuse compatible state from a partial
-record, use `ModuleOptimizer::load_record`. Parameters whose state cannot be restored start
-with fresh statistics on their next update.
-
-Optimizer checkpoints restore numeric state tensors in their saved dtype. The load device and
-the training device must support that dtype.
+Use `ModuleOptimizer::try_load_record` to check an in-memory record before resuming. The file and
+byte loaders also check the record. New records mark a saved AMSGrad maximum so a missing maximum
+is detected during resume. In older records, its presence can only be inferred from the saved
+leaves. Use `ModuleOptimizer::load_record` to reuse compatible state from a partial record.
+Parameters whose state cannot be reconstructed start with fresh statistics on their next update.
 
 See [Record](./record.md) for the common save, load, and in-memory byte APIs.
 

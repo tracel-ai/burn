@@ -1,10 +1,32 @@
-use burn_core::tensor::TensorData;
-use burn_optim::{LionConfig, OptimizerRecord, SgdConfig};
+use burn_core::{
+    module::{Param, ParamId},
+    tensor::{Device, Tensor as BurnTensor, TensorData},
+};
+use burn_optim::{
+    GradientsParams, LionConfig, ModuleOptimizer, OptimizerRecord, SgdConfig,
+    momentum::MomentumConfig,
+};
 use burn_pack::{Tensor, Writer};
 
 fn field(name: &str, id: u64, data: TensorData) -> Tensor {
     let (bytes, shape, dtype) = data.into_parts();
     Tensor::new(name.into(), dtype, shape, Some(id), bytes)
+}
+
+fn step_with_zero_gradients(optimizer: &mut ModuleOptimizer) -> [f32; 2] {
+    let device = Device::default();
+    let mut grads = GradientsParams::new();
+    let params = [7, 9].map(|id| {
+        let id = ParamId::from(id);
+        grads.register(id, BurnTensor::<1>::zeros([1], &device));
+        Param::initialized(
+            id,
+            BurnTensor::<1>::from_floats([4.0], &device.clone().autodiff()),
+        )
+    });
+    optimizer
+        .step(1.0, params, grads)
+        .map(|param| param.val().into_scalar::<f32>())
 }
 
 #[test]
@@ -24,11 +46,10 @@ fn resume_rejects_incompatible_momentum_and_load_record_keeps_compatible_paramet
         .err()
         .expect("the configured optimizer expects a momentum tensor");
     assert!(error.to_string().contains("7.momentum"), "{error}");
-    let optim = LionConfig::new()
+    let mut optim = LionConfig::new()
         .init()
         .load_record(OptimizerRecord::from_bytes(bytes).unwrap());
-    let record = burn_pack::Reader::from_bytes(optim.into_bytes().unwrap()).unwrap();
-    assert_eq!(record.tensor_names(), ["9.momentum"]);
+    assert_eq!(step_with_zero_gradients(&mut optim), [4.0, 3.0]);
 }
 
 #[test]
@@ -106,12 +127,11 @@ fn load_record_skips_custom_integer_codes_in_optional_statistics() {
     .with_scalar("9.__rank", 1_usize.into())
     .into_bytes()
     .unwrap();
-    let optim = SgdConfig::new()
+    let mut optim = SgdConfig::new()
+        .with_momentum(Some(MomentumConfig::new().with_momentum(0.5)))
         .init()
         .load_record(OptimizerRecord::from_bytes(bytes).unwrap());
-    let record = burn_pack::Reader::from_bytes(optim.into_bytes().unwrap()).unwrap();
-    assert_eq!(record.tensor_names(), ["9.momentum.velocity"]);
-    assert!(!record.scalars().contains_key("7.__rank"));
+    assert_eq!(step_with_zero_gradients(&mut optim), [4.0, 3.75]);
 }
 
 #[test]

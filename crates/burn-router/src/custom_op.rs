@@ -1,7 +1,7 @@
 use alloc::string::{String, ToString};
-use alloc::sync::Arc;
 use burn_backend::backend::BackendTypes;
-use burn_ir::{BackendIr, CustomOpIr, HandleContainer};
+use burn_ir::{CustomOpIr, HandleContainer, IrBackend};
+use burn_std::sync::Arc;
 use core::any::TypeId;
 use hashbrown::HashMap;
 
@@ -15,7 +15,7 @@ use hashbrown::HashMap;
 /// [`CustomOpRegistry`].
 pub type CustomOpHandler<B> = Arc<
     dyn Fn(
-            &mut HandleContainer<<B as BackendIr>::Handle>,
+            &mut HandleContainer<<B as IrBackend>::Handle>,
             &CustomOpIr,
             &<B as BackendTypes>::Device,
         ) + Send
@@ -32,7 +32,7 @@ pub type CustomOpHandler<B> = Arc<
 /// before the server starts and shared read-only across every session's interpreter. There is no
 /// global/static registry to manage.
 #[derive(Clone)]
-pub struct CustomOpRegistry<B: BackendIr> {
+pub struct CustomOpRegistry<B: IrBackend> {
     handlers: HashMap<String, RegisteredHandler<B>>,
 }
 
@@ -51,7 +51,7 @@ pub struct HandlerSource {
 
 /// A handler with the source it was registered from, `None` for [`CustomOpRegistry::register`].
 #[derive(Clone)]
-struct RegisteredHandler<B: BackendIr> {
+struct RegisteredHandler<B: IrBackend> {
     source: Option<HandlerSource>,
     handler: CustomOpHandler<B>,
 }
@@ -85,7 +85,7 @@ impl HandlerSource {
     }
 }
 
-impl<B: BackendIr> Default for CustomOpRegistry<B> {
+impl<B: IrBackend> Default for CustomOpRegistry<B> {
     fn default() -> Self {
         Self {
             handlers: HashMap::new(),
@@ -93,7 +93,7 @@ impl<B: BackendIr> Default for CustomOpRegistry<B> {
     }
 }
 
-impl<B: BackendIr> CustomOpRegistry<B> {
+impl<B: IrBackend> CustomOpRegistry<B> {
     /// Create a new, empty registry.
     pub fn new() -> Self {
         Self::default()
@@ -149,7 +149,14 @@ impl<B: BackendIr> CustomOpRegistry<B> {
     {
         let registered = RegisteredHandler {
             source,
+            #[cfg(target_has_atomic = "ptr")]
             handler: Arc::new(handler),
+            #[cfg(not(target_has_atomic = "ptr"))]
+            handler: {
+                // Portable Arc needs the closure to be type-erased before conversion.
+                use alloc::boxed::Box;
+                CustomOpHandler::<B>::from(Box::new(handler) as Box<_>)
+            },
         };
         self.handlers.insert(id.to_string(), registered);
     }
@@ -235,7 +242,7 @@ mod tests {
     #[test]
     fn try_register_refuses_another_source_under_a_taken_id() {
         type Handler = fn(
-            &mut HandleContainer<<Flex as BackendIr>::Handle>,
+            &mut HandleContainer<<Flex as IrBackend>::Handle>,
             &CustomOpIr,
             &<Flex as BackendTypes>::Device,
         );

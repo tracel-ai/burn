@@ -8,7 +8,7 @@ use crate::{
 use burn_backend::{
     Device, DeviceHandle, DeviceId, DeviceService, DeviceServiceStage, ServerUtilitiesHandle,
 };
-use burn_std::device_handle::{CallError, CallResultExt, SpawnedCall};
+use burn_std::device_handle::{CallError, CallResultExt, ServiceCloseError, SpawnedCall};
 
 use burn_backend::{TensorData, backend::ExecutionError};
 use burn_ir::{OperationIr, TensorError, TensorId, TensorIr};
@@ -57,6 +57,27 @@ where
             device: device.clone(),
             server: ServerHandle::new(device.to_id()),
         }
+    }
+
+    /// Release the fusion server of `device`, with what its queues still hold. The device's other
+    /// services keep serving.
+    ///
+    /// # Assumptions
+    ///
+    /// No tensor of the device is alive, and no thread holds back the drop of one it dropped
+    /// while panicking: this thread's are replayed first, but another thread's reach the
+    /// server only once that thread reaches its client again.
+    ///
+    /// # Guarantees
+    ///
+    /// On success, the fusion server has dropped. The next client starts it anew.
+    ///
+    /// # Errors
+    ///
+    /// When the server's runner does not reach the release in time. The server may still be
+    /// serving.
+    pub fn release(device: &FusionDevice<R>) -> Result<(), ServiceCloseError> {
+        ServerHandle::<R>::release(device.to_id())
     }
 }
 
@@ -190,6 +211,35 @@ where
             server.drain_stream(id);
             sync_fn()
         })
+    }
+
+    /// Run `func` on the server once every stream's queue has drained, whichever thread queued
+    /// it, and answer what `func` returns.
+    ///
+    /// # Assumptions
+    ///
+    /// The device's fusion server runs, and `func` returns without panicking.
+    ///
+    /// # Guarantees
+    ///
+    /// Every operation a stream queued before the call, the drops of its tensors among them, has
+    /// run on the backend before `func` runs, and nothing runs on the server between the drain and
+    /// `func`.
+    ///
+    /// # Panics
+    ///
+    /// When either Assumption is broken: the server's panic, `func`'s among them, is re-raised so
+    /// that its cause is what the caller sees.
+    pub fn drain_streams_then<Re: Send + 'static>(
+        &self,
+        func: impl FnOnce() -> Re + Send + 'static,
+    ) -> Re {
+        self.server
+            .submit_blocking(move |server| {
+                server.drain_streams();
+                func()
+            })
+            .unwrap_or_resume()
     }
 
     /// Executes what `stream` has queued so far without waiting for it: for an operation other
@@ -648,6 +698,13 @@ impl<R: FusionRuntime> Clone for ServerHandle<R> {
 }
 
 impl<R: FusionRuntime + 'static> ServerHandle<R> {
+    /// Release the server on `device_id` once the drops deferred on this thread are replayed, so
+    /// no tensor's entry outlives its server.
+    fn release(device_id: DeviceId) -> Result<(), ServiceCloseError> {
+        crate::tensor::deferred::flush();
+        DeviceHandle::<FusionServer<R>>::release(device_id)
+    }
+
     fn new(device_id: DeviceId) -> Self {
         Self {
             handle: DeviceHandle::new(device_id),
