@@ -376,7 +376,7 @@ Reports also include the measured cost of a kernel launch.
   that runs each card's layers on that card's own thread is measured whole. Its components nest
   under the one open where it joined, and its kernels land under them.
   `ComponentObservation::shared` installs an observer that threads can join.
-  ([#PR](https://github.com/tracel-ai/burn/pull/PR))
+  ([#6805](https://github.com/tracel-ai/burn/pull/6805))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
 - A sharded compute device is measured at its lead, its first member, on the assumption that its
