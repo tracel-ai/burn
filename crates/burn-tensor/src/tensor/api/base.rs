@@ -2192,14 +2192,23 @@ where
         self.clone().try_into_data()
     }
 
-    /// Returns the data of the current tensor.
+    /// Submits an asynchronous read of this tensor and returns a future resolving to its data.
+    ///
+    /// # Guarantees
+    ///
+    /// - The backend read is started on this call before the returned future is polled.
     pub fn into_data_async(
         self,
     ) -> impl Future<Output = Result<TensorData, ExecutionError>> + Send {
         into_data_async_impl(self.primitive, K::KIND)
     }
 
-    /// Returns the data of the current tensor.
+    /// Submits an asynchronous read of this tensor without consuming it and returns a future
+    /// resolving to its data.
+    ///
+    /// # Guarantees
+    ///
+    /// - The backend read is started on this call before the returned future is polled.
     pub fn to_data_async(&self) -> impl Future<Output = Result<TensorData, ExecutionError>> + Send {
         into_data_async_impl(self.primitive.clone(), K::KIND)
     }
@@ -3595,17 +3604,16 @@ where
     }
 }
 
-/// Non-generic outline of `into_data_async`. The public method just calls this
-/// helper, so its monomorphization (per `D`/`K`) is trivial — the heavy async
-/// state-machine code lives here, compiled once inside `burn-tensor`.
-async fn into_data_async_impl(
+/// Non-generic outline of `into_data_async`. Submits the readback synchronously on call and
+/// returns the backend's read future without an extra `async` state machine.
+fn into_data_async_impl(
     primitive: BridgeTensor,
     kind: Kind,
-) -> Result<TensorData, ExecutionError> {
+) -> impl Future<Output = Result<TensorData, ExecutionError>> + Send {
     match kind {
-        Kind::Float => <Float as BasicOps>::into_data_async(primitive).await,
-        Kind::Int => <Int as BasicOps>::into_data_async(primitive).await,
-        Kind::Bool => <Bool as BasicOps>::into_data_async(primitive).await,
+        Kind::Float => <Float as BasicOps>::into_data_async(primitive),
+        Kind::Int => <Int as BasicOps>::into_data_async(primitive),
+        Kind::Bool => <Bool as BasicOps>::into_data_async(primitive),
     }
 }
 

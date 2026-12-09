@@ -1,10 +1,12 @@
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use burn_backend::{
     AutodiffBackend, Scalar, TensorData, TensorMetadata,
-    ops::{BoolTensorOps, CollectiveOps, TransactionPrimitive},
+    ops::{BoolTensorOps, CollectiveOps, ReadFuture, TransactionPrimitive},
 };
 use burn_dispatch::Dispatch;
-use burn_std::{DType, ExecutionError, IndexingUpdateOp, Shape, Slice};
+use burn_std::{DType, IndexingUpdateOp, Shape, Slice};
+use core::pin::Pin;
 
 use crate::{
     Bool, Device,
@@ -186,8 +188,8 @@ impl BasicOps for Bool {
         ))
     }
 
-    async fn into_data_async(tensor: BridgeTensor) -> Result<TensorData, ExecutionError> {
-        Dispatch::bool_into_data(tensor.into()).await
+    fn into_data_async(tensor: BridgeTensor) -> Pin<Box<dyn ReadFuture<TensorData>>> {
+        Dispatch::bool_into_data(tensor.into())
     }
 
     fn from_data(data: TensorData, device: &Device, dtype: DType) -> BridgeTensor {
