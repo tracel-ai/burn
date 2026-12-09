@@ -73,8 +73,9 @@ impl ComponentTree {
         let (Some(component), Some(bounds)) = (self.innermost(), bounds) else {
             return;
         };
-        let lead = &mut self.component_mut(component).lead_bounds;
-        *lead = Some(lead.unwrap_or_default() + bounds);
+        let component = self.component_mut(component);
+        component.lead_bounds = Some(component.lead_bounds.unwrap_or_default() + bounds);
+        component.lead_entries += 1;
     }
 
     /// Leave the innermost open component, and say where launches land now.
@@ -167,6 +168,7 @@ impl ComponentTree {
             unplaced: timings.unplaced,
             unfused: fusion == Fusion::Unfused,
             per_member,
+            reshardings: Vec::new(),
         }
     }
 
@@ -262,6 +264,7 @@ impl ComponentTree {
                 .collect(),
             bounds: component.bounds,
             lead_bounds: component.lead_bounds,
+            lead_entries: component.lead_entries,
             entries: component.entries,
             children: component
                 .children
@@ -285,6 +288,7 @@ struct ComponentRecord {
     sites: Vec<&'static str>,
     bounds: Option<Bounds>,
     lead_bounds: Option<Bounds>,
+    lead_entries: usize,
     entries: usize,
     children: Vec<ComponentId>,
     kernels: KernelCounter,
@@ -303,6 +307,7 @@ impl ComponentRecord {
             // `unwrap_or_default`, so seeding a zero here says nothing.
             bounds: None,
             lead_bounds: None,
+            lead_entries: 0,
             entries: 0,
             children: Vec::new(),
             kernels: KernelCounter::default(),
@@ -631,6 +636,19 @@ mod tests {
                 flops: 4,
             })
         );
+    }
+
+    #[test]
+    fn an_entry_the_lead_declines_is_not_a_lead_entry() {
+        let mut components = ComponentTree::default();
+        for lead in [Some(Bounds::default()), None] {
+            components.enter(declared("block"));
+            components.credit_lead_bounds(lead);
+            components.exit();
+        }
+
+        let block = &finished(&components).tree[0];
+        assert_eq!((block.lead_entries, block.entries), (1, 2));
     }
 
     /// A component that declares no floor has none, rather than a zero no kernel can meet.

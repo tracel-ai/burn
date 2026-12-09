@@ -1,5 +1,7 @@
 pub use super::*;
 
+#[cfg(feature = "cube")]
+mod arange;
 mod cat;
 #[cfg(feature = "cube")]
 mod conv_transpose;

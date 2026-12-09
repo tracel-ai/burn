@@ -426,6 +426,24 @@ impl HeldBounds {
         }
     }
 
+    /// False only at the lead, for a `component` some of whose entries declined the floor the
+    /// others declared, or that states no arithmetic of its own while a part with arithmetic at
+    /// the device declined its lead floor in an entry: its [`bounds`](Self::bounds), with its
+    /// parts' arithmetic, are a floor of only part of its work.
+    pub(crate) fn of_all_its_work(self, component: &Component) -> bool {
+        let every_entry = |component: &Component| component.lead_entries == component.entries;
+        let computes = |bounds: Option<Bounds>| bounds.is_some_and(|bounds| bounds.flops > 0);
+        let parts = || {
+            (component.children.iter())
+                .filter(|part| computes(part.bounds))
+                .all(every_entry)
+        };
+        match self {
+            Self::Lead => every_entry(component) && (computes(component.lead_bounds) || parts()),
+            Self::Device | Self::Neither => true,
+        }
+    }
+
     /// The sum of `component`'s children's [`bounds`](Self::bounds).
     pub(crate) fn parts_bounds(self, component: &Component) -> Option<Bounds> {
         match self {

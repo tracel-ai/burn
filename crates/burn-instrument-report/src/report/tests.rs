@@ -48,6 +48,7 @@ fn measurement() -> Measurement {
             unplaced: Unplaced::default(),
             unfused: false,
             per_member: None,
+            reshardings: Vec::new(),
         },
     }
 }
@@ -206,6 +207,7 @@ fn component() -> Component {
         sites: Vec::new(),
         bounds: None,
         lead_bounds: None,
+        lead_entries: 0,
         entries: 1,
         children: Vec::new(),
         kernels: Vec::new(),
@@ -608,6 +610,28 @@ fn a_parents_own_work_fused_with_a_priced_child_still_counts() {
     );
 }
 
+#[test]
+fn a_component_part_of_whose_work_fused_elsewhere_says_so_without_a_floor() {
+    let mut measurement = measurement();
+    let block = &mut measurement.breakdown.tree[1];
+    block.children[1].children[0].kernels = vec![kernel("Matmul", 1, 10)];
+    block.children[1].children[0].bounds = None;
+    block.kernels = vec![Kernel {
+        fuses: vec![ComponentPath::new(["attention", "query"])],
+        fuses_own: true,
+        ..kernel("MatmulAdd", 1, 80)
+    }];
+    measurement.breakdown.timed_alone = false;
+
+    let table = Report::new(&measurement).to_string();
+
+    let row = table
+        .lines()
+        .find(|line| line.contains(" query ×2"))
+        .expect("the projection's component");
+    assert!(row.contains("partly fused ↓"), "{row}");
+}
+
 /// A stack whose first layer's projection ran alone and whose second fused with
 /// the residual add holds one launch on the projection and the rest in a kernel on
 /// the block. The projection's time is then one layer's and its floor both
@@ -863,6 +887,7 @@ fn at_once() -> Measurement {
             flops: 0,
         }),
         lead_bounds: Some(lead_bounds()),
+        lead_entries: 1,
         kernels: vec![Kernel {
             members: vec![micros(100), micros(200)],
             member_launches: vec![1, 1],
@@ -987,6 +1012,77 @@ fn members_at_once_leave_the_slowest_members_extra_time_to_no_kernel() {
     let ladder = Report::new(&measurement).ladder();
 
     assert_eq!(ladder.kernels, ladder.device());
+}
+
+#[test]
+fn members_at_once_leave_a_component_an_entry_declined_at_the_lead_no_floor_or_score() {
+    let mut measurement = at_once();
+    measurement.breakdown.tree[0].entries = 2;
+    let report = Report::new(&measurement);
+
+    let project = &measurement.breakdown.tree[0];
+    assert!(report.roofline().floor_of(project).is_none());
+    assert!(report.roofline().score_of(project).is_none());
+}
+
+/// [`at_once`] with its `project` under a `model` that prices only its traffic, `project`'s
+/// floor at the device carrying `flops` and declined at the lead by one of its two entries.
+fn at_once_under_a_model(flops: u64) -> Measurement {
+    let mut measurement = at_once();
+    let mut project = measurement.breakdown.tree.remove(0);
+    project.entries = 2;
+    project.bounds = project.bounds.map(|bounds| Bounds { flops, ..bounds });
+    measurement.breakdown.tree = vec![Component {
+        label: "model".to_string(),
+        bounds: Some(lead_bounds()),
+        lead_bounds: Some(lead_bounds()),
+        lead_entries: 1,
+        children: vec![project],
+        ..component()
+    }];
+    measurement
+}
+
+#[test]
+fn members_at_once_leave_a_composite_no_lead_floor_where_a_part_with_arithmetic_declined_one() {
+    let measurement = at_once_under_a_model(1_000_000);
+    let report = Report::new(&measurement);
+
+    let model = &measurement.breakdown.tree[0];
+    assert!(report.roofline().floor_of(model).is_none());
+    assert!(report.roofline().score_of(model).is_none());
+}
+
+#[test]
+fn members_at_once_floor_a_composite_at_the_lead_where_only_a_part_without_arithmetic_declined() {
+    let measurement = at_once_under_a_model(0);
+    let report = Report::new(&measurement);
+
+    assert!(
+        report
+            .roofline()
+            .floor_of(&measurement.breakdown.tree[0])
+            .is_some()
+    );
+}
+
+#[test]
+fn members_at_once_floor_a_composite_stating_its_own_arithmetic_at_the_lead_though_a_part_declined()
+{
+    let mut measurement = at_once_under_a_model(1_000_000);
+    let model = &mut measurement.breakdown.tree[0];
+    model.lead_bounds = model.lead_bounds.map(|bounds| Bounds {
+        flops: 2_000_000,
+        ..bounds
+    });
+    let report = Report::new(&measurement);
+
+    assert!(
+        report
+            .roofline()
+            .floor_of(&measurement.breakdown.tree[0])
+            .is_some()
+    );
 }
 
 #[test]

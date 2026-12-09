@@ -170,9 +170,9 @@ where
     F: for<'a> Fn(&K, &<I as TuneInputs>::At<'a>) -> Roofline + Send + Sync + 'static,
 {
     fn generate<'a>(&self, key: &K, inputs: &<I as TuneInputs>::At<'a>) -> Bounds {
-        // Read per tune rather than once, so a level set after the autotune was
+        // Read per tune rather than once, so a level or threshold set after the autotune was
         // built still reaches it.
-        let thresholds = Thresholds::for_level(&CubeClRuntimeConfig::get().autotune.level);
+        let thresholds = Thresholds::for_config(&CubeClRuntimeConfig::get().autotune);
         let Roofline {
             client,
             ceiling,

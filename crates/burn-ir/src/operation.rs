@@ -2,6 +2,7 @@ use burn_backend::ops::{AttentionModuleOptions, CausalAlignment};
 use burn_backend::tensor::IndexingUpdateOp;
 use core::hash::Hash;
 use serde::{Deserialize, Serialize};
+use strum_macros::IntoStaticStr;
 
 use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
@@ -109,7 +110,7 @@ impl CustomOpIr {
 }
 
 /// Describe all tensor operations possible.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, IntoStaticStr)]
 #[allow(clippy::large_enum_variant)]
 pub enum OperationIr {
     /// Basic operation on a float tensor.
@@ -141,7 +142,7 @@ pub enum OperationIr {
 }
 
 /// Operation intermediate representation specific to a float tensor.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, IntoStaticStr)]
 pub enum FloatOperationIr {
     /// Operation corresponding to [exp](burn_backend::ops::FloatTensorOps::float_exp).
     Exp(UnaryOpIr),
@@ -220,7 +221,7 @@ pub enum FloatOperationIr {
 }
 
 /// Operation intermediate representation specific to module.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, IntoStaticStr)]
 pub enum ModuleOperationIr {
     /// Batch normalization with explicitly supplied statistics, corresponding
     /// to [batch_norm](burn_backend::ops::ModuleOps::batch_norm).
@@ -373,7 +374,7 @@ pub enum ModuleOperationIr {
 }
 
 /// Basic operations that can be done on any tensor type.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, IntoStaticStr)]
 pub enum BaseOperationIr {
     /// Operation corresponding to:
     ///
@@ -535,7 +536,7 @@ pub enum BaseOperationIr {
 }
 
 /// Numeric operations on int and float tensors.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, IntoStaticStr)]
 pub enum NumericOperationIr {
     /// Operation corresponding to:
     ///
@@ -809,7 +810,7 @@ pub enum NumericOperationIr {
 }
 
 /// Operation intermediate representation specific to an int tensor.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, IntoStaticStr)]
 pub enum IntOperationIr {
     /// Operation corresponding to [into float](burn_backend::ops::IntTensorOps::int_into_float).
     IntoFloat(CastOpIr),
@@ -859,10 +860,12 @@ pub enum IntOperationIr {
     BitwiseRightShiftScalar(ScalarOpIr),
     /// Operation corresponding to [matmul](burn_backend::ops::IntTensorOps::int_matmul).
     Matmul(MatmulOpIr),
+    /// Generate a one-dimensional integer range with a positive step.
+    Arange(ArangeOpIr),
 }
 
 /// Operation intermediate representation specific to a bool tensor.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, IntoStaticStr)]
 pub enum BoolOperationIr {
     /// Operation corresponding to [into float](burn_backend::ops::BoolTensorOps::bool_into_float).
     IntoFloat(CastOpIr),
@@ -1009,6 +1012,17 @@ impl RandomOpIr {
 /// As opposed to [InitOperationIr], creation operations are lazy initialized.
 #[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
 pub struct CreationOpIr {
+    /// Output tensor intermediate representation.
+    pub out: TensorIr,
+}
+
+/// A one-dimensional integer range whose length and dtype are given by the output tensor.
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+pub struct ArangeOpIr {
+    /// First emitted value, encoded as a signed scalar.
+    pub start: ScalarIr,
+    /// Positive distance between successive values, encoded as an unsigned scalar.
+    pub step: ScalarIr,
     /// Output tensor intermediate representation.
     pub out: TensorIr,
 }
@@ -2433,6 +2447,26 @@ impl OperationIr {
         }
     }
 
+    /// The operation's variant and the variant inside it, such as `BaseFloat::Select`, or
+    /// `Custom::<id>` for a custom operation.
+    pub fn name(&self) -> String {
+        let category: &'static str = self.into();
+        let op: &str = match self {
+            OperationIr::BaseFloat(x) | OperationIr::BaseInt(x) | OperationIr::BaseBool(x) => {
+                x.into()
+            }
+            OperationIr::NumericFloat(_, x) | OperationIr::NumericInt(_, x) => x.into(),
+            OperationIr::Bool(x) => x.into(),
+            OperationIr::Int(x) => x.into(),
+            OperationIr::Float(_, x) => x.into(),
+            OperationIr::Module(x) => x.into(),
+            OperationIr::Activation(x) => x.into(),
+            OperationIr::Custom(x) => &x.id,
+            OperationIr::Init(_) | OperationIr::Drop(_) => return category.to_owned(),
+        };
+        alloc::format!("{category}::{op}")
+    }
+
     /// Get all [tensor](TensorIr) involved with the current operation.
     pub fn nodes(&self) -> Vec<&TensorIr> {
         self.inputs().chain(self.outputs()).collect()
@@ -3778,6 +3812,7 @@ impl FloatOperationIr {
 impl IntOperationIr {
     fn inputs(&self) -> Box<dyn Iterator<Item = &TensorIr> + '_> {
         match self {
+            IntOperationIr::Arange(_) => Box::new(core::iter::empty()),
             IntOperationIr::Matmul(repr) => Box::new([&repr.lhs, &repr.rhs].into_iter()),
             IntOperationIr::IntoFloat(repr) => Box::new([&repr.input].into_iter()),
             IntOperationIr::BitwiseAnd(repr) => Box::new([&repr.lhs, &repr.rhs].into_iter()),
@@ -3796,6 +3831,7 @@ impl IntOperationIr {
 
     fn outputs(&self) -> Box<dyn Iterator<Item = &TensorIr> + '_> {
         match self {
+            IntOperationIr::Arange(repr) => Box::new([&repr.out].into_iter()),
             IntOperationIr::Matmul(repr) => Box::new([&repr.out].into_iter()),
             IntOperationIr::IntoFloat(repr) => Box::new([&repr.out].into_iter()),
             IntOperationIr::BitwiseAnd(repr) => Box::new([&repr.out].into_iter()),
@@ -3816,6 +3852,7 @@ impl IntOperationIr {
         let mut output = Vec::new();
 
         match self {
+            IntOperationIr::Arange(_) => {}
             IntOperationIr::Matmul(repr) => {
                 repr.lhs.mark_read_only(nodes, &mut output);
                 repr.rhs.mark_read_only(nodes, &mut output);
@@ -3868,6 +3905,11 @@ impl IntOperationIr {
 
     fn visit_mut(&mut self, v: &mut impl IrVisitorMut) {
         match self {
+            IntOperationIr::Arange(repr) => {
+                v.visit_tensor_mut(&mut repr.out);
+                v.visit_scalar_mut(&mut repr.start);
+                v.visit_scalar_mut(&mut repr.step);
+            }
             IntOperationIr::Matmul(repr) => {
                 v.visit_tensor_mut(&mut repr.lhs);
                 v.visit_tensor_mut(&mut repr.rhs);
@@ -5351,7 +5393,7 @@ pub struct HardSigmoidOpIr {
 /// Activations are kept in their own enum (rather than smeared across `FloatOperationIr`)
 /// so backends can match a single arm to dispatch the fused implementation, instead of
 /// receiving the function decomposed into 5–20 primitive ops.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize, IntoStaticStr)]
 pub enum ActivationOperationIr {
     /// [relu](burn_backend::ops::ActivationOps::relu).
     Relu(UnaryOpIr),
@@ -5525,6 +5567,29 @@ mod tests {
 
     fn tensor(id: u64) -> TensorIr {
         TensorIr::uninit(TensorId::new(id), Shape::from([2, 2]), DType::F32)
+    }
+
+    #[test]
+    fn a_name_holds_the_inner_variant() {
+        let op = OperationIr::BaseFloat(BaseOperationIr::Permute(PermuteOpIr {
+            input: tensor(1),
+            out: tensor(2),
+            axes: Vec::from([1, 0]),
+        }));
+
+        assert_eq!(op.name(), "BaseFloat::Permute");
+    }
+
+    #[test]
+    fn a_custom_operation_is_named_by_its_id() {
+        let op = OperationIr::Custom(CustomOpIr {
+            id: "fused_rope".to_owned(),
+            inputs: Vec::from([tensor(1)]),
+            outputs: Vec::from([tensor(2)]),
+            scalars: Vec::new(),
+        });
+
+        assert_eq!(op.name(), "Custom::fused_rope");
     }
 
     /// Bumps every visited tensor id by 100 and collects (and rewrites) every visited scalar.

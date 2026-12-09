@@ -1,7 +1,7 @@
 use crate::RouterClient;
-use alloc::sync::Arc;
 use burn_backend::ExecutionError;
 use burn_ir::CapturedGraphId;
+use burn_std::sync::Arc;
 
 /// The [graph primitive](burn_backend::BackendTypes::GraphPrimitive) of the
 /// [router backend](crate::BackendRouter): a graph captured on the backend behind a client's

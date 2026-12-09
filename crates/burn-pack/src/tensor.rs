@@ -3,7 +3,7 @@
 //! [`Tensor`] carries only the format-level information (name, dtype, shape, optional param
 //! id) plus the raw little-endian [`Bytes`]. Keeping the bytes as [`Bytes`] (rather than a
 //! custom buffer type) integrates with the rest of the Burn ecosystem: a reader can hand out
-//! file-backed bytes ([`Bytes::from_file`]) for fast, lazy file-to-GPU transfers.
+//! file-backed bytes for fast, lazy file-to-GPU transfers.
 //!
 //! A tensor's bytes need not exist yet. [`Tensor::deferred`] describes one by its length and
 //! a provider that yields the data on demand, which is what lets [`Writer`](crate::Writer)

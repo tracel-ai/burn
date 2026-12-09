@@ -1,4 +1,5 @@
-//! The matmul family's autotunes: **few-rows**, **many-rows** and **block-scaled**, the races cubek's
+//! The matmul family's autotunes: **few-rows**, **many-rows**, **block-scaled** and
+//! **few-rows-block-scaled**, the races cubek's
 //! selection sends a measured product to ([`MatmulAutotune`](cubek::matmul::kernels::select::MatmulAutotune)).
 //!
 //! Every candidate is a routine of cubek's, at one of its settings. Float and packed products race
@@ -16,12 +17,14 @@
 //! its own tuner, named rather than taken from the module path.
 //!
 //! The block-scaled autotune races only the block-scaled kernel's settings, which all give the
-//! same numbers.
+//! same numbers. The few-rows-block-scaled autotune races the few-rows candidates and those
+//! settings together, for a decode's product of two inputs the block-scaled kernel reads.
 
 mod base;
 mod block_scaled;
 mod candidate;
 mod few_rows;
+mod few_rows_block_scaled;
 mod floor;
 mod many_rows;
 mod packed_candidate;

@@ -119,9 +119,11 @@ per parameter: each parameter's state is decomposed into tensors named `"{param_
 few typed scalar entries kept in the burnpack scalar map (including a `__rank` scalar so the state
 can be reconstructed without inferring rank from tensor shapes).
 
-- `optimizer.to_record()` flattens each parameter's `DynState` into tensors and scalars.
-- `optimizer.load_record(record)` reconstructs the states (no device argument: tensors load on the
-  default device and migrate to each parameter's device on the next step).
+- `optimizer.to_record()` flattens live state into tensors and scalars and includes the recorded
+  state of parameters still waiting for an update.
+- `optimizer.load_record(record)` stores each parameter's recorded state for its first update.
+  `step` restores it on the gradient's device. `step_multi` restores it on the device selected
+  for gradient accumulation and the update.
 
 ### `LrSchedulerRecord` (`burn-optim`)
 

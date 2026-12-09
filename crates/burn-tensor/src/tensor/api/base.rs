@@ -450,9 +450,9 @@ where
 
     /// Transpose the tensor.
     ///
-    /// For a 2D tensor, this is the standard matrix transpose. For `D > 2`, the transpose is
-    /// applied on the last two dimensions. For example, the transpose of a tensor with shape
-    /// `[1, 2, 3, 4]` will have shape `[1, 2, 4, 3]`.
+    /// For a 2D tensor, this is the standard matrix transpose. For `D > 2`, it swaps the last
+    /// two dimensions. For example, a tensor with shape `[1, 2, 3, 4]` becomes `[1, 2, 4, 3]`.
+    /// For a 1D tensor, the transpose is the identity.
     ///
     /// See also [`permute`](Tensor::permute).
     ///
@@ -480,6 +480,9 @@ where
     /// println!("{transposed}");
     /// ```
     pub fn transpose(self) -> Tensor<D, K> {
+        if D == 1 {
+            return self;
+        }
         Tensor::new(K::transpose(self.primitive))
     }
 
@@ -1807,6 +1810,10 @@ where
     /// This is similar to [mask_fill](Tensor::mask_fill), however the value is a tensor instead of
     /// a scalar.
     ///
+    /// # Panics
+    ///
+    /// Panics if the input, mask, and value cannot be broadcast to a common shape.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -1821,6 +1828,11 @@ where
     /// // [[2.0, -2.0, 4.0], [5.0, 2.0, 6.0]]
     /// ```
     pub fn mask_where(self, mask: Tensor<D, Bool>, value: Self) -> Self {
+        check!(TensorCheck::mask_where(
+            &self.shape(),
+            &mask.shape(),
+            &value.shape()
+        ));
         Self::new(K::mask_where(
             self.primitive,
             mask.primitive,
@@ -1832,6 +1844,10 @@ where
     ///
     /// This is similar to [mask_where](Tensor::mask_where), however the value is a scalar instead of
     /// a tensor.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the input and mask cannot be broadcast to a common shape.
     ///
     /// # Example
     ///
@@ -1846,6 +1862,7 @@ where
     /// // [[3.0, -2.0, 3.0], [5.0, 3.0, 6.0]]
     /// ```
     pub fn mask_fill<E: ElementConversion>(self, mask: Tensor<D, Bool>, value: E) -> Self {
+        check!(TensorCheck::Ok.binary_ops_ew_shape::<D>("Mask Fill", &self.shape(), &mask.shape()));
         let value = Scalar::new(value, &self.dtype());
         Self::new(K::mask_fill(self.primitive, mask.primitive, value))
     }
@@ -2175,14 +2192,23 @@ where
         self.clone().try_into_data()
     }
 
-    /// Returns the data of the current tensor.
+    /// Submits an asynchronous read of this tensor and returns a future resolving to its data.
+    ///
+    /// # Guarantees
+    ///
+    /// - The backend read is started on this call before the returned future is polled.
     pub fn into_data_async(
         self,
     ) -> impl Future<Output = Result<TensorData, ExecutionError>> + Send {
         into_data_async_impl(self.primitive, K::KIND)
     }
 
-    /// Returns the data of the current tensor.
+    /// Submits an asynchronous read of this tensor without consuming it and returns a future
+    /// resolving to its data.
+    ///
+    /// # Guarantees
+    ///
+    /// - The backend read is started on this call before the returned future is polled.
     pub fn to_data_async(&self) -> impl Future<Output = Result<TensorData, ExecutionError>> + Send {
         into_data_async_impl(self.primitive.clone(), K::KIND)
     }
@@ -3227,6 +3253,20 @@ where
     }
 }
 
+impl<K> Tensor<1, K>
+where
+    K: Basic,
+{
+    /// Returns the size of the tensor's only dimension, including zero for an empty tensor.
+    #[expect(
+        clippy::len_without_is_empty,
+        reason = "This accessor is shorthand for reading the sole dimension of a rank-1 tensor"
+    )]
+    pub fn len(&self) -> usize {
+        self.dims()[0]
+    }
+}
+
 /// Iterator given by (Tensor::iter_dim).
 pub struct DimIter<const D: usize, K>
 where
@@ -3564,17 +3604,16 @@ where
     }
 }
 
-/// Non-generic outline of `into_data_async`. The public method just calls this
-/// helper, so its monomorphization (per `D`/`K`) is trivial — the heavy async
-/// state-machine code lives here, compiled once inside `burn-tensor`.
-async fn into_data_async_impl(
+/// Non-generic outline of `into_data_async`. Submits the readback synchronously on call and
+/// returns the backend's read future without an extra `async` state machine.
+fn into_data_async_impl(
     primitive: BridgeTensor,
     kind: Kind,
-) -> Result<TensorData, ExecutionError> {
+) -> impl Future<Output = Result<TensorData, ExecutionError>> + Send {
     match kind {
-        Kind::Float => <Float as BasicOps>::into_data_async(primitive).await,
-        Kind::Int => <Int as BasicOps>::into_data_async(primitive).await,
-        Kind::Bool => <Bool as BasicOps>::into_data_async(primitive).await,
+        Kind::Float => <Float as BasicOps>::into_data_async(primitive),
+        Kind::Int => <Int as BasicOps>::into_data_async(primitive),
+        Kind::Bool => <Bool as BasicOps>::into_data_async(primitive),
     }
 }
 
@@ -3832,10 +3871,6 @@ impl<const D: usize, K: Basic> burn_capture::CaptureTensor for Tensor<D, K> {
                 burn_dispatch::BackendTensor::Int(tensor) => tensor.id(),
                 burn_dispatch::BackendTensor::Bool(tensor) => tensor.id(),
                 burn_dispatch::BackendTensor::Quantized(tensor) => tensor.id(),
-                #[cfg(feature = "autodiff")]
-                burn_dispatch::BackendTensor::Autodiff(_) => {
-                    panic!("Capture tensors do not support autodiff")
-                }
             },
             _ => panic!("Tensor is not allocated on CaptureBackend"),
         }
@@ -3851,6 +3886,16 @@ mod tests {
     use crate::quantization::QuantScheme;
 
     use crate::s;
+
+    #[test]
+    fn rank_one_tensor_length() {
+        let device = Device::default();
+        let tensor = Tensor::<1, Bool>::from_data([true, false, false], &device);
+        let empty = Tensor::<1, Bool>::empty([0], &device);
+
+        assert_eq!(tensor.len(), 3);
+        assert_eq!(empty.len(), 0);
+    }
 
     #[test]
     fn scalar_read_returns_shape_error() {

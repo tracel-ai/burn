@@ -64,9 +64,9 @@ dependencies = [
 
 [[package]]
 name = "ahash"
-version = "0.8.14"
+version = "0.8.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54dae3d1d7b8956f3506c4e999a74e77f932a59153ccf38ab8cf96db74bb9dc0"
+checksum = "df3ca8d1551af9c10613a1d38022524dc2ea76206f87b36e9d273bbe8e3e8d05"
 dependencies = [
  "cfg-if",
  "getrandom 0.4.3",
@@ -1271,9 +1271,11 @@ name = "burn-ir"
 version = "0.23.0-pre.3"
 dependencies = [
  "burn-backend",
+ "burn-derive",
  "burn-std",
  "hashbrown 0.17.2",
  "serde",
+ "strum_macros 0.28.0",
 ]
 
 [[package]]
@@ -1400,6 +1402,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "log",
  "portable-atomic",
+ "portable-atomic-util",
  "serde",
  "spin 0.12.3",
 ]
@@ -1414,6 +1417,7 @@ dependencies = [
  "burn-router",
  "burn-std",
  "burn-tensor",
+ "log",
  "smallvec",
 ]
 
@@ -1449,6 +1453,7 @@ dependencies = [
  "derive-new",
  "half",
  "hashbrown 0.17.2",
+ "httpdate",
  "indicatif 0.18.6",
  "num-traits",
  "paste",
@@ -1528,8 +1533,8 @@ dependencies = [
  "systemstat",
  "tempfile",
  "thiserror 2.0.21",
- "tracing-appender",
  "tracing-core",
+ "tracing-log",
  "tracing-subscriber",
  "unicode-width 0.2.3",
 ]
@@ -2312,7 +2317,7 @@ dependencies = [
 [[package]]
 name = "cubecl"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=7266733b54f3f6658ca4e9221943701de6530359#7266733b54f3f6658ca4e9221943701de6530359"
+source = "git+https://github.com/tracel-ai/cubecl?rev=e86912fe4d7375be1b3dbd0835bb5f1dd4234d56#e86912fe4d7375be1b3dbd0835bb5f1dd4234d56"
 dependencies = [
  "cubecl-core",
  "cubecl-cpu",
@@ -2332,7 +2337,7 @@ dependencies = [
 [[package]]
 name = "cubecl-common"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=7266733b54f3f6658ca4e9221943701de6530359#7266733b54f3f6658ca4e9221943701de6530359"
+source = "git+https://github.com/tracel-ai/cubecl?rev=e86912fe4d7375be1b3dbd0835bb5f1dd4234d56#e86912fe4d7375be1b3dbd0835bb5f1dd4234d56"
 dependencies = [
  "bytemuck",
  "cfg_aliases",
@@ -2356,7 +2361,7 @@ dependencies = [
 [[package]]
 name = "cubecl-core"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=7266733b54f3f6658ca4e9221943701de6530359#7266733b54f3f6658ca4e9221943701de6530359"
+source = "git+https://github.com/tracel-ai/cubecl?rev=e86912fe4d7375be1b3dbd0835bb5f1dd4234d56#e86912fe4d7375be1b3dbd0835bb5f1dd4234d56"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -2386,7 +2391,7 @@ dependencies = [
 [[package]]
 name = "cubecl-cpp"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=7266733b54f3f6658ca4e9221943701de6530359#7266733b54f3f6658ca4e9221943701de6530359"
+source = "git+https://github.com/tracel-ai/cubecl?rev=e86912fe4d7375be1b3dbd0835bb5f1dd4234d56#e86912fe4d7375be1b3dbd0835bb5f1dd4234d56"
 dependencies = [
  "bytemuck",
  "cubecl-common",
@@ -2408,7 +2413,7 @@ dependencies = [
 [[package]]
 name = "cubecl-cpu"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=7266733b54f3f6658ca4e9221943701de6530359#7266733b54f3f6658ca4e9221943701de6530359"
+source = "git+https://github.com/tracel-ai/cubecl?rev=e86912fe4d7375be1b3dbd0835bb5f1dd4234d56#e86912fe4d7375be1b3dbd0835bb5f1dd4234d56"
 dependencies = [
  "bytemuck",
  "crossbeam-utils",
@@ -2430,7 +2435,7 @@ dependencies = [
 [[package]]
 name = "cubecl-cuda"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=7266733b54f3f6658ca4e9221943701de6530359#7266733b54f3f6658ca4e9221943701de6530359"
+source = "git+https://github.com/tracel-ai/cubecl?rev=e86912fe4d7375be1b3dbd0835bb5f1dd4234d56#e86912fe4d7375be1b3dbd0835bb5f1dd4234d56"
 dependencies = [
  "bytemuck",
  "cubecl-common",
@@ -2450,7 +2455,7 @@ dependencies = [
 [[package]]
 name = "cubecl-environment"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=7266733b54f3f6658ca4e9221943701de6530359#7266733b54f3f6658ca4e9221943701de6530359"
+source = "git+https://github.com/tracel-ai/cubecl?rev=e86912fe4d7375be1b3dbd0835bb5f1dd4234d56#e86912fe4d7375be1b3dbd0835bb5f1dd4234d56"
 dependencies = [
  "async-channel",
  "backtrace",
@@ -2491,7 +2496,7 @@ dependencies = [
 [[package]]
 name = "cubecl-hip"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=7266733b54f3f6658ca4e9221943701de6530359#7266733b54f3f6658ca4e9221943701de6530359"
+source = "git+https://github.com/tracel-ai/cubecl?rev=e86912fe4d7375be1b3dbd0835bb5f1dd4234d56#e86912fe4d7375be1b3dbd0835bb5f1dd4234d56"
 dependencies = [
  "bytemuck",
  "cubecl-common",
@@ -2524,7 +2529,7 @@ dependencies = [
 [[package]]
 name = "cubecl-ir"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=7266733b54f3f6658ca4e9221943701de6530359#7266733b54f3f6658ca4e9221943701de6530359"
+source = "git+https://github.com/tracel-ai/cubecl?rev=e86912fe4d7375be1b3dbd0835bb5f1dd4234d56#e86912fe4d7375be1b3dbd0835bb5f1dd4234d56"
 dependencies = [
  "bumpalo",
  "cubecl-common",
@@ -2555,7 +2560,7 @@ dependencies = [
 [[package]]
 name = "cubecl-llvm"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=7266733b54f3f6658ca4e9221943701de6530359#7266733b54f3f6658ca4e9221943701de6530359"
+source = "git+https://github.com/tracel-ai/cubecl?rev=e86912fe4d7375be1b3dbd0835bb5f1dd4234d56#e86912fe4d7375be1b3dbd0835bb5f1dd4234d56"
 dependencies = [
  "cc",
  "cubecl-core",
@@ -2575,7 +2580,7 @@ dependencies = [
 [[package]]
 name = "cubecl-macros"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=7266733b54f3f6658ca4e9221943701de6530359#7266733b54f3f6658ca4e9221943701de6530359"
+source = "git+https://github.com/tracel-ai/cubecl?rev=e86912fe4d7375be1b3dbd0835bb5f1dd4234d56#e86912fe4d7375be1b3dbd0835bb5f1dd4234d56"
 dependencies = [
  "darling 0.24.1",
  "derive-new",
@@ -2592,7 +2597,7 @@ dependencies = [
 [[package]]
 name = "cubecl-macros-internal"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=7266733b54f3f6658ca4e9221943701de6530359#7266733b54f3f6658ca4e9221943701de6530359"
+source = "git+https://github.com/tracel-ai/cubecl?rev=e86912fe4d7375be1b3dbd0835bb5f1dd4234d56#e86912fe4d7375be1b3dbd0835bb5f1dd4234d56"
 dependencies = [
  "darling 0.24.1",
  "inflections",
@@ -2604,7 +2609,7 @@ dependencies = [
 [[package]]
 name = "cubecl-metal"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=7266733b54f3f6658ca4e9221943701de6530359#7266733b54f3f6658ca4e9221943701de6530359"
+source = "git+https://github.com/tracel-ai/cubecl?rev=e86912fe4d7375be1b3dbd0835bb5f1dd4234d56#e86912fe4d7375be1b3dbd0835bb5f1dd4234d56"
 dependencies = [
  "block2",
  "bytemuck",
@@ -2628,7 +2633,7 @@ dependencies = [
 [[package]]
 name = "cubecl-monitoring"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=7266733b54f3f6658ca4e9221943701de6530359#7266733b54f3f6658ca4e9221943701de6530359"
+source = "git+https://github.com/tracel-ai/cubecl?rev=e86912fe4d7375be1b3dbd0835bb5f1dd4234d56#e86912fe4d7375be1b3dbd0835bb5f1dd4234d56"
 dependencies = [
  "cfg_aliases",
  "cubecl-ir",
@@ -2641,7 +2646,7 @@ dependencies = [
 [[package]]
 name = "cubecl-opt"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=7266733b54f3f6658ca4e9221943701de6530359#7266733b54f3f6658ca4e9221943701de6530359"
+source = "git+https://github.com/tracel-ai/cubecl?rev=e86912fe4d7375be1b3dbd0835bb5f1dd4234d56#e86912fe4d7375be1b3dbd0835bb5f1dd4234d56"
 dependencies = [
  "cubecl-common",
  "cubecl-environment",
@@ -2662,7 +2667,7 @@ dependencies = [
 [[package]]
 name = "cubecl-runtime"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=7266733b54f3f6658ca4e9221943701de6530359#7266733b54f3f6658ca4e9221943701de6530359"
+source = "git+https://github.com/tracel-ai/cubecl?rev=e86912fe4d7375be1b3dbd0835bb5f1dd4234d56#e86912fe4d7375be1b3dbd0835bb5f1dd4234d56"
 dependencies = [
  "bytemuck",
  "cfg-if",
@@ -2693,7 +2698,7 @@ dependencies = [
 [[package]]
 name = "cubecl-server"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=7266733b54f3f6658ca4e9221943701de6530359#7266733b54f3f6658ca4e9221943701de6530359"
+source = "git+https://github.com/tracel-ai/cubecl?rev=e86912fe4d7375be1b3dbd0835bb5f1dd4234d56#e86912fe4d7375be1b3dbd0835bb5f1dd4234d56"
 dependencies = [
  "bytemuck",
  "cfg-if",
@@ -2721,7 +2726,7 @@ dependencies = [
 [[package]]
 name = "cubecl-spirv"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=7266733b54f3f6658ca4e9221943701de6530359#7266733b54f3f6658ca4e9221943701de6530359"
+source = "git+https://github.com/tracel-ai/cubecl?rev=e86912fe4d7375be1b3dbd0835bb5f1dd4234d56#e86912fe4d7375be1b3dbd0835bb5f1dd4234d56"
 dependencies = [
  "bitflags 2.13.2",
  "cubecl-common",
@@ -2744,7 +2749,7 @@ dependencies = [
 [[package]]
 name = "cubecl-std"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=7266733b54f3f6658ca4e9221943701de6530359#7266733b54f3f6658ca4e9221943701de6530359"
+source = "git+https://github.com/tracel-ai/cubecl?rev=e86912fe4d7375be1b3dbd0835bb5f1dd4234d56#e86912fe4d7375be1b3dbd0835bb5f1dd4234d56"
 dependencies = [
  "cubecl-common",
  "cubecl-core",
@@ -2761,7 +2766,7 @@ dependencies = [
 [[package]]
 name = "cubecl-tile"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=7266733b54f3f6658ca4e9221943701de6530359#7266733b54f3f6658ca4e9221943701de6530359"
+source = "git+https://github.com/tracel-ai/cubecl?rev=e86912fe4d7375be1b3dbd0835bb5f1dd4234d56#e86912fe4d7375be1b3dbd0835bb5f1dd4234d56"
 dependencies = [
  "cubecl-core",
  "cubecl-ir",
@@ -2775,7 +2780,7 @@ dependencies = [
 [[package]]
 name = "cubecl-wgpu"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=7266733b54f3f6658ca4e9221943701de6530359#7266733b54f3f6658ca4e9221943701de6530359"
+source = "git+https://github.com/tracel-ai/cubecl?rev=e86912fe4d7375be1b3dbd0835bb5f1dd4234d56#e86912fe4d7375be1b3dbd0835bb5f1dd4234d56"
 dependencies = [
  "ash",
  "bytemuck",
@@ -2809,7 +2814,7 @@ dependencies = [
 [[package]]
 name = "cubecl-zspace"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=7266733b54f3f6658ca4e9221943701de6530359#7266733b54f3f6658ca4e9221943701de6530359"
+source = "git+https://github.com/tracel-ai/cubecl?rev=e86912fe4d7375be1b3dbd0835bb5f1dd4234d56#e86912fe4d7375be1b3dbd0835bb5f1dd4234d56"
 dependencies = [
  "serde",
  "smallvec",
@@ -2818,7 +2823,7 @@ dependencies = [
 [[package]]
 name = "cubek"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=69deb8e47c84e5bc0279f45151ccf425174a829c#69deb8e47c84e5bc0279f45151ccf425174a829c"
+source = "git+https://github.com/tracel-ai/cubek?rev=420973465b61af0d6a7149f8df9177da102268db#420973465b61af0d6a7149f8df9177da102268db"
 dependencies = [
  "cubecl",
  "cubek-attention",
@@ -2840,7 +2845,7 @@ dependencies = [
 [[package]]
 name = "cubek-attention"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=69deb8e47c84e5bc0279f45151ccf425174a829c#69deb8e47c84e5bc0279f45151ccf425174a829c"
+source = "git+https://github.com/tracel-ai/cubek?rev=420973465b61af0d6a7149f8df9177da102268db#420973465b61af0d6a7149f8df9177da102268db"
 dependencies = [
  "bytemuck",
  "cubecl",
@@ -2855,7 +2860,7 @@ dependencies = [
 [[package]]
 name = "cubek-attention-backward"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=69deb8e47c84e5bc0279f45151ccf425174a829c#69deb8e47c84e5bc0279f45151ccf425174a829c"
+source = "git+https://github.com/tracel-ai/cubek?rev=420973465b61af0d6a7149f8df9177da102268db#420973465b61af0d6a7149f8df9177da102268db"
 dependencies = [
  "cubecl",
  "cubek-matmul",
@@ -2867,7 +2872,7 @@ dependencies = [
 [[package]]
 name = "cubek-convolution"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=69deb8e47c84e5bc0279f45151ccf425174a829c#69deb8e47c84e5bc0279f45151ccf425174a829c"
+source = "git+https://github.com/tracel-ai/cubek?rev=420973465b61af0d6a7149f8df9177da102268db#420973465b61af0d6a7149f8df9177da102268db"
 dependencies = [
  "bytemuck",
  "cubecl",
@@ -2883,7 +2888,7 @@ dependencies = [
 [[package]]
 name = "cubek-fft"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=69deb8e47c84e5bc0279f45151ccf425174a829c#69deb8e47c84e5bc0279f45151ccf425174a829c"
+source = "git+https://github.com/tracel-ai/cubek?rev=420973465b61af0d6a7149f8df9177da102268db#420973465b61af0d6a7149f8df9177da102268db"
 dependencies = [
  "cubecl",
  "thiserror 2.0.21",
@@ -2892,7 +2897,7 @@ dependencies = [
 [[package]]
 name = "cubek-interpolate"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=69deb8e47c84e5bc0279f45151ccf425174a829c#69deb8e47c84e5bc0279f45151ccf425174a829c"
+source = "git+https://github.com/tracel-ai/cubek?rev=420973465b61af0d6a7149f8df9177da102268db#420973465b61af0d6a7149f8df9177da102268db"
 dependencies = [
  "cubecl",
  "cubecl-common",
@@ -2906,7 +2911,7 @@ dependencies = [
 [[package]]
 name = "cubek-matmul"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=69deb8e47c84e5bc0279f45151ccf425174a829c#69deb8e47c84e5bc0279f45151ccf425174a829c"
+source = "git+https://github.com/tracel-ai/cubek?rev=420973465b61af0d6a7149f8df9177da102268db#420973465b61af0d6a7149f8df9177da102268db"
 dependencies = [
  "cubecl",
  "cubecl-common",
@@ -2921,7 +2926,7 @@ dependencies = [
 [[package]]
 name = "cubek-microkernel"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=69deb8e47c84e5bc0279f45151ccf425174a829c#69deb8e47c84e5bc0279f45151ccf425174a829c"
+source = "git+https://github.com/tracel-ai/cubek?rev=420973465b61af0d6a7149f8df9177da102268db#420973465b61af0d6a7149f8df9177da102268db"
 dependencies = [
  "cubecl",
  "cubek-std",
@@ -2931,7 +2936,7 @@ dependencies = [
 [[package]]
 name = "cubek-pool"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=69deb8e47c84e5bc0279f45151ccf425174a829c#69deb8e47c84e5bc0279f45151ccf425174a829c"
+source = "git+https://github.com/tracel-ai/cubek?rev=420973465b61af0d6a7149f8df9177da102268db#420973465b61af0d6a7149f8df9177da102268db"
 dependencies = [
  "cubecl",
  "cubecl-common",
@@ -2943,7 +2948,7 @@ dependencies = [
 [[package]]
 name = "cubek-quant"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=69deb8e47c84e5bc0279f45151ccf425174a829c#69deb8e47c84e5bc0279f45151ccf425174a829c"
+source = "git+https://github.com/tracel-ai/cubek?rev=420973465b61af0d6a7149f8df9177da102268db#420973465b61af0d6a7149f8df9177da102268db"
 dependencies = [
  "cubecl",
  "cubecl-common",
@@ -2955,7 +2960,7 @@ dependencies = [
 [[package]]
 name = "cubek-random"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=69deb8e47c84e5bc0279f45151ccf425174a829c#69deb8e47c84e5bc0279f45151ccf425174a829c"
+source = "git+https://github.com/tracel-ai/cubek?rev=420973465b61af0d6a7149f8df9177da102268db#420973465b61af0d6a7149f8df9177da102268db"
 dependencies = [
  "cubecl",
  "cubecl-common",
@@ -2971,7 +2976,7 @@ dependencies = [
 [[package]]
 name = "cubek-reduce"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=69deb8e47c84e5bc0279f45151ccf425174a829c#69deb8e47c84e5bc0279f45151ccf425174a829c"
+source = "git+https://github.com/tracel-ai/cubek?rev=420973465b61af0d6a7149f8df9177da102268db#420973465b61af0d6a7149f8df9177da102268db"
 dependencies = [
  "cubecl",
  "cubek-microkernel",
@@ -2984,7 +2989,7 @@ dependencies = [
 [[package]]
 name = "cubek-rms-norm"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=69deb8e47c84e5bc0279f45151ccf425174a829c#69deb8e47c84e5bc0279f45151ccf425174a829c"
+source = "git+https://github.com/tracel-ai/cubek?rev=420973465b61af0d6a7149f8df9177da102268db#420973465b61af0d6a7149f8df9177da102268db"
 dependencies = [
  "cubecl",
  "cubek-matmul",
@@ -2996,11 +3001,12 @@ dependencies = [
 [[package]]
 name = "cubek-std"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=69deb8e47c84e5bc0279f45151ccf425174a829c#69deb8e47c84e5bc0279f45151ccf425174a829c"
+source = "git+https://github.com/tracel-ai/cubek?rev=420973465b61af0d6a7149f8df9177da102268db#420973465b61af0d6a7149f8df9177da102268db"
 dependencies = [
  "cubecl",
  "cubecl-common",
  "cubecl-environment",
+ "cubecl-ir",
  "log",
  "serde",
 ]
@@ -3008,7 +3014,7 @@ dependencies = [
 [[package]]
 name = "cubek-swiglu"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=69deb8e47c84e5bc0279f45151ccf425174a829c#69deb8e47c84e5bc0279f45151ccf425174a829c"
+source = "git+https://github.com/tracel-ai/cubek?rev=420973465b61af0d6a7149f8df9177da102268db#420973465b61af0d6a7149f8df9177da102268db"
 dependencies = [
  "cubecl",
  "cubek-matmul",
@@ -3915,6 +3921,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "external-backend"
+version = "0.23.0-pre.3"
+dependencies = [
+ "burn",
+ "burn-flex",
+]
+
+[[package]]
 name = "fake"
 version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4168,9 +4182,9 @@ checksum = "53c0fa8157de1303bfffdaa1cc2a673bfffb60102f76b0ef4441659124373fed"
 
 [[package]]
 name = "futures-lite"
-version = "2.6.1"
+version = "2.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f78e10609fe0e0b3f4157ffab1876319b5b0db102a2c60dc4626306dc46b44ad"
+checksum = "28aadd44bf60a243dd4f49b467a5ff30fee9e4dbaed326795d433ffa8a561730"
 dependencies = [
  "fastrand",
  "futures-core",
@@ -5368,9 +5382,9 @@ checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
 
 [[package]]
 name = "iroh"
-version = "1.5.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40ac5d8330439176254581b6db4bc6f1d947d7cc741fda4e04b96d758addf1db"
+checksum = "b47ccc5094758ea037a2b87086a36f8f1964b64a0088b3e7e01533f290f7b6ad"
 dependencies = [
  "backon",
  "blake3",
@@ -5417,9 +5431,9 @@ dependencies = [
 
 [[package]]
 name = "iroh-base"
-version = "1.5.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eff8f9146946feac461ef2e5fcf7b4b795eff44958ef6faa85cba3cecea62ab3"
+checksum = "0129286688a3e9430d7c57fd7e9804e02132b1cb4df3d28f70c465aaf569b5a6"
 dependencies = [
  "curve25519-dalek",
  "data-encoding",
@@ -5437,9 +5451,9 @@ dependencies = [
 
 [[package]]
 name = "iroh-dns"
-version = "1.5.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2cf4ac424ab7e13357c7bff7b6320b865e6ffc2320d726b58d1c8162f52a1406"
+checksum = "2f8e73718589963ca7b990c12607742b3c49898acd76daa2a0d601e492c575ab"
 dependencies = [
  "arc-swap",
  "cfg_aliases",
@@ -5495,9 +5509,9 @@ dependencies = [
 
 [[package]]
 name = "iroh-relay"
-version = "1.5.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aef6e9c979c78b0dadf6a2aac4ff629c4ffb91ec34586275673524248dc72f55"
+checksum = "4fe759bdaf2395995b4ae7411c8a6cd2e80cf52da9bb346cccc743228593d0f6"
 dependencies = [
  "blake3",
  "bytes",
@@ -6400,13 +6414,14 @@ dependencies = [
 
 [[package]]
 name = "n0-watcher"
-version = "1.0.0"
+version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbc618745ad0b7414b149d0517ad8b5573b2fb4d4e2717add3d2446ce1fdd826"
+checksum = "64bf1ecb076a87e0e3f5edcf726e7d29e788c273bb0161ba30666b53f085906c"
 dependencies = [
  "derive_more",
  "n0-error",
  "n0-future",
+ "slotmap",
 ]
 
 [[package]]
@@ -6494,9 +6509,9 @@ dependencies = [
 
 [[package]]
 name = "netdev"
-version = "0.47.0"
+version = "0.48.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "98a4d13f8061600697d721c5fd45262aba533a7d4a7670e7c64fd02d68e4a9fb"
+checksum = "f5d2d03a8549713c9017d647eeb25c7e472c3fdb5ee35da3c2060c1b604b8ae8"
 dependencies = [
  "block2",
  "dispatch2",
@@ -6565,9 +6580,9 @@ dependencies = [
 
 [[package]]
 name = "netwatch"
-version = "0.20.2"
+version = "0.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2acf7a1ca9205d7c1fc9a1595193a8cbaa7537b4a07dca93c6ae3de7c8d0e597"
+checksum = "e3e277344dc7e07c1e91ed254bf5cbc944feb2ab523caa9a7067de21ac6a0c18"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -6679,9 +6694,9 @@ checksum = "0676bb32a98c1a483ce53e500a81ad9c3d5b3f7c920c28c24e9cb0980d0b5bc8"
 
 [[package]]
 name = "noq"
-version = "1.5.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c2cf8bf3b78c2684a8485782c3357344416f264050f8d08a06c45c4642d87a2"
+checksum = "916613ad7057fd36e8a120f720b61c72e3680b78e7be614c09a89149129833b6"
 dependencies = [
  "bytes",
  "cfg_aliases",
@@ -6701,9 +6716,9 @@ dependencies = [
 
 [[package]]
 name = "noq-proto"
-version = "1.5.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "afb15c81d1f9b529d0c1f5095ee2e799eca9f361aa5f712424e758ce90f825d3"
+checksum = "caa60875afd25ee7507525f76707a88aa2c2d05a0da0bd06f53d82317847450a"
 dependencies = [
  "aes-gcm",
  "bytes",
@@ -6720,7 +6735,6 @@ dependencies = [
  "rustls-pki-types",
  "rustls-platform-verifier",
  "slab",
- "sorted-index-buffer",
  "thiserror 2.0.21",
  "tinyvec",
  "tracing",
@@ -6729,9 +6743,9 @@ dependencies = [
 
 [[package]]
 name = "noq-udp"
-version = "1.5.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "716df6621d528211d75608903c0dd54bee78745444cdcbb791bcfbc55717a29f"
+checksum = "347908018c1d53a09dc2ba512d74414e030f45c791467b69dae6b1aead2160dc"
 dependencies = [
  "cfg_aliases",
  "libc",
@@ -7493,9 +7507,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkcs8"
@@ -9265,9 +9279,9 @@ dependencies = [
 
 [[package]]
 name = "rstest"
-version = "0.29.0"
+version = "0.29.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1493d41b35c0ca33433425bd25fc76f9595f2d6031727bc54a86317d73974f05"
+checksum = "ddccc32d6bd1be19116efd2c550447d9bfc8f1751afa298ca10b97cf843dbcc7"
 dependencies = [
  "futures-timer",
  "futures-util",
@@ -9276,9 +9290,9 @@ dependencies = [
 
 [[package]]
 name = "rstest_macros"
-version = "0.29.0"
+version = "0.29.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05c7b2f315394a42e73034681345115eaa5ee454617c3f7bf802dab2a5c02f6c"
+checksum = "25018259fbc1cbcb0d01b5b3bc2296c1bbe2e20d0e72efe81dde11e860b7e3b4"
 dependencies = [
  "cfg-if",
  "glob",
@@ -9700,9 +9714,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -10062,12 +10076,6 @@ name = "softaes"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c4fdfe13e1c42e45f497416afb8dc4e783bf0e25b7be9077c1c77c5fb14cb998"
-
-[[package]]
-name = "sorted-index-buffer"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ea06cc588e43c632923a55450401b8f25e628131571d4e1baea1bdfdb2b5ed06"
 
 [[package]]
 name = "spez"
@@ -10592,9 +10600,9 @@ dependencies = [
 
 [[package]]
 name = "textdistance"
-version = "1.1.1"
+version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa672c55ab69f787dbc9126cc387dbe57fdd595f585e4524cf89018fa44ab819"
+checksum = "532cbb774382eea9ffe11f3af24901c969bee04f3b573d70bdaa18fd3a53799d"
 
 [[package]]
 name = "textplots"
@@ -10793,27 +10801,30 @@ dependencies = [
 
 [[package]]
 name = "tokio-rustls-acme"
-version = "0.10.0"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "14303ebe76ff697adc251341c800c56e7a6a15c53dcd6e45986dbc291e2ae9a4"
+checksum = "e2e2a210c9601ec39aded15a23beba9b2a7be8a41b6615798a20892cac3562e8"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
- "futures",
- "log",
+ "futures-core",
+ "n0-future",
  "num-bigint",
  "pem",
- "proc-macro2",
  "rcgen",
  "reqwest 0.13.5",
  "ring",
  "rustls",
+ "rustls-webpki",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "time",
  "tokio",
  "tokio-rustls",
+ "tracing",
+ "url",
  "webpki-roots 1.0.10",
  "x509-parser",
 ]
@@ -12854,9 +12865,9 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "9.8.2"
+version = "9.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d8dbe089cf6b0448b78f5fc50139ab5aaa40d08ac07cdc1baf2c13add35fcce"
+checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
 dependencies = [
  "constant_time_eq",
  "crc32fast",
