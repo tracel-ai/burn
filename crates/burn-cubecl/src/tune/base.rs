@@ -51,7 +51,7 @@
 //!   any key arrives, and what moves with the shape is the candidates'
 //!   priority.
 
-use super::priority::PriorityResolver;
+use super::priority_resolver::PriorityResolver;
 use super::roofline::{Bounded, ReadCold};
 use super::{CandidatePriority, GroupPriority, Roofline, TuneCandidate};
 use core::fmt::Display;
