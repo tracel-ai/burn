@@ -292,15 +292,15 @@ jobs:
       - name: Metal with fusion
         if: matrix.suite == 'fusion'
         env:
-          BURN_CI_AUTOTUNE_CANDIDATES: "2"
+          BURN_CI_AUTOTUNE_CANDIDATES: "1"
           CUBECL_AUTOTUNE_CACHE: "0"
         run: |
           # Limit speculative compilation to the candidate budget. Keep the backend
           # tests' bounds validation and skip writing the full shader source.
-          printf '[compilation]\nparallelism = 2\n' > cubecl.toml
+          printf '[compilation]\nparallelism = 1\n' > cubecl.toml
           config=crates/burn-backend-tests/cubecl.toml
           awk '
-            /^\[compilation\]$/ { print; print "parallelism = 2"; next }
+            /^\[compilation\]$/ { print; print "parallelism = 1"; next }
             /^logger = .*level = "full"/ { sub(/"full"/, "\"disabled\"") }
             { print }
           ' "$config" > "$RUNNER_TEMP/backend-tests-cubecl.toml"
