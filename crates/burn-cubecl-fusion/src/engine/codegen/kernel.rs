@@ -253,6 +253,7 @@ fn fuse(
             FuseOp::Sqrt(op) => sqrt::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::IsNan(op) => is_nan::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::BoolOr(op) => bool_or::<N>(inputs, outputs, locals, pos, op, config),
+            FuseOp::Sign(op) => sign::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::Abs(op) => abs::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::Log(op) => log::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::Log1p(op) => log1p::<E, N>(inputs, outputs, locals, pos, op, config),
@@ -1218,6 +1219,38 @@ fn fmod_vector<F: Float, N: Size>(lhs: Vector<F, N>, rhs: Vector<F, N>) -> Vecto
     select_many(Vector::is_inf(rhs), inf_divisor, lhs % rhs)
 }
 
+const F32_MAGNITUDE_MASK: u32 = 0x7fff_ffff;
+const F32_INFINITY_BITS: u32 = f32::INFINITY.to_bits();
+
+/// Returns ±1 for nonzero numbers and zero for either signed zero or NaN.
+#[cube]
+fn sign_vector<F: Float, N: Size>(input: Vector<F, N>) -> Vector<F, N> {
+    let zero = Vector::new(F::new(0.0));
+    let one = Vector::new(F::new(1.0));
+    let minus_one = Vector::new(F::new(-1.0));
+
+    let dtype = elem_type_of::<F>().comptime();
+    if comptime!(matches!(
+        dtype,
+        ElemType::Float(FloatKind::F32 | FloatKind::Flex32)
+    )) {
+        // Floating-point comparisons may flush subnormals to zero on WebGPU.
+        let bits = Vector::<u32, N>::reinterpret(input);
+        let magnitude = bits & Vector::new(F32_MAGNITUDE_MASK);
+        let nonzero = magnitude.not_equal(&Vector::new(0u32));
+        let non_nan = magnitude.less_equal(&Vector::new(F32_INFINITY_BITS));
+        let negative = bits.greater_than(&Vector::new(F32_MAGNITUDE_MASK));
+        select_many(
+            nonzero.vec_and(non_nan),
+            select_many(negative, minus_one, one),
+            zero,
+        )
+    } else {
+        let sign = select_many(input.less_than(&zero), minus_one, zero);
+        select_many(input.greater_than(&zero), one, sign)
+    }
+}
+
 unary_func!(is_nan, Vector::<C, N>::is_nan, Float);
 unary_func!(exp, Vector::<C, N>::exp, Float);
 unary_func!(log, Vector::<C, N>::ln, Float);
@@ -1228,6 +1261,7 @@ unary_func!(sin, Vector::<C, N>::sin, Float);
 unary_func!(tanh, Vector::<C, N>::tanh, Float);
 unary_func!(erf, Vector::<C, N>::erf, Float);
 unary_func!(recip, Vector::<C, N>::recip, Float);
+unary_func!(sign, sign_vector::<C, N>, Float);
 unary_func!(abs, Vector::<C, N>::abs, Numeric);
 
 #[cfg(test)]
