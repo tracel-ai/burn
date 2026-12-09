@@ -219,6 +219,7 @@ pub enum FuseOp {
         step: FuseArg,
         out: FuseArg,
     },
+    Sign(UnaryFuseArgs),
 }
 
 impl Display for FuseOp {
@@ -233,6 +234,7 @@ impl Display for FuseOp {
             FuseOp::IsNan(args) => write!(f, "{} = is_nan({})", args.out, args.input),
             FuseOp::BoolOr(args) => write!(f, "{} = {} || {}", args.out, args.lhs, args.rhs),
             FuseOp::Arange { start, step, out } => write!(f, "{out} = arange({start}, {step})"),
+            FuseOp::Sign(args) => write!(f, "{} = sign({})", args.out, args.input),
             FuseOp::Abs(args) => write!(f, "{} = abs({})", args.out, args.input),
             FuseOp::Exp(args) => write!(f, "{} = exp({})", args.out, args.input),
             FuseOp::Log(args) => write!(f, "{} = log({})", args.out, args.input),
@@ -347,7 +349,7 @@ impl FuseOp {
             FuseOp::Powi(op) => op.lhs.precision().into_elem(),
             FuseOp::IsNan(op) => op.input.precision().into_elem(),
             FuseOp::BoolOr(_) => ElemType::Bool,
-            FuseOp::Abs(op) => op.out.precision().into_elem(),
+            FuseOp::Sign(op) | FuseOp::Abs(op) => op.out.precision().into_elem(),
             FuseOp::Exp(op) => op.out.precision().into_elem(),
             FuseOp::Log(op) => op.out.precision().into_elem(),
             FuseOp::Log1p(op) => op.out.precision().into_elem(),
@@ -786,7 +788,8 @@ impl FuseOp {
                 binary_fuse_args.out.multi_block_variable(registers);
             }
             FuseOp::Arange { out, .. } => out.multi_block_variable(registers),
-            FuseOp::Abs(unary_fuse_args)
+            FuseOp::Sign(unary_fuse_args)
+            | FuseOp::Abs(unary_fuse_args)
             | FuseOp::IsNan(unary_fuse_args)
             | FuseOp::Exp(unary_fuse_args)
             | FuseOp::Log(unary_fuse_args)

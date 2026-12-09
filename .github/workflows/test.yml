@@ -276,6 +276,8 @@ jobs:
     steps:
       - name: checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
       # --------------------------------------------------------------------------------
       - name: Setup Rust
         uses: tracel-ai/github-actions/install-rust@v12
