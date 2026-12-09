@@ -30,12 +30,17 @@ impl WorkerLimits {
         Self::of_target(&hw.properties.identity.fingerprint)
     }
 
-    /// The limits for the compile target `fingerprint` names (`hip-kernel_gfx1151`, `ptx_sm90`).
+    /// The limits for the compile target `fingerprint` names (`hip-kernel_gfx1151`, `ptx_sm90`,
+    /// `ptx_sm121a`).
     fn of_target(fingerprint: &str) -> Option<Self> {
         if let Some(arch) = fingerprint.strip_prefix("hip-kernel_gfx11") {
             return Some(Self::rdna3(arch));
         }
-        let sm: u32 = fingerprint.strip_prefix("ptx_sm")?.parse().ok()?;
+        let sm: u32 = fingerprint
+            .strip_prefix("ptx_sm")?
+            .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+            .parse()
+            .ok()?;
         Self::nvidia(sm)
     }
 
@@ -65,7 +70,8 @@ impl WorkerLimits {
             80 => (2048, 32, 164, 64),
             86 | 87 => (1536, 16, 100, 128),
             89 => (1536, 24, 100, 128),
-            90 => (2048, 32, 228, 128),
+            90 | 100 => (2048, 32, 228, 128),
+            120 | 121 => (1536, 24, 100, 128),
             _ => return None,
         };
         Some(Self {
@@ -99,6 +105,18 @@ mod tests {
         assert_eq!(
             WorkerLimits::of_target("ptx_sm86").map(|limits| limits.cubes_count),
             Some(16)
+        );
+        assert_eq!(
+            WorkerLimits::of_target("ptx_sm90a").map(|limits| limits.units_count),
+            Some(2048)
+        );
+        assert_eq!(
+            WorkerLimits::of_target("ptx_sm100a").map(|limits| limits.shared_memory_bytes),
+            Some(228 * 1024)
+        );
+        assert_eq!(
+            WorkerLimits::of_target("ptx_sm121a").map(|limits| limits.cubes_count),
+            Some(24)
         );
     }
 
