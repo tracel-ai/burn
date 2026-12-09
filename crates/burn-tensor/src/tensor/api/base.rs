@@ -91,6 +91,33 @@ where
     }
 }
 
+impl<K> Tensor<1, K>
+where
+    K: Basic,
+{
+    /// Returns the length the current 1d tensor. Alias to `dims`.
+    ///
+    /// # Example
+    /// ```rust
+    /// use burn_tensor::Tensor;
+    ///
+    /// let device = Default::default();
+    /// let tensor = Tensor::<1>::from_data([18, 76], &device);
+    /// let len = tensor.len(); // 1
+    /// let dims = tensor.dims(); // [1]
+    ///
+    /// println!("{len:?}");
+    /// ```
+    pub fn len(&self) -> usize {
+        self.dims()[0]
+    }
+
+    /// Returns `true` if the first dimension has a size of zero.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 impl<const D: usize, K> Tensor<D, K>
 where
     K: Basic,
