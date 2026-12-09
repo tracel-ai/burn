@@ -153,9 +153,7 @@ mod tests {
     use crate::tune::Predictor;
     use cubecl::ir::{ElemType, FloatKind};
     use cubecl::quant::scheme::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype};
-    use cubek::matmul::kernels::{
-        MatmulBatching, OperandKey, PlaneShuffleMatmulRoutine,
-    };
+    use cubek::matmul::kernels::{MatmulBatching, OperandKey, PlaneShuffleMatmulRoutine};
     use cubek::std::devices;
     use cubek::std::matmul_dimensions::K;
 
