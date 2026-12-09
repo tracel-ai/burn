@@ -1,3 +1,5 @@
+use std::process::{Command, Output};
+use std::time::Instant;
 use tracel_xtask::{
     prelude::{clap::ValueEnum, *},
     utils::process::run_process,
@@ -286,13 +288,19 @@ fn run_gpu_autotune_tests(runtime: &str, release: bool) -> anyhow::Result<()> {
     )
 }
 
+enum MacosTestSuite {
+    Unfused,
+    Fused,
+    FusedTensorOps,
+}
+
 /// Compile compatible Metal suites together instead of rebuilding their shared GPU stack
 /// for every package. Keep defaults out of the non-fusion group: the WGPU, core, and
 /// vision defaults enable fusion transitively.
 ///
 /// The suites run on wgpu's Metal path: cubecl's own Metal runtime needs Metal 3, which the
 /// GitHub macOS runners' paravirtual device lacks.
-fn handle_macos_tests(release: bool, fusion: bool, test_options: &[&str]) -> anyhow::Result<()> {
+fn handle_macos_tests(release: bool, suite: MacosTestSuite) -> anyhow::Result<()> {
     set_burn_device("wgpu-msl");
 
     let mut packages = vec!["burn-backend-tests", "burn-linalg", "burn-signal"];
@@ -308,7 +316,7 @@ fn handle_macos_tests(release: bool, fusion: bool, test_options: &[&str]) -> any
         "burn-signal/autotune",
     ];
 
-    if !fusion {
+    if matches!(suite, MacosTestSuite::Unfused) {
         return run_test_group(&packages, &features, release, "Metal without fusion");
     }
 
@@ -328,13 +336,67 @@ fn handle_macos_tests(release: bool, fusion: bool, test_options: &[&str]) -> any
         "burn-vision/default",
         "burn-vision/wgpu-msl",
     ]);
+    if matches!(suite, MacosTestSuite::FusedTensorOps) {
+        run_macos_fused_tensor_ops(&packages, &features, release)
+    } else {
+        run_test_group(&packages, &features, release, "Metal with fusion")
+    }
+}
+
+fn run_macos_fused_tensor_ops(
+    packages: &[&str],
+    features: &[&str],
+    release: bool,
+) -> anyhow::Result<()> {
+    const F32_TARGETS: &[&str] = &["--test", "autodiff", "--test", "tensor"];
+    const F16_TARGETS: &[&str] = &["--test", "autodiff_f16", "--test", "tensor_f16"];
+
+    let mut build_targets = vec!["--no-run"];
+    build_targets.extend_from_slice(F32_TARGETS);
+    build_targets.extend_from_slice(F16_TARGETS);
     run_test_group_with_options(
-        &packages,
-        &features,
+        packages,
+        features,
         release,
-        "Metal with fusion",
-        test_options,
-    )
+        "Build fused Metal tensor tests",
+        &build_targets,
+    )?;
+
+    let features = features.join(",");
+    let args = test_group_args(packages, &features, release);
+    let run = |targets: &[&str]| {
+        Command::new("cargo")
+            .args(&args)
+            .args(targets)
+            .env("RUST_TEST_THREADS", "2")
+            .output()
+    };
+
+    // Separate processes keep the two compiler workers available to each precision.
+    // The prebuilt binaries share a Cargo target directory without rebuilding the GPU stack.
+    let started = Instant::now();
+    let (f32, f16) = std::thread::scope(|scope| {
+        let f32 = scope.spawn(|| run(F32_TARGETS));
+        let f16 = run(F16_TARGETS);
+        (f32.join().expect("the f32 Metal test runner panicked"), f16)
+    });
+    println!("Fused Metal tensor tests ran in {:.2?}", started.elapsed());
+    let f32 = report_macos_test_output("Fused Metal f32 tensor and autodiff", f32);
+    let f16 = report_macos_test_output("Fused Metal f16 tensor and autodiff", f16);
+    f32.and(f16)
+}
+
+fn report_macos_test_output(
+    description: &str,
+    result: std::io::Result<Output>,
+) -> anyhow::Result<()> {
+    let output = result?;
+    group!("Tests: {}", description);
+    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    print!("{}", String::from_utf8_lossy(&output.stdout));
+    endgroup!();
+    anyhow::ensure!(output.status.success(), "{description} ({})", output.status);
+    Ok(())
 }
 
 fn run_test_group(
@@ -358,14 +420,7 @@ fn run_test_group_with_options(
         return Ok(());
     }
     let features = features.join(",");
-    let mut args = vec!["test", "--color", "always", "--no-default-features"];
-    for package in packages {
-        args.extend(["-p", package]);
-    }
-    args.extend(["--features", &features]);
-    if release {
-        args.push("--release");
-    }
+    let mut args = test_group_args(packages, &features, release);
     args.extend_from_slice(test_options);
 
     // custom_crates_tests loops over packages and invokes Cargo once per package.
@@ -374,6 +429,18 @@ fn run_test_group_with_options(
     let result = run_process("cargo", &args, None, None, description);
     endgroup!();
     result
+}
+
+fn test_group_args<'a>(packages: &[&'a str], features: &'a str, release: bool) -> Vec<&'a str> {
+    let mut args = vec!["test", "--color", "always", "--no-default-features"];
+    for package in packages {
+        args.extend(["-p", package]);
+    }
+    args.extend(["--features", features]);
+    if release {
+        args.push("--release");
+    }
+    args
 }
 
 const EXCLUDE_CRATES: &[&str] = &[
@@ -639,31 +706,18 @@ pub(crate) fn handle_command(
                 }
                 CiTestType::GithubMacRunner => {
                     run_gpu_autotune_tests("wgpu-msl", args.release)?;
-                    handle_macos_tests(args.release, true, &[])?;
-                    handle_macos_tests(args.release, false, &[])?;
+                    handle_macos_tests(args.release, MacosTestSuite::Fused)?;
+                    handle_macos_tests(args.release, MacosTestSuite::Unfused)?;
                 }
                 CiTestType::GithubMacRunnerFusion => {
-                    handle_macos_tests(args.release, true, &[])?;
+                    handle_macos_tests(args.release, MacosTestSuite::Fused)?;
                 }
                 CiTestType::GithubMacRunnerFusionTensorOps => {
-                    handle_macos_tests(
-                        args.release,
-                        true,
-                        &[
-                            "--test",
-                            "autodiff",
-                            "--test",
-                            "autodiff_f16",
-                            "--test",
-                            "tensor",
-                            "--test",
-                            "tensor_f16",
-                        ],
-                    )?;
+                    handle_macos_tests(args.release, MacosTestSuite::FusedTensorOps)?;
                 }
                 CiTestType::GithubMacRunnerNoFusion => {
                     run_gpu_autotune_tests("wgpu-msl", args.release)?;
-                    handle_macos_tests(args.release, false, &[])?;
+                    handle_macos_tests(args.release, MacosTestSuite::Unfused)?;
                 }
                 CiTestType::GcpCudaRunner => {
                     run_gpu_autotune_tests("cuda", args.release)?;
