@@ -279,4 +279,4 @@ jobs:
           cache-key: stable-macos-standard
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Metal tensor and autodiff tests
-        run: cargo xtask test --release --ci github-mac-runner-standard
+        run: cargo xtask test --release --ci github-mac-runner

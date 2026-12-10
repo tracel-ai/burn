@@ -42,7 +42,7 @@ pub enum CiTestType {
     // Other runners
     GithubRunner,
     /// Fused Metal tensor and autodiff tests for PRs and pushes to main.
-    GithubMacRunnerStandard,
+    GithubMacRunner,
     GithubMacRunnerFusion,
     GithubMacRunnerNoFusion,
     GcpCudaRunner,
@@ -727,7 +727,7 @@ pub(crate) fn handle_command(
                         context.clone(),
                     )?;
                 }
-                CiTestType::GithubMacRunnerStandard => {
+                CiTestType::GithubMacRunner => {
                     run_macos_standard_tests(args.release)?;
                 }
                 CiTestType::GithubMacRunnerFusion => {
