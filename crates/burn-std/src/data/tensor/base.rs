@@ -11,8 +11,8 @@ use crate::distribution::Distribution;
 use crate::element::{Element, ElementConversion};
 use crate::tensor::DType;
 use crate::{
-    AccessError, BoolStore, Bytes, ExecutionError, QuantMode, QuantScheme, QuantValue,
-    QuantizedBytes, Reader, Shape, Writer, bf16, f16, flex32,
+    AccessError, BoolStore, Bytes, ExecutionError, QuantScheme, QuantValue, QuantizedBytes, Reader,
+    Shape, Writer, bf16, f16, flex32,
 };
 
 use serde::{Deserialize, Serialize};
@@ -83,6 +83,10 @@ pub enum DataError {
         /// The quantized storage dtype.
         dtype: DType,
     },
+
+    /// The encoded parts of a quantized tensor do not fit its shape and scheme.
+    #[error(transparent)]
+    QuantizedParts(#[from] crate::tensor::quantization::QuantizedPartsError),
 }
 
 /// Errors that can occur while reading host data from a tensor.
@@ -194,18 +198,35 @@ impl TensorData {
         shape: S,
         scheme: QuantScheme,
         qparams: &[f32],
-        global: Option<f32>,
+        coarser: Option<&[f32]>,
     ) -> Self {
         let shape = shape.into();
         Self::check_data_len(&value, &shape);
 
-        let q_bytes = QuantizedBytes::new(value, shape.clone(), scheme, qparams, global);
+        let q_bytes = QuantizedBytes::new(value, shape.clone(), scheme, qparams, coarser);
 
         Self {
             bytes: q_bytes.bytes,
             shape,
             dtype: DType::QFloat(q_bytes.scheme),
         }
+    }
+
+    /// Creates a quantized tensor data structure from bytes already in the encoding of
+    /// `scheme` (unlike [`TensorData::quantized`] that takes unpacked values as plain Rust types).
+    ///
+    /// # Errors
+    ///
+    /// [`DataError::QuantizedParts`] when a part's length disagrees with `shape` and `scheme`.
+    pub fn from_quantized_parts<S: Into<Shape>>(
+        codes: Bytes,
+        scales: &[u8],
+        coarser: Option<&[u8]>,
+        shape: S,
+        scheme: QuantScheme,
+    ) -> Result<Self, DataError> {
+        let q_bytes = QuantizedBytes::from_parts(codes, scales, coarser, shape, scheme)?;
+        Self::try_from_bytes(q_bytes.bytes, q_bytes.shape, DType::QFloat(q_bytes.scheme))
     }
 
     /// Creates a new tensor data structure from raw bytes.
@@ -747,7 +768,6 @@ impl core::fmt::Display for TensorData {
             DType::Bool(BoolStore::U32) => format!("{:?}", self.as_slice::<u32>().unwrap()),
             DType::QFloat(scheme) => match scheme {
                 QuantScheme {
-                    mode: QuantMode::Symmetric,
                     value:
                         QuantValue::Q8F
                         | QuantValue::Q8S
@@ -761,15 +781,19 @@ impl core::fmt::Display for TensorData {
                     format!("{:?} {scheme:?}", self.iter::<i8>().collect::<Vec<_>>())
                 },
                 QuantScheme {
-                        mode: QuantMode::Symmetric,
                         value:
-                            QuantValue::E4M3 | QuantValue::E5M2 | QuantValue::E2M1,
+                            QuantValue::E4M3
+                            | QuantValue::E5M2
+                            | QuantValue::E2M1
+                            | QuantValue::F32
+                            | QuantValue::F16
+                            | QuantValue::BF16,
                         ..
                     } => {
                         format!("<float-quantized> {scheme:?}")
                     }
                 QuantScheme {
-                    mode: QuantMode::Lookup,
+                    value: QuantValue::Index8 | QuantValue::Index4 | QuantValue::Index2,
                     ..
                 } => {
                     format!("<lookup-quantized> {scheme:?}")
@@ -1269,7 +1293,8 @@ mod tests {
 
     #[test]
     fn try_from_bytes_rejects_blocks_past_the_rank() {
-        let past_rank = QuantScheme::default().per_block([2, 1], crate::ScaleDtype::F32);
+        let past_rank = QuantScheme::default()
+            .with_levels([BlockScale::per_block([2, 1], crate::ScaleDtype::F32)]);
 
         assert!(matches!(
             TensorData::try_from_bytes_vec(vec![0; 8], [1], DType::QFloat(past_rank)),
@@ -1278,12 +1303,22 @@ mod tests {
     }
 
     #[test]
-    fn try_from_bytes_rejects_a_coarser_level_by_row() {
-        let coarser_rows = QuantScheme::mxfp4_row_factored();
+    fn try_from_bytes_takes_a_coarser_level_by_row_at_its_length() {
+        let scheme = QuantScheme::mxfp4_row_factored();
+        let whole = TensorData::quantized(
+            vec![0i8; 2 * 32],
+            [2, 32],
+            scheme,
+            &[1.0, 1.0],
+            Some(&[1.0, 1.0]),
+        );
+        let bytes = whole.as_bytes().to_vec();
+        let short = bytes[..bytes.len() - 1].to_vec();
 
+        assert!(TensorData::try_from_bytes_vec(bytes, [2, 32], DType::QFloat(scheme)).is_ok());
         assert!(matches!(
-            TensorData::try_from_bytes_vec(vec![0; 8], [1], DType::QFloat(coarser_rows)),
-            Err(DataError::InvalidQuantizedLayout { .. })
+            TensorData::try_from_bytes_vec(short, [2, 32], DType::QFloat(scheme)),
+            Err(DataError::InvalidByteLength { .. })
         ));
     }
 
@@ -1328,7 +1363,7 @@ mod tests {
 
         let per_block = QuantScheme::default()
             .with_store(QuantStore::Native)
-            .per_block([2], crate::ScaleDtype::F32);
+            .with_levels([BlockScale::per_block([2], crate::ScaleDtype::F32)]);
         let empty = TensorData::quantized(Vec::<i8>::new(), [0], per_block, &[], None);
         let (bytes, shape, dtype) = empty.into_parts();
         assert!(bytes.is_empty());
@@ -1396,30 +1431,24 @@ mod tests {
         use alloc::boxed::Box;
 
         #[derive(Debug)]
-        struct FailingController;
+        struct FailingProvider;
 
-        impl AllocationController for FailingController {
-            fn alloc_align(&self) -> usize {
-                align_of::<f32>()
+        impl MemoryProvider for FailingProvider {
+            fn facts(&self) -> MemoryFacts {
+                MemoryFacts {
+                    align_bytes: align_of::<f32>(),
+                    capacity_bytes: size_of::<f32>(),
+                    property: AllocationProperty::Other,
+                    may_alias_mutable_storage: false,
+                    detach_align_bytes: None,
+                }
             }
 
-            fn property(&self) -> AllocationProperty {
-                AllocationProperty::Other
-            }
-
-            fn capacity(&self) -> usize {
-                size_of::<f32>()
-            }
-
-            fn may_alias_mutable_storage(&self) -> bool {
-                false
-            }
-
-            fn memory(&self, _policy: AccessPolicy) -> Result<&[MaybeUninit<u8>], AccessError> {
+            fn provide(&self, _policy: AccessPolicy) -> Result<&[MaybeUninit<u8>], AccessError> {
                 Err(AccessError::Read("test read failure".into()))
             }
 
-            unsafe fn memory_mut(
+            unsafe fn provide_mut(
                 &mut self,
                 _policy: AccessPolicy,
             ) -> Result<&mut [MaybeUninit<u8>], AccessError> {
@@ -1427,9 +1456,8 @@ mod tests {
             }
         }
 
-        // SAFETY: The controller never exposes its inaccessible storage as initialized memory.
-        let bytes =
-            unsafe { Bytes::from_controller(Box::new(FailingController), size_of::<f32>()) };
+        // SAFETY: The provider never serves its inaccessible storage, nor hands it over.
+        let bytes = unsafe { Bytes::from_provider(Box::new(FailingProvider), size_of::<f32>()) };
         let data = TensorData::from_bytes(bytes, [1], DType::F32);
 
         assert!(matches!(

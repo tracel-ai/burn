@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use burn_backend::ops::{ActivationOps, ConvOptions, FloatTensorOps, ModuleOps, QTensorOps};
 use burn_backend::quantization::QuantScheme;
-use burn_backend::{FloatDType, TensorData, TensorPrimitive};
+use burn_backend::{DType, FloatDType, TensorData, TensorPrimitive};
 use burn_flex::{Flex, FlexTensor};
 use burn_std::{AllocationError, BoolDType, BufferAllocator, FromGlobalAlloc};
 
@@ -207,6 +207,7 @@ fn infer(inputs: Inputs, outputs: &mut Vec<FlexTensor>) {
     let q_product = match Flex::q_matmul(
         TensorPrimitive::Float(w1),
         TensorPrimitive::QFloat(Flex::q_transpose(quantized)),
+        DType::F32,
     ) {
         TensorPrimitive::Float(tensor) => tensor,
         TensorPrimitive::QFloat(tensor) => Flex::dequantize(tensor, FloatDType::F32),

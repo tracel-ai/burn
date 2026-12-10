@@ -4,11 +4,11 @@
 use super::MatmulAutotuneGroups;
 use super::candidate::MatmulTuneCandidate;
 use super::packed_candidate::MatmulPackedTuneCandidate;
-use super::{block_scaled, few_rows, many_rows};
+use super::{block_scaled, few_rows, few_rows_block_scaled, many_rows};
 use crate::tune::{CandidatePriority, Predictor, TuneCandidate};
 use cubecl::features::MmaConfig;
 use cubecl::ir::{ElemType, FloatKind};
-use cubecl::quant::scheme::{QuantScheme, QuantStore, QuantValue, ScaleDtype};
+use cubecl::quant::scheme::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype};
 use cubecl::tile::Dimension;
 use cubek::matmul::kernels::select::problem::OperandKind;
 use cubek::matmul::kernels::{
@@ -111,7 +111,7 @@ mod few_rows_candidates {
     fn quantized_key(m: usize, n: usize, k: usize) -> MatmulTuneKey {
         let scheme = QuantScheme::default()
             .with_value(QuantValue::Q4S)
-            .per_block([32, 1], ScaleDtype::F16)
+            .with_levels([BlockScale::per_block([32, 1], ScaleDtype::F16)])
             .with_store(QuantStore::PackedU32(1));
         MatmulTuneKey::new(
             F16,
@@ -197,7 +197,7 @@ fn q4() -> OperandKind {
     OperandKind::Quantized(
         QuantScheme::default()
             .with_value(QuantValue::E2M1)
-            .per_block([16, 1], ScaleDtype::F16)
+            .with_levels([BlockScale::per_block([16, 1], ScaleDtype::F16)])
             .with_store(QuantStore::PackedU32(1)),
     )
 }
@@ -296,6 +296,10 @@ fn render_all() -> String {
                 "block-scaled",
                 block_scaled::candidates(Predictor::described(hw.clone()), groups),
             ),
+            (
+                "few-rows-block-scaled",
+                few_rows_block_scaled::candidates(Predictor::described(hw.clone()), groups),
+            ),
         ] {
             out.push_str(&format!(
                 "{autotune}: {} candidates, checksum {}\n",
@@ -328,7 +332,7 @@ fn a_race_runs_on_the_calls_buffers() {
     use crate::CubeDevice;
     use cubecl::CubeTuneId;
     use cubek::matmul::kernels::plan::{MatmulCall, MatmulCallInput};
-    use cubek::matmul::kernels::tensor::{PlainTensor, StoredTensor};
+    use cubek::matmul::kernels::tensor::{PlainTensor, StoredRead};
 
     let device = CubeDevice::default();
     let client = device.client();
@@ -353,9 +357,9 @@ fn a_race_runs_on_the_calls_buffers() {
         MatmulAutotuneGroups::default(),
     );
     let raced = tunables.generate_inputs(&call.key(), &call);
-    let memory = |input: &MatmulCallInput| match &input.tensor {
-        StoredTensor::Plain(tensor) => tensor.binding.handle.memory.id(),
-        StoredTensor::Scaled(_) | StoredTensor::Packed(_) => unreachable!("a float call"),
+    let memory = |input: &MatmulCallInput| match input.tensor.read() {
+        StoredRead::Float => input.tensor.values().binding.handle.memory.id(),
+        StoredRead::ScalesAlong(_) | StoredRead::Blocks(_) => unreachable!("a float call"),
     };
     assert_eq!(memory(&raced.lhs), memory(&call.lhs));
     assert_eq!(memory(&raced.rhs), memory(&call.rhs));

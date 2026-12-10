@@ -90,7 +90,7 @@ where
 ///
 /// ## Range Types
 ///
-/// All standard Rust range types are supported:
+/// All standard Rust range types are supported, including the copyable types in `core::range`:
 /// * **`a..b`** - From `a` (inclusive) to `b` (exclusive)
 /// * **`a..=b`** - From `a` to `b` (both inclusive)
 /// * **`a..`** - From `a` to the end
@@ -539,7 +539,7 @@ fn convert_signed_index(index: isize, size: usize) -> usize {
 fn handle_signed_inclusive_end(end: isize) -> Option<isize> {
     match end {
         -1 => None,
-        end => Some(end + 1),
+        end => end.checked_add(1),
     }
 }
 
@@ -600,6 +600,30 @@ impl From<RangeFull> for Slice {
             end: None,
             step: 1,
         }
+    }
+}
+
+impl<I: AsIndex> From<core::range::Range<I>> for Slice {
+    fn from(range: core::range::Range<I>) -> Self {
+        Self::from(Range::from(range))
+    }
+}
+
+impl<I: AsIndex + Copy> From<core::range::RangeInclusive<I>> for Slice {
+    fn from(range: core::range::RangeInclusive<I>) -> Self {
+        Self::from(RangeInclusive::from(range))
+    }
+}
+
+impl<I: AsIndex> From<core::range::RangeFrom<I>> for Slice {
+    fn from(range: core::range::RangeFrom<I>) -> Self {
+        Self::from(RangeFrom::from(range))
+    }
+}
+
+impl<I: AsIndex> From<core::range::RangeToInclusive<I>> for Slice {
+    fn from(range: core::range::RangeToInclusive<I>) -> Self {
+        Self::from(RangeToInclusive::from(range))
     }
 }
 
@@ -713,6 +737,39 @@ mod tests {
     use super::*;
     use alloc::string::ToString;
     use alloc::vec;
+
+    #[test]
+    fn core_range_preserves_exclusive_end_with_step() {
+        let range = core::range::Range::from(2..6);
+        assert_eq!(s![range; 2], Slice::new(2, Some(6), 2));
+    }
+
+    #[test]
+    fn core_range_inclusive_keeps_last_element_with_negative_end() {
+        let range = core::range::RangeInclusive { start: 2, last: -1 };
+        assert_eq!(Slice::from(range).to_range(5), 2..5);
+    }
+
+    #[test]
+    fn core_range_inclusive_clamps_maximum_end() {
+        let range = core::range::RangeInclusive {
+            start: 2,
+            last: isize::MAX,
+        };
+        assert_eq!(Slice::from(range).to_range(5), 2..5);
+    }
+
+    #[test]
+    fn core_range_from_slices_to_end() {
+        let range = core::range::RangeFrom::from(-2..);
+        assert_eq!(Slice::from(range).to_range(5), 3..5);
+    }
+
+    #[test]
+    fn core_range_to_inclusive_slices_from_start_through_end() {
+        let range = core::range::RangeToInclusive::from(..=2);
+        assert_eq!(Slice::from(range).to_range(5), 0..3);
+    }
 
     #[test]
     fn test_slice_to_str() {

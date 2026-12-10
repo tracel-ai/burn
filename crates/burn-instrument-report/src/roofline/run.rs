@@ -66,10 +66,13 @@ impl<'a> Roofline<'a> {
         &self.fused_elsewhere
     }
 
-    /// This component's floor and the wall that sets it, when it declared bounds and the
-    /// device was probed — whatever it measured. See [`Floor`].
+    /// This component's floor and the wall that sets it, when it declared bounds, at the lead for
+    /// all its work ([`HeldBounds::of_all_its_work`]), and the device was probed — whatever it
+    /// measured. See [`Floor`].
     pub(crate) fn floor_of(&self, component: &Component) -> Option<Floor> {
-        Floor::new(self.priced(component)?, &self.peaks)
+        (self.held_bounds.of_all_its_work(component))
+            .then(|| Floor::new(self.priced(component)?, &self.peaks))
+            .flatten()
     }
 
     /// Score one component against its binding wall, over its apportioned share of
@@ -81,7 +84,8 @@ impl<'a> Roofline<'a> {
     pub(crate) fn score_of(&self, component: &Component) -> Option<Score> {
         let measured = self.reading.apportioned(component);
         let partly_fused = self.fused_elsewhere.share(component) == Some(FusedShare::Part);
-        (!measured.is_zero() && !partly_fused)
+        let whole = self.held_bounds.of_all_its_work(component);
+        (!measured.is_zero() && !partly_fused && whole)
             .then(|| Score::new(self.priced(component)?, measured, &self.peaks))
             .flatten()
     }
@@ -149,9 +153,10 @@ impl<'a> Roofline<'a> {
             + self.reading.apportion(self.unpriced_kernel_time(component))
     }
 
-    /// This component's own floor. See [`floor_of`](Self::floor_of).
+    /// This component's own floor, the ladder's: over the entries that declared one, a lower
+    /// bound even where [`floor_of`](Self::floor_of) withholds it.
     fn own_floor(&self, component: &Component) -> Option<Duration> {
-        self.floor_of(component).map(|floor| floor.time)
+        Floor::new(self.priced(component)?, &self.peaks).map(|floor| floor.time)
     }
 
     /// What `component` is held to, unless its work all ran elsewhere. See

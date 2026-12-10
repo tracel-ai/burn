@@ -55,13 +55,22 @@ impl DType {
             },
             DType::QFloat(scheme) => match scheme.store {
                 QuantStore::Native => match scheme.value {
-                    QuantValue::Q8F | QuantValue::Q8S => core::mem::size_of::<i8>(),
+                    QuantValue::Q8F | QuantValue::Q8S | QuantValue::Index8 => {
+                        core::mem::size_of::<i8>()
+                    }
+                    QuantValue::F32 => core::mem::size_of::<f32>(),
+                    QuantValue::F16 | QuantValue::BF16 => core::mem::size_of::<u16>(),
                     // e2m1 native is automatically packed by the kernels, so the actual storage is
                     // 8 bits wide.
                     QuantValue::E4M3 | QuantValue::E5M2 | QuantValue::E2M1 => {
                         core::mem::size_of::<u8>()
                     }
-                    QuantValue::Q4F | QuantValue::Q4S | QuantValue::Q2F | QuantValue::Q2S => {
+                    QuantValue::Q4F
+                    | QuantValue::Q4S
+                    | QuantValue::Q2F
+                    | QuantValue::Q2S
+                    | QuantValue::Index4
+                    | QuantValue::Index2 => {
                         // Sub-byte values have fractional size
                         0
                     }
@@ -240,6 +249,30 @@ pub enum IntDType {
     U32,
     U16,
     U8,
+}
+
+impl IntDType {
+    /// Returns the largest integer representable by this dtype.
+    ///
+    /// ```
+    /// use burn_std::IntDType;
+    ///
+    /// assert_eq!(IntDType::I8.max_value(), 127);
+    /// assert_eq!(IntDType::U8.max_value(), 255);
+    /// assert_eq!(IntDType::U64.max_value(), u64::MAX);
+    /// ```
+    pub const fn max_value(self) -> u64 {
+        match self {
+            Self::I8 => i8::MAX as u64,
+            Self::I16 => i16::MAX as u64,
+            Self::I32 => i32::MAX as u64,
+            Self::I64 => i64::MAX as u64,
+            Self::U8 => u8::MAX as u64,
+            Self::U16 => u16::MAX as u64,
+            Self::U32 => u32::MAX as u64,
+            Self::U64 => u64::MAX,
+        }
+    }
 }
 
 impl From<DType> for IntDType {

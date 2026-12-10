@@ -65,15 +65,11 @@ where
     /// offers the product's element where it runs on one; last on a packed key, which a float
     /// routine declines before compiling anything.
     fn priority(&self, key: &MatmulTuneKey) -> CandidatePriority {
-        if key.is_packed() {
+        let Some(estimate) = self.candidate.estimate(key) else {
             return CandidatePriority::LAST;
-        }
-        let shape = key.shape();
-        self.predictor.predict_priority::<R>(
-            &MatmulRoutineProblem::from(&shape),
-            self.candidate.settings(),
-            Arithmetic::product(self.predictor.hardware(), shape.elem),
-        )
+        };
+        let arithmetic = Arithmetic::product(self.predictor.hardware(), key.shape().elem);
+        self.predictor.priority_of(Some(estimate), arithmetic)
     }
 
     fn blueprint(&self, key: &MatmulTuneKey) -> Option<MatmulRoutinePrepared<M, SM>> {

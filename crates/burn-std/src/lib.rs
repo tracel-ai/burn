@@ -122,6 +122,7 @@ pub mod environment {
     pub use cubecl_environment::environment::{
         BuildStamp, EnvironmentBundle, EnvironmentError, EnvironmentId, EnvironmentOrigin,
         EnvironmentSummary, PruneOptions, PruneTally, Pruned, RecordPruning, SaveOptions,
+        SavedContent, TunePruning,
     };
 
     native_persistence! {

@@ -1851,6 +1851,23 @@ impl<B: FusionBackend> FloatTensorOps<Self> for Fusion<B> {
             .output()
     }
 
+    fn float_expm1(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
+        unary_float_ops!(Expm1Ops, B::float_expm1);
+
+        let streams = StreamId::current();
+
+        let client = tensor.client.clone();
+        let desc = UnaryOpIr::create(tensor.into_ir(), || client.create_empty_handle());
+
+        client
+            .register(
+                streams,
+                OperationIr::Float(desc.out.dtype, FloatOperationIr::Expm1(desc.clone())),
+                Expm1Ops::<B>::new(desc),
+            )
+            .output()
+    }
+
     fn float_powi_scalar_impl(lhs: FloatTensor<Self>, rhs: Scalar) -> FloatTensor<Self> {
         let exponent = rhs.elem::<f64>();
         // Only record the integer kernel's supported range; other values keep the powf path.
@@ -1925,6 +1942,23 @@ impl<B: FusionBackend> FloatTensorOps<Self> for Fusion<B> {
                 streams,
                 OperationIr::NumericFloat(desc.out.dtype, NumericOperationIr::Abs(desc.clone())),
                 AbsOps::<B>::new(desc),
+            )
+            .output()
+    }
+
+    fn float_sign(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
+        unary_float_ops!(SignOps, B::float_sign);
+
+        let streams = StreamId::current();
+
+        let client = tensor.client.clone();
+        let desc = UnaryOpIr::create(tensor.into_ir(), || client.create_empty_handle());
+
+        client
+            .register(
+                streams,
+                OperationIr::NumericFloat(desc.out.dtype, NumericOperationIr::Sign(desc.clone())),
+                SignOps::<B>::new(desc),
             )
             .output()
     }

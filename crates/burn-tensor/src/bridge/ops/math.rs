@@ -24,6 +24,12 @@ pub(crate) trait FloatMathOps: Numeric {
     #[cfg_attr(not(doc), doc = "`y_i = log(x_i + 1)`")]
     fn log1p(tensor: BridgeTensor) -> BridgeTensor;
 
+    /// Applies element wise exponential minus one operation.
+    ///
+    #[cfg_attr(doc, doc = r#"$y_i = e^{x_i} - 1$"#)]
+    #[cfg_attr(not(doc), doc = "`y_i = exp(x_i) - 1`")]
+    fn expm1(tensor: BridgeTensor) -> BridgeTensor;
+
     /// Applies element wise natural log operation *ln*.
     ///
     #[cfg_attr(doc, doc = r#"$y_i = \log_e\(x_i\)$"#)]

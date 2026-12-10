@@ -1,4 +1,4 @@
-use burn_ir::BackendIr;
+use burn_ir::IrBackend;
 
 #[cfg(feature = "iroh")]
 use crate::transport::iroh::{IrohListener, IrohTransport};
@@ -58,7 +58,7 @@ pub(crate) enum Listener {
 
 impl Listener {
     /// Serve until `setup`'s shutdown is cancelled, or the returned future is dropped.
-    pub(crate) async fn serve<B: BackendIr>(
+    pub(crate) async fn serve<B: IrBackend>(
         self,
         setup: SessionSetup<B>,
     ) -> Result<(), ServeError> {

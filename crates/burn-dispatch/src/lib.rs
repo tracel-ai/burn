@@ -27,6 +27,7 @@
 //! |------------|------------|-------------|
 //! | `Cube`     | `cpu`, `cuda`, `metal`, `rocm`, `vulkan`, `webgpu`, `wgpu` | Every cubecl runtime. One backend: the features decide which runtimes are compiled in, and a tensor's device says which one it runs on |
 //! | `Flex`     | `flex`     | Pure Rust CPU backend using `burn-flex` |
+//! | `External` | `external` | In-process backend supplied by the application |
 //! | `Remote`   | `remote`   | Devices hosted by another process or machine, through `burn-remote` |
 //! | `Capture`  | `capture`  | Records operation graphs instead of executing them, through `burn-capture` |
 //! | `ShardedCompute` | `shard` | Experimental: tensors split over several Cube or Flex devices, through `burn-shard` |
@@ -96,10 +97,20 @@ pub mod backends {
     #[cfg(feature = "flex")]
     pub use burn_flex::Flex;
 
+    /// A backend that interprets Burn IR on an application-supplied device.
+    #[cfg(feature = "external")]
+    pub type External = burn_router::BackendRouter<burn_router::external::ExternalChannel>;
+
+    /// Types for attaching an external backend.
+    #[cfg(feature = "external")]
+    pub mod external {
+        pub use burn_ir::IrBackend;
+        pub use burn_router::external::ExternalDeviceError;
+    }
+
     #[cfg(feature = "remote")]
     pub use burn_remote::RemoteBackend as Remote;
-    /// What `#[backend_extension]` builds the client of the remote backend and of sharded compute
-    /// devices on.
+    /// Router types used by the clients that `#[backend_extension]` generates.
     #[cfg(any(feature = "remote", feature = "shard"))]
     #[doc(hidden)]
     pub mod router_extension {
@@ -166,6 +177,8 @@ pub mod devices {
 
     #[cfg(feature = "remote")]
     pub use burn_remote::RemoteDevice;
+    #[cfg(feature = "external")]
+    pub use burn_router::external::ExternalDevice;
 
     #[cfg(feature = "shard")]
     pub use burn_shard::ShardedComputeDevice;

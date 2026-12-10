@@ -1,5 +1,7 @@
+use crate::quantization::inner_level;
 use alloc::format;
 use alloc::string::String;
+use core::fmt;
 use num_traits::{Float, ToPrimitive};
 
 use super::TensorData;
@@ -267,7 +269,7 @@ impl TensorData {
 
                 // Data equality mostly depends on input quantization type, but we also check levels
                 if q.value == q_other.value
-                    && q.finest().size == q_other.finest().size
+                    && inner_level(&q).size == inner_level(&q_other).size
                     && q.levels().skip(1).eq(q_other.levels().skip(1))
                 {
                     self.check_eq_elem::<i8>(other)
@@ -321,16 +323,12 @@ impl TensorData {
         Ok(())
     }
 
-    /// Asserts the data is approximately equal to another data.
-    ///
-    /// # Arguments
-    ///
-    /// * `other` - The other data.
-    /// * `tolerance` - The tolerance of the comparison.
+    /// Asserts approximate equality using the comparison and diagnostics of
+    /// [`check_approx_eq`](Self::check_approx_eq).
     ///
     /// # Panics
     ///
-    /// Panics if the data is not approximately equal.
+    /// Panics if the shapes differ or an element fails the approximate comparison.
     #[track_caller]
     pub fn assert_approx_eq<F: Float + Element>(&self, other: &Self, tolerance: Tolerance<F>) {
         if let Err(message) = self.check_approx_eq(other, tolerance) {
@@ -338,69 +336,79 @@ impl TensorData {
         }
     }
 
-    /// Checks the data is approximately equal to another data, as
-    /// [`assert_approx_eq`](Self::assert_approx_eq) does.
+    /// Compares the shapes and compares the values after converting them to `F`.
+    /// A pair of NaNs is considered equal.
+    ///
+    /// # Guarantees
+    ///
+    /// The diagnostic shows up to five mismatches with absolute differences computed in `F`.
+    /// The summary ranks defined absolute differences among all mismatches using `f64`
+    /// arithmetic on the converted values. It reports the zero-based flat index and
+    /// selects the first index on ties. It is omitted when no mismatch has a defined
+    /// difference.
     ///
     /// # Errors
     ///
-    /// What differs, in the message [`assert_approx_eq`](Self::assert_approx_eq) panics with.
+    /// Returns a diagnostic if the shapes differ or an element fails the approximate comparison.
     pub fn check_approx_eq<F: Float + Element>(
         &self,
         other: &Self,
         tolerance: Tolerance<F>,
     ) -> Result<(), String> {
+        const MAX_REPORTED_MISMATCHES: usize = 5;
+
         let mut message = String::new();
         if self.shape != other.shape {
-            message += format!(
+            message.push_str(&format!(
                 "\n  => Shape is different: {:?} != {:?}",
                 self.shape, other.shape
-            )
-            .as_str();
+            ));
         }
 
-        let iter = self.iter::<F>().zip(other.iter::<F>());
-
-        let mut num_diff = 0;
-        let max_num_diff = 5;
-
-        for (i, (a, b)) in iter.enumerate() {
-            //if they are both nan, then they are equally nan
+        let pairs = self.iter::<F>().zip(other.iter::<F>());
+        let mut num_mismatches = 0;
+        let mut largest = None;
+        for (index, (a, b)) in pairs.enumerate() {
             let both_nan = a.is_nan() && b.is_nan();
-            //this works for both infinities
             let both_inf =
                 a.is_infinite() && b.is_infinite() && ((a > F::zero()) == (b > F::zero()));
-
-            if both_nan || both_inf {
+            if both_nan || both_inf || tolerance.approx_eq(F::from(a).unwrap(), F::from(b).unwrap())
+            {
                 continue;
             }
 
-            if !tolerance.approx_eq(F::from(a).unwrap(), F::from(b).unwrap()) {
-                // Only print the first 5 different values.
-                if num_diff < max_num_diff {
-                    let diff_abs = ToPrimitive::to_f64(&(a - b).abs()).unwrap();
-                    let max = F::max(a.abs(), b.abs());
-                    let diff_rel = diff_abs / ToPrimitive::to_f64(&max).unwrap();
-
-                    let tol_rel = ToPrimitive::to_f64(&tolerance.relative).unwrap();
-                    let tol_abs = ToPrimitive::to_f64(&tolerance.absolute).unwrap();
-
-                    message += format!(
-                        "\n  => Position {i}: {a} != {b}\n     diff (rel = {diff_rel:+.2e}, abs = {diff_abs:+.2e}), tol (rel = {tol_rel:+.2e}, abs = {tol_abs:+.2e})"
-                    )
-                    .as_str();
-                }
-                num_diff += 1;
+            if let Some(difference) = AbsoluteDifference::between(a, b)
+                && largest.is_none_or(|(_, current)| difference > current)
+            {
+                largest = Some((index, difference));
             }
+
+            if num_mismatches < MAX_REPORTED_MISMATCHES {
+                let diff_abs = ToPrimitive::to_f64(&(a - b).abs()).unwrap();
+                let max = F::max(a.abs(), b.abs());
+                let diff_rel = diff_abs / ToPrimitive::to_f64(&max).unwrap();
+                let tol_rel = ToPrimitive::to_f64(&tolerance.relative).unwrap();
+                let tol_abs = ToPrimitive::to_f64(&tolerance.absolute).unwrap();
+                message.push_str(&format!(
+                    "\n  => Position {index}: {a} != {b}\n     diff (rel = {diff_rel:+.2e}, abs = {diff_abs:+.2e}), tol (rel = {tol_rel:+.2e}, abs = {tol_abs:+.2e})"
+                ));
+            }
+            num_mismatches += 1;
         }
 
-        if num_diff >= max_num_diff {
-            message += format!("\n{} more errors...", num_diff - 5).as_str();
+        if num_mismatches >= MAX_REPORTED_MISMATCHES {
+            let omitted = num_mismatches - MAX_REPORTED_MISMATCHES;
+            message.push_str(&format!("\n{omitted} more errors..."));
         }
-
-        if !message.is_empty() {
-            return Err(format!("Tensors are not approx eq:{message}"));
+        if let Some((index, difference)) = largest {
+            message.push_str(&format!(
+                "\n  => Largest absolute difference among mismatches: {difference} at position {index}"
+            ));
         }
-        Ok(())
+        if message.is_empty() {
+            return Ok(());
+        }
+        Err(format!("Tensors are not approx eq:{message}"))
     }
 
     /// Asserts each value is within a given range.
@@ -442,6 +450,40 @@ impl TensorData {
                 panic!("Element ({elem:?}) is not within range {range:?}");
             }
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+struct AbsoluteDifference {
+    pub magnitude: f64,
+    // Breaks ties between magnitudes that compare equal to infinity.
+    pub halved_magnitude: Option<f64>,
+}
+
+impl AbsoluteDifference {
+    fn between<F: ToPrimitive>(a: F, b: F) -> Option<Self> {
+        let a = a.to_f64().unwrap();
+        let b = b.to_f64().unwrap();
+        let magnitude = (a - b).abs();
+        if magnitude.is_nan() {
+            return None;
+        }
+
+        // Halving the inputs orders finite differences that overflow below true infinity.
+        let halved_magnitude = magnitude.is_infinite().then(|| (a * 0.5 - b * 0.5).abs());
+        Some(Self {
+            magnitude,
+            halved_magnitude,
+        })
+    }
+}
+
+impl fmt::Display for AbsoluteDifference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.halved_magnitude.is_some_and(f64::is_finite) {
+            return f.write_str("greater than f64::MAX");
+        }
+        write!(f, "{:.2e}", self.magnitude)
     }
 }
 
@@ -517,6 +559,95 @@ mod tests {
         let data2 = TensorData::from([[3.031, 5.0, 6.0]]);
 
         data1.assert_approx_eq::<f32>(&data2, Tolerance::absolute(1e-2));
+    }
+
+    #[test]
+    fn should_report_largest_approx_mismatch_after_first_five() {
+        // The first pair passes and has a larger absolute difference than the failures.
+        let actual = TensorData::from([1000.0f32, 0.5, 1.0, -2.0, 3.0, 4.0, -4.5, 4.5]);
+        let expected = TensorData::from([995.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let message = actual
+            .check_approx_eq::<f32>(&expected, Tolerance::relative(0.01))
+            .unwrap_err();
+
+        assert!(message.contains("Position 5:"), "{message}");
+        assert!(!message.contains("Position 6:"), "{message}");
+        assert!(message.contains("2 more errors"), "{message}");
+        assert!(
+            message.contains("Largest absolute difference among mismatches: 4.50e0 at position 6"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn should_omit_approx_summary_for_nan_only_mismatch() {
+        let actual = TensorData::from([f32::NAN]);
+        let expected = TensorData::from([0.0f32]);
+        let message = actual
+            .check_approx_eq::<f32>(&expected, Tolerance::absolute(0.0))
+            .unwrap_err();
+
+        assert!(message.contains("Position 0: NaN"), "{message}");
+        assert!(
+            !message.contains("Largest absolute difference"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn should_rank_approx_mismatches_that_overflow_f64() {
+        let actual = TensorData::from([f64::MAX, f64::MAX]);
+        let expected = TensorData::from([-f64::MAX * 0.5, -f64::MAX]);
+        let message = actual
+            .check_approx_eq::<f64>(&expected, Tolerance::absolute(0.0))
+            .unwrap_err();
+
+        assert!(
+            message.ends_with("greater than f64::MAX at position 1"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn should_rank_infinite_approx_mismatch_above_f64_overflow() {
+        let actual = TensorData::from([f64::MAX, f64::INFINITY]);
+        let expected = TensorData::from([-f64::MAX, 0.0]);
+        let message = actual
+            .check_approx_eq::<f64>(&expected, Tolerance::absolute(0.0))
+            .unwrap_err();
+
+        assert!(message.ends_with("inf at position 1"), "{message}");
+    }
+
+    #[test]
+    fn should_report_per_element_approx_difference_in_comparison_precision() {
+        // The exact difference is below the tolerance but rounds to it in f16.
+        let a = f16::from_bits(0x3c24);
+        let b = f16::from_bits(0x0c24);
+        let actual = TensorData::from([a]);
+        let expected = TensorData::from([b]);
+        let message = actual
+            .check_approx_eq::<f16>(&expected, Tolerance::absolute(a))
+            .unwrap_err();
+
+        assert!(
+            message.contains("abs = +1.04e0), tol (rel = +0.00e0, abs = +1.04e0)"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn should_report_largest_approx_mismatch_beyond_half_precision_range() {
+        let actual = TensorData::from([-60_000.0f32, -60_000.0]);
+        let expected = TensorData::from([20_000.0f32, 60_000.0]);
+        let message = actual
+            .check_approx_eq::<f16>(&expected, Tolerance::absolute(0.0))
+            .unwrap_err();
+
+        assert!(
+            message.contains("Largest absolute difference among mismatches: 1.20e5 at position 1"),
+            "{message}"
+        );
     }
 
     #[test]

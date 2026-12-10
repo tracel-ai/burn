@@ -5,6 +5,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
+use burn_std::{IntDType, IntRange};
 
 /// The struct should always be used with the [check](crate::check) macro.
 ///
@@ -1119,6 +1120,25 @@ impl TensorCheck {
         check
     }
 
+    pub(crate) fn mask_where(input: &Shape, mask: &Shape, replacement: &Shape) -> Self {
+        let mut check = Self::Ok;
+        for dim in 0..input.num_dims() {
+            let (input, mask, replacement) = (input[dim], mask[dim], replacement[dim]);
+            let mut sizes = [input, mask, replacement].into_iter().filter(|&n| n != 1);
+            if let Some(first) = sizes.next()
+                && sizes.any(|size| size != first)
+            {
+                check = check.register(
+                    "Mask Where",
+                    TensorError::new(format!(
+                        "Incompatible sizes at dimension {dim} (input={input}, mask={mask}, replacement={replacement})."
+                    )),
+                );
+            }
+        }
+        check
+    }
+
     pub(crate) fn mask_select(shape: &Shape, shape_mask: &Shape) -> Self {
         let mut check = Self::Ok;
 
@@ -1816,6 +1836,39 @@ impl TensorCheck {
         check
     }
 
+    pub(crate) fn arange_dtype(op: &str, range: &IntRange, dtype: IntDType) -> Self {
+        if range.fits_dtype(dtype) {
+            return Self::Ok;
+        }
+
+        let first = range.start();
+        let last = range
+            .iter()
+            .next_back()
+            .expect("a range that fails the dtype check emits values");
+        Self::Ok.register(
+            op,
+            TensorError::new(format!(
+                "{dtype:?} cannot represent emitted values {first}..={last}."
+            )),
+        )
+    }
+
+    pub(crate) fn index_dtype(
+        op: &str,
+        dim: usize,
+        axis_len: usize,
+        dtype: burn_std::IntDType,
+    ) -> Self {
+        let max_index = axis_len.saturating_sub(1) as u64;
+        if max_index > dtype.max_value() {
+            return Self::Ok.register(op, TensorError::new(format!(
+                "Index dtype {dtype:?} cannot represent index {max_index} along dimension {dim} of length {axis_len}."
+            )));
+        }
+        Self::Ok
+    }
+
     pub(crate) fn topk(op: &str, k: usize, dim: usize, shape: &Shape) -> Self {
         let mut check = Self::Ok;
 
@@ -1899,12 +1952,14 @@ pub(crate) mod macros {
 }
 
 #[track_caller]
-pub(crate) fn unwrap_dim_index<E>(result: Result<usize, E>, op: &str) -> usize
-where
-    E: core::fmt::Display,
-{
+pub(crate) fn unwrap_dim_index<E: core::fmt::Display>(result: Result<usize, E>, op: &str) -> usize {
+    unwrap_checked(result, op)
+}
+
+#[track_caller]
+pub(crate) fn unwrap_checked<T, E: core::fmt::Display>(result: Result<T, E>, op: &str) -> T {
     match result {
-        Ok(dim) => dim,
+        Ok(value) => value,
         Err(error) => {
             macros::check!({ TensorCheck::Ok.register(op, TensorError::new(error.to_string())) });
             unreachable!()

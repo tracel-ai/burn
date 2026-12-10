@@ -17,21 +17,23 @@
 //! - the operations, and the plane-wide drain atomics, run at the rate of the instruction the
 //!   work names, as far as the resident units fill the device's lanes;
 //! - traffic and arithmetic overlap where a worker holds more than one cube or a cube more than
-//!   one stage, and add up where neither does;
-//! - the cubes take no less than the device needs to start and retire as many cubes of their
-//!   size, however little each moves or computes.
+//!   one stage, and add up where neither does.
+//!
+//! Each peak is the one cubecl measures for the key the estimate names: memory at its
+//! direction's plateau, re-reads at the cache level that serves them, a matrix instruction at
+//! the tile its type is measured at.
 
 use super::{CandidatePriority, WorkerLimits};
 use core::time::Duration;
 use cubecl::client::Client;
 use cubecl::ir::{ElemType, FloatKind};
 use cubecl::std::throughput::{
-    compute_bound, measure_cache_read, measure_cube_rate, measure_launch_overhead,
-    measure_shared_read, memory_bound,
+    compute_bound, measure_cache_read, measure_launch_overhead, measure_shared_read, memory_bound,
 };
 use cubecl::throughput::{CmmaDims, MemoryAccess, ResourceBound, ThroughputKey};
+use cubecl::tile::stage::Pipelining;
 use cubecl::tune::Work;
-use cubek::std::microkernel::{ArithmeticInstruction, GlobalStream, KernelEstimate};
+use cubek::std::microkernel::{ArithmeticInstruction, GlobalStream, KernelEstimate, UnitWork};
 use cubek::std::{Hardware, Instructions, manual_mma};
 
 /// The instructions a family's kernels compute on: what their arithmetic is measured against.
@@ -56,6 +58,9 @@ impl Arithmetic {
     /// in `f32`, and the largest matrix instruction the device offers for it, where it offers
     /// one — a cooperative one or one a plane issues by hand ([`manual_mma`]), both of which a
     /// routine states as matrix work.
+    ///
+    /// The instruction says whether the family has a matrix rate; cubecl reads that rate at the
+    /// instruction it measures the element's matrix unit at, whatever tile this one names.
     pub fn product(hw: &Hardware, element: ElemType) -> Self {
         let accumulate = ElemType::Float(FloatKind::F32);
         let matrix = hw
@@ -95,22 +100,19 @@ pub struct Peaks {
     pub vector_ops_per_s: f64,
     /// Operations a second the family's matrix instruction sustains, where it has one.
     pub matrix_ops_per_s: Option<f64>,
-    /// Cubes of the kernel's size a second the device starts and retires, `NaN` where it was
-    /// not measured.
-    pub cubes_per_s: f64,
     /// What one launch costs on top of its kernel.
     pub launch_overhead: Duration,
 }
 
 impl Peaks {
     /// The peaks `client`'s device, `hw`, sustains for the kernel `estimate` describes on a
-    /// problem of `demand`, computing on `arithmetic`: its cubes' rate at their size, and its
-    /// re-reads' at the footprint a wave of its resident cubes reads
-    /// ([`reread_footprint`](Self::reread_footprint)).
+    /// problem of `demand`, computing on `arithmetic`: its re-reads' at the footprint a wave of
+    /// its resident cubes reads ([`reread_footprint`](Self::reread_footprint)).
     ///
-    /// The first call for a footprint, an instruction or a cube size runs cubecl's probe of
-    /// it; later calls read its cache. A peak the device cannot measure is zero, which predicts
-    /// nothing, and an unmeasured cube rate bounds nothing.
+    /// The first call for a footprint or an instruction runs cubecl's probe of it, unless
+    /// [`measure_device_peaks`](burn_backend::cubecl::measure_device_peaks) measured it before;
+    /// later calls read its cache. A peak the device cannot measure is zero, which predicts
+    /// nothing.
     pub fn measured(
         client: &Client,
         hw: &Hardware,
@@ -132,7 +134,6 @@ impl Peaks {
             shared_bytes_per_s: measure_shared_read(client),
             vector_ops_per_s: rate(arithmetic.vector),
             matrix_ops_per_s: arithmetic.matrix.map(rate),
-            cubes_per_s: measure_cube_rate(client, estimate.cube.units),
             launch_overhead: measure_launch_overhead(client),
         }
     }
@@ -230,9 +231,11 @@ impl Peaks {
         let read = transacted_bytes(&staging.reads, transaction);
         let written = transacted_bytes(&staging.writes, transaction);
 
-        // Reads in flight: a stage's share of a cube's reads, times the stages it holds.
+        // Reads in flight: a stage's share of a cube's reads, times the stages its pipelining
+        // keeps in flight, wherever each waits: a stage loaded ahead into registers takes no
+        // slot, yet its reads are in the air all the same.
         let stage_reads = read / staging.stages.max(1) as f64;
-        let in_flight = active * stage_reads * f64::from(staging.stages_in_flight.max(1));
+        let in_flight = active * stage_reads * stages_in_flight(staging.pipelining) as f64;
         let bandwidth_share = latency_hidden(in_flight, hw);
         // What the cubes request past the problem's own bytes, one reading again what another
         // read, comes from the cache.
@@ -256,9 +259,12 @@ impl Peaks {
             cache,
             compute,
             shared,
-            started: time_at(cubes as f64, self.cubes_per_s).unwrap_or_default(),
             launch_overhead: self.launch_overhead,
-            overlapped: residency.overlaps(staging.stages_in_flight),
+            streams: residency.streams(cubes, staging.pipelining),
+            // A kernel whose registers spill is not ranked down here: the estimate cannot tell
+            // one that spills from one just under the register file, the fastest often being
+            // the latter, so the race refuses the kernels the compiler reports spilling.
+            overlap: staging.overlap(),
             bandwidth_share,
             lanes_filled,
             worker_cubes: residency.worker_cubes,
@@ -289,12 +295,14 @@ pub struct Prediction {
     /// What its cubes stage, through shared memory, as far as they fill the device, over every
     /// wave.
     pub shared: Duration,
-    /// What running its cubes takes at the device's cube rate, however little each does.
-    pub started: Duration,
     /// What its launch costs on top.
     pub launch_overhead: Duration,
-    /// Whether its traffic and its arithmetic overlap.
-    pub overlapped: bool,
+    /// The streams of work one worker interleaves: the cubes of the grid it holds at once, times
+    /// the stages each holds in flight.
+    pub streams: u64,
+    /// The share of what the streams could hide behind one another that the walk's loads let
+    /// them hide ([`CubeStaging::overlap`](cubek::std::microkernel::CubeStaging::overlap)).
+    pub overlap: f64,
     /// The share of the bandwidth its reads in flight reach.
     pub bandwidth_share: f64,
     /// The share of the device's lanes its resident units fill.
@@ -306,19 +314,22 @@ pub struct Prediction {
 }
 
 impl Prediction {
-    /// The predicted time, no less than running the cubes takes, and the launch.
+    /// The predicted time: what the cubes keep the device busy for, and the launch.
     ///
-    /// What a worker does itself — reading again what its cache holds, reading and writing
-    /// what it staged, computing — issues from its own instructions one after another; what it
-    /// waits on memory for overlaps all of it where it holds a second cube or a second stage,
-    /// and adds to it where it holds neither.
+    /// A worker's parts — waiting on memory, reading again what its cache holds, reading and
+    /// writing what it staged, computing — follow one another within one stream of work, and
+    /// overlap across the streams it interleaves as far as its loads let them: the slowest part
+    /// takes its whole time, and of each other part the streams could hide all but their share,
+    /// of which [`overlap`](Self::overlap) is hidden. One stream, or loads that hide nothing, add
+    /// them all; many streams of loads that hide everything approach the slowest alone.
     pub fn time(&self) -> Duration {
-        let on_chip = self.cache + self.shared + self.compute;
-        let busy = match self.overlapped {
-            true => self.memory.max(on_chip),
-            false => self.memory + on_chip,
-        };
-        busy.max(self.started) + self.launch_overhead
+        let parts = [self.memory, self.cache, self.shared, self.compute];
+        let slowest = parts.into_iter().max().unwrap_or_default();
+        let rest = parts.into_iter().sum::<Duration>() - slowest;
+        let hideable = 1.0 - 1.0 / self.streams.max(1) as f64;
+        let hidden = (self.overlap.clamp(0.0, 1.0) * hideable).clamp(0.0, 1.0);
+        let busy = slowest + rest.mul_f64(1.0 - hidden);
+        busy + self.launch_overhead
     }
 }
 
@@ -329,6 +340,9 @@ struct Residency {
     worker_cubes: u64,
     /// Cubes resident on the whole device.
     device_cubes: u64,
+    /// The workers the device spreads a grid's cubes over, at least one: one where the device
+    /// names none, the whole device read as one worker.
+    worker_count: u64,
     /// Units issuing arithmetic each cycle across the device, where its architecture is known.
     device_lanes: Option<u64>,
 }
@@ -340,21 +354,25 @@ impl Residency {
     /// where the device says neither how wide it is nor how many workers it has.
     fn of(estimate: &KernelEstimate, hw: &Hardware, limits: Option<WorkerLimits>) -> Option<Self> {
         let units = u64::from(estimate.cube.units.max(1));
-        let workers = hw
+        let worker_count = hw
             .properties
             .hardware
             .num_streaming_multiprocessors
-            .map(u64::from);
-        let Some((limits, workers)) = limits.zip(workers) else {
+            .map(|count| u64::from(count).max(1));
+        let Some((limits, worker_count)) = limits.zip(worker_count) else {
             let device_cubes = (u64::from(hw.units_to_fill()?) / units).max(1);
-            let worker_cubes = device_cubes / workers.unwrap_or(1).max(1);
+            let worker_count = worker_count.unwrap_or(1);
             return Some(Self {
-                worker_cubes,
+                worker_cubes: device_cubes / worker_count,
                 device_cubes,
+                worker_count,
                 device_lanes: None,
             });
         };
-        let registers = estimate.work.map_or(0, |work| u64::from(work.registers));
+        // What a unit holds past the registers it addresses spills to memory, not the file.
+        let registers = estimate.work.map_or(0, |work| {
+            u64::from(work.registers.min(UnitWork::ADDRESSED_REGISTERS))
+        });
         let shared = estimate.cube.shared_memory as u64;
         let worker_cubes = [
             u64::from(limits.units_count) / units,
@@ -372,8 +390,9 @@ impl Residency {
         .max(1);
         Some(Self {
             worker_cubes,
-            device_cubes: worker_cubes * workers,
-            device_lanes: Some(u64::from(limits.lanes_count) * workers),
+            device_cubes: worker_cubes * worker_count,
+            worker_count,
+            device_lanes: Some(u64::from(limits.lanes_count) * worker_count),
         })
     }
 
@@ -385,11 +404,15 @@ impl Residency {
         })
     }
 
-    /// Whether a kernel holding `stages_in_flight` stages overlaps its traffic with its
-    /// arithmetic: where a worker holds a second cube or a cube a second stage to overlap them
-    /// with.
-    fn overlaps(&self, stages_in_flight: u32) -> bool {
-        self.worker_cubes > 1 || stages_in_flight > 1
+    /// A worker holds as many of the `cubes` as reside on it, or the fewer a grid spread over
+    /// every worker leaves it: a grid of one cube a worker interleaves nothing but its own stages
+    /// under `pipelining`. A grid the workers do not divide counts the most cubes any worker is
+    /// given: those workers finish last.
+    fn streams(&self, cubes: u64, pipelining: Pipelining) -> u64 {
+        let held = cubes
+            .div_ceil(self.worker_count)
+            .clamp(1, self.worker_cubes.max(1));
+        held * stages_in_flight(pipelining)
     }
 
     /// How much longer `cubes` take than whole waves of resident cubes would: the slots of
@@ -399,6 +422,12 @@ impl Residency {
         let cubes = cubes.max(wave);
         (cubes.div_ceil(wave) * wave) as f64 / cubes as f64
     }
+}
+
+/// The stages `pipelining` keeps in flight at once, the one computed included: one at least, as
+/// every kernel walks at least the stage it computes.
+fn stages_in_flight(pipelining: Pipelining) -> u64 {
+    pipelining.stage_count().max(1) as u64
 }
 
 /// The share of the bandwidth reads `in_flight` bytes at once reach: the bytes in flight over
@@ -450,6 +479,7 @@ fn transacted_bytes(streams: &[GlobalStream], transaction: usize) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cubecl::tile::launch::{CopyEngine, MoveFill};
     use cubek::std::devices;
     use cubek::std::microkernel::{CubeFootprint, CubeStaging, UnitWork};
 
@@ -461,7 +491,6 @@ mod tests {
         shared_bytes_per_s: 8e9,
         vector_ops_per_s: 1e9,
         matrix_ops_per_s: None,
-        cubes_per_s: f64::NAN,
         launch_overhead: Duration::ZERO,
     };
 
@@ -500,10 +529,13 @@ mod tests {
                 }],
                 writes: Vec::new(),
                 stages: 1,
-                stages_in_flight: 1,
+                slot_count: 1,
                 drain_atomics: 0,
                 shared_reads: 0,
                 shared_writes: 0,
+                pipelining: Pipelining::SINGLE,
+                engine: CopyEngine::Units,
+                fill: MoveFill::AsStored,
             }),
             work: Some(UnitWork {
                 instruction: ArithmeticInstruction::Vector,
@@ -579,7 +611,9 @@ mod tests {
         let staging = staged.staging.as_mut().unwrap();
         staging.stages = 2;
         let single = time(&staged);
-        staged.staging.as_mut().unwrap().stages_in_flight = 2;
+        let staging = staged.staging.as_mut().unwrap();
+        staging.pipelining = Pipelining::DOUBLE;
+        staging.slot_count = 2;
         assert_close(time(&staged) * 2, single);
     }
 
@@ -649,7 +683,9 @@ mod tests {
     }
 
     /// A worker holding a single cube of a single stage cannot overlap its reads with its
-    /// arithmetic: the two add up.
+    /// arithmetic: the two add up. Eight cubes a worker overlap them: each cube reads enough
+    /// that one a worker already reaches the whole bandwidth and fills the lanes, so the two
+    /// differ in the streams a worker interleaves alone.
     #[test]
     fn one_cube_of_one_stage_adds_traffic_and_arithmetic() {
         let hw = devices::strix_halo();
@@ -657,22 +693,71 @@ mod tests {
             cubes_count: 1,
             ..LIMITS
         };
-        let mut kernel = reading(40, 4096);
-        kernel.staging.as_mut().unwrap().operations = 4096.0;
-        let traffic_only = PEAKS
-            .predict(&reading(40, 4096), ANY_DEMAND, &hw, Some(alone))
-            .unwrap()
-            .time();
-        let both = PEAKS
-            .predict(&kernel, ANY_DEMAND, &hw, Some(alone))
-            .unwrap()
-            .time();
-        assert!(both > traffic_only);
-        let overlapped = PEAKS
-            .predict(&kernel, ANY_DEMAND, &hw, Some(LIMITS))
-            .unwrap()
-            .time();
-        assert!(overlapped < both);
+        let predicted = |kernel: &KernelEstimate, limits: WorkerLimits| {
+            PEAKS
+                .predict(kernel, ANY_DEMAND, &hw, Some(limits))
+                .expect("timed")
+                .time()
+        };
+        let cubes = 8 * 40;
+        let bytes = 8 * hiding_bytes(&hw);
+        let mut kernel = reading(cubes, bytes);
+        kernel.staging.as_mut().unwrap().operations = bytes as f64;
+        let traffic_only = predicted(&reading(cubes, bytes), alone);
+        let compute_only = predicted(&computing(cubes, bytes as f64), alone);
+        let both = predicted(&kernel, alone);
+        assert_close(both, traffic_only + compute_only);
+        assert!(predicted(&kernel, LIMITS) < both);
+    }
+
+    /// Every part overlaps the others across the streams a worker interleaves, as far as its
+    /// loads let them: one stream adds them; four, of loads that hide everything, leave a quarter
+    /// of the parts under the slowest unhidden, and of loads that hide a third, three quarters.
+    #[test]
+    fn the_parts_under_the_slowest_hide_across_streams_as_the_loads_let_them() {
+        let micros = Duration::from_micros;
+        let prediction = |streams, overlap| Prediction {
+            memory: micros(400),
+            cache: micros(100),
+            shared: micros(100),
+            compute: micros(200),
+            launch_overhead: Duration::ZERO,
+            streams,
+            overlap,
+            bandwidth_share: 1.0,
+            lanes_filled: 1.0,
+            worker_cubes: streams,
+            device_cubes: streams,
+        };
+        assert_eq!(prediction(1, 1.0).time(), micros(800));
+        assert_eq!(prediction(4, 1.0).time(), micros(500));
+        assert_eq!(prediction(4, 1.0 / 3.0).time(), micros(700));
+        assert_eq!(prediction(4, 0.0).time(), micros(800));
+    }
+
+    /// A grid of fewer cubes than reside on the device leaves each worker only the cubes spread
+    /// to it, and only those interleave: one cube a worker, of one stage, is one stream; one cube
+    /// more counts the two the most loaded worker is given; a grid past the eight cubes resident
+    /// on a worker under [`LIMITS`] adds none.
+    #[test]
+    fn a_worker_interleaves_only_the_cubes_the_grid_gives_it() {
+        let hw = devices::strix_halo();
+        let workers = u64::from(
+            hw.properties
+                .hardware
+                .num_streaming_multiprocessors
+                .unwrap(),
+        );
+        let streams = |cubes| {
+            PEAKS
+                .predict(&reading(cubes, 1024), ANY_DEMAND, &hw, Some(LIMITS))
+                .expect("timed")
+                .streams
+        };
+        assert_eq!(streams(workers), 1);
+        assert_eq!(streams(workers + 1), 2);
+        assert_eq!(streams(8 * workers), 8);
+        assert_eq!(streams(16 * workers), 8);
     }
 
     /// Drain atomics serialize their plane, so they cost arithmetic as a plane's worth each.
@@ -684,22 +769,6 @@ mod tests {
         let plane = f64::from(devices::strix_halo().properties.hardware.plane_size_max);
         plain.staging.as_mut().unwrap().operations = 1024.0 * plane;
         assert_close(time(&atomics), time(&plain));
-    }
-
-    /// Cubes that each move little take as long as the device needs to start them all.
-    #[test]
-    fn many_small_cubes_take_as_long_as_starting_them() {
-        let hw = devices::strix_halo();
-        let started = Peaks {
-            // A cube a microsecond.
-            cubes_per_s: 1e6,
-            ..PEAKS
-        };
-        let cubes = 8 * 40 * 4;
-        let predicted = started
-            .predict(&computing(cubes, 0.0), ANY_DEMAND, &hw, Some(LIMITS))
-            .map(|p| p.time());
-        assert_close(predicted.unwrap(), Duration::from_micros(cubes));
     }
 
     /// What cubes request past the problem's own bytes is read again from the cache, at its
@@ -733,14 +802,26 @@ mod tests {
         assert_close(time(&staged), Duration::from_nanos(8 * 40 * 1000));
     }
 
-    /// What a worker does itself issues one after another: its arithmetic and its staging add
-    /// up, where its memory traffic would overlap them.
+    /// On a worker holding one cube of one stage, nothing interleaves with its own work: its
+    /// arithmetic and its staging add up.
     #[test]
-    fn a_workers_own_work_adds_up() {
-        let mut both = computing(8 * 40, 1000.0);
+    fn one_stream_adds_a_workers_own_work() {
+        let alone = WorkerLimits {
+            cubes_count: 1,
+            ..LIMITS
+        };
+        let hw = devices::strix_halo();
+        let prediction = |kernel: &KernelEstimate| {
+            (PEAKS.predict(kernel, ANY_DEMAND, &hw, Some(alone)))
+                .unwrap()
+                .time()
+        };
+        let arithmetic = computing(8 * 40, 1000.0);
+        let mut both = arithmetic.clone();
         both.staging.as_mut().unwrap().shared_reads = 8000;
-        // 1000 operations and 8000 staged bytes a cube: a microsecond each.
-        assert_close(time(&both), Duration::from_nanos(8 * 40 * 2000));
+        // 8000 staged bytes a cube take as long as its 1000 operations: twice the arithmetic.
+        let alone_time = prediction(&arithmetic);
+        assert_close(prediction(&both), alone_time * 2 - PEAKS.launch_overhead);
     }
 
     /// Work on a matrix instruction the peaks hold no rate for predicts nothing.
@@ -762,7 +843,6 @@ mod tests {
             shared_bytes_per_s: 0.0,
             vector_ops_per_s: 0.0,
             matrix_ops_per_s: None,
-            cubes_per_s: f64::NAN,
             launch_overhead: Duration::ZERO,
         };
         let demand = Work {

@@ -4,14 +4,14 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
-use burn_backend::{DType, Element};
+use burn_backend::{DType, Element, IntDType, ops::IntTensorOps};
 use burn_std::{Shape, bf16, f16};
 use bytemuck::Pod;
 
 #[cfg(feature = "rayon")]
 use rayon::prelude::*;
 
-use crate::{FlexBuf, FlexTensor, Layout};
+use crate::{Flex, FlexBuf, FlexTensor, Layout};
 
 use super::INDEX_DTYPE;
 #[cfg(feature = "rayon")]
@@ -60,8 +60,9 @@ pub fn sort_with_indices(
     tensor: FlexTensor,
     dim: usize,
     descending: bool,
+    indices_dtype: IntDType,
 ) -> (FlexTensor, FlexTensor) {
-    match tensor.dtype() {
+    let (values, indices) = match tensor.dtype() {
         DType::F32 => sort_with_indices_typed::<f32>(tensor, dim, descending, f32::total_cmp),
         DType::F64 => sort_with_indices_typed::<f64>(tensor, dim, descending, f64::total_cmp),
         DType::F16 => sort_with_indices_half(tensor, dim, descending, f16::to_f32, f16::from_f32),
@@ -77,12 +78,18 @@ pub fn sort_with_indices(
         DType::U16 => sort_with_indices_typed::<u16>(tensor, dim, descending, Ord::cmp),
         DType::U8 => sort_with_indices_typed::<u8>(tensor, dim, descending, Ord::cmp),
         dt => panic!("sort_with_indices: unsupported dtype {:?}", dt),
-    }
+    };
+    (values, Flex::int_cast(indices, indices_dtype))
 }
 
 /// Argsort along a dimension, returning indices that would sort the tensor.
-pub fn argsort(tensor: FlexTensor, dim: usize, descending: bool) -> FlexTensor {
-    match tensor.dtype() {
+pub fn argsort(
+    tensor: FlexTensor,
+    dim: usize,
+    descending: bool,
+    indices_dtype: IntDType,
+) -> FlexTensor {
+    let indices = match tensor.dtype() {
         DType::F32 => argsort_typed::<f32>(tensor, dim, descending, f32::total_cmp),
         DType::F64 => argsort_typed::<f64>(tensor, dim, descending, f64::total_cmp),
         DType::F16 => argsort_half(tensor, dim, descending, f16::to_f32),
@@ -96,7 +103,8 @@ pub fn argsort(tensor: FlexTensor, dim: usize, descending: bool) -> FlexTensor {
         DType::U16 => argsort_typed::<u16>(tensor, dim, descending, Ord::cmp),
         DType::U8 => argsort_typed::<u8>(tensor, dim, descending, Ord::cmp),
         dt => panic!("argsort: unsupported dtype {:?}", dt),
-    }
+    };
+    Flex::int_cast(indices, indices_dtype)
 }
 
 // ---------------------------------------------------------------------------

@@ -52,6 +52,7 @@ fusion = [
 
 # CubeCL backends
 cube = [
+    "burn-cubecl",
     "cubek",
     "autotune",
     "burn-tensor/flex",

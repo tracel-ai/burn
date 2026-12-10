@@ -9,7 +9,7 @@ use crate::check::TensorCheck;
 use crate::check::unwrap_dim_index;
 use crate::kind::FloatMath;
 use crate::ops::{BridgeKind, BridgeTensor};
-use crate::quantization::{QuantScheme, QuantizationParameters, global_scale_dtype};
+use crate::quantization::{QuantScheme, QuantizationParameters, coarser_shape};
 use crate::tensor::stats;
 use crate::tensor::{Distribution, TensorData};
 use crate::{Bool, Float, Int, TensorPrimitive};
@@ -242,6 +242,10 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     /// in the reduced dimension. In this case, the lower of the two medians is returned,
     /// following PyTorch's behavior.
     ///
+    /// # NaN behavior
+    ///
+    /// The median of a reduced slice containing NaN is NaN, also following PyTorch.
+    ///
     /// # Note
     ///
     /// The current implementation performs a full sort along the specified dimension,
@@ -302,6 +306,11 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     /// The median is not unique for input tensors with an even number of elements
     /// in the reduced dimension. In this case, the lower of the two medians is returned,
     /// following PyTorch's behavior.
+    ///
+    /// # NaN behavior
+    ///
+    /// The median of a reduced slice containing NaN is NaN, also following PyTorch. The returned
+    /// index is the lowest coordinate containing NaN.
     ///
     /// # Note
     ///
@@ -453,35 +462,40 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     ///
     /// The quantized tensor.
     pub fn quantize(self, scheme: &QuantScheme, qparams: QuantizationParameters) -> Tensor<D> {
+        let grid = coarser_shape(&self.shape(), scheme);
         assert_eq!(
-            global_scale_dtype(scheme).is_some(),
-            qparams.global.is_some(),
-            "{scheme:?} does not match a per-tensor scale of {:?}",
-            qparams.global,
+            grid.is_some(),
+            qparams.coarser.is_some(),
+            "{scheme:?} does not match coarser scales of {:?}",
+            qparams.coarser,
         );
-        if let Some(global) = &qparams.global {
+        if let (Some(coarser), Some(grid)) = (&qparams.coarser, grid) {
             assert_eq!(
-                global.dims()[0],
-                1,
-                "the per-tensor scale must have exactly one element, got {:?}",
-                global.dims()
+                coarser.shape().num_elements(),
+                grid.num_elements(),
+                "{scheme:?} takes one coarser scale for each of {grid:?} blocks, got {:?}",
+                coarser.shape()
             );
             assert_eq!(
-                global.dtype(),
+                coarser.dtype(),
                 DType::F32,
-                "the per-tensor scale must be an f32 tensor, got {:?}",
-                global.dtype()
+                "the coarser scales must be an f32 tensor, got {:?}",
+                coarser.dtype()
             );
         }
         Tensor::new(quantize_impl(
             self.primitive,
             scheme,
             qparams.scales.primitive,
-            qparams.global.map(|global| global.primitive),
+            qparams.coarser.map(|coarser| coarser.primitive),
         ))
     }
 
     /// Dynamically convert the tensor to a lower precision data type based on the quantization scheme.
+    ///
+    /// A tensor already quantized moves to `scheme` as it is under the same scheme, exactly where
+    /// `scheme` adds a coarser level over the same power-of-two block scales, and otherwise is
+    /// decoded and quantized again.
     ///
     /// # Arguments
     ///
@@ -1003,7 +1017,9 @@ impl<const D: usize> Tensor<D> {
 
     /// Mark the tensor as distributed.
     ///
-    /// This function does nothing when autodiff or distributed is not enabled.
+    /// # Panics
+    ///
+    /// Requires a first-order autodiff tensor on a backend that supports distributed gradients.
     pub fn set_distributed(self, param_id: DistributedParamId) -> Self {
         Self::new(set_distributed_impl(self.primitive, param_id))
     }
@@ -1027,6 +1043,14 @@ where
     #[cfg_attr(not(doc), doc = "`y = e^x`")]
     pub fn exp(self) -> Self {
         Self::new(K::exp(self.primitive))
+    }
+
+    /// Computes the element-wise exponential minus one.
+    ///
+    #[cfg_attr(doc, doc = r#"$y_i = e^{x_i} - 1$"#)]
+    #[cfg_attr(not(doc), doc = "`y_i = exp(x_i) - 1`")]
+    pub fn expm1(self) -> Self {
+        Self::new(K::expm1(self.primitive))
     }
 
     /// Applies element wise natural logarithm of one plus the input tensor.
@@ -1351,20 +1375,25 @@ fn quantize_impl(
     p: BridgeTensor,
     scheme: &QuantScheme,
     scales: BridgeTensor,
-    global: Option<BridgeTensor>,
+    coarser: Option<BridgeTensor>,
 ) -> BridgeTensor {
     BridgeTensor::qfloat(Dispatch::quantize(
         p.into_float(),
         scheme,
         QuantizationParametersPrimitive {
             scales: scales.into_float(),
-            global: global.map(|global| global.into_float()),
+            coarser: coarser.map(|coarser| coarser.into_float()),
         },
     ))
 }
 
 fn quantize_dynamic_impl(p: BridgeTensor, scheme: &QuantScheme) -> BridgeTensor {
-    BridgeTensor::qfloat(Dispatch::quantize_dynamic(p.into_float(), scheme))
+    match p.kind() {
+        BridgeKind::QFloat => {
+            BridgeTensor::qfloat(Dispatch::q_quantize_dynamic(p.into_parts().1, scheme))
+        }
+        _ => BridgeTensor::qfloat(Dispatch::quantize_dynamic(p.into_float(), scheme)),
+    }
 }
 
 fn dequantize_impl(p: BridgeTensor) -> BridgeTensor {

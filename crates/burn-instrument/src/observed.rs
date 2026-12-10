@@ -3,7 +3,7 @@
 
 use std::sync::Mutex;
 
-use crate::{Bounds, ComponentObservation, ComponentObserver, Declaration};
+use crate::{Bounds, BoundsScope, ComponentObservation, ComponentObserver, Declaration};
 
 /// One entry, as it was declared.
 struct Entry {
@@ -26,8 +26,8 @@ enum Event {
 pub(crate) struct Entered {
     events: Mutex<Vec<Event>>,
     depth: Mutex<usize>,
-    /// Whether the run is observed as the lead's pricing run of a sharded compute device.
-    lead: bool,
+    /// The share the run's bounds are evaluated for.
+    scope: BoundsScope,
 }
 
 impl ComponentObserver for &'static Entered {
@@ -48,8 +48,8 @@ impl ComponentObserver for &'static Entered {
         *self.depth.lock().unwrap() -= 1;
     }
 
-    fn prices_lead(&self) -> bool {
-        self.lead
+    fn bounds_scope(&self) -> BoundsScope {
+        self.scope
     }
 }
 
@@ -120,7 +120,7 @@ pub(crate) fn entered(run: impl FnOnce()) -> &'static Entered {
 /// Observe what `run` enters as the lead's pricing run of a sharded compute device.
 pub(crate) fn entered_at_lead(run: impl FnOnce()) -> &'static Entered {
     let lead = Entered {
-        lead: true,
+        scope: BoundsScope::Lead,
         ..Entered::default()
     };
     observed(lead, run)

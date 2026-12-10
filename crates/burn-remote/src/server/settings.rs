@@ -5,7 +5,7 @@ use std::{
 };
 
 use burn_backend::tensor::Device;
-use burn_ir::{BackendIr, CustomOpIr, HandleContainer};
+use burn_ir::{CustomOpIr, HandleContainer, IrBackend};
 use burn_router::CustomOpRegistry;
 use tokio_util::sync::CancellationToken;
 
@@ -40,12 +40,12 @@ struct AnyBackendHandlers {
 }
 
 /// What a server runs on one backend's devices for its clients.
-struct BackendHandlers<B: BackendIr> {
+struct BackendHandlers<B: IrBackend> {
     custom_ops: CustomOpRegistry<B>,
     queries: DeviceQueries<B>,
 }
 
-impl<B: BackendIr> Default for BackendHandlers<B> {
+impl<B: IrBackend> Default for BackendHandlers<B> {
     fn default() -> Self {
         Self {
             custom_ops: CustomOpRegistry::default(),
@@ -54,7 +54,7 @@ impl<B: BackendIr> Default for BackendHandlers<B> {
     }
 }
 
-impl<B: BackendIr> Clone for BackendHandlers<B> {
+impl<B: IrBackend> Clone for BackendHandlers<B> {
     fn clone(&self) -> Self {
         Self {
             custom_ops: self.custom_ops.clone(),
@@ -84,7 +84,7 @@ impl ServerSettings {
         self
     }
 
-    pub fn with_custom_op<B: BackendIr, F>(self, id: &str, handler: F) -> Self
+    pub fn with_custom_op<B: IrBackend, F>(self, id: &str, handler: F) -> Self
     where
         F: Fn(&mut HandleContainer<B::Handle>, &CustomOpIr, &B::Device) + Send + Sync + 'static,
     {
@@ -93,13 +93,13 @@ impl ServerSettings {
         self.with_handlers(handlers)
     }
 
-    pub fn with_custom_ops<B: BackendIr>(self, registry: CustomOpRegistry<B>) -> Self {
+    pub fn with_custom_ops<B: IrBackend>(self, registry: CustomOpRegistry<B>) -> Self {
         let mut handlers = self.handlers_of::<B>();
         handlers.custom_ops = registry;
         self.with_handlers(handlers)
     }
 
-    pub fn with_device_query<B: BackendIr, F>(self, id: DeviceQueryId, handler: F) -> Self
+    pub fn with_device_query<B: IrBackend, F>(self, id: DeviceQueryId, handler: F) -> Self
     where
         F: Fn(&Device<B>) -> Vec<u8> + Send + Sync + 'static,
     {
@@ -108,7 +108,7 @@ impl ServerSettings {
         self.with_handlers(handlers)
     }
 
-    fn with_handlers<B: BackendIr>(mut self, handlers: BackendHandlers<B>) -> Self {
+    fn with_handlers<B: IrBackend>(mut self, handlers: BackendHandlers<B>) -> Self {
         self.backends.insert(
             TypeId::of::<B>(),
             AnyBackendHandlers {
@@ -119,7 +119,7 @@ impl ServerSettings {
         self
     }
 
-    fn handlers_of<B: BackendIr>(&self) -> BackendHandlers<B> {
+    fn handlers_of<B: IrBackend>(&self) -> BackendHandlers<B> {
         self.backends
             .get(&TypeId::of::<B>())
             .and_then(|other| other.handlers.downcast_ref::<BackendHandlers<B>>())
@@ -129,7 +129,7 @@ impl ServerSettings {
 
     /// Everything a session of `devices` is set up with, checking that the custom operations and
     /// device queries are for their backend.
-    pub(crate) fn sessions_of<B: BackendIr>(
+    pub(crate) fn sessions_of<B: IrBackend>(
         &self,
         devices: Vec<Device<B>>,
         shutdown: CancellationToken,
@@ -166,7 +166,7 @@ impl ServerSettings {
 }
 
 /// What every session of a starting server is set up with.
-pub(crate) struct SessionSetup<B: BackendIr> {
+pub(crate) struct SessionSetup<B: IrBackend> {
     devices: Vec<Device<B>>,
     handlers: BackendHandlers<B>,
     telemetry: TelemetryProbe,
@@ -175,7 +175,7 @@ pub(crate) struct SessionSetup<B: BackendIr> {
     pub(crate) shutdown: CancellationToken,
 }
 
-impl<B: BackendIr> SessionSetup<B> {
+impl<B: IrBackend> SessionSetup<B> {
     /// The session manager hosting the devices, moving tensors between servers with `transfer`.
     pub(crate) fn manager<T: TensorTransfer<B>>(&self, transfer: Arc<T>) -> SessionManager<B, T> {
         SessionManager::new(self.devices.clone(), transfer)

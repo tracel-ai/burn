@@ -2,7 +2,7 @@
 
 use alloc::vec;
 use burn_core::backend::ir::{
-    BackendIr, CustomOpIr, HandleContainer, ScalarIr, TensorId, TensorIr,
+    CustomOpIr, HandleContainer, IrBackend, ScalarIr, TensorId, TensorIr,
 };
 
 use crate::SignalOps;
@@ -47,7 +47,7 @@ pub(crate) fn irfft(
     CustomOpIr::with_scalars(IRFFT, &[real, imag], &[output], scalars(dim, n))
 }
 
-pub(crate) fn execute<B: BackendIr + SignalOps>(
+pub(crate) fn execute<B: IrBackend + SignalOps>(
     handles: &mut HandleContainer<B::Handle>,
     desc: &CustomOpIr,
 ) {

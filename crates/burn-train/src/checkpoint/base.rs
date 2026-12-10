@@ -27,9 +27,8 @@ pub enum CheckpointerError {
 /// ([`ModuleRecord`]), the optimizer ([`OptimizerRecord`]) and the learning rate scheduler
 /// ([`LrSchedulerRecord`]).
 ///
-/// Records are device-free: a checkpoint is just file-backed bytes. Device placement is decided
-/// when a record is applied (the module keeps its existing parameter device; optimizer state
-/// migrates to each parameter's device on the next step), not when the checkpoint is loaded.
+/// Records are device-independent. A module keeps its existing parameter devices when it loads
+/// a record. The optimizer restores each parameter's state on the device used for its first update.
 pub trait Checkpoint: Sized + Send + 'static {
     /// Save the record to `path`.
     fn save(self, path: PathBuf) -> Result<(), CheckpointerError>;

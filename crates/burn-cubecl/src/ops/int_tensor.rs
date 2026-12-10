@@ -22,7 +22,7 @@ use burn_backend::{DType, IntDType, Slice, ops::IntTensorOps};
 use burn_backend::{
     Distribution, ElementConversion, Shape, TensorData, get_or_init_device_settings,
 };
-use burn_std::{BoolDType, FloatDType};
+use burn_std::{BoolDType, FloatDType, IntRange};
 use cubecl::frontend::Numeric;
 use cubecl::prelude::*;
 use cubek::reduce::ReduceOperation;
@@ -370,6 +370,11 @@ impl IntTensorOps<Self> for CubeBackend {
         numeric::ones(device.clone(), shape, dtype)
     }
 
+    fn int_arange_step(range: IntRange, device: &Device<Self>, dtype: IntDType) -> IntTensor<Self> {
+        range.validate_dtype(dtype);
+        kernel::arange(range, device, dtype.into())
+    }
+
     fn int_full(
         shape: Shape,
         fill_value: Scalar,
@@ -442,14 +447,11 @@ impl IntTensorOps<Self> for CubeBackend {
         tensor: IntTensor<Self>,
         dim: usize,
         k: usize,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Self>, IntTensor<Self>) {
-        // One pass, rather than the default's TopK followed by ArgTopK: the reduction
-        // already carries both halves, and these kernels are memory bound. Indices take
-        // the input dtype, matching `int_argtopk`.
-        let dtype = tensor.dtype;
         reduce::reduce_dim_with_indices(
             tensor,
-            dtype,
+            indices_dtype.into(),
             dim,
             Default::default(),
             ReduceOperation::TopK { k },
@@ -460,12 +462,11 @@ impl IntTensorOps<Self> for CubeBackend {
     fn int_max_dim_with_indices(
         tensor: IntTensor<Self>,
         dim: usize,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Self>, IntTensor<Self>) {
-        // Indices take the input dtype, matching `int_argmax`.
-        let dtype = tensor.dtype;
         reduce::reduce_dim_with_indices(
             tensor,
-            dtype,
+            indices_dtype.into(),
             dim,
             Default::default(),
             ReduceOperation::Max,
@@ -476,12 +477,11 @@ impl IntTensorOps<Self> for CubeBackend {
     fn int_min_dim_with_indices(
         tensor: IntTensor<Self>,
         dim: usize,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Self>, IntTensor<Self>) {
-        // Indices take the input dtype, matching `int_argmin`.
-        let dtype = tensor.dtype;
         reduce::reduce_dim_with_indices(
             tensor,
-            dtype,
+            indices_dtype.into(),
             dim,
             Default::default(),
             ReduceOperation::Min,
@@ -532,11 +532,10 @@ impl IntTensorOps<Self> for CubeBackend {
         numeric::cummax(tensor, dim)
     }
 
-    fn int_argmax(tensor: IntTensor<Self>, dim: usize) -> IntTensor<Self> {
-        let dtype = tensor.dtype;
+    fn int_argmax(tensor: IntTensor<Self>, dim: usize, indices_dtype: IntDType) -> IntTensor<Self> {
         reduce::reduce_dim(
             tensor,
-            Some(dtype),
+            Some(indices_dtype.into()),
             dim,
             Default::default(),
             ReduceOperation::ArgMax,
@@ -544,11 +543,15 @@ impl IntTensorOps<Self> for CubeBackend {
         .unwrap()
     }
 
-    fn int_argtopk(tensor: IntTensor<Self>, dim: usize, k: usize) -> IntTensor<Self> {
-        let dtype = tensor.dtype;
+    fn int_argtopk(
+        tensor: IntTensor<Self>,
+        dim: usize,
+        k: usize,
+        indices_dtype: IntDType,
+    ) -> IntTensor<Self> {
         reduce::reduce_dim(
             tensor,
-            Some(dtype),
+            Some(indices_dtype.into()),
             dim,
             Default::default(),
             ReduceOperation::ArgTopK { k },
@@ -556,11 +559,10 @@ impl IntTensorOps<Self> for CubeBackend {
         .unwrap()
     }
 
-    fn int_argmin(tensor: IntTensor<Self>, dim: usize) -> IntTensor<Self> {
-        let dtype = tensor.dtype;
+    fn int_argmin(tensor: IntTensor<Self>, dim: usize, indices_dtype: IntDType) -> IntTensor<Self> {
         reduce::reduce_dim(
             tensor,
-            Some(dtype),
+            Some(indices_dtype.into()),
             dim,
             Default::default(),
             ReduceOperation::ArgMin,
