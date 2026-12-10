@@ -879,11 +879,40 @@ impl ModuleOps<Flex> for Flex {
         cache: Option<AttentionCache<Flex>>,
         options: AttentionModuleOptions,
     ) -> FloatTensor<Flex> {
-        match cache {
-            Some(cache) => burn_backend::ops::attention::attention_fallback_over_cache::<Flex>(
-                query, key, value, mask, attn_bias, cache, options,
-            ),
-            None => crate::ops::attention::attention(query, key, value, mask, attn_bias, options),
+        let Some(cache) = cache else {
+            return crate::ops::attention::attention(query, key, value, mask, attn_bias, options);
+        };
+        let over_cache = burn_backend::ops::attention::attention_fallback_over_cache::<Flex>;
+
+        // As in the uncached path, f16/bf16 compute in f32 and round once at the end.
+        match query.dtype() {
+            DType::F16 => {
+                use burn_std::f16;
+                let result = over_cache(
+                    cast_to_f32(query, f16::to_f32),
+                    cast_to_f32(key, f16::to_f32),
+                    cast_to_f32(value, f16::to_f32),
+                    mask,
+                    attn_bias.map(|b| cast_to_f32(b, f16::to_f32)),
+                    cache,
+                    options,
+                );
+                cast_from_f32(result, f16::from_f32)
+            }
+            DType::BF16 => {
+                use burn_std::bf16;
+                let result = over_cache(
+                    cast_to_f32(query, bf16::to_f32),
+                    cast_to_f32(key, bf16::to_f32),
+                    cast_to_f32(value, bf16::to_f32),
+                    mask,
+                    attn_bias.map(|b| cast_to_f32(b, bf16::to_f32)),
+                    cache,
+                    options,
+                );
+                cast_from_f32(result, bf16::from_f32)
+            }
+            _ => over_cache(query, key, value, mask, attn_bias, cache, options),
         }
     }
 
@@ -955,5 +984,51 @@ mod tests {
         assert_eq!(out.shape().to_vec(), vec![1, 1, 1, 1, 4]);
         let values: Vec<f32> = out.into_data().try_into_vec().unwrap();
         assert_eq!(values, vec![3.0, 5.0, 7.0, 4.0]);
+    }
+
+    #[test]
+    fn test_attention_with_cache_matches_uncached_in_half_precision() {
+        // Values in [0, 1) without a repeating pattern across rows.
+        let values = |len: usize, seed: usize| -> Vec<f32> {
+            (0..len)
+                .map(|i| ((i * 7919 + seed * 104_729) % 1000) as f32 / 1000.0)
+                .collect()
+        };
+        let options = AttentionModuleOptions {
+            scale: None,
+            is_causal: false,
+            sliding_window: None,
+            causal_alignment: Default::default(),
+            softcap: None,
+        };
+
+        for dtype in [DType::F16, DType::BF16] {
+            let tensor = |seq_len: usize, seed: usize| {
+                let shape = vec![2, 4, seq_len, 8];
+                let data =
+                    TensorData::new(values(2 * 4 * seq_len * 8, seed), shape).convert_dtype(dtype);
+                FlexTensor::from_data(data)
+            };
+            let (query, key, value) = (tensor(4, 1), tensor(8, 2), tensor(8, 3));
+            let cache = AttentionCache {
+                lengths: FlexTensor::from_data(TensorData::new(vec![8i32, 8], [2])),
+                pages: None,
+                depth: 8,
+            };
+
+            let expected = Flex::attention(
+                query.clone(),
+                key.clone(),
+                value.clone(),
+                None,
+                None,
+                None,
+                options,
+            );
+            let actual = Flex::attention(query, key, value, None, None, Some(cache), options);
+
+            assert_eq!(actual.dtype(), dtype);
+            assert_eq!(actual.into_data(), expected.into_data(), "dtype {dtype:?}");
+        }
     }
 }
