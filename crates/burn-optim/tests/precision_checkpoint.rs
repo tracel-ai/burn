@@ -88,12 +88,12 @@ fn checkpoint_preserves_master_and_moments_on_f16_default_device() {
 
     let expected = Reader::from_bytes(original.into_bytes().unwrap()).unwrap();
     let actual = Reader::from_bytes(restored.into_bytes().unwrap()).unwrap();
-    let precision_fields: Vec<_> = actual
-        .scalars()
-        .keys()
-        .filter_map(|key| key.split_once(".__precision.").map(|(_, field)| field))
-        .collect();
-    assert_eq!(precision_fields, ["has-auxiliary"]);
+    assert!(
+        actual
+            .scalars()
+            .keys()
+            .all(|key| !key.contains(".__precision."))
+    );
     assert_eq!(actual.scalars(), expected.scalars());
     assert_eq!(actual.tensor_names(), expected.tensor_names());
     for name in expected.tensor_names() {

@@ -227,7 +227,8 @@ mod tests {
 
         let mut optimizer =
             ModuleOptimizer::from(config.build().with_precision(DIRECT.with_master_weights()))
-                .load_record(ordinary.to_record());
+                .try_load_record(ordinary.to_record())
+                .unwrap();
         let param = update(&mut optimizer, param, 0.0625, -1.0 / 2048.0);
         assert_eq!(param.val().into_scalar::<f32>(), 0.9604492);
     }
@@ -334,8 +335,9 @@ mod tests {
             lr: LearningRate,
             tensor: Tensor<D>,
             grad: Tensor<D>,
-            _: Option<()>,
+            state: Option<()>,
         ) -> (Tensor<D>, Option<()>) {
+            assert!(state.is_none());
             (tensor - grad.mul_scalar(lr), None)
         }
         fn to_device<const D: usize>(_: (), _: &Device) {}
@@ -364,9 +366,11 @@ mod tests {
             1.0 / 8192.0,
             1.0,
         );
-        let mut restored = create()
-            .from_bytes(optimizer.into_bytes().unwrap())
-            .unwrap();
+        let record = optimizer.to_record();
+        assert_eq!(record.tensors.len(), 1);
+        assert!(record.tensors[0].name.ends_with(".__precision.weight_aux"));
+        assert!(record.scalars.keys().all(|key| key.ends_with(".__rank")));
+        let mut restored = create().from_bytes(record.into_bytes().unwrap()).unwrap();
         let param = update(&mut restored, param, 1.0 / 8192.0, 1.0);
         let param = update(&mut restored, param, 1.0 / 8192.0, 1.0);
         assert_eq!(param.val().into_scalar::<f32>(), 1.0 - 1.0 / 2048.0);

@@ -118,37 +118,26 @@ fn direct_load_record_keeps_momentum_and_uses_the_visible_weight() {
 }
 
 #[test]
-fn checked_resume_detects_a_missing_full_master_despite_intact_statistics() {
+fn checked_resume_rejects_incomplete_weight_correction() {
     let device = Device::default().autodiff();
     let param = Param::from_tensor(Tensor::<1>::ones([1], (&device, DType::BF16)));
-    let create = || {
-        ModuleOptimizer::from(
-            LionConfig::new()
-                .build()
-                .with_precision(OptimizerPrecision::new(FloatDType::F32).with_master_weights()),
-        )
-    };
-    let mut original = create();
+    let mut original = optimizer();
     let _ = step(&mut original, param);
 
     let reader = burn_pack::Reader::from_bytes(original.into_bytes().unwrap()).unwrap();
     let scalars = reader.scalars().clone();
-    let mut tensors = reader.into_tensors().unwrap();
-    tensors.retain(|tensor| !tensor.name.ends_with(".__precision.weight_aux"));
-    let [momentum] = tensors.as_slice() else {
-        panic!("expected the intact Lion statistic")
-    };
-    assert!(momentum.name.ends_with(".momentum"));
-    let mut writer = burn_pack::Writer::new(tensors);
+    let mut writer = burn_pack::Writer::new(reader.into_tensors().unwrap());
     for (key, value) in scalars {
-        writer = writer.with_scalar(&key, value);
+        if !key.ends_with(".weight_aux.units_per_weight") {
+            writer = writer.with_scalar(&key, value);
+        }
     }
-    let error = create()
+    let error = optimizer()
         .from_bytes(writer.into_bytes().unwrap())
         .err()
-        .expect("missing full master");
+        .expect("the residual codes require their scale");
     assert!(
-        error.to_string().contains("__precision.weight_aux"),
+        error.to_string().contains("weight_aux.units_per_weight"),
         "{error}"
     );
 }

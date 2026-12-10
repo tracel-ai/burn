@@ -71,43 +71,6 @@ fn present_optional_component_must_decode_all_required_fields() {
 }
 
 #[test]
-fn checked_weight_policy_distinguishes_empty_auxiliary_from_unexpected_fields() {
-    use burn_core::tensor::FloatDType;
-    use burn_optim::{ModuleOptimizer, Optimizer, OptimizerPrecision};
-
-    let direct = || {
-        ModuleOptimizer::from(
-            SgdConfig::new()
-                .build()
-                .with_precision(OptimizerPrecision::new(FloatDType::F32)),
-        )
-    };
-    let record = |tensors| {
-        Writer::new(tensors)
-            .with_scalar("12.__rank", 1_usize.into())
-            .with_scalar("12.__precision.has-auxiliary", true.into())
-            .into_bytes()
-            .unwrap()
-    };
-
-    direct().from_bytes(record(vec![])).unwrap();
-    let error = direct()
-        .from_bytes(record(vec![field(
-            "12.__precision.weight_aux.history",
-            12,
-            TensorData::from([1_i8]),
-        )]))
-        .err()
-        .expect("the direct weight policy has no auxiliary tensors");
-    assert!(
-        error
-            .to_string()
-            .contains("12.__precision.weight_aux.history"),
-        "{error}"
-    );
-}
-
-#[test]
 fn checked_resume_requires_rank_and_partial_import_uses_the_parameter_rank() {
     // The first stored tensor has a different rank from the live parameter.
     let bytes = Writer::new(vec![
@@ -149,6 +112,8 @@ fn load_record_skips_custom_integer_codes_in_optional_statistics() {
 
 #[test]
 fn adafactor_resume_requires_column_moment_for_a_matrix() {
+    use burn_core::tensor::FloatDType;
+    use burn_optim::{Optimizer, OptimizerPrecision};
     let bytes = Writer::new(vec![field(
         "7.second_moment",
         7,
@@ -158,8 +123,11 @@ fn adafactor_resume_requires_column_moment_for_a_matrix() {
     .with_scalar("7.__rank", 2_usize.into())
     .into_bytes()
     .unwrap();
-    let error = burn_optim::AdafactorConfig::new()
-        .init()
+    let precision = OptimizerPrecision::new(FloatDType::F32);
+    let optimizer = burn_optim::AdafactorConfig::new()
+        .build()
+        .with_precision(precision);
+    let error = ModuleOptimizer::from(optimizer)
         .from_bytes(bytes)
         .err()
         .unwrap();

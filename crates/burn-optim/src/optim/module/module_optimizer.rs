@@ -326,9 +326,7 @@ impl ModuleOptimizer {
     ) -> Result<(), RecordError> {
         let mut sources: BTreeMap<u64, (Option<usize>, StateSource)> = BTreeMap::new();
         for (name, value) in record.scalars {
-            let Some((id, field)) = name.split_once('.') else {
-                continue;
-            };
+            let (id, field) = name.split_once('.').unwrap_or((&name, ""));
             let Ok(id) = id.parse::<u64>() else {
                 continue;
             };
@@ -340,8 +338,9 @@ impl ModuleOptimizer {
                         "Invalid optimizer parameter rank {name} = {value:?}"
                     )));
                 }
+            } else {
+                source.insert_scalar(name, value);
             }
-            source.insert_scalar(name, value);
         }
 
         for RecordTensor {
@@ -384,7 +383,6 @@ impl ModuleOptimizer {
                     ))
                 })?;
                 let mut metadata = source.metadata_only();
-                metadata.take_scalar(&prefix, RANK_KEY);
                 let valid =
                     self.optimizers[group_index]
                         .optim
@@ -545,7 +543,6 @@ impl ModuleOptimizerMapper<'_> {
                 });
                 if checked {
                     source.check_fields();
-                    source.take_scalar(&prefix, RANK_KEY);
                 }
                 // The placement device may carry a different autodiff context than the gradient.
                 let state = optim.state_unflatten(

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 /// matching model weights. Reset optimizer state when replacing the model weights.
 pub trait WeightStorage: Clone + Send + Sync + 'static {
     /// Additional information retained alongside a model weight of rank `D`. Its mapped
-    /// tensor leaves migrate with the parameter.
+    /// tensor leaves migrate with the parameter. An empty record resumes as `None`.
     type Auxiliary<const D: usize>: StateMappable;
 
     /// Reconstruct the weight in `compute` on the model's device, preserving its shape.

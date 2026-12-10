@@ -9,7 +9,7 @@ use burn_core::tensor::{Device, FloatDType, Tensor, quantization::QuantScheme};
 /// top-level record name `__precision` for the precision wrapper. Use [`RecordState`]'s
 /// derive or [`crate::StateSource::restore_tensor`] to restore leaves in their stored dtypes.
 pub trait OptimizerStateStorage<O: Optimizer>: Clone + Send + Sync + 'static {
-    /// Checkpointable representation for a parameter of rank `D`.
+    /// Checkpointable representation for a parameter of rank `D`. An empty record resumes as `None`.
     type Stored<const D: usize>: Clone + RecordState;
 
     /// Whether the optimizer's own checkpoint reader also applies to these statistics.

@@ -337,11 +337,9 @@ A `WeightStorage` policy reconstructs a parameter from the model weight and its 
 record. After the equation runs, the policy receives the unrounded update and returns both the
 weight in the model dtype and the record for the next step. The optimizer checkpoint stores this
 optional record under `<param_id>.__precision.weight_aux`. It can hold a full master weight or a
-custom correction. When saving it, the wrapper writes `__precision.has-auxiliary` so checked
-resume can detect a missing payload. It also writes `__precision.stateless` if the optimizer
-returned no statistics for that parameter. Ordinary BF16 moments with direct weights use only
-the optimizer's usual fields. To resume, load model and optimizer records from the same step
-with the same weight policy. Derive `RecordState` and
+custom correction. If the checkpoint has no auxiliary fields, the policy starts from the model
+weight. If it has no statistic fields, the optimizer receives `None` on its next step.
+To resume training, load model and optimizer records from the same step with the same weight policy. Derive `RecordState` and
 `StateMappable` on a custom auxiliary record. Use `DirectWeights` or
 `FullMasterWeights` directly when a custom policy delegates to the built-in behavior. The
 [downstream weight policy example](https://github.com/tracel-ai/burn/blob/main/crates/burn-optim/tests/weight_storage.rs)

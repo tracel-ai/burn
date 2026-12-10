@@ -166,6 +166,17 @@ impl StateSource {
         self.tensors.contains_key(path) || self.scalars.contains_key(path) || self.has_under(path)
     }
 
+    /// Whether the parameter has statistic fields outside the reserved precision namespace.
+    pub(super) fn has_optimizer_statistics(&self, prefix: &str) -> bool {
+        let fields = join_path(prefix, "");
+        self.tensors.keys().chain(self.scalars.keys()).any(|name| {
+            name == prefix
+                || name
+                    .strip_prefix(&fields)
+                    .is_some_and(|field| field.split('.').next() != Some("__precision"))
+        })
+    }
+
     /// Take the tensor named `{prefix}.{leaf}`, if present.
     pub fn take_tensor(&mut self, prefix: &str, leaf: &str) -> Option<TensorData> {
         self.tensors
