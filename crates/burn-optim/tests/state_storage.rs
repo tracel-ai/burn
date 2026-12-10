@@ -8,8 +8,8 @@ use burn_core::{
 };
 use burn_optim::{
     AccumulatorStorage, AdaGradConfig, AdamConfig, AdamMomentStorage, AdamWConfig, GradientsParams,
-    LearningRate, ModuleOptimizer, Optimizer, OptimizerGroup, OptimizerPrecision, RecordState,
-    StateMappable, StatisticCodec,
+    LearningRate, ModuleOptimizer, Optimizer, OptimizerPrecision, RecordState, StateMappable,
+    StatisticCodec,
 };
 
 /// Use each row along the last dimension as a quantization block.
@@ -77,11 +77,7 @@ fn optimizer_managed_state_resumes_with_master_weights() {
     let scheme = QuantScheme::new(QuantValue::Q8S, QuantStore::Native)
         .with_levels([BlockScale::per_tensor(ScaleDtype::F32)]);
     let precision = OptimizerPrecision::new(FloatDType::F32).with_master_weights();
-    let create = || {
-        ModuleOptimizer::from(
-            OptimizerGroup::new(QuantizedMomentum(scheme)).with_precision(precision),
-        )
-    };
+    let create = || ModuleOptimizer::with_precision(QuantizedMomentum(scheme), precision);
     let param = Param::from_tensor(Tensor::<1>::ones(
         [1],
         (&device.clone().autodiff(), DType::F16),
@@ -125,14 +121,14 @@ fn adam_and_adamw_resume_with_the_same_rowwise_first_moment_codec() {
                     .with_beta_2(0.5)
                     .with_epsilon(1e-8)
                     .build();
-                ModuleOptimizer::from(OptimizerGroup::new(optimizer).with_precision(precision))
+                ModuleOptimizer::with_precision(optimizer, precision)
             } else {
                 let optimizer = AdamConfig::new()
                     .with_beta_1(0.5)
                     .with_beta_2(0.5)
                     .with_epsilon(1e-8)
                     .build();
-                ModuleOptimizer::from(OptimizerGroup::new(optimizer).with_precision(precision))
+                ModuleOptimizer::with_precision(optimizer, precision)
             }
         };
         let param = Param::from_tensor(Tensor::<2>::ones([2, 2], &device.clone().autodiff()));
@@ -187,19 +183,19 @@ fn adamw_resumes_with_a_native_block_quantized_first_moment() {
     let scheme = QuantScheme::new(QuantValue::Q8S, QuantStore::Native)
         .with_levels([BlockScale::per_block([4], ScaleDtype::F32)]);
     let small = 1.0_f32 / 512.0;
-    let create =
-        || {
-            let moments = AdamMomentStorage::new(scheme, FloatDType::F32);
-            let adamw = AdamWConfig::new()
-                .with_beta_1(0.5)
-                .with_beta_2(0.5)
-                .with_weight_decay(0.)
-                .with_epsilon(small)
-                .build();
-            ModuleOptimizer::from(OptimizerGroup::new(adamw).with_precision(
-                OptimizerPrecision::new(FloatDType::F32).with_state_storage(moments),
-            ))
-        };
+    let create = || {
+        let moments = AdamMomentStorage::new(scheme, FloatDType::F32);
+        let adamw = AdamWConfig::new()
+            .with_beta_1(0.5)
+            .with_beta_2(0.5)
+            .with_weight_decay(0.)
+            .with_epsilon(small)
+            .build();
+        ModuleOptimizer::with_precision(
+            adamw,
+            OptimizerPrecision::new(FloatDType::F32).with_state_storage(moments),
+        )
+    };
     let param = Param::from_tensor(Tensor::<2>::zeros([2, 4], &device.clone().autodiff()));
     let mut grads = GradientsParams::new();
     grads.register(
@@ -251,11 +247,10 @@ fn adagrad_resumes_with_a_quantized_accumulator_and_learning_rate_decay() {
             .with_lr_decay(1.)
             .with_epsilon(0.)
             .build();
-        ModuleOptimizer::from(
-            OptimizerGroup::new(optimizer).with_precision(
-                OptimizerPrecision::new(FloatDType::F32)
-                    .with_state_storage(AccumulatorStorage::new(RowwiseI8)),
-            ),
+        ModuleOptimizer::with_precision(
+            optimizer,
+            OptimizerPrecision::new(FloatDType::F32)
+                .with_state_storage(AccumulatorStorage::new(RowwiseI8)),
         )
     };
     let param = Param::from_tensor(Tensor::<1>::zeros([2], &device.clone().autodiff()));

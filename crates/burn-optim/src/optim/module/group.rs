@@ -1,4 +1,4 @@
-use alloc::sync::Arc;
+use alloc::{boxed::Box, sync::Arc};
 use burn_core::{module::ParamGroup, tensor::FloatDType};
 
 use crate::{
@@ -6,61 +6,56 @@ use crate::{
     grad_clipping::GradientClipping,
 };
 
-/// An optimizer and its precision policy for one parameter group.
-///
-/// Pass it to [`crate::ModuleOptimizer::from`] for the default group or to
-/// [`crate::ModuleOptimizer::with_group`] for a selection of parameters.
-#[derive(Clone)]
-pub struct OptimizerGroup<O> {
-    optimizer: O,
+/// Optional precision and gradient clipping for [`ModuleOptimizer::with_group`](crate::ModuleOptimizer::with_group).
+/// Pass `None` or `Some(clipping)` directly to keep the optimizer's native precision.
+pub struct OptimizerGroupSettings<O> {
     compute_dtype: Option<FloatDType>,
+    configure: Box<dyn FnOnce(O) -> Arc<dyn DynOptimizer> + Send + Sync>,
+    pub(super) grad_clipping: Option<GradientClipping>,
 }
 
-impl<O: DynOptimizer + 'static> OptimizerGroup<O> {
-    /// Use the optimizer with its native precision and state representation.
-    pub fn new(optimizer: O) -> Self {
+impl<O: Optimizer> OptimizerGroupSettings<O> {
+    /// Set the group's update dtype, statistic storage, and weight storage.
+    pub fn with_precision<S: OptimizerStateStorage<O>, W: WeightStorage>(
+        precision: OptimizerPrecision<S, W>,
+    ) -> Self {
         Self {
-            optimizer,
-            compute_dtype: None,
+            compute_dtype: Some(precision.compute),
+            configure: Box::new(move |optimizer| Arc::new(precision.apply_to(optimizer))),
+            grad_clipping: None,
         }
     }
+}
 
-    pub(super) fn register(
-        self,
-        group: ParamGroup,
-        grad_clipping: Option<GradientClipping>,
-    ) -> RegisteredGroup {
-        RegisteredGroup {
+impl<O> OptimizerGroupSettings<O> {
+    /// Clip the gradients of parameters in this group before the optimizer update.
+    pub fn with_grad_clipping(mut self, clipping: GradientClipping) -> Self {
+        self.grad_clipping = Some(clipping);
+        self
+    }
+
+    pub(super) fn register(self, group: ParamGroup, optimizer: O) -> OptimizerGroup {
+        OptimizerGroup {
             group,
-            optim: Arc::new(self.optimizer),
+            optim: (self.configure)(optimizer),
             compute_dtype: self.compute_dtype,
+            grad_clipping: self.grad_clipping,
+        }
+    }
+}
+
+impl<O: DynOptimizer + 'static> From<Option<GradientClipping>> for OptimizerGroupSettings<O> {
+    fn from(grad_clipping: Option<GradientClipping>) -> Self {
+        Self {
+            compute_dtype: None,
+            configure: Box::new(|optimizer| Arc::new(optimizer)),
             grad_clipping,
         }
     }
 }
 
-impl<O: Optimizer> OptimizerGroup<O> {
-    /// Configure compute precision, statistic storage, and weight storage for this group.
-    /// The module optimizer clips gradients before rounding them to the update dtype.
-    pub fn with_precision<S: OptimizerStateStorage<O>, W: WeightStorage>(
-        self,
-        precision: OptimizerPrecision<S, W>,
-    ) -> OptimizerGroup<impl DynOptimizer + Clone> {
-        OptimizerGroup {
-            compute_dtype: Some(precision.compute),
-            optimizer: precision.apply_to(self.optimizer),
-        }
-    }
-}
-
-impl<O: DynOptimizer + 'static> From<O> for OptimizerGroup<O> {
-    fn from(optimizer: O) -> Self {
-        Self::new(optimizer)
-    }
-}
-
 #[derive(Clone)]
-pub(super) struct RegisteredGroup {
+pub(super) struct OptimizerGroup {
     pub(super) group: ParamGroup,
     pub(super) optim: Arc<dyn DynOptimizer>,
     pub(super) compute_dtype: Option<FloatDType>,

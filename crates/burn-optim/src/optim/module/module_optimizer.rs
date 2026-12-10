@@ -2,11 +2,12 @@ use burn_core as burn;
 use burn_core::module::ParamGroup;
 
 use super::global_norm::GlobalNorm;
-use super::group::RegisteredGroup;
-use super::{ModuleLearningRate, OptimizerGroup, ParameterContext};
+use super::group::OptimizerGroup;
+use super::{ModuleLearningRate, OptimizerGroupSettings, ParameterContext};
 use crate::{
-    DynOptimizer, DynState, MultiGradientsParams, OptimizerRecord, RecordTensor, StateSink,
-    StateSource, grad_clipping::GradientClipping, optim::GradientsParams, optim::state::join_path,
+    DynOptimizer, DynState, MultiGradientsParams, Optimizer, OptimizerPrecision, OptimizerRecord,
+    OptimizerStateStorage, RecordTensor, StateSink, StateSource, WeightStorage,
+    grad_clipping::GradientClipping, optim::GradientsParams, optim::state::join_path,
 };
 
 use alloc::collections::BTreeMap;
@@ -24,7 +25,7 @@ use hashbrown::HashMap;
 /// scalar field named `__rank`, as it would collide with this key in the record.
 const RANK_KEY: &str = "__rank";
 
-fn matching_group(groups: &[RegisteredGroup], id: ParamId, path: Option<&str>) -> usize {
+fn matching_group(groups: &[OptimizerGroup], id: ParamId, path: Option<&str>) -> usize {
     groups
         .iter()
         .rposition(|g| g.group.matches(&id, path))
@@ -61,26 +62,41 @@ enum ParameterState {
 /// provided group.
 #[derive(Clone)]
 pub struct ModuleOptimizer {
-    optimizers: Vec<RegisteredGroup>,
+    optimizers: Vec<OptimizerGroup>,
     param_context: HashMap<ParamId, OptimizationContext>,
 }
 
 impl<O: DynOptimizer + 'static> From<O> for ModuleOptimizer {
     fn from(optim: O) -> Self {
-        Self::from(OptimizerGroup::new(optim))
-    }
-}
-
-impl<O: DynOptimizer + 'static> From<OptimizerGroup<O>> for ModuleOptimizer {
-    fn from(group: OptimizerGroup<O>) -> Self {
-        Self {
-            param_context: HashMap::new(),
-            optimizers: vec![group.register(ParamGroup::all(), None)],
-        }
+        Self::from_default_optimizer(optim, None)
     }
 }
 
 impl ModuleOptimizer {
+    /// Set the default optimizer's update dtype, statistic storage, and weight storage.
+    pub fn with_precision<O: Optimizer, S: OptimizerStateStorage<O>, W: WeightStorage>(
+        optim: O,
+        precision: OptimizerPrecision<S, W>,
+    ) -> Self {
+        let compute = precision.compute;
+        Self::from_default_optimizer(precision.apply_to(optim), Some(compute))
+    }
+
+    fn from_default_optimizer(
+        optim: impl DynOptimizer + 'static,
+        compute_dtype: Option<FloatDType>,
+    ) -> Self {
+        Self {
+            param_context: HashMap::new(),
+            optimizers: vec![OptimizerGroup {
+                group: ParamGroup::all(),
+                optim: Arc::new(optim),
+                compute_dtype,
+                grad_clipping: None,
+            }],
+        }
+    }
+
     /// Discard statistics and master weights after replacing model parameters.
     pub fn reset_state(&mut self) {
         self.param_context.clear();
@@ -102,7 +118,7 @@ impl ModuleOptimizer {
     }
 
     /// Sets clipping for optimizer updates. [`GradientClipping::GlobalNorm`] limits the joint L2
-    /// norm across all parameter groups after gradient accumulation. Use `None` for clipping
+    /// norm across all parameter groups after gradient accumulation. Leave per-group clipping unset
     /// in every [`with_group`](Self::with_group) when this mode is selected.
     /// [`GradientClipping::Norm`] and [`GradientClipping::Value`] apply only to the fallback group.
     ///
@@ -154,7 +170,8 @@ impl ModuleOptimizer {
     /// Adds an optimizer specific to a parameter group.
     ///
     /// Parameters matching this group will be optimized using the provided optimizer
-    /// and gradient clipping configuration. Pass an [`OptimizerGroup`] for an explicit precision policy.
+    /// and settings. Pass `None` or `Some(clipping)` for native precision, or use
+    /// [`OptimizerGroupSettings::with_precision`] to supply a precision policy.
     ///
     /// ### Matching Rules
     /// * **Precedence:** If a parameter matches multiple groups, the *last* group added takes precedence.
@@ -172,23 +189,27 @@ impl ModuleOptimizer {
     pub fn with_group<O>(
         mut self,
         group: ParamGroup,
-        optim: impl Into<OptimizerGroup<O>>,
-        grad_clipping: Option<GradientClipping>,
+        optim: O,
+        settings: impl Into<OptimizerGroupSettings<O>>,
     ) -> Self
     where
         O: DynOptimizer + 'static,
     {
+        let settings = settings.into();
         assert!(
-            !matches!(grad_clipping, Some(GradientClipping::GlobalNorm(_))),
+            !matches!(
+                settings.grad_clipping,
+                Some(GradientClipping::GlobalNorm(_))
+            ),
             "Set GlobalNorm on the module optimizer with with_grad_clipping"
         );
         assert!(
-            grad_clipping.is_none()
+            settings.grad_clipping.is_none()
                 || !matches!(self.grad_clipping(), Some(GradientClipping::GlobalNorm(_))),
             "GlobalNorm requires all parameter groups to use None for clipping"
         );
         self.optimizers
-            .push(optim.into().register(group.clone(), grad_clipping));
+            .push(settings.register(group.clone(), optim));
         self.param_context
             .retain(|id, param_state| !group.matches(id, param_state.path.as_deref()));
         self
@@ -496,7 +517,7 @@ impl GradAdaptor {
 
 struct ModuleOptimizerMapper<'a> {
     path: Vec<String>,
-    optimizer_groups: &'a [RegisteredGroup],
+    optimizer_groups: &'a [OptimizerGroup],
     global_norm: Option<GlobalNorm>,
     states: &'a mut HashMap<ParamId, OptimizationContext>,
     grads: &'a mut GradAdaptor,
@@ -637,7 +658,7 @@ impl ModuleMapper for ModuleOptimizerMapper<'_> {
 mod tests {
     use super::*;
     use crate::{
-        AdamConfig, GradientsParams, Optimizer, OptimizerGroup, OptimizerPrecision, SgdConfig,
+        AdamConfig, GradientsParams, SgdConfig,
         lr_scheduler::module_lr_scheduler::ModuleLearningRate,
     };
     use burn::module::ParamGroup;
@@ -1011,9 +1032,8 @@ mod tests {
             .with_grad_clipping(GradientClipping::GlobalNorm(limit))
             .with_group(
                 ParamGroup::from_ids(vec![model[1].id]),
-                OptimizerGroup::new(SgdConfig::new().build())
-                    .with_precision(OptimizerPrecision::new(FloatDType::F32)),
-                None,
+                SgdConfig::new().build(),
+                OptimizerGroupSettings::with_precision(OptimizerPrecision::new(FloatDType::F32)),
             );
         let grads = scalar_grads(&model, [3.0, 4.0]);
         let [bare, wrapped] = optim.step(32768.0, model, grads);
@@ -1032,9 +1052,9 @@ mod tests {
             model.id,
             Tensor::<1>::from_floats([80_000.0, 60_000.0], &device.inner()),
         );
-        let mut optim = ModuleOptimizer::from(
-            OptimizerGroup::new(SgdConfig::new().build())
-                .with_precision(OptimizerPrecision::new(FloatDType::F16)),
+        let mut optim = ModuleOptimizer::with_precision(
+            SgdConfig::new().build(),
+            OptimizerPrecision::new(FloatDType::F16),
         )
         .with_grad_clipping(GradientClipping::Norm(5.0));
         let clipped = optim.step(1.0, model, grads);
@@ -1055,9 +1075,9 @@ mod tests {
                 Tensor::<1>::from_floats([grad], &Device::default()),
             );
         }
-        let mut optim = ModuleOptimizer::from(
-            OptimizerGroup::new(SgdConfig::new().build())
-                .with_precision(OptimizerPrecision::new(FloatDType::F64)),
+        let mut optim = ModuleOptimizer::with_precision(
+            SgdConfig::new().build(),
+            OptimizerPrecision::new(FloatDType::F64),
         )
         .with_grad_clipping(GradientClipping::GlobalNorm(small));
         let [small_param, _] = optim.step(1.0, model, grads);
@@ -1072,9 +1092,8 @@ mod tests {
             .with_grad_clipping(GradientClipping::GlobalNorm(limit))
             .with_group(
                 ParamGroup::from_path("1"),
-                OptimizerGroup::new(SgdConfig::new().build())
-                    .with_precision(OptimizerPrecision::new(FloatDType::F64)),
-                None,
+                SgdConfig::new().build(),
+                OptimizerGroupSettings::with_precision(OptimizerPrecision::new(FloatDType::F64)),
             );
         let grads = scalar_grads(&model, [2.0_f32.powi(100); 2]);
         let clipped = optim.step(1.0, model, grads);

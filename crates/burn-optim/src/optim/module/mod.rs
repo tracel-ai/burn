@@ -1,6 +1,6 @@
 mod global_norm;
 mod group;
-pub use group::OptimizerGroup;
+pub use group::OptimizerGroupSettings;
 
 mod base;
 pub use base::*;

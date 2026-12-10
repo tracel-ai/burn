@@ -2,7 +2,7 @@ use burn_core::{
     module::Param,
     tensor::{DType, Device, FloatDType, Tensor},
 };
-use burn_optim::{GradientsParams, ModuleOptimizer, OptimizerGroup, OptimizerPrecision};
+use burn_optim::{GradientsParams, ModuleOptimizer, OptimizerPrecision};
 
 use burn_core::tensor::quantization::{
     BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype,
@@ -23,7 +23,7 @@ fn quantized_checkpoint_decodes_directly_to_compute_dtype() {
             .with_beta_2(0.5)
             .build();
         let policy = OptimizerPrecision::new(FloatDType::F32).with_state_storage(scheme);
-        ModuleOptimizer::from(OptimizerGroup::new(optimizer).with_precision(policy))
+        ModuleOptimizer::with_precision(optimizer, policy)
     };
     let mut optimizer = create();
     let param = Param::from_tensor(Tensor::<1>::from_data([1.0], &device.clone().autodiff()));
@@ -38,12 +38,11 @@ fn quantized_checkpoint_decodes_directly_to_compute_dtype() {
     let bare = burn_optim::LionConfig::new().init();
     let error = bare.clone().from_bytes(bytes.clone()).err().unwrap();
     assert!(error.to_string().contains(".momentum"), "{error}");
-    let managed = OptimizerGroup::new(burn_optim::LionConfig::new().build())
-        .with_precision(OptimizerPrecision::new(FloatDType::F32));
-    let error = ModuleOptimizer::from(managed)
-        .from_bytes(bytes.clone())
-        .err()
-        .unwrap();
+    let managed = ModuleOptimizer::with_precision(
+        burn_optim::LionConfig::new().build(),
+        OptimizerPrecision::new(FloatDType::F32),
+    );
+    let error = managed.from_bytes(bytes.clone()).err().unwrap();
     assert!(error.to_string().contains(".momentum"), "{error}");
     let mut bare =
         bare.load_record(burn_optim::OptimizerRecord::from_bytes(bytes.clone()).unwrap());

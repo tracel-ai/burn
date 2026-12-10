@@ -4,8 +4,8 @@ use burn_core::{
     tensor::{DType, Device, FloatDType, Int, IntDType, Tensor},
 };
 use burn_optim::{
-    GradientsParams, LionConfig, ModuleOptimizer, OptimizerGroup, OptimizerPrecision, RecordState,
-    SgdConfig, StateMappable, WeightStorage,
+    GradientsParams, LionConfig, ModuleOptimizer, OptimizerPrecision, RecordState, SgdConfig,
+    StateMappable, WeightStorage,
 };
 
 #[derive(Clone)]
@@ -53,9 +53,10 @@ impl WeightStorage for SplitWeights {
 }
 
 fn optimizer() -> ModuleOptimizer {
-    OptimizerGroup::new(SgdConfig::new().build())
-        .with_precision(OptimizerPrecision::new(FloatDType::F32).with_weight_storage(SplitWeights))
-        .into()
+    ModuleOptimizer::with_precision(
+        SgdConfig::new().build(),
+        OptimizerPrecision::new(FloatDType::F32).with_weight_storage(SplitWeights),
+    )
 }
 
 fn step(optimizer: &mut ModuleOptimizer, param: Param<Tensor<1>>) -> Param<Tensor<1>> {
@@ -97,11 +98,8 @@ fn direct_load_record_keeps_momentum_and_uses_the_visible_weight() {
     let param = Param::from_tensor(Tensor::<1>::ones([1], (&device, DType::BF16)));
     let cfg = LionConfig::new().with_beta_1(0.5).with_beta_2(0.5);
     let precision = OptimizerPrecision::new(FloatDType::F32);
-    let direct =
-        || ModuleOptimizer::from(OptimizerGroup::new(cfg.build()).with_precision(precision));
-    let mut master = ModuleOptimizer::from(
-        OptimizerGroup::new(cfg.build()).with_precision(precision.with_master_weights()),
-    );
+    let direct = || ModuleOptimizer::with_precision(cfg.build(), precision);
+    let mut master = ModuleOptimizer::with_precision(cfg.build(), precision.with_master_weights());
     let param = step(&mut master, param);
 
     assert!(direct().try_load_record(master.to_record()).is_err());
@@ -148,9 +146,9 @@ fn checked_resume_rejects_incomplete_weight_correction() {
 fn resumed_master_must_match_the_live_parameter_shape() {
     let device = Device::default().autodiff();
     let create = || {
-        ModuleOptimizer::from(
-            OptimizerGroup::new(SgdConfig::new().build())
-                .with_precision(OptimizerPrecision::new(FloatDType::F32).with_master_weights()),
+        ModuleOptimizer::with_precision(
+            SgdConfig::new().build(),
+            OptimizerPrecision::new(FloatDType::F32).with_master_weights(),
         )
     };
     let mut original = create();

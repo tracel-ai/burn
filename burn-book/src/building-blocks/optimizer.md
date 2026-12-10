@@ -144,7 +144,7 @@ let optimizer = optimizer.with_grad_clipping(GradientClipping::GlobalNorm(1.0));
 
 Both `step` and `step_multi` compute one scale from the accumulated gradients across all groups.
 If the joint norm exceeds the limit, every gradient is multiplied once by `limit / joint_norm`
-before the optimizer update. Pass `None` for clipping in each `with_group` call when using `GlobalNorm`.
+before the optimizer update. Leave clipping unset in each `with_group` call when using `GlobalNorm`.
 Combining it with explicit group clipping panics during configuration in either builder order.
 
 For per-parameter clipping, `Norm` limits each gradient tensor's norm independently and `Value`
@@ -208,20 +208,19 @@ nested key, so move it before resuming training. Optimizer state checkpoints req
 ## Optimizer Precision
 
 For an F16 model, Adam's second moment and its epsilon can both round to zero. Choose the
-dtype of the optimizer equation on an `OptimizerGroup`. By default, each optimizer retains its
-own state representation. This group evaluates AdamW in F32 and stores its moments in BF16
-between updates.
+dtype of the optimizer equation with `ModuleOptimizer::with_precision`. By default, each optimizer
+retains its own state representation. This example evaluates AdamW in F32 and stores its moments
+in BF16 between updates.
 
 ```rust,ignore
-use burn::optim::{AdamWConfig, ModuleOptimizer, OptimizerGroup, OptimizerPrecision};
+use burn::optim::{AdamWConfig, ModuleOptimizer, OptimizerPrecision};
 use burn::tensor::FloatDType;
 
 let precision = OptimizerPrecision::new(FloatDType::F32)
     .with_state_storage(FloatDType::BF16)
     .with_master_weights();
 let adamw = AdamWConfig::new().with_epsilon(1e-8).build();
-let group = OptimizerGroup::new(adamw).with_precision(precision);
-let mut optimizer = ModuleOptimizer::from(group);
+let mut optimizer = ModuleOptimizer::with_precision(adamw, precision);
 ```
 
 By default, AdamW reads the F16 weight from the model on every step, so an update that rounds
@@ -242,9 +241,11 @@ moments, then casts the moments back for storage. A backend can fuse these casts
 update arithmetic. When they execute separately, the update can allocate full-size temporary
 tensors in the compute dtype. Peak memory and step time therefore depend on the backend.
 
-Pass an `OptimizerGroup` to `ModuleOptimizer::from` for the fallback group or to `with_group`
-for selected parameters. Both methods also accept a bare optimizer. Configure clipping with
-`ModuleOptimizer::with_grad_clipping` or the clipping argument to `with_group`.
+Use `ModuleOptimizer::from(optimizer)` for native precision. For selected parameters, pass
+`None`, `Some(clipping)`, or `OptimizerGroupSettings::with_precision(policy)` as the last
+argument to `with_group`. Use `.with_grad_clipping(clipping)` on those settings to combine
+per-parameter clipping with a precision policy. Set module-wide norm clipping on `ModuleOptimizer`.
+
 The compute dtype applies to the optimizer update. `GradientsAccumulator` sums microbatches
 in the incoming gradient dtype, as does `step_multi` across devices without global norm clipping.
 F16 sums can therefore overflow before an F32 update. Cast contributions to F32 before
@@ -265,7 +266,8 @@ representation. This example quantizes the first moment in blocks of 32 and keep
 ```rust,ignore
 use burn::module::ParamGroup;
 use burn::optim::{
-    AdamConfig, AdamMomentStorage, AdamWConfig, ModuleOptimizer, OptimizerGroup, OptimizerPrecision,
+    AdamConfig, AdamMomentStorage, AdamWConfig, ModuleOptimizer, OptimizerGroupSettings,
+    OptimizerPrecision,
 };
 use burn::tensor::{
     FloatDType,
@@ -276,11 +278,12 @@ let scheme = QuantScheme::new(QuantValue::Q8S, QuantStore::Native)
     .with_levels([BlockScale::per_block([32], ScaleDtype::F32)]);
 let moments = AdamMomentStorage::new(scheme, FloatDType::F32);
 let precision = OptimizerPrecision::new(FloatDType::F32).with_state_storage(moments);
-let adam = OptimizerGroup::new(AdamConfig::new().build()).with_precision(precision);
-let adamw = OptimizerGroup::new(AdamWConfig::new().build())
-    .with_precision(precision.with_master_weights());
-let optimizer = ModuleOptimizer::from(adam)
-    .with_group(ParamGroup::from_path("encoder.weight"), adamw, None);
+let optimizer = ModuleOptimizer::with_precision(AdamConfig::new().build(), precision)
+    .with_group(
+        ParamGroup::from_path("encoder.weight"),
+        AdamWConfig::new().build(),
+        OptimizerGroupSettings::with_precision(precision.with_master_weights()),
+    );
 ```
 
 Pass `scheme` directly to `with_state_storage` to apply it to all floating statistics.
@@ -318,12 +321,11 @@ policy manages F32 master weights. Resume this policy from statistics in the opt
 representation. Use the matching storage policy for externally encoded statistics.
 
 ```rust,ignore
-use burn::optim::{ModuleOptimizer, OptimizerGroup, OptimizerPrecision};
+use burn::optim::{ModuleOptimizer, OptimizerPrecision};
 use burn::tensor::FloatDType;
 
 let precision = OptimizerPrecision::new(FloatDType::F32).with_master_weights();
-let group = OptimizerGroup::new(my_optimizer).with_precision(precision);
-let optimizer = ModuleOptimizer::from(group);
+let optimizer = ModuleOptimizer::with_precision(my_optimizer, precision);
 ```
 
 Resume from a matching model checkpoint with the same group definitions and storage policy.
