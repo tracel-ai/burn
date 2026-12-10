@@ -54,6 +54,12 @@ default autotuning. They run two forward attention cases and defer the remaining
 KV-cache, and convolution backward tests to nightly. The nightly workflow runs the full fused
 and unfused suites in separate jobs. The unfused job also runs the Metal GPU autotune tests.
 
+To run the standard Metal selection locally on macOS, use
+
+```sh
+CUBECL_AUTOTUNE_CACHE=0 cargo xtask test --release --ci github-mac-runner-standard
+```
+
 Linux and Windows standard tests use four shards:
 
 | Shard | Validation |

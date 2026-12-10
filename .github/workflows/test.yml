@@ -279,40 +279,6 @@ jobs:
           cache-key: stable-macos-smoke
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Metal tensor and autodiff tests
-        shell: bash
         env:
-          BURN_DEVICE: wgpu-msl
           CUBECL_AUTOTUNE_CACHE: "0"
-        run: |
-          test_log=$(mktemp)
-          trap 'rm -f "$test_log"' EXIT
-
-          run_backend_tests() {
-            cargo test --locked --release -p burn-backend-tests --no-default-features \
-              --features std,wgpu-msl,fusion "$@"
-          }
-
-          run_selected_tests() {
-            local target=$1
-            shift
-            run_backend_tests --test "$target" -- --exact "$@" | tee "$test_log"
-            if ! grep -Fq "test result: ok. $# passed;" "$test_log"; then
-              echo "::error::Expected $# passing Metal tests in $target"
-              return 1
-            fi
-          }
-
-          # The full attention and KV-cache suites run nightly.
-          run_backend_tests --test tensor --test tensor_f16 -- \
-            --skip ::module::attention:: --skip ::module::attention_cache::
-
-          run_selected_tests tensor \
-            tensor::float::module::attention::test_attention_causal_chunk \
-            tensor::float::module::attention::test_attention_decode_steps
-
-          # Attention and convolution backward account for most slow autodiff cases.
-          run_backend_tests --test autodiff --test autodiff_f16 -- \
-            --skip ::attention:: \
-            --skip ::conv1d:: --skip ::conv2d:: --skip ::conv3d:: \
-            --skip ::conv_transpose1d:: --skip ::conv_transpose2d:: --skip ::conv_transpose3d:: \
-            --skip ::deform_conv2d::
+        run: cargo xtask test --release --ci github-mac-runner-standard

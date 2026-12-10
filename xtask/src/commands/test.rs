@@ -1,3 +1,8 @@
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Command, Stdio},
+};
+
 use tracel_xtask::{
     prelude::{clap::ValueEnum, *},
     utils::process::run_process,
@@ -37,6 +42,8 @@ pub enum CiTestType {
     // Other runners
     GithubRunner,
     GithubMacRunner,
+    /// Fused Metal tensor and autodiff tests for PRs and pushes to main.
+    GithubMacRunnerStandard,
     GithubMacRunnerFusion,
     GithubMacRunnerNoFusion,
     GcpCudaRunner,
@@ -285,6 +292,106 @@ fn run_gpu_autotune_tests(runtime: &str, release: bool) -> anyhow::Result<()> {
 enum MacosTestSuite {
     Fusion,
     NoFusion,
+}
+
+fn run_macos_standard_tests(release: bool) -> anyhow::Result<()> {
+    set_burn_device("wgpu-msl");
+
+    let mut cargo_test_args = handle_test_args(&["test", "--locked"], release);
+    cargo_test_args.extend([
+        "-p",
+        "burn-backend-tests",
+        "--no-default-features",
+        "--features",
+        "std,wgpu-msl,fusion",
+    ]);
+    let run_tests = |selection: &[&str], description: &str| {
+        let mut args = cargo_test_args.clone();
+        args.extend_from_slice(selection);
+        run_process("cargo", &args, None, None, description)
+    };
+
+    // The full attention and KV-cache suites run nightly.
+    run_tests(
+        &[
+            "--test",
+            "tensor",
+            "--test",
+            "tensor_f16",
+            "--",
+            "--skip",
+            "::module::attention::",
+            "--skip",
+            "::module::attention_cache::",
+        ],
+        "Metal tensor tests",
+    )?;
+    run_macos_attention_tests(&cargo_test_args)?;
+
+    // Attention and convolution backward account for most slow autodiff cases.
+    run_tests(
+        &[
+            "--test",
+            "autodiff",
+            "--test",
+            "autodiff_f16",
+            "--",
+            "--skip",
+            "::attention::",
+            "--skip",
+            "::conv1d::",
+            "--skip",
+            "::conv2d::",
+            "--skip",
+            "::conv3d::",
+            "--skip",
+            "::conv_transpose1d::",
+            "--skip",
+            "::conv_transpose2d::",
+            "--skip",
+            "::conv_transpose3d::",
+            "--skip",
+            "::deform_conv2d::",
+        ],
+        "Metal autodiff tests",
+    )
+}
+
+fn run_macos_attention_tests(cargo_test_args: &[&str]) -> anyhow::Result<()> {
+    let tests = [
+        "tensor::float::module::attention::test_attention_causal_chunk",
+        "tensor::float::module::attention::test_attention_decode_steps",
+    ];
+    let mut child = Command::new("cargo")
+        .args(cargo_test_args)
+        .args(["--test", "tensor", "--", "--exact"])
+        .args(tests)
+        .stdout(Stdio::piped())
+        .spawn()?;
+
+    // An exact libtest filter can succeed after matching no tests.
+    let expected = format!("test result: ok. {} passed;", tests.len());
+    let mut reader = BufReader::new(child.stdout.take().expect("Cargo stdout is piped"));
+    let mut stdout = std::io::stdout().lock();
+    let mut line = Vec::new();
+    let mut passed = false;
+    while reader.read_until(b'\n', &mut line)? != 0 {
+        stdout.write_all(&line)?;
+        passed |= String::from_utf8_lossy(&line).contains(&expected);
+        line.clear();
+    }
+
+    let status = child.wait()?;
+    anyhow::ensure!(
+        status.success(),
+        "Metal attention tests failed with {status}"
+    );
+    anyhow::ensure!(
+        passed,
+        "Expected {} passing Metal attention tests",
+        tests.len()
+    );
+    Ok(())
 }
 
 /// Compile compatible Metal suites together instead of rebuilding their shared GPU stack
@@ -625,6 +732,9 @@ pub(crate) fn handle_command(
                     run_gpu_autotune_tests("wgpu-msl", args.release)?;
                     handle_macos_tests(args.release, MacosTestSuite::Fusion)?;
                     handle_macos_tests(args.release, MacosTestSuite::NoFusion)?;
+                }
+                CiTestType::GithubMacRunnerStandard => {
+                    run_macos_standard_tests(args.release)?;
                 }
                 CiTestType::GithubMacRunnerFusion => {
                     handle_macos_tests(args.release, MacosTestSuite::Fusion)?;
