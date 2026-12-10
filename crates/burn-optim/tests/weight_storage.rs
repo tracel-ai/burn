@@ -141,3 +141,24 @@ fn checked_resume_rejects_incomplete_weight_correction() {
         "{error}"
     );
 }
+
+#[test]
+#[should_panic(expected = "Master weight shape must match the model parameter shape")]
+fn resumed_master_must_match_the_live_parameter_shape() {
+    let device = Device::default().autodiff();
+    let create = || {
+        ModuleOptimizer::from(
+            SgdConfig::new()
+                .build()
+                .with_precision(OptimizerPrecision::new(FloatDType::F32).with_master_weights()),
+        )
+    };
+    let mut original = create();
+    let param = Param::from_tensor(Tensor::<1>::ones([1], (&device, DType::BF16)));
+    let param = step(&mut original, param);
+    let mut restored = create().try_load_record(original.to_record()).unwrap();
+    let resized = param.map(|_| Tensor::<1>::ones([2], (&device, DType::BF16)));
+    let mut grads = GradientsParams::new();
+    grads.register(resized.id, Tensor::<1>::zeros([2], &device.inner()));
+    restored.step(0.0, resized, grads);
+}

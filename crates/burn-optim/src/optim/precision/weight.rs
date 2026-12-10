@@ -57,6 +57,7 @@ impl WeightStorage for DirectWeights {
 }
 
 /// Retain a full compute-dtype weight when the model uses a different dtype.
+/// Restoring a master with a different shape from its model parameter panics on the next update.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FullMasterWeights;
 
@@ -69,7 +70,15 @@ impl WeightStorage for FullMasterWeights {
         auxiliary: Option<Tensor<D>>,
         compute: FloatDType,
     ) -> Tensor<D> {
-        auxiliary.unwrap_or(model).cast(compute)
+        let Some(master) = auxiliary else {
+            return model.cast(compute);
+        };
+        assert_eq!(
+            master.dims(),
+            model.dims(),
+            "Master weight shape must match the model parameter shape"
+        );
+        master.cast(compute)
     }
 
     fn store<const D: usize>(
