@@ -7,7 +7,6 @@ mod mappable;
 mod mapper;
 mod optimizer;
 mod optimizer_managed_state;
-mod path;
 mod state;
 mod statistic;
 mod storage;
@@ -24,5 +23,3 @@ pub use config::*;
 pub(crate) use device_mapper::move_state;
 pub use mappable::*;
 pub use mapper::*;
-
-pub use path::StatePath;

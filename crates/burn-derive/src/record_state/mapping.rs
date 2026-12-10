@@ -23,16 +23,15 @@ pub(crate) fn derive_mapping(
     let mut mapped = Vec::new();
     for field in &fields.named {
         let ident = field.ident.as_ref().unwrap();
-        let path = quote!(path.field(stringify!(#ident)));
         let value = match classify(&field.ty)? {
             FieldKind::Tensor | FieldKind::Nested => {
-                quote!(__optim::StateMappable::map_tensors_at(self.#ident, mapper, &#path))
+                quote!(__optim::StateMappable::map_tensors(self.#ident, mapper))
             }
             FieldKind::OptionTensor | FieldKind::OptionNested(_) => {
-                quote!(self.#ident.map(|s| __optim::StateMappable::map_tensors_at(s, mapper, &#path)))
+                quote!(self.#ident.map(|s| __optim::StateMappable::map_tensors(s, mapper)))
             }
-            FieldKind::VecTensor => quote!(self.#ident.into_iter().enumerate()
-                .map(|(index, t)| __optim::StateMappable::map_tensors_at(t, mapper, &#path.index(index))).collect()),
+            FieldKind::VecTensor => quote!(self.#ident.into_iter()
+                .map(|t| __optim::StateMappable::map_tensors(t, mapper)).collect()),
             FieldKind::Scalar | FieldKind::OptionScalar(_) => quote!(self.#ident),
         };
         mapped.push(quote!(#ident: #value));
@@ -42,7 +41,7 @@ pub(crate) fn derive_mapping(
         const _: () = {
             use #root as __optim;
             impl #impl_generics __optim::StateMappable for #name #ty_generics #where_clause {
-                fn map_tensors_at<__M: __optim::OptimizerStateMapper>(self, mapper: &__M, path: &__optim::StatePath<'_>) -> Self {
+                fn map_tensors<__M: __optim::OptimizerStateMapper>(self, mapper: &__M) -> Self {
                     Self { #(#mapped),* }
                 }
             }

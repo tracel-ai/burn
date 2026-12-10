@@ -1,7 +1,7 @@
 use crate::{Optimizer, OptimizerStateMapper};
 
 /// An optimizer whose floating-point statistics can be transformed on device.
-/// Implement this trait to use uniform dtype storage and per-tensor storage mappers.
+/// Implement this trait to use uniform floating-point or quantized state storage.
 /// Derive [`crate::StateMappable`] for the statistics and delegate to its
 /// [`map_tensors`](crate::StateMappable::map_tensors) method.
 pub trait MappableOptimizer: Optimizer {

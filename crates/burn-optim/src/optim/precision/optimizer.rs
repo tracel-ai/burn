@@ -80,11 +80,11 @@ impl<O: Optimizer, S: OptimizerStateStorage<O>, W: WeightStorage> Optimizer
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::OptimizerPrecision;
     use crate::{
         AdamConfig, AdamWConfig, GradientsParams, LionConfig, ModuleOptimizer, SgdConfig,
         grad_clipping::GradientClipping,
     };
-    use crate::{OptimizerPrecision, OptimizerStateMapper};
     use burn_core::module::{Param, ParamGroup};
     use burn_core::tensor::{DType, FloatDType};
 
@@ -229,45 +229,6 @@ mod tests {
                 .unwrap();
         let param = update(&mut optimizer, param, 0.0625, -1.0 / 2048.0);
         assert_eq!(param.val().into_scalar::<f32>(), 0.9604492);
-    }
-    #[derive(Clone)]
-    struct MomentStorageMapper;
-    impl OptimizerStateMapper for MomentStorageMapper {
-        fn map<const D: usize>(&self, tensor: Tensor<D>, path: &crate::StatePath<'_>) -> Tensor<D> {
-            if path.matches(&["momentum", "moment_1"]) {
-                tensor.cast(FloatDType::BF16)
-            } else {
-                tensor
-            }
-        }
-    }
-
-    #[test]
-    fn component_storage_can_keep_second_moments_in_compute_precision() {
-        let mut optimizer =
-            ModuleOptimizer::from(AdamConfig::new().build().with_precision(
-                DIRECT.with_state_storage(crate::MappedStorage(MomentStorageMapper)),
-            ));
-        let _ = update(
-            &mut optimizer,
-            parameter(1.0, FloatDType::F16),
-            0.01,
-            1.0 / 4096.0,
-        );
-        let record = optimizer.to_record();
-        let first = record
-            .tensors
-            .iter()
-            .find(|t| t.name.ends_with("moment_1"))
-            .unwrap();
-        let second = record
-            .tensors
-            .iter()
-            .find(|t| t.name.ends_with("moment_2"))
-            .unwrap();
-        assert_eq!(first.data.dtype(), DType::BF16);
-        assert_eq!(second.data.dtype(), DType::F32);
-        assert!(second.data.as_slice::<f32>().unwrap()[0] > 0.0);
     }
 
     #[test]

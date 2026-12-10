@@ -299,8 +299,6 @@ with that policy. See the
 
 For a custom optimizer that embeds either component, its `OptimizerStateStorage` policy can
 call `encode` and `decode` directly on the corresponding storage adapter.
-Use `MappedStorage(mapper)` for a path-based policy when all stored leaves decode by casting
-back to the compute dtype.
 
 A custom optimizer can keep its own encoded state with the default policy. Burn prepares
 the weight and gradient in the compute dtype. The optimizer receives its own state on the next
@@ -427,8 +425,8 @@ new state. A custom optimizer can keep its own encoded tensors in `State<D>` and
 its own update, including a backend extension that operates on those tensors directly.
 `to_device` moves every tensor held by the state to the requested device.
 
-To use uniform or per-tensor storage in a custom optimizer, derive `RecordState` and `StateMappable`
-on its state, including nested structs. Dtype storage casts the floating-point statistics and
+To apply one dtype or quantization scheme to the floating statistics of a custom optimizer,
+derive `RecordState` and `StateMappable` on its state, including nested structs. Dtype storage casts the floating-point statistics and
 preserves integer and boolean tensors. Implement `MappableOptimizer` and
 delegate `map_state` to `state.map_tensors(mapper)`. The wrapper calls `Optimizer::step` with the parameter,
 gradient and mapped floating statistics in the selected compute dtype. An optimizer with a default promotion policy

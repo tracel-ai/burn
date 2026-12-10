@@ -30,7 +30,7 @@ impl OptimizerPrecision {
 impl<S, W> OptimizerPrecision<S, W> {
     /// Choose how to retain statistics between steps. A [`FloatDType`] casts all floating-point
     /// statistics to one dtype. A [`QuantScheme`](burn_core::tensor::quantization::QuantScheme)
-    /// quantizes them on device. Use [`crate::MappedStorage`] for path-based tensor formats.
+    /// quantizes them on device.
     /// [`crate::AdamMomentStorage`] composes statistic codecs for Adam and AdamW.
     /// An [`OptimizerStateStorage`] can supply its own checkpoint record and decoder.
     pub fn with_state_storage<T>(self, storage: T) -> OptimizerPrecision<T, W> {

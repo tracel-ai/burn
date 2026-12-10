@@ -1,4 +1,4 @@
-use crate::{MappableOptimizer, Optimizer, OptimizerStateMapper, RecordState, StatePath};
+use crate::{MappableOptimizer, Optimizer, OptimizerStateMapper, RecordState};
 use burn_core::tensor::{Device, FloatDType, Tensor, quantization::QuantScheme};
 
 /// Representation of one parameter's optimizer statistics between updates.
@@ -26,41 +26,17 @@ pub trait OptimizerStateStorage<O: Optimizer>: Clone + Send + Sync + 'static {
     fn to_device<const D: usize>(stored: Self::Stored<D>, device: &Device) -> Self::Stored<D>;
 }
 
-/// Store each tensor leaf using a mapper. Its result must decode with a cast to the
-/// compute dtype, as ordinary floating-point and native quantized tensors do.
-/// For a format with a custom decoder, implement [`StatisticCodec`](crate::StatisticCodec)
-/// or [`OptimizerStateStorage`].
-#[derive(Clone, Copy, Debug)]
-pub struct MappedStorage<M>(pub M);
+// These formats store tensor leaves that decode by casting to the compute dtype.
+trait CastStorage: OptimizerStateMapper + Clone + Send + Sync + 'static {}
 
-// Only explicitly selected formats use casting as their decoder.
-trait CastStorage: Clone + Send + Sync + 'static {
-    fn mapper(&self) -> &impl OptimizerStateMapper;
-}
-
-impl CastStorage for FloatDType {
-    fn mapper(&self) -> &impl OptimizerStateMapper {
-        self
-    }
-}
-
-impl CastStorage for QuantScheme {
-    fn mapper(&self) -> &impl OptimizerStateMapper {
-        self
-    }
-}
-
-impl<M: OptimizerStateMapper + Clone + Send + Sync + 'static> CastStorage for MappedStorage<M> {
-    fn mapper(&self) -> &impl OptimizerStateMapper {
-        &self.0
-    }
-}
+impl CastStorage for FloatDType {}
+impl CastStorage for QuantScheme {}
 
 impl<O: MappableOptimizer, S: CastStorage> OptimizerStateStorage<O> for S {
     type Stored<const D: usize> = O::State<D>;
 
     fn store<const D: usize>(&self, state: O::State<D>) -> Self::Stored<D> {
-        O::map_state(state, self.mapper())
+        O::map_state(state, self)
     }
 
     fn restore<const D: usize>(&self, stored: Self::Stored<D>, compute: FloatDType) -> O::State<D> {
@@ -73,13 +49,13 @@ impl<O: MappableOptimizer, S: CastStorage> OptimizerStateStorage<O> for S {
 }
 
 impl OptimizerStateMapper for FloatDType {
-    fn map<const D: usize>(&self, tensor: Tensor<D>, _: &StatePath<'_>) -> Tensor<D> {
+    fn map<const D: usize>(&self, tensor: Tensor<D>) -> Tensor<D> {
         tensor.cast(*self)
     }
 }
 
 impl OptimizerStateMapper for QuantScheme {
-    fn map<const D: usize>(&self, tensor: Tensor<D>, _: &StatePath<'_>) -> Tensor<D> {
+    fn map<const D: usize>(&self, tensor: Tensor<D>) -> Tensor<D> {
         crate::StatisticCodec::encode(self, tensor)
     }
 }
