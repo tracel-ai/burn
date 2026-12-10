@@ -101,6 +101,9 @@ pub use device::*;
 mod execution;
 pub use execution::*;
 
+mod profile_window;
+pub use profile_window::*;
+
 mod environment;
 pub use environment::*;
 
