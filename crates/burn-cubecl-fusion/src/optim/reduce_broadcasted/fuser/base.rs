@@ -36,7 +36,7 @@ impl Clone for ReduceBroadcastedFuser {
 
 impl ReduceBroadcastedFuser {
     pub fn new(device: cubecl::Device) -> Self {
-        let fuser = ReduceFuser::new(device, ReduceSettings::Always);
+        let fuser = ReduceFuser::new_with_empty_read(device, ReduceSettings::Always);
         let block = ReduceBlockFuser::new(fuser.clone());
 
         Self {
@@ -181,15 +181,18 @@ impl OperationFuser<CubeOptimization> for ReduceBroadcastedFuser {
         let ready = match self.state {
             ReduceBroadcastedStatus::Starting | ReduceBroadcastedStatus::Abort => false,
             ReduceBroadcastedStatus::Closed if self.blocks.len() == 1 => {
-                !self.blocks[0].is_elemwise()
+                !self.blocks[0].is_elemwise() && self.blocks[0].fuser.fuser.len() > 0
             }
-            _ => true,
+            _ => self.blocks.len() > 1 || self.blocks[0].fuser.fuser.len() > 0,
         };
         let mut props = FuserProperties { score: 0, ready };
         for block in self.blocks.iter() {
             let p = block.properties();
             props.score += p.score;
             props.ready = p.ready && props.ready;
+        }
+        if self.blocks.len() > 1 {
+            props.score += (self.blocks.len() - 1) as u64;
         }
         props
     }

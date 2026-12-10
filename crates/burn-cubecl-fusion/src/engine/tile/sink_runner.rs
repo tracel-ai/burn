@@ -1,11 +1,11 @@
 use super::{
-    TileFusedMatmulError,
-    sink::{TraceSink, TraceSinkArgLaunch},
+    geometry::block_element_count, sink::TraceSink, sink_arg::TraceSinkArgLaunch,
+    sink_error::TileSinkError,
 };
 use crate::{
     CubeFusionHandle,
     engine::{
-        codegen::ir::{FuseArg, FuseBlockConfig, GlobalArgsLaunch, RefLayout},
+        codegen::ir::{FuseArg, FuseBlockConfig, GlobalArgsLaunch},
         launch::{
             runner::{TraceRunner, Vectorization, VectorizationAxis, VectorizationHandle},
             vectorization::{Vect, vectorization_default},
@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 ///
 /// The routine binds its own operands before the launcher runs, so the launch rides here, taken
 /// once: [`TraceRunner::run`] takes `&self`.
-pub(super) struct SinkRunner<L> {
+pub(crate) struct SinkRunner<L> {
     launch: Cell<Option<L>>,
     product: FuseArg,
     /// The width the routine stores its lines in, which the block must store in too.
@@ -33,7 +33,7 @@ pub(super) struct SinkRunner<L> {
 }
 
 impl<L: SinkLaunch> SinkRunner<L> {
-    pub(super) fn new(launch: L, product: FuseArg) -> Self {
+    pub(crate) fn new(launch: L, product: FuseArg) -> Self {
         Self {
             width: launch.width(),
             elements: launch.elements(),
@@ -78,7 +78,7 @@ impl<L> Vectorization for SinkRunner<L> {
 }
 
 impl<L: SinkLaunch> TraceRunner for SinkRunner<L> {
-    type Error = TileFusedMatmulError;
+    type Error = TileSinkError;
 
     fn run<'a>(
         &'a self,
@@ -86,35 +86,29 @@ impl<L: SinkLaunch> TraceRunner for SinkRunner<L> {
         inputs: GlobalArgsLaunch,
         outputs: GlobalArgsLaunch,
         configs: &'a [FuseBlockConfig],
-    ) -> Result<(), TileFusedMatmulError> {
-        let launch = self.launch.take().ok_or(TileFusedMatmulError::RanTwice)?;
+    ) -> Result<(), TileSinkError> {
+        let launch = self.launch.take().ok_or(TileSinkError::RanTwice)?;
         let [config] = configs else {
-            return Err(TileFusedMatmulError::NotOneBlock {
-                blocks: configs.len(),
+            return Err(TileSinkError::NotOneBlock {
+                block_count: configs.len(),
             });
         };
         // The routine's write position counts lines of its width, the block's lines of its own:
         // any other block width would read the tail's inputs at another element than the one
         // being written.
         if config.width != self.width {
-            return Err(TileFusedMatmulError::BlockWidth {
-                block: config.width,
-                store: self.width,
+            return Err(TileSinkError::BlockWidth {
+                block_width: config.width,
+                store_width: self.width,
             });
         }
         // The routine writes its own count of elements: a block covering another count would be
         // left partly unwritten, or run past the product.
-        let reference = match &config.ref_layout {
-            RefLayout::Concrete(FuseArg::Output(..)) => {
-                outputs.shape_ref(&config.ref_layout, config.rank)
-            }
-            _ => inputs.shape_ref(&config.ref_layout, config.rank),
-        };
-        let covered: usize = reference.iter().product();
+        let covered = block_element_count(&inputs, &outputs, config);
         if covered != self.elements {
-            return Err(TileFusedMatmulError::BlockCoverage {
-                block: covered,
-                store: self.elements,
+            return Err(TileSinkError::BlockCoverage {
+                block_elements: covered,
+                store_elements: self.elements,
             });
         }
         let (product, config) = (self.product.clone(), config.clone());

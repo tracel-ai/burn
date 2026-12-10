@@ -388,3 +388,342 @@ fn test_reduce_broadcasted_empty_output() {
         [0, 8],
     );
 }
+
+#[test]
+fn test_fused_reduce_bidirectional_last_axis() {
+    let device = Default::default();
+    for [rows, cols] in [[7usize, 19], [8, 16]] {
+        let input_vals: Vec<f32> = (0..(rows * cols))
+            .map(|i| ((i % 13) as f32) * 0.25 + 0.5)
+            .collect();
+        let bias_vals: Vec<f32> = (0..rows).map(|r| (r as f32) * 0.5 - 1.0).collect();
+
+        // `mean_dim` never elects an atomic reduction, so every backend runs both blocks in a
+        // single bidirectional tile kernel launch.
+        let expected_mean: Vec<f32> = (0..rows)
+            .map(|r| {
+                let sum: f32 = (0..cols)
+                    .map(|c| input_vals[r * cols + c] * 2.0 + 1.0)
+                    .sum();
+                (sum / cols as f32).sqrt() + bias_vals[r]
+            })
+            .collect();
+        let expected_mean = TensorData::new(expected_mean, [rows, 1]);
+
+        #[cfg(feature = "cube")]
+        let before = burn_cubecl_fusion::inspect::bidirectional_reduce_launch_count();
+
+        // Run twice: first settles the backend's reduce election, second exercises the fused path.
+        for _ in 0..2 {
+            let x = TestTensor::<2>::from_data(
+                TensorData::new(input_vals.clone(), [rows, cols]),
+                &device,
+            );
+            let bias =
+                TestTensor::<2>::from_data(TensorData::new(bias_vals.clone(), [rows, 1]), &device);
+            device.sync().unwrap();
+
+            let actual = ((x * 2.0 + 1.0).mean_dim(1).sqrt() + bias).into_data();
+            actual.assert_approx_eq::<FloatElem>(&expected_mean, Tolerance::rel_abs(1e-3, 1e-3));
+        }
+
+        #[cfg(feature = "cube")]
+        assert!(
+            burn_cubecl_fusion::inspect::bidirectional_reduce_launch_count() > before,
+            "expected single-launch bidirectional reduce for shape [{rows}, {cols}]"
+        );
+
+        // `sum_dim` may elect an atomic reduction that declines a write-once sink; either path
+        // must produce identical values.
+        let expected_sum: Vec<f32> = (0..rows)
+            .map(|r| {
+                let sum: f32 = (0..cols)
+                    .map(|c| input_vals[r * cols + c] * 2.0 + 1.0)
+                    .sum();
+                sum.sqrt() + bias_vals[r]
+            })
+            .collect();
+        let expected_sum = TensorData::new(expected_sum, [rows, 1]);
+        for _ in 0..2 {
+            let x = TestTensor::<2>::from_data(
+                TensorData::new(input_vals.clone(), [rows, cols]),
+                &device,
+            );
+            let bias =
+                TestTensor::<2>::from_data(TensorData::new(bias_vals.clone(), [rows, 1]), &device);
+            device.sync().unwrap();
+
+            let actual = ((x * 2.0 + 1.0).sum_dim(1).sqrt() + bias).into_data();
+            actual.assert_approx_eq::<FloatElem>(&expected_sum, Tolerance::rel_abs(1e-3, 1e-3));
+        }
+    }
+}
+
+#[test]
+fn test_fused_reduce_bidirectional_perpendicular_axis() {
+    let device = Default::default();
+    for [batches, reduced, cols] in [[3usize, 7, 19], [3, 7, 16]] {
+        let input_vals: Vec<f32> = (0..(batches * reduced * cols))
+            .map(|i| ((i % 11) as f32) * 0.25 + 0.5)
+            .collect();
+        let bias_vals: Vec<f32> = (0..(batches * cols))
+            .map(|i| (i as f32) * 0.125 - 0.5)
+            .collect();
+        let expected_vals: Vec<f32> = (0..batches)
+            .flat_map(|b| {
+                let input_vals = &input_vals;
+                let bias_vals = &bias_vals;
+                (0..cols).map(move |c| {
+                    let sum: f32 = (0..reduced)
+                        .map(|r| input_vals[(b * reduced + r) * cols + c] * 2.0 + 1.0)
+                        .sum();
+                    sum.sqrt() + bias_vals[b * cols + c]
+                })
+            })
+            .collect();
+        let expected = TensorData::new(expected_vals, [batches, 1, cols]);
+
+        #[cfg(feature = "cube")]
+        let before = burn_cubecl_fusion::inspect::bidirectional_reduce_launch_count();
+
+        // Run twice: first settles the backend's reduce election, second exercises the fused path.
+        for _ in 0..2 {
+            let x = TestTensor::<3>::from_data(
+                TensorData::new(input_vals.clone(), [batches, reduced, cols]),
+                &device,
+            );
+            let bias = TestTensor::<3>::from_data(
+                TensorData::new(bias_vals.clone(), [batches, 1, cols]),
+                &device,
+            );
+            device.sync().unwrap();
+
+            let actual = ((x * 2.0 + 1.0).sum_dim(1).sqrt() + bias).into_data();
+            actual.assert_approx_eq::<FloatElem>(&expected, Tolerance::rel_abs(1e-3, 1e-3));
+        }
+
+        #[cfg(feature = "cube")]
+        assert!(
+            burn_cubecl_fusion::inspect::bidirectional_reduce_launch_count() > before,
+            "expected single-launch bidirectional reduce for shape [{batches}, {reduced}, {cols}]"
+        );
+    }
+}
+
+#[test]
+fn test_fused_softmax_single_kernel_row_pipeline() {
+    let device = Default::default();
+
+    // Innermost non-pow2 [3, 7, 19] along the last axis.
+    let ([d0, d1, d2], axis) = ([3usize, 7, 19], 2usize);
+    {
+        let len = d0 * d1 * d2;
+        let input_vals: Vec<f32> = (0..len).map(|i| ((i % 23) as f32) * 0.25 - 2.5).collect();
+
+        // Exact host reference along `axis`.
+        let mut expected = vec![0f32; len];
+        let outer = if axis == 2 { d0 * d1 } else { d0 };
+        let reduced = if axis == 2 { d2 } else { d1 };
+        let inner = if axis == 2 { 1 } else { d2 };
+        for o in 0..outer {
+            for inn in 0..inner {
+                let mut m = f32::NEG_INFINITY;
+                for r in 0..reduced {
+                    let idx = (o * reduced + r) * inner + inn;
+                    m = m.max(input_vals[idx]);
+                }
+                let mut s = 0f32;
+                for r in 0..reduced {
+                    let idx = (o * reduced + r) * inner + inn;
+                    s += (input_vals[idx] - m).exp();
+                }
+                for r in 0..reduced {
+                    let idx = (o * reduced + r) * inner + inn;
+                    expected[idx] = (input_vals[idx] - m).exp() / s;
+                }
+            }
+        }
+        let expected = TensorData::new(expected, [d0, d1, d2]);
+
+        #[cfg(feature = "cube")]
+        let before = burn_cubecl_fusion::inspect::row_pipeline_launch_count();
+
+        let x = TestTensor::<3>::from_data(TensorData::new(input_vals, [d0, d1, d2]), &device);
+        device.sync().unwrap();
+
+        let actual = burn_tensor::activation::softmax(x, axis).into_data();
+        actual.assert_approx_eq::<FloatElem>(&expected, Tolerance::rel_abs(1e-3, 1e-3));
+
+        #[cfg(feature = "cube")]
+        assert!(
+            burn_cubecl_fusion::inspect::row_pipeline_launch_count() > before,
+            "expected single-launch RowPipeline for softmax shape [{d0}, {d1}, {d2}] axis {axis}"
+        );
+    }
+
+    // Wide row [4, 137].
+    let [rows, cols] = [4usize, 137];
+    let input_vals: Vec<f32> = (0..(rows * cols))
+        .map(|i| ((i % 29) as f32) * 0.2 - 2.8)
+        .collect();
+    let mut expected = vec![0f32; rows * cols];
+    for r in 0..rows {
+        let row = &input_vals[r * cols..(r + 1) * cols];
+        let m = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let s: f32 = row.iter().map(|v| (v - m).exp()).sum();
+        for c in 0..cols {
+            expected[r * cols + c] = (row[c] - m).exp() / s;
+        }
+    }
+    let expected = TensorData::new(expected, [rows, cols]);
+
+    #[cfg(feature = "cube")]
+    let before = burn_cubecl_fusion::inspect::row_pipeline_launch_count();
+
+    let x = TestTensor::<2>::from_data(TensorData::new(input_vals, [rows, cols]), &device);
+    device.sync().unwrap();
+
+    let actual = burn_tensor::activation::softmax(x, 1).into_data();
+    actual.assert_approx_eq::<FloatElem>(&expected, Tolerance::rel_abs(1e-3, 1e-3));
+
+    #[cfg(feature = "cube")]
+    assert!(
+        burn_cubecl_fusion::inspect::row_pipeline_launch_count() > before,
+        "expected single-launch RowPipeline for wide softmax [{rows}, {cols}]"
+    );
+}
+
+#[test]
+fn test_fused_layernorm_and_rmsnorm_single_kernel_row_pipeline() {
+    let device = Default::default();
+    let eps = 1e-5f32;
+
+    for [rows, cols] in [[11usize, 19], [4, 137]] {
+        let input_vals: Vec<f32> = (0..(rows * cols))
+            .map(|i| ((i % 19) as f32) * 0.3 - 2.4)
+            .collect();
+
+        // LayerNorm: (x - mean) / sqrt(mean((x - mean)^2) + eps)
+        let mut expected_ln = vec![0f32; rows * cols];
+        for r in 0..rows {
+            let row = &input_vals[r * cols..(r + 1) * cols];
+            let mean: f32 = row.iter().sum::<f32>() / (cols as f32);
+            let var: f32 = row.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / (cols as f32);
+            let inv_std = 1.0 / (var + eps).sqrt();
+            for c in 0..cols {
+                expected_ln[r * cols + c] = (row[c] - mean) * inv_std;
+            }
+        }
+        let expected_ln = TensorData::new(expected_ln, [rows, cols]);
+
+        #[cfg(feature = "cube")]
+        let before = burn_cubecl_fusion::inspect::row_pipeline_launch_count();
+
+        let x =
+            TestTensor::<2>::from_data(TensorData::new(input_vals.clone(), [rows, cols]), &device);
+        device.sync().unwrap();
+
+        let mean = x.clone().mean_dim(1);
+        let centered = x - mean;
+        let var = (centered.clone() * centered.clone()).mean_dim(1);
+        let actual_ln = (centered / (var + eps).sqrt()).into_data();
+        actual_ln.assert_approx_eq::<FloatElem>(&expected_ln, Tolerance::rel_abs(1e-3, 1e-3));
+
+        #[cfg(feature = "cube")]
+        assert!(
+            burn_cubecl_fusion::inspect::row_pipeline_launch_count() > before,
+            "expected single-launch RowPipeline for LayerNorm [{rows}, {cols}]"
+        );
+
+        // RMSNorm: x / sqrt(mean(x^2) + eps)
+        let mut expected_rms = vec![0f32; rows * cols];
+        for r in 0..rows {
+            let row = &input_vals[r * cols..(r + 1) * cols];
+            let ms: f32 = row.iter().map(|v| v * v).sum::<f32>() / (cols as f32);
+            let inv_rms = 1.0 / (ms + eps).sqrt();
+            for c in 0..cols {
+                expected_rms[r * cols + c] = row[c] * inv_rms;
+            }
+        }
+        let expected_rms = TensorData::new(expected_rms, [rows, cols]);
+
+        #[cfg(feature = "cube")]
+        let before = burn_cubecl_fusion::inspect::row_pipeline_launch_count();
+
+        let x =
+            TestTensor::<2>::from_data(TensorData::new(input_vals.clone(), [rows, cols]), &device);
+        device.sync().unwrap();
+
+        let ms = (x.clone() * x.clone()).mean_dim(1);
+        let actual_rms = (x / (ms + eps).sqrt()).into_data();
+        actual_rms.assert_approx_eq::<FloatElem>(&expected_rms, Tolerance::rel_abs(1e-3, 1e-3));
+
+        #[cfg(feature = "cube")]
+        assert!(
+            burn_cubecl_fusion::inspect::row_pipeline_launch_count() > before,
+            "expected single-launch RowPipeline for RMSNorm [{rows}, {cols}]"
+        );
+
+        // Affine LayerNorm with broadcast 1D gamma & beta: (x - mean) / sqrt(var + eps) * gamma + beta
+        let gamma_vals: Vec<f32> = (0..cols).map(|c| 0.75 + (c % 7) as f32 * 0.1).collect();
+        let beta_vals: Vec<f32> = (0..cols).map(|c| -0.3 + (c % 5) as f32 * 0.15).collect();
+        let mut expected_affine_ln = vec![0f32; rows * cols];
+        let mut expected_affine_rms = vec![0f32; rows * cols];
+        for r in 0..rows {
+            let row = &input_vals[r * cols..(r + 1) * cols];
+            let mean: f32 = row.iter().sum::<f32>() / (cols as f32);
+            let var: f32 = row.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / (cols as f32);
+            let inv_std = 1.0 / (var + eps).sqrt();
+            let ms: f32 = row.iter().map(|v| v * v).sum::<f32>() / (cols as f32);
+            let inv_rms = 1.0 / (ms + eps).sqrt();
+            for c in 0..cols {
+                expected_affine_ln[r * cols + c] =
+                    (row[c] - mean) * inv_std * gamma_vals[c] + beta_vals[c];
+                expected_affine_rms[r * cols + c] = row[c] * inv_rms * gamma_vals[c];
+            }
+        }
+        let expected_affine_ln = TensorData::new(expected_affine_ln, [rows, cols]);
+        let expected_affine_rms = TensorData::new(expected_affine_rms, [rows, cols]);
+
+        #[cfg(feature = "cube")]
+        let before = burn_cubecl_fusion::inspect::row_pipeline_launch_count();
+
+        let x =
+            TestTensor::<2>::from_data(TensorData::new(input_vals.clone(), [rows, cols]), &device);
+        let gamma =
+            TestTensor::<2>::from_data(TensorData::new(gamma_vals.clone(), [1, cols]), &device);
+        let beta = TestTensor::<2>::from_data(TensorData::new(beta_vals, [1, cols]), &device);
+        device.sync().unwrap();
+
+        let mean = x.clone().mean_dim(1);
+        let centered = x - mean;
+        let var = (centered.clone() * centered.clone()).mean_dim(1);
+        let actual_affine_ln = (centered / (var + eps).sqrt() * gamma.clone() + beta).into_data();
+        actual_affine_ln
+            .assert_approx_eq::<FloatElem>(&expected_affine_ln, Tolerance::rel_abs(1e-3, 1e-3));
+
+        #[cfg(feature = "cube")]
+        assert!(
+            burn_cubecl_fusion::inspect::row_pipeline_launch_count() > before,
+            "expected single-launch RowPipeline for affine LayerNorm [{rows}, {cols}]"
+        );
+
+        #[cfg(feature = "cube")]
+        let before = burn_cubecl_fusion::inspect::row_pipeline_launch_count();
+
+        let x =
+            TestTensor::<2>::from_data(TensorData::new(input_vals.clone(), [rows, cols]), &device);
+        device.sync().unwrap();
+
+        let ms = (x.clone() * x.clone()).mean_dim(1);
+        let actual_affine_rms = (x / (ms + eps).sqrt() * gamma).into_data();
+        actual_affine_rms
+            .assert_approx_eq::<FloatElem>(&expected_affine_rms, Tolerance::rel_abs(1e-3, 1e-3));
+
+        #[cfg(feature = "cube")]
+        assert!(
+            burn_cubecl_fusion::inspect::row_pipeline_launch_count() > before,
+            "expected single-launch RowPipeline for affine RMSNorm [{rows}, {cols}]"
+        );
+    }
+}

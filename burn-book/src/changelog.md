@@ -438,6 +438,11 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
 
 #### Fusion
 
+- Fuse single-input broadcast-reduction chains (such as Softmax, LayerNorm, RMSNorm, and affine
+  LayerNorm/RMSNorm with broadcast weight/bias tensors) into a single co-partitioned `RowPipeline`
+  kernel launch on CubeCL backends, and fuse bidirectional read+reduce+write chains in a single
+  launch when the elected reduction routine accepts a write-once destination.
+
 - CubeCL generates `arange` and `arange_step` by index and can fuse them with elementwise
   operations. Both reject emitted values outside the output dtype before dispatch.
   Remote replay supports 64-bit steps on 32-bit hosts. Upgrade clients and servers together to

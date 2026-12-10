@@ -1,8 +1,6 @@
+use super::sink_arg::{TraceSinkArg, TraceSinkArgLaunch};
 use crate::engine::codegen::{
-    io::ref_len,
-    ir::{FuseArg, FuseBlockConfig, GlobalArgs, GlobalArgsLaunch, multi_block_variables_init},
-    kernel::init_locals,
-    view::FusedOutput,
+    io::ref_len, ir::multi_block_variables_init, kernel::init_locals, view::FusedOutput,
 };
 use cubecl::{
     prelude::*,
@@ -11,9 +9,9 @@ use cubecl::{
         layout::{Coords1d, plain::PlainLayout},
     },
     tile::{
-        Partitioning, Tile, TileSpec,
+        Partitioning, Tile,
         kind::{GlobalOperand, Write},
-        launch::{Destination, DestinationLaunch, Unbound},
+        launch::{Destination, DestinationLaunch},
         layout::RuntimeGeometry,
     },
 };
@@ -24,51 +22,6 @@ use cubecl::{
 /// A sink is never read, so only a routine that finishes each cell before storing it once can take
 /// one; cubek declines the others when it prepares the launch.
 pub struct TraceSink;
-
-/// The trace's arguments, the block that runs at the store and the slot it reads the product from,
-/// and the product's geometry, which a sink has no address to answer for.
-///
-/// The geometry is the one the routine settled when it bound its output ([`Unbound`]), as runtime
-/// values so a new shape compiles nothing.
-#[derive(CubeType, CubeLaunch)]
-pub struct TraceSinkArg {
-    inputs: GlobalArgs,
-    outputs: GlobalArgs,
-    shape: Sequence<u32>,
-    strides: Sequence<u32>,
-    #[cube(comptime)]
-    rank: usize,
-    #[cube(comptime)]
-    spec: TileSpec,
-    #[cube(comptime)]
-    product: FuseArg,
-    #[cube(comptime)]
-    config: FuseBlockConfig,
-}
-
-impl TraceSinkArgLaunch {
-    /// The argument for a product the routine bound as `sink`, stored through `config`'s block
-    /// into the trace's `product` slot.
-    pub fn of(
-        inputs: GlobalArgsLaunch,
-        outputs: GlobalArgsLaunch,
-        sink: Unbound,
-        product: FuseArg,
-        config: FuseBlockConfig,
-    ) -> Self {
-        let Unbound { spec, geometry, .. } = sink;
-        TraceSinkArgLaunch::new(
-            inputs,
-            outputs,
-            geometry.shape().iter().map(|&e| e as u32).collect(),
-            geometry.strides().iter().map(|&s| s as u32).collect(),
-            geometry.rank(),
-            spec,
-            product,
-            config,
-        )
-    }
-}
 
 #[cube]
 impl Destination for TraceSink {
@@ -94,7 +47,7 @@ impl Destination for TraceSink {
 
         let mut geometry = RuntimeGeometry::new();
         #[unroll]
-        for axis in 0..comptime!(arg.rank) {
+        for axis in 0..comptime!(arg.axis_count) {
             geometry.push(*arg.shape.index(axis), *arg.strides.index(axis));
         }
         // Read at expansion: a launch-time `Size` has no value as a Rust constant.

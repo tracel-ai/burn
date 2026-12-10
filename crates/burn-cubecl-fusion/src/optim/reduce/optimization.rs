@@ -7,12 +7,15 @@ use crate::{
     CubeFusionHandle, FallbackOperation,
     base::strides_dyn_rank,
     engine::{
-        codegen::ir::{FuseArg, FuseBlockConfig, FuseType, GlobalArgsLaunch, RefLayout},
+        codegen::ir::{FuseArg, FuseBlockConfig, FuseType, GlobalArgsLaunch},
         launch::{
             FuseTraceLauncher,
             runner::{TraceRunner, Vectorization},
         },
-        tile::{TraceReadArgLaunch, TraceReadTileOperand},
+        tile::{
+            TileSinkError, TraceReadArgLaunch, TraceReadTileOperand, TraceSink, TraceSinkArgLaunch,
+            block_element_count, block_geometry,
+        },
         trace::{FuseTrace, TraceError, TuneOutput},
     },
     optim::{FusedOperation, elemwise::ElemwiseRunner},
@@ -24,7 +27,7 @@ use cubecl::{
     bytes::Bytes,
     client::Client,
     prelude::TensorBinding,
-    tile::{Geometry, launch::Decline},
+    tile::launch::{Decline, InputSlot, TileLaunchReceiver, TileLauncher},
 };
 use cubek::microkernel::reduce::ReduceOperation;
 use cubek::reduce::kernels::{ReduceElements, ReduceKey, ReduceTensors, ReduceWorkspace};
@@ -38,9 +41,9 @@ pub struct ReduceOptimization {
 pub(crate) struct ReduceOptimizationInfo {
     pub(crate) trace: FuseTrace,
     /// The trace the fused reduce runs: `trace`'s read block, without its write block.
-    trace_read: FuseTrace,
+    pub(crate) trace_read: FuseTrace,
     trace_read_fallback: FuseTrace,
-    trace_write_fallback: FuseTrace,
+    pub(crate) trace_write_fallback: FuseTrace,
     pub(crate) client: Client,
     pub(crate) device: cubecl::Device,
     pub(crate) len: usize,
@@ -172,13 +175,31 @@ pub struct FusedReduceLaunch<'a> {
     out: TensorBinding,
 }
 
+/// A fused reduce on the routine the backend's reduce autotune elected for the unfused reduce: its
+/// input read through the trace's read block and its output streamed through the trace's write
+/// block in a single kernel launch.
+#[derive(new)]
+struct FusedReduceBidirectionalLaunch<'a> {
+    reduce: &'a FusedReduce,
+    device: &'a cubecl::Device,
+}
+
 /// Why a fused reduce did not run fused; the fallback runs it instead.
 #[derive(Debug)]
 pub enum FusedReduceError {
     /// No routine is elected for the reduce: the autotune has not measured its key yet.
     NoRoutineElected,
-    /// The elected routine declined the reduce, as its read block states it.
+    /// The elected routine declined the reduce, as its read or write block states it.
     Routine(Decline),
+    /// The trace's write block could not receive the routine's output.
+    Sink(TileSinkError),
+    /// An output buffer aliases an input or the write block references a cross-block local, so the
+    /// read and write blocks cannot share one bidirectional tile launch.
+    SharedBufferAlias,
+    /// Splitting global arguments across both read and write blocks would exceed device bindings.
+    BindingsExceeded,
+    /// The write block's reference shape does not match the reduced output shape.
+    ShapeMismatch,
 }
 
 impl ReduceOptimizationTuneArg {
@@ -210,9 +231,28 @@ impl ReduceOptimizationTuneArg {
         }
     }
 
+    /// Run the read block, the reduce, and the write block in one launch when the elected routine
+    /// accepts a write-once sink; otherwise run the read block and reduce in one launch into a new
+    /// output, then the write block on that output in a second launch.
+    pub fn execute_fused(
+        &self,
+        context: &mut Context<CubeFusionHandle>,
+    ) -> Result<TuneOutput, TraceError<FusedReduceError>> {
+        if self.info.trace.blocks.len() == 2 && !self.info.trace.blocks[1].ops.is_empty() {
+            let launch = FusedReduceBidirectionalLaunch::new(&self.info.reduce, &self.info.device);
+            let launcher = FuseTraceLauncher::new(&self.info.trace, &launch);
+            if let Ok(output) = launcher.launch(&self.info.client, &self.info.device, context) {
+                #[cfg(feature = "test-util")]
+                crate::inspect::record_bidirectional_reduce_launch();
+                return Ok(output);
+            }
+        }
+        self.execute_fused_split(context)
+    }
+
     /// The read block and the reduce in one launch, into a new output, then the write block on
     /// that output in a second one.
-    pub fn execute_fused(
+    fn execute_fused_split(
         &self,
         context: &mut Context<CubeFusionHandle>,
     ) -> Result<TuneOutput, TraceError<FusedReduceError>> {
@@ -429,6 +469,237 @@ impl TraceRunner for FusedReduceLaunch<'_> {
     }
 }
 
+impl Vectorization for FusedReduceBidirectionalLaunch<'_> {}
+
+/// Summary of global and cross-block arguments referenced by one fused block.
+struct BlockArgUsage {
+    uses_inputs: bool,
+    uses_outputs: bool,
+    uses_multi_block: bool,
+}
+
+impl BlockArgUsage {
+    fn of(config: &FuseBlockConfig) -> Self {
+        let mut usage = Self {
+            uses_inputs: false,
+            uses_outputs: false,
+            uses_multi_block: false,
+        };
+        config.visit_args(&mut |arg| match arg {
+            FuseArg::Input(..) => usage.uses_inputs = true,
+            FuseArg::Output(..) => usage.uses_outputs = true,
+            FuseArg::MultiBlockLocal(..) | FuseArg::MultiBlockGlobal(..) => {
+                usage.uses_multi_block = true;
+            }
+            _ => {}
+        });
+        usage
+    }
+}
+
+struct BidirectionalReduceReceiver {
+    read_inputs: GlobalArgsLaunch,
+    read_outputs: GlobalArgsLaunch,
+    write_inputs: GlobalArgsLaunch,
+    write_outputs: GlobalArgsLaunch,
+    reduce_input: FuseArg,
+    reduce_output: FuseArg,
+    config_read: FuseBlockConfig,
+    config_write: FuseBlockConfig,
+    in_elements: usize,
+    out_elements: usize,
+}
+
+impl TileLaunchReceiver for BidirectionalReduceReceiver {
+    type Output = Result<(), FusedReduceError>;
+
+    fn receive<L: TileLauncher>(self, prepared: Result<L, Decline>) -> Self::Output {
+        let launch = prepared.map_err(FusedReduceError::Routine)?;
+        let spec = launch.spec();
+        let in_port =
+            spec.inputs
+                .first()
+                .and_then(|port| port.as_ref())
+                .ok_or(FusedReduceError::Routine(Decline::Unserved {
+                    why: "reduce launch exposed no unbound input port",
+                }))?;
+        if self.config_read.width != in_port.width_count {
+            return Err(FusedReduceError::Sink(TileSinkError::BlockWidth {
+                block_width: self.config_read.width,
+                store_width: in_port.width_count,
+            }));
+        }
+        if self.in_elements != in_port.element_count {
+            return Err(FusedReduceError::Sink(TileSinkError::BlockCoverage {
+                block_elements: self.in_elements,
+                store_elements: in_port.element_count,
+            }));
+        }
+        let out_port =
+            spec.output
+                .as_ref()
+                .ok_or(FusedReduceError::Routine(Decline::Unserved {
+                    why: "reduce launch exposed no unbound output port",
+                }))?;
+        if self.config_write.width != out_port.width_count {
+            return Err(FusedReduceError::Sink(TileSinkError::BlockWidth {
+                block_width: self.config_write.width,
+                store_width: out_port.width_count,
+            }));
+        }
+        if self.out_elements != out_port.element_count {
+            return Err(FusedReduceError::Sink(TileSinkError::BlockCoverage {
+                block_elements: self.out_elements,
+                store_elements: out_port.element_count,
+            }));
+        }
+        let BidirectionalReduceReceiver {
+            read_inputs,
+            read_outputs,
+            write_inputs,
+            write_outputs,
+            reduce_input,
+            reduce_output,
+            config_read,
+            config_write,
+            ..
+        } = self;
+        launch
+            .launch_with_input::<TraceReadTileOperand, TraceSink>(
+                InputSlot { index: 0 },
+                |source| {
+                    TraceReadArgLaunch::of(
+                        read_inputs,
+                        read_outputs,
+                        source,
+                        reduce_input,
+                        config_read,
+                    )
+                },
+                |sink| {
+                    TraceSinkArgLaunch::of(
+                        write_inputs,
+                        write_outputs,
+                        sink,
+                        reduce_output,
+                        config_write,
+                    )
+                },
+            )
+            .map_err(FusedReduceError::Routine)
+    }
+}
+
+impl TraceRunner for FusedReduceBidirectionalLaunch<'_> {
+    type Error = FusedReduceError;
+
+    fn run<'a>(
+        &'a self,
+        client: &'a Client,
+        inputs: GlobalArgsLaunch,
+        outputs: GlobalArgsLaunch,
+        configs: &'a [FuseBlockConfig],
+    ) -> Result<(), FusedReduceError> {
+        let [config_read, config_write] = configs else {
+            return Err(FusedReduceError::Sink(TileSinkError::NotOneBlock {
+                block_count: configs.len(),
+            }));
+        };
+        let read_usage = BlockArgUsage::of(config_read);
+        let write_usage = BlockArgUsage::of(config_write);
+        if write_usage.uses_multi_block || outputs.has_alias() {
+            return Err(FusedReduceError::SharedBufferAlias);
+        }
+        // Three workspace buffers (partials, partial_indices, arrivals) plus kernel info metadata.
+        const REDUCE_AUX_BINDINGS: usize = 4;
+        let binding_count = usize::from(read_usage.uses_inputs) * inputs.tensors.values.len()
+            + usize::from(read_usage.uses_outputs) * outputs.tensors.values.len()
+            + usize::from(write_usage.uses_inputs) * inputs.tensors.values.len()
+            + usize::from(write_usage.uses_outputs) * outputs.tensors.values.len()
+            + REDUCE_AUX_BINDINGS;
+        if binding_count > client.properties().hardware.max_bindings as usize {
+            return Err(FusedReduceError::BindingsExceeded);
+        }
+
+        let in_geometry = block_geometry(&inputs, &outputs, config_read);
+        let out_geometry = block_geometry(&inputs, &outputs, config_write);
+        let operation = reduce_operation(self.reduce.inst);
+        if self.reduce.axis >= in_geometry.rank()
+            || out_geometry.rank() != in_geometry.rank()
+            || !in_geometry
+                .shape()
+                .iter()
+                .enumerate()
+                .all(|(axis, &extent)| {
+                    let expected = if axis == self.reduce.axis {
+                        operation.written_per_row()
+                    } else {
+                        extent
+                    };
+                    out_geometry.shape()[axis] == expected
+                })
+        {
+            return Err(FusedReduceError::ShapeMismatch);
+        }
+
+        let in_elements = block_element_count(&inputs, &outputs, config_read);
+        let out_elements = block_element_count(&inputs, &outputs, config_write);
+        let elements = ReduceElements {
+            input: dtype_to_storage_type(self.reduce.op.input.dtype),
+            accumulator: self.reduce.acc.into_elem(),
+            out: dtype_to_storage_type(self.reduce.op.out.dtype),
+        };
+        let workspace = reduce_workspace(
+            client,
+            in_geometry.shape(),
+            self.reduce.axis,
+            operation,
+            elements,
+        );
+        let tensors = ReduceTensors::unbound_io(
+            client,
+            in_geometry,
+            config_read.width,
+            out_geometry,
+            self.reduce.axis,
+            operation,
+            elements,
+        )
+        .with_workspace(workspace);
+        let candidate = elected_reduce(client, self.device, &ReduceKey::from(&tensors))
+            .ok_or(FusedReduceError::NoRoutineElected)?;
+
+        let read_inputs = inputs
+            .clone_without_alias(read_usage.uses_inputs)
+            .ok_or(FusedReduceError::SharedBufferAlias)?;
+        let read_outputs = outputs
+            .clone_without_alias(read_usage.uses_outputs)
+            .ok_or(FusedReduceError::SharedBufferAlias)?;
+        let write_inputs = inputs
+            .clone_without_alias(write_usage.uses_inputs)
+            .ok_or(FusedReduceError::SharedBufferAlias)?;
+        let write_outputs = outputs
+            .clone_without_alias(write_usage.uses_outputs)
+            .ok_or(FusedReduceError::SharedBufferAlias)?;
+
+        candidate.launch_tile_unbound_io(
+            &tensors,
+            BidirectionalReduceReceiver {
+                read_inputs,
+                read_outputs,
+                write_inputs,
+                write_outputs,
+                reduce_input: self.reduce.input.clone(),
+                reduce_output: self.reduce.output.clone(),
+                config_read: config_read.clone(),
+                config_write: config_write.clone(),
+                in_elements,
+                out_elements,
+            },
+        )
+    }
+}
+
 /// The scratch cubek's reductions that split a row across cubes take for reducing `axis` of an
 /// input of `shape` by `operation` in `elements`: cubek allocates none, so the fused launch does,
 /// sized for whichever kernel the autotune elected, its arrival counters zero.
@@ -448,24 +719,6 @@ fn reduce_workspace(
         partial_indices: client.empty(at_least_one(bytes.partial_indices_bytes)),
         arrivals: client.create(Bytes::from_elems(vec![0u32; counters])),
     }
-}
-
-/// The shape and strides of `config`'s reference layout, which its block reads or writes lines of.
-fn block_geometry(
-    inputs: &GlobalArgsLaunch,
-    outputs: &GlobalArgsLaunch,
-    config: &FuseBlockConfig,
-) -> Geometry {
-    // An output-concrete reference indexes the output arguments; shape and strides must both be
-    // resolved against that list.
-    let args = match &config.ref_layout {
-        RefLayout::Concrete(FuseArg::Output(..)) => outputs,
-        _ => inputs,
-    };
-    let shape = args.shape_ref(&config.ref_layout, config.rank);
-    let strides = args.strides_ref(&config.ref_layout, config.rank);
-    let dims: Vec<(usize, usize)> = shape.iter().copied().zip(strides.iter().copied()).collect();
-    Geometry::new(&dims)
 }
 
 /// The operation `instruction` names, as the reduce microkernels name it.

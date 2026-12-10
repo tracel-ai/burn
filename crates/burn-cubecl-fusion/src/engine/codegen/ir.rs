@@ -420,6 +420,68 @@ impl GlobalArgsLaunch {
             .max()
             .unwrap_or_default()
     }
+
+    /// Whether any tensor argument in this list aliases an input buffer by argument position.
+    pub(crate) fn has_alias(&self) -> bool {
+        self.tensors
+            .values
+            .iter()
+            .any(|it| matches!(it.tensor, TensorArg::Alias { .. }))
+    }
+
+    /// Clone these global arguments without aliases; returns `None` if `include_tensors` is true
+    /// and any tensor entry is an alias.
+    pub(crate) fn clone_without_alias(&self, include_tensors: bool) -> Option<Self> {
+        let mut tensors = SequenceArg::new();
+        if include_tensors {
+            for item in &self.tensors.values {
+                let tensor = match &item.tensor {
+                    TensorArg::Handle { handle } => TensorArg::Handle {
+                        handle: handle.clone(),
+                    },
+                    TensorArg::Alias { .. } => return None,
+                };
+                tensors.push(super::tensor::GlobalTensorArg::new(
+                    tensor,
+                    item.ty,
+                    item.broadcasted,
+                    item.address_type,
+                ));
+            }
+        }
+        let mut scalars = SequenceArg::new();
+        for scalar in &self.scalars.values {
+            scalars.push(*scalar);
+        }
+        let mut reshapes = SequenceArg::new();
+        for &extent in &self.reshapes.values {
+            reshapes.push(extent);
+        }
+        let mut runtime_layouts = SequenceArg::new();
+        for &val in &self.runtime_layouts.values {
+            runtime_layouts.push(val);
+        }
+        let mut concats = SequenceArg::new();
+        for concat in &self.concats.values {
+            let mut boundaries = SequenceArg::new();
+            for &end in &concat.boundaries.values {
+                boundaries.push(end);
+            }
+            concats.push(ConcatArgsLaunch {
+                boundaries,
+                whole_vectors: concat.whole_vectors,
+                contiguous: concat.contiguous,
+            });
+        }
+        Some(Self {
+            tensors,
+            scalars,
+            reshapes,
+            runtime_layouts,
+            concats,
+            variables: (),
+        })
+    }
 }
 
 /// Variables shared between blocks.
@@ -748,9 +810,41 @@ impl FuseBlockConfig {
             op.multi_block_variables(registers);
         }
     }
+
+    /// Visit every [`FuseArg`] referenced by this block's reference layout and operations.
+    pub(crate) fn visit_args(&self, f: &mut impl FnMut(&FuseArg)) {
+        match &self.ref_layout {
+            RefLayout::Concrete(arg)
+            | RefLayout::Virtual(VirtualLayout::Shape(arg) | VirtualLayout::SwapDims(arg, _)) => {
+                arg.visit_nested(f);
+            }
+            RefLayout::Virtual(VirtualLayout::Reshaped { .. } | VirtualLayout::Runtime { .. }) => {}
+        }
+        for op in &self.ops {
+            op.visit_args(f);
+        }
+    }
 }
 
 impl FuseArg {
+    fn visit_nested(&self, f: &mut impl FnMut(&FuseArg)) {
+        f(self);
+        match self {
+            FuseArg::InputReshaped {
+                original, shape, ..
+            } => {
+                original.visit_nested(f);
+                for dim in shape {
+                    dim.visit_nested(f);
+                }
+            }
+            FuseArg::InputSwapDims { original, .. } => {
+                original.visit_nested(f);
+            }
+            _ => {}
+        }
+    }
+
     pub fn multi_block_variable(&self, registers: &mut Vec<(MultiBlockPos, ElemType)>) {
         match self {
             FuseArg::MultiBlockGlobal(arg, fuse_type)
@@ -765,7 +859,7 @@ impl FuseArg {
 }
 
 impl FuseOp {
-    pub fn multi_block_variables(&self, registers: &mut Vec<(MultiBlockPos, ElemType)>) {
+    pub(crate) fn visit_args(&self, f: &mut impl FnMut(&FuseArg)) {
         match self {
             FuseOp::Add(binary_fuse_args)
             | FuseOp::Sub(binary_fuse_args)
@@ -786,11 +880,11 @@ impl FuseOp {
             | FuseOp::BitwiseXor(binary_fuse_args)
             | FuseOp::BitwiseLeftShift(binary_fuse_args)
             | FuseOp::BitwiseRightShift(binary_fuse_args) => {
-                binary_fuse_args.lhs.multi_block_variable(registers);
-                binary_fuse_args.rhs.multi_block_variable(registers);
-                binary_fuse_args.out.multi_block_variable(registers);
+                binary_fuse_args.lhs.visit_nested(f);
+                binary_fuse_args.rhs.visit_nested(f);
+                binary_fuse_args.out.visit_nested(f);
             }
-            FuseOp::Arange { out, .. } => out.multi_block_variable(registers),
+            FuseOp::Arange { out, .. } => out.visit_nested(f),
             FuseOp::Sign(unary_fuse_args)
             | FuseOp::Abs(unary_fuse_args)
             | FuseOp::IsNan(unary_fuse_args)
@@ -806,8 +900,8 @@ impl FuseOp {
             | FuseOp::Recip(unary_fuse_args)
             | FuseOp::Assign(unary_fuse_args)
             | FuseOp::BitwiseNot(unary_fuse_args) => {
-                unary_fuse_args.input.multi_block_variable(registers);
-                unary_fuse_args.out.multi_block_variable(registers);
+                unary_fuse_args.input.visit_nested(f);
+                unary_fuse_args.out.visit_nested(f);
             }
             FuseOp::Clamp {
                 input,
@@ -815,10 +909,10 @@ impl FuseOp {
                 max,
                 out,
             } => {
-                input.multi_block_variable(registers);
-                min.multi_block_variable(registers);
-                max.multi_block_variable(registers);
-                out.multi_block_variable(registers);
+                input.visit_nested(f);
+                min.visit_nested(f);
+                max.visit_nested(f);
+                out.visit_nested(f);
             }
             FuseOp::ConditionalAssign {
                 cond,
@@ -826,36 +920,32 @@ impl FuseOp {
                 rhs,
                 out,
             } => {
-                cond.multi_block_variable(registers);
-                lhs.multi_block_variable(registers);
-                rhs.multi_block_variable(registers);
-                out.multi_block_variable(registers);
+                cond.visit_nested(f);
+                lhs.visit_nested(f);
+                rhs.visit_nested(f);
+                out.visit_nested(f);
             }
             FuseOp::Gather {
                 input,
                 indices,
                 output,
                 dim: _,
-            } => {
-                input.multi_block_variable(registers);
-                indices.multi_block_variable(registers);
-                output.multi_block_variable(registers);
             }
-            FuseOp::Select {
+            | FuseOp::Select {
                 input,
                 indices,
                 output,
                 dim: _,
             } => {
-                input.multi_block_variable(registers);
-                indices.multi_block_variable(registers);
-                output.multi_block_variable(registers);
+                input.visit_nested(f);
+                indices.visit_nested(f);
+                output.visit_nested(f);
             }
             FuseOp::Cat { inputs, output, .. } => {
                 for input in inputs {
-                    input.multi_block_variable(registers);
+                    input.visit_nested(f);
                 }
-                output.multi_block_variable(registers);
+                output.visit_nested(f);
             }
             FuseOp::Dequantize {
                 values,
@@ -863,11 +953,15 @@ impl FuseOp {
                 output,
                 scheme: _,
             } => {
-                values.multi_block_variable(registers);
-                params.multi_block_variable(registers);
-                output.multi_block_variable(registers);
+                values.visit_nested(f);
+                params.visit_nested(f);
+                output.visit_nested(f);
             }
         }
+    }
+
+    pub fn multi_block_variables(&self, registers: &mut Vec<(MultiBlockPos, ElemType)>) {
+        self.visit_args(&mut |arg| arg.multi_block_variable(registers));
     }
 }
 

@@ -19,6 +19,8 @@
 extern crate derive_new;
 
 pub mod optim;
+pub mod pipeline;
+pub mod tile;
 
 #[cfg(feature = "test-util")]
 pub mod inspect;
@@ -31,4 +33,4 @@ pub mod engine;
 pub(crate) mod tune;
 
 pub use base::*;
-pub use elector::RoutineElector;
+pub use elector::{ElectedStrategy, ElectorRegistry, RoutineElectionRequest, RoutineElector};

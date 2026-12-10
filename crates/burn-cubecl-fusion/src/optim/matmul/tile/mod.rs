@@ -1,14 +1,13 @@
 //! The fused matmul on cubek's tile routines.
 //!
 //! A routine stores its product through a destination the caller chooses, so the fused one is
-//! the unfused routine's own kernel storing into the trace's element-wise block ([`TraceSink`](sink::TraceSink))
-//! instead of a buffer. Which routine runs is the one the backend's matmul autotune elected for
-//! the product ([`elected`]); the autotune then races it fused against the fallback, the routine
-//! storing its product and the block running as its own kernel.
+//! the unfused routine's own kernel storing into the trace's element-wise block
+//! ([`TraceSink`](crate::engine::tile::TraceSink)) instead of a buffer. Which routine runs is the
+//! one the backend's matmul autotune elected for the product ([`elected`]); the autotune then
+//! races it fused against the fallback, the routine storing its product and the block running as
+//! its own kernel.
 
 mod operand;
-mod runner;
-mod sink;
 
 use super::optimization::{MatmulOptimizationInfo, MatmulOptimizationTuneArg};
 use crate::{
@@ -16,6 +15,7 @@ use crate::{
     elector::elected_matmul,
     engine::{
         launch::FuseTraceLauncher,
+        tile::{SinkRunner, TileSinkError},
         trace::{TraceError, TuneOutput},
     },
     tune::{FusionInputGen, TuneInput},
@@ -38,7 +38,6 @@ use cubek::std::{
     matmul_dimensions::{K, M, N},
 };
 use operand::TraceOperand;
-use runner::SinkRunner;
 use serde::{Deserialize, Serialize};
 
 /// Why a fused product did not run fused; the fallback runs it instead.
@@ -50,14 +49,8 @@ pub enum TileFusedMatmulError {
     Operand(Decline),
     /// The elected routine declined the product, or a sink.
     Routine(Decline),
-    /// The launcher ran the trace twice, and the routine's launch is taken by the first.
-    RanTwice,
-    /// The trace holds other than one block, which the routine stores into.
-    NotOneBlock { blocks: usize },
-    /// The block stores in lines of another width than the routine's.
-    BlockWidth { block: usize, store: usize },
-    /// The block covers another count of elements than the routine stores.
-    BlockCoverage { block: usize, store: usize },
+    /// The trace's write block could not receive the routine's output.
+    Sink(TileSinkError),
 }
 
 impl core::fmt::Display for TileFusedMatmulError {
@@ -66,16 +59,7 @@ impl core::fmt::Display for TileFusedMatmulError {
             Self::NoRoutineElected => write!(f, "no routine is elected for the product"),
             Self::Operand(why) => write!(f, "an operand is not read as stored: {why:?}"),
             Self::Routine(why) => write!(f, "the routine declined: {why:?}"),
-            Self::RanTwice => write!(f, "the launcher ran the trace twice"),
-            Self::NotOneBlock { blocks } => write!(f, "the trace holds {blocks} blocks, not one"),
-            Self::BlockWidth { block, store } => write!(
-                f,
-                "the block stores lines of {block}, the routine lines of {store}"
-            ),
-            Self::BlockCoverage { block, store } => write!(
-                f,
-                "the block covers {block} elements, the routine stores {store}"
-            ),
+            Self::Sink(err) => write!(f, "{err}"),
         }
     }
 }
@@ -185,11 +169,14 @@ impl SinkLaunchVisitor for FusedRun<'_> {
         let launch =
             prepared.map_err(|why| TraceError::RunnerError(TileFusedMatmulError::Routine(why)))?;
         let runner = SinkRunner::new(launch, info.matmul.out.clone());
-        FuseTraceLauncher::new(&info.trace, &runner).launch(
-            &info.client,
-            &info.device,
-            self.context,
-        )
+        FuseTraceLauncher::new(&info.trace, &runner)
+            .launch(&info.client, &info.device, self.context)
+            .map_err(|err| match err {
+                TraceError::ReferenceNotFound => TraceError::ReferenceNotFound,
+                TraceError::RunnerError(err) => {
+                    TraceError::RunnerError(TileFusedMatmulError::Sink(err))
+                }
+            })
     }
 }
 

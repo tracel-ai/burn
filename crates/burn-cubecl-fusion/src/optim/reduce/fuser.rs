@@ -26,6 +26,7 @@ pub struct ReduceFuser {
     pub(crate) device: cubecl::Device,
     pub(crate) reduce: Option<FusedReduce>,
     settings: ReduceSettings,
+    allow_empty_read: bool,
 }
 
 impl Clone for ReduceFuser {
@@ -39,6 +40,7 @@ impl Clone for ReduceFuser {
             device: self.device.clone(),
             reduce: self.reduce.clone(),
             settings: self.settings,
+            allow_empty_read: self.allow_empty_read,
         }
     }
 }
@@ -51,6 +53,17 @@ pub enum ReduceFuserInfo {
 
 impl ReduceFuser {
     pub fn new(device: cubecl::Device, settings: ReduceSettings) -> Self {
+        Self::new_inner(device, settings, false)
+    }
+
+    /// Create a [`ReduceFuser`] that also accepts a reduction with zero preceding read operations
+    /// (an identity read block), used by [`ReduceBroadcastedFuser`](super::super::reduce_broadcasted::ReduceBroadcastedFuser)
+    /// to capture Softmax and LayerNorm chains that open directly with `max_dim` or `mean_dim`.
+    pub(crate) fn new_with_empty_read(device: cubecl::Device, settings: ReduceSettings) -> Self {
+        Self::new_inner(device, settings, true)
+    }
+
+    fn new_inner(device: cubecl::Device, settings: ReduceSettings, allow_empty_read: bool) -> Self {
         let client = device.client();
         let props = client.properties();
         let max_bindings = props.hardware.max_bindings;
@@ -82,6 +95,7 @@ impl ReduceFuser {
             device,
             reduce: None,
             settings,
+            allow_empty_read,
         }
     }
 
@@ -104,13 +118,9 @@ impl ReduceFuser {
     }
 
     fn on_reduce(&mut self, op: &ReduceDimOpIr, inst: ReduceInstruction) {
-        // TODO: Fix: we need to have fuse-on-read with an identity block.
-        //
-        // if self.fuser.num_ops == 0 && false {
-        //     self.fuser.current_output_shape = op.input.shape.dims.clone();
-        // } else if self.fuser.current_output_shape != op.input.shape.dims {
-
-        if self.fuser.current_output_shape != op.input.shape {
+        if self.allow_empty_read && self.fuser.len() == 0 {
+            self.fuser.current_output_shape = op.input.shape.clone();
+        } else if self.fuser.current_output_shape != op.input.shape {
             self.fuser.close();
             self.fuser_read_fallback.close();
             return;

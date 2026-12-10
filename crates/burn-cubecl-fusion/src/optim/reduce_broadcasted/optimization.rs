@@ -60,12 +60,16 @@ pub enum ReduceBlockState {
 }
 
 impl ReduceBroadcastedOptimization {
-    /// Execute the optimization: each block in turn.
+    /// Execute the optimization: single-launch [`RowPipeline`](cubek::reduce::kernels::RowPipeline)
+    /// when eligible, otherwise each block in turn.
     pub fn execute(
         &mut self,
         context: &mut Context<CubeFusionHandle>,
         fallback: impl Fn(usize) -> Box<dyn FallbackOperation>,
     ) {
+        if super::row_pipeline::try_execute_row_pipeline(&self.info.blocks, context) {
+            return;
+        }
         let mut current_index = 0;
         for block in self.info.blocks.iter() {
             match block {
