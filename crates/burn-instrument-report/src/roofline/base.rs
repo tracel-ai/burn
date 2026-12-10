@@ -103,7 +103,10 @@ impl Floor {
                 .filter(|peak| *peak > 0.0)
                 .map(|peak| bounds.bytes() as f64 / peak),
         };
-        let float_peak = peaks.flops.map(|peak| peak.per_s).filter(|peak| *peak > 0.0);
+        let float_peak = peaks
+            .flops
+            .map(|peak| peak.per_s)
+            .filter(|peak| *peak > 0.0);
         let fp4_peak = peaks
             .block_scaled_fp4_flops
             .filter(|peak| *peak > 0.0)

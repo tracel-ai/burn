@@ -10,8 +10,7 @@
 
 use alloc::string::String;
 use burn_std::{
-    BoolStore, DType, QuantScheme, QuantStore, QuantValue, ScaleDtype,
-    distributed::ReduceOperation,
+    BoolStore, DType, QuantScheme, QuantStore, QuantValue, ScaleDtype, distributed::ReduceOperation,
 };
 use cubecl::ir::{ElemType, FloatKind, IntKind, UIntKind};
 
