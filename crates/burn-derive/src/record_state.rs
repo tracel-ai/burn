@@ -226,7 +226,7 @@ fn try_derive_impl(
                 quote! {
                     if let Some(value) = &self.#ident {
                         let __path = __optim::join_path(prefix, #leaf);
-                        out.push_present(&__path, value);
+                        __optim::RecordState::state_flatten(value, &__path, out);
                     }
                 },
                 quote! {

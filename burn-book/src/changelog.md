@@ -1459,9 +1459,9 @@ For example, update custom progress logger implementations:
   for the AdaGrad accumulator. Lower-precision storage reduces persistent state memory.
   The portable update can still allocate full-size compute-dtype temporaries.
   An explicit compute dtype overrides Adafactor’s default FP32 promotion for F16 and BF16 parameters.
-  Use `with_state_storage(OptimizerManagedState)` to combine master weights or an explicit compute dtype
-  with a custom optimizer’s own state representation. Custom optimizer states can mix floating statistics
-  with integer and boolean tensors, and ordinary checkpoints preserve their native quantized leaves.
+  Compute precision and master weights preserve the optimizer’s own state representation by default.
+  Custom optimizer states can mix floating statistics with integer and boolean tensors, and ordinary
+  checkpoints preserve their native quantized leaves.
   Global norm clipping rounds each scaled gradient directly to its group's selected update dtype.
 - Custom `WeightStorage` policies can retain a correction alongside the model weight. Built-in
   momentum and accumulator components expose their encoders for use in custom optimizers.

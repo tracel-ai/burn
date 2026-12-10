@@ -1,4 +1,4 @@
-use super::{ComponentEncoder, move_state};
+use super::move_state;
 use crate::optim::{adam::AdamRecord, adamw::AdamWRecord};
 use crate::{
     Adam, AdamState, AdamW, AdamWState, AdaptiveMomentumState, MomentRecord, OptimizerStateStorage,
@@ -38,12 +38,12 @@ impl<First, Second, Maximum> AdamMomentStorage<First, Second, Maximum> {
     }
 }
 
-impl<const D: usize, F: StatisticCodec, S: StatisticCodec, M: StatisticCodec>
-    ComponentEncoder<AdaptiveMomentumState<D>> for AdamMomentStorage<F, S, M>
-{
-    type Encoded = MomentRecord<F::Encoded<D>, S::Encoded<D>, M::Encoded<D>>;
-
-    fn encode(&self, state: AdaptiveMomentumState<D>) -> Self::Encoded {
+impl<F: StatisticCodec, S: StatisticCodec, M: StatisticCodec> AdamMomentStorage<F, S, M> {
+    /// Encode the moments with their selected codecs, preserving the step counter.
+    pub fn encode<const D: usize>(
+        &self,
+        state: AdaptiveMomentumState<D>,
+    ) -> MomentRecord<F::Encoded<D>, S::Encoded<D>, M::Encoded<D>> {
         state.map(
             |value| self.first.encode(value),
             |value| self.second.encode(value),
@@ -51,7 +51,12 @@ impl<const D: usize, F: StatisticCodec, S: StatisticCodec, M: StatisticCodec>
         )
     }
 
-    fn decode(&self, stored: Self::Encoded, compute: FloatDType) -> AdaptiveMomentumState<D> {
+    /// Restore the moments in the requested compute dtype.
+    pub fn decode<const D: usize>(
+        &self,
+        stored: MomentRecord<F::Encoded<D>, S::Encoded<D>, M::Encoded<D>>,
+        compute: FloatDType,
+    ) -> AdaptiveMomentumState<D> {
         stored.map(
             |value| self.first.decode(value, compute),
             |value| self.second.decode(value, compute),
@@ -66,7 +71,7 @@ macro_rules! impl_adam_storage {
             for AdamMomentStorage<F, S, M>
         {
             type Stored<const D: usize> =
-                $record<<Self as ComponentEncoder<AdaptiveMomentumState<D>>>::Encoded>;
+                $record<MomentRecord<F::Encoded<D>, S::Encoded<D>, M::Encoded<D>>>;
 
             fn store<const D: usize>(&self, state: $state<D>) -> Self::Stored<D> {
                 $record::new(self.encode(state.momentum))

@@ -41,10 +41,9 @@ fn quantized_checkpoint_decodes_directly_to_compute_dtype() {
     let bare = burn_optim::LionConfig::new().init();
     let error = bare.clone().from_bytes(bytes.clone()).err().unwrap();
     assert!(error.to_string().contains(".momentum"), "{error}");
-    let managed = burn_optim::LionConfig::new().build().with_precision(
-        OptimizerPrecision::new(FloatDType::F32)
-            .with_state_storage(burn_optim::OptimizerManagedState),
-    );
+    let managed = burn_optim::LionConfig::new()
+        .build()
+        .with_precision(OptimizerPrecision::new(FloatDType::F32));
     let error = ModuleOptimizer::from(managed)
         .from_bytes(bytes.clone())
         .err()

@@ -1,4 +1,4 @@
-use super::{ComponentEncoder, move_state};
+use super::move_state;
 use crate::optim::adagrad::AdaGradRecord;
 use crate::{
     AccumulatorRecord, AdaGrad, AdaGradState, LrDecayState, OptimizerStateStorage, StatisticCodec,
@@ -19,23 +19,27 @@ impl<C> AccumulatorStorage<C> {
     }
 }
 
-impl<const D: usize, C: StatisticCodec> ComponentEncoder<LrDecayState<D>>
-    for AccumulatorStorage<C>
-{
-    type Encoded = AccumulatorRecord<C::Encoded<D>>;
-
-    fn encode(&self, state: LrDecayState<D>) -> Self::Encoded {
+impl<C: StatisticCodec> AccumulatorStorage<C> {
+    /// Encode the sum of squares and retain its step counter.
+    pub fn encode<const D: usize>(
+        &self,
+        state: LrDecayState<D>,
+    ) -> AccumulatorRecord<C::Encoded<D>> {
         state.map(|sum| self.codec.encode(sum))
     }
 
-    fn decode(&self, stored: Self::Encoded, compute: FloatDType) -> LrDecayState<D> {
+    /// Restore the sum of squares in the requested compute dtype.
+    pub fn decode<const D: usize>(
+        &self,
+        stored: AccumulatorRecord<C::Encoded<D>>,
+        compute: FloatDType,
+    ) -> LrDecayState<D> {
         stored.map(|sum| self.codec.decode(sum, compute))
     }
 }
 
 impl<C: StatisticCodec> OptimizerStateStorage<AdaGrad> for AccumulatorStorage<C> {
-    type Stored<const D: usize> =
-        AdaGradRecord<<Self as ComponentEncoder<LrDecayState<D>>>::Encoded>;
+    type Stored<const D: usize> = AdaGradRecord<AccumulatorRecord<C::Encoded<D>>>;
 
     fn store<const D: usize>(&self, state: AdaGradState<D>) -> Self::Stored<D> {
         AdaGradRecord::new(self.encode(state.lr_decay))

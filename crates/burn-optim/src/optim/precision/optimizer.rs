@@ -84,7 +84,7 @@ mod tests {
         AdamConfig, AdamWConfig, GradientsParams, LionConfig, ModuleOptimizer, SgdConfig,
         grad_clipping::GradientClipping,
     };
-    use crate::{OptimizerManagedState, OptimizerPrecision, OptimizerStateMapper};
+    use crate::{OptimizerPrecision, OptimizerStateMapper};
     use burn_core::module::{Param, ParamGroup};
     use burn_core::tensor::{DType, FloatDType};
 
@@ -179,9 +179,7 @@ mod tests {
                 .keys()
                 .all(|key| !key.contains(".__precision."))
         );
-        let fixed = lion
-            .clone()
-            .with_precision(DIRECT.with_state_storage(OptimizerManagedState));
+        let fixed = lion.clone().with_precision(DIRECT);
         let error = ModuleOptimizer::from(fixed)
             .try_load_record(optim.to_record())
             .err()
@@ -346,18 +344,15 @@ mod tests {
     #[test]
     #[should_panic(expected = "one with_precision call")]
     fn rejects_nested_precision_policies() {
-        let outer = DIRECT.with_state_storage(OptimizerManagedState);
         let _ = AdamConfig::new()
             .build()
             .with_precision(DIRECT)
-            .with_precision(outer);
+            .with_precision(DIRECT);
     }
 
     #[test]
     fn master_only_checkpoint_accumulates_unrounded_updates() {
-        let precision = DIRECT
-            .with_state_storage(OptimizerManagedState)
-            .with_master_weights();
+        let precision = DIRECT.with_master_weights();
         let create = || ModuleOptimizer::from(StatelessOptimizer.with_precision(precision));
         let mut optimizer = create();
         let param = update(

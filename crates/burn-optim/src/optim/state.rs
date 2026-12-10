@@ -54,19 +54,6 @@ pub struct StateSink {
 }
 
 impl StateSink {
-    /// Record a present optional component. Its scalar at `path`, or a presence marker
-    /// there, distinguishes a missing payload from an intentionally absent component.
-    pub fn push_present<T: RecordState>(&mut self, path: &str, value: &T) {
-        let first_scalar = self.scalars.len();
-        value.state_flatten(path, self);
-        if !self.scalars[first_scalar..]
-            .iter()
-            .any(|(name, _)| name == path)
-        {
-            self.push_scalar("", path, true.into());
-        }
-    }
-
     /// Record a tensor leaf named `{prefix}.{leaf}`.
     pub fn push_tensor(&mut self, prefix: &str, leaf: &str, data: TensorData) {
         self.tensors.push((join_path(prefix, leaf), data));
@@ -161,7 +148,7 @@ impl StateSource {
         }
     }
 
-    /// Whether a component has a leaf or a presence marker at or below its path.
+    /// Whether a component has a tensor or scalar at or below its path.
     pub fn has_record(&self, path: &str) -> bool {
         self.tensors.contains_key(path) || self.scalars.contains_key(path) || self.has_under(path)
     }
@@ -231,16 +218,7 @@ impl StateSource {
         if !self.has_record(path) {
             return None;
         }
-        let value = self.restore_required("", path, load);
-        if self.checked
-            && value.is_some()
-            && let Some(scalar) = self.scalars.get_mut(path)
-            && scalar.value == Scalar::Bool(true)
-        {
-            // A present component may carry a marker alongside its tensor leaves.
-            scalar.read = true;
-        }
-        value
+        self.restore_required("", path, load)
     }
 
     pub(super) fn invalid_field(&self) -> Option<&str> {
@@ -373,9 +351,8 @@ pub trait RecordState: Sized + Send + Sync + 'static {
     /// [`StateSource::take_tensor`] and read each saved scalar using [`StateSource::take_scalar`].
     /// Checked optimizer resume reports unexpected fields left by the configured record type.
     ///
-    /// Returns `None` when a required leaf is absent. The derive uses [`StateSource::has_record`] to
-    /// restore optional nested states in older records. An explicit presence marker preserves
-    /// present nested states even when they have no leaves.
+    /// Returns `None` when a required leaf is absent. The derive restores an optional nested
+    /// state when its path contains at least one tensor or scalar.
     ///
     /// A scalar leaf that is present but holds an incompatible [`Scalar`] variant (e.g. a
     /// hand-edited or forward-version file) is treated the same as absent.
@@ -569,22 +546,6 @@ mod tests {
         let state = OuterOpt::<1> { inner: None };
         let out = round_trip(&state).unwrap();
         assert!(out.inner.is_none());
-    }
-
-    #[test]
-    fn optional_empty_nested_state_preserves_presence() {
-        let state = OuterOpt::<1> {
-            inner: Some(AllOptional { x: None, y: None }),
-        };
-        assert!(round_trip(&state).unwrap().inner.is_some());
-    }
-
-    #[test]
-    fn legacy_nested_state_restores_from_leaves() {
-        let mut source = StateSource::default();
-        source.insert_tensor("p.inner.x".into(), TensorData::from([1.0_f32]));
-        let out = OuterOpt::<1>::state_unflatten("p", &mut source, &Device::default()).unwrap();
-        assert_eq!(data(&out.inner.unwrap().x.unwrap()), [1.0]);
     }
 
     #[test]

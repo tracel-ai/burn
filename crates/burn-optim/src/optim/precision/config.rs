@@ -1,4 +1,7 @@
-use super::{DirectWeights, FullMasterWeights, WeightStorage, optimizer::PrecisionOptimizer};
+use super::{
+    DirectWeights, FullMasterWeights, OptimizerManagedState, WeightStorage,
+    optimizer::PrecisionOptimizer,
+};
 use crate::{Optimizer, OptimizerStateStorage};
 use burn_core::tensor::FloatDType;
 use serde::{Deserialize, Serialize};
@@ -6,19 +9,19 @@ use serde::{Deserialize, Serialize};
 /// Arithmetic, statistic storage, and weight storage for a per-parameter optimizer.
 /// The update device must support the selected representations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OptimizerPrecision<S = FloatDType, W = DirectWeights> {
+pub struct OptimizerPrecision<S = OptimizerManagedState, W = DirectWeights> {
     compute: FloatDType,
     storage: S,
     weights: W,
 }
 
 impl OptimizerPrecision {
-    /// Evaluate updates and store statistics in `compute`. Each update reads the model weight
-    /// and writes the result back in the model dtype.
+    /// Evaluate updates in `compute` and retain the state produced by the optimizer. Each
+    /// update reads the model weight and writes the result back in the model dtype.
     pub const fn new(compute: FloatDType) -> Self {
         Self {
             compute,
-            storage: compute,
+            storage: OptimizerManagedState,
             weights: DirectWeights,
         }
     }
@@ -29,7 +32,6 @@ impl<S, W> OptimizerPrecision<S, W> {
     /// statistics to one dtype. A [`QuantScheme`](burn_core::tensor::quantization::QuantScheme)
     /// quantizes them on device. Use [`crate::MappedStorage`] for path-based tensor formats.
     /// [`crate::AdamMomentStorage`] composes statistic codecs for Adam and AdamW.
-    /// Use [`crate::OptimizerManagedState`] when the optimizer manages its own state representation.
     /// An [`OptimizerStateStorage`] can supply its own checkpoint record and decoder.
     pub fn with_state_storage<T>(self, storage: T) -> OptimizerPrecision<T, W> {
         OptimizerPrecision {

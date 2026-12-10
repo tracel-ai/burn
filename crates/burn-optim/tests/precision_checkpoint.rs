@@ -54,12 +54,12 @@ fn checkpoint_preserves_master_and_moments_on_f16_default_device() {
     // The ordinary record stores the optional AMSGrad maximum as a plain tensor leaf.
     let imported = create().from_bytes(bare_bytes.clone()).unwrap();
     let imported = Reader::from_bytes(imported.into_bytes().unwrap()).unwrap();
-    assert!(
-        imported
-            .tensor_names()
-            .iter()
-            .any(|name| name.ends_with(".max_moment_2"))
-    );
+    let maximum = imported
+        .tensor_names()
+        .into_iter()
+        .find(|name| name.ends_with(".max_moment_2"))
+        .unwrap();
+    assert!(!imported.scalars().contains_key(maximum));
     let bare = Reader::from_bytes(bare_bytes)
         .unwrap()
         .into_tensors()

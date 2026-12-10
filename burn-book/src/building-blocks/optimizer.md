@@ -208,9 +208,9 @@ nested key, so move it before resuming training. Optimizer state checkpoints req
 ## Optimizer Precision
 
 For an F16 model, Adam's second moment and its epsilon can both round to zero. Choose the
-dtype of the optimizer equation when building the per-parameter optimizer. Statistics use the
-same dtype by default. For example, this group evaluates AdamW in F32 and retains its moments
-in BF16 between updates.
+dtype of the optimizer equation when building the per-parameter optimizer. By default, each
+optimizer retains its own state representation. This group evaluates AdamW in F32 and stores
+its moments in BF16 between updates.
 
 ```rust,ignore
 use burn::optim::{AdamWConfig, ModuleOptimizer, Optimizer, OptimizerPrecision};
@@ -243,7 +243,10 @@ tensors in the compute dtype. Peak memory and step time therefore depend on the 
 
 To select precision per parameter group, pass the configured optimizer to `with_group`. Supply
 clipping with `ModuleOptimizer::with_grad_clipping` or the group's clipping argument.
-For `step_multi`, gradients are accumulated across devices first. Module-wide norm clipping uses
+The compute dtype applies to the optimizer update. `GradientsAccumulator` sums microbatches
+in the incoming gradient dtype, as does `step_multi` across devices without global norm clipping.
+F16 sums can therefore overflow before an F32 update. Cast contributions to F32 before
+accumulating when those sums need the wider range. Module-wide norm clipping uses
 one coefficient for all accumulated gradients and rounds the scaled result directly to each
 group's selected gradient dtype. With per-parameter clipping, the group casts to that dtype
 before applying the limit.
@@ -294,25 +297,22 @@ with that policy. See the
 [downstream codec example](https://github.com/tracel-ai/burn/blob/main/crates/burn-optim/tests/state_storage.rs).
 
 For a custom optimizer that embeds either component, its `OptimizerStateStorage` policy can
-use `ComponentEncoder::encode` and `ComponentEncoder::decode` on that component directly.
+call `encode` and `decode` directly on the corresponding storage adapter.
 Use `MappedStorage(mapper)` for a path-based policy when all stored leaves decode by casting
 back to the compute dtype.
 
-If a custom optimizer stores its own encoded state, pass `OptimizerManagedState` to
-`with_state_storage`. The precision policy prepares the weight and gradient in the compute
-dtype. The optimizer receives its own state on the next step and moves it between devices
-with `Optimizer::to_device`. For example, a custom update kernel can read momentum codes and
+A custom optimizer can keep its own encoded state with the default policy. Burn prepares
+the weight and gradient in the compute dtype. The optimizer receives its own state on the next
+step and moves it between devices with `Optimizer::to_device`. For example, a custom update kernel can read momentum codes and
 scales directly, decode one block at a time, and write the updated codes and scales while the
 policy manages F32 master weights. Resume this policy from statistics in the optimizer’s native
 representation. Use the matching storage policy for externally encoded statistics.
 
 ```rust,ignore
-use burn::optim::{Optimizer, OptimizerManagedState, OptimizerPrecision};
+use burn::optim::{Optimizer, OptimizerPrecision};
 use burn::tensor::FloatDType;
 
-let precision = OptimizerPrecision::new(FloatDType::F32)
-    .with_state_storage(OptimizerManagedState)
-    .with_master_weights();
+let precision = OptimizerPrecision::new(FloatDType::F32).with_master_weights();
 let optimizer = my_optimizer.with_precision(precision);
 ```
 
@@ -320,10 +320,11 @@ Resume from a matching model checkpoint with the same group definitions and stor
 Checkpoints persist the stored tensors in their actual dtypes and include any master weights.
 The update device must support these representations. Float and native quantized tensor mappers
 preserve the original record names, so an ordinary checkpoint can seed their statistics and
-the model can supply the initial master. To import compatible statistics from a precision
-checkpoint into a bare optimizer, use `load_record`. This discards auxiliary weights. Burn's
-built-in optimizers read compatible floating statistics in the parameter's update dtype, decoding
-native quantized tensors on import. A custom optimizer receives its native tensor dtypes by default.
+the model can supply the initial master. When changing a built-in optimizer’s compute dtype
+with default state storage, use `load_record` to convert compatible statistics. Checked resume
+requires their saved dtype to match the update dtype. Importing into a bare optimizer also
+discards auxiliary weights. Burn's built-in optimizers read compatible floating statistics in
+the parameter's update dtype, decoding native quantized tensors on import. A custom optimizer receives its native tensor dtypes by default.
 A parameter whose expected floating statistic contains custom integer codes starts fresh when the
 receiving optimizer lacks its decoder.
 For a custom codec, include any scales, layout information, and format version needed to
@@ -366,9 +367,10 @@ device must support the recorded representation. A new checkpoint includes any s
 waiting for an update. The `Learner` handles checkpoints when checkpointers are enabled.
 
 Use `ModuleOptimizer::try_load_record` to check an in-memory record before resuming. The file and
-byte loaders also check the record. New records mark a saved AMSGrad maximum so a missing maximum
-is detected during resume. In older records, its presence can only be inferred from the saved
-leaves. Use `ModuleOptimizer::load_record` to reuse compatible state from a partial record.
+byte loaders also check the record. Optional components are identified by their saved tensors
+and scalars. A wholly absent component resumes as `None`. If any of its fields are present,
+checked resume requires the component to decode. Use `ModuleOptimizer::load_record` to reuse
+compatible state from a partial record.
 Parameters whose state cannot be reconstructed start with fresh statistics on their next update.
 
 See [Record](./record.md) for the common save, load, and in-memory byte APIs.

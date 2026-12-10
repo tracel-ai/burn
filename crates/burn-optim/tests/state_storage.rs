@@ -8,8 +8,8 @@ use burn_core::{
 };
 use burn_optim::{
     AccumulatorStorage, AdaGradConfig, AdamConfig, AdamMomentStorage, AdamWConfig, GradientsParams,
-    LearningRate, ModuleOptimizer, Optimizer, OptimizerManagedState, OptimizerPrecision,
-    RecordState, StateMappable, StatisticCodec,
+    LearningRate, ModuleOptimizer, Optimizer, OptimizerPrecision, RecordState, StateMappable,
+    StatisticCodec,
 };
 
 /// Use each row along the last dimension as a quantization block.
@@ -76,9 +76,7 @@ fn optimizer_managed_state_resumes_with_master_weights() {
     let device = Device::default();
     let scheme = QuantScheme::new(QuantValue::Q8S, QuantStore::Native)
         .with_levels([BlockScale::per_tensor(ScaleDtype::F32)]);
-    let precision = OptimizerPrecision::new(FloatDType::F32)
-        .with_state_storage(OptimizerManagedState)
-        .with_master_weights();
+    let precision = OptimizerPrecision::new(FloatDType::F32).with_master_weights();
     let create = || ModuleOptimizer::from(QuantizedMomentum(scheme).with_precision(precision));
     let param = Param::from_tensor(Tensor::<1>::ones(
         [1],
@@ -295,7 +293,7 @@ fn adagrad_resumes_with_a_quantized_accumulator_and_learning_rate_decay() {
 
 #[test]
 fn downstream_record_embeds_an_encoded_accumulator() {
-    use burn_optim::{ComponentEncoder, LrDecayState, StateSink};
+    use burn_optim::{LrDecayState, StateSink};
 
     #[derive(Clone, RecordState, StateMappable)]
     struct LookaheadState<C: StateMappable> {
