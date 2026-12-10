@@ -284,5 +284,11 @@ jobs:
       - name: Device check
         run: system_profiler SPHardwareDataType
       # --------------------------------------------------------------------------------
+      - name: burn-dispatch wgpu HOD tests
+        run: >
+          cargo test --release -p burn-dispatch --no-default-features
+          --features std,flex,wgpu-msl,autodiff
+          autodiff_representation::nested_
+      # --------------------------------------------------------------------------------
       - name: Tests
         run: cargo xtask test --release --ci github-mac-runner
