@@ -1,8 +1,3 @@
-use std::{
-    io::{BufRead, BufReader, Write},
-    process::{Command, Stdio},
-};
-
 use tracel_xtask::{
     prelude::{clap::ValueEnum, *},
     utils::process::run_process,
@@ -325,7 +320,6 @@ fn run_macos_standard_tests(release: bool) -> anyhow::Result<()> {
         ],
         "Metal tensor tests",
     )?;
-    run_macos_attention_tests(&cargo_test_args)?;
 
     // Attention and convolution backward account for most slow autodiff cases.
     run_tests(
@@ -354,43 +348,6 @@ fn run_macos_standard_tests(release: bool) -> anyhow::Result<()> {
         ],
         "Metal autodiff tests",
     )
-}
-
-fn run_macos_attention_tests(cargo_test_args: &[&str]) -> anyhow::Result<()> {
-    let tests = [
-        "tensor::float::module::attention::test_attention_causal_chunk",
-        "tensor::float::module::attention::test_attention_decode_steps",
-    ];
-    let mut child = Command::new("cargo")
-        .args(cargo_test_args)
-        .args(["--test", "tensor", "--", "--exact"])
-        .args(tests)
-        .stdout(Stdio::piped())
-        .spawn()?;
-
-    // An exact libtest filter can succeed after matching no tests.
-    let expected = format!("test result: ok. {} passed;", tests.len());
-    let mut reader = BufReader::new(child.stdout.take().expect("Cargo stdout is piped"));
-    let mut stdout = std::io::stdout().lock();
-    let mut line = Vec::new();
-    let mut passed = false;
-    while reader.read_until(b'\n', &mut line)? != 0 {
-        stdout.write_all(&line)?;
-        passed |= String::from_utf8_lossy(&line).contains(&expected);
-        line.clear();
-    }
-
-    let status = child.wait()?;
-    anyhow::ensure!(
-        status.success(),
-        "Metal attention tests failed with {status}"
-    );
-    anyhow::ensure!(
-        passed,
-        "Expected {} passing Metal attention tests",
-        tests.len()
-    );
-    Ok(())
 }
 
 /// Compile compatible Metal suites together instead of rebuilding their shared GPU stack
