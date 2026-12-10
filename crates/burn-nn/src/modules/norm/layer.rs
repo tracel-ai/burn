@@ -80,6 +80,7 @@ impl LayerNorm {
                 + bounds::optional_parameter(&self.beta),
             write: instrument::tensor_bytes(input),
             flops: 0,
+            fp4_flops: 0,
         }
     }
 
@@ -164,6 +165,7 @@ mod tests {
                 read: (2 * 3 * 8 + 8 + 8) * 4,
                 write: 2 * 3 * 8 * 4,
                 flops: 0,
+                fp4_flops: 0,
             })
         );
     }

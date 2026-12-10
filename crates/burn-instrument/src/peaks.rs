@@ -1,6 +1,7 @@
 //! What a device can do at best: the ceilings a component's [`Bounds`](crate::Bounds) are
 //! divided by.
 
+use burn_tensor::quantization::{QuantValue, ScaleDtype};
 use burn_tensor::{FloatDType, MatmulTile, MemoryAccess, PeakKey};
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +30,9 @@ pub struct Peaks {
     pub write_bytes_per_s: Option<f64>,
     /// The arithmetic peak, where the device has one.
     pub flops: Option<ComputePeak>,
+    /// Block-scaled FP4 matrix peak, FLOP/s at 2 per multiply-add, where the device implements
+    /// block-scaled FP4 matrix instructions.
+    pub block_scaled_fp4_flops: Option<f64>,
     /// Seconds one kernel launch takes on the device, launched back to back: the least any
     /// kernel costs, whatever it moves.
     ///
@@ -113,6 +117,13 @@ impl Peaks {
             },
             false => self,
         };
+        let trusted = match trusted.impossible_fp4_compute() {
+            true => Self {
+                block_scaled_fp4_flops: None,
+                ..trusted
+            },
+            false => trusted,
+        };
         // Both directions go together: they are scored as a pair, so keeping the believable
         // half of an impossible pair would divide one direction by a reading and the other
         // by nothing.
@@ -149,6 +160,14 @@ impl Peaks {
         (compute < memory).then_some(PeakFinding::ImpossibleCompute {
             flops_per_s: compute,
         })
+    }
+
+    /// Whether the block-scaled FP4 peak came in below the device's own copy bandwidth.
+    fn impossible_fp4_compute(self) -> bool {
+        matches!(
+            (self.block_scaled_fp4_flops, self.copy_bytes_per_s),
+            (Some(fp4), Some(memory)) if fp4 < memory
+        )
     }
 
     /// The read and write ceilings, when they cannot both be true.
@@ -206,6 +225,9 @@ impl Peaks {
                 .into_iter()
                 .find_map(|key| measured(device, key))
                 .map(|per_s| ComputePeak { per_s, dtype }),
+            block_scaled_fp4_flops: block_scaled_fp4_keys()
+                .into_iter()
+                .find_map(|key| measured(device, key)),
             launch_seconds: measured(device, PeakKey::Launch).map(|per_s| 1.0 / per_s),
         }
     }
@@ -237,6 +259,27 @@ fn compute_keys(dtype: FloatDType) -> Vec<PeakKey> {
             },
         }],
     }
+}
+
+/// Block-scaled FP4 matrix probes, NVFP4 first and MXFP4 as fallback.
+fn block_scaled_fp4_keys() -> [PeakKey; 2] {
+    let tile = MatmulTile { m: 16, n: 8, k: 64 };
+    [
+        PeakKey::ScaledMatmul {
+            value: QuantValue::E2M1,
+            accumulator: FloatDType::F32.into(),
+            scales: ScaleDtype::UE4M3,
+            tile,
+            scales_factor: 4,
+        },
+        PeakKey::ScaledMatmul {
+            value: QuantValue::E2M1,
+            accumulator: FloatDType::F32.into(),
+            scales: ScaleDtype::UE8M0,
+            tile,
+            scales_factor: 2,
+        },
+    ]
 }
 
 /// One peak, per second, or `None` where the device has none for `key` or reported a reading
@@ -300,6 +343,7 @@ mod tests {
                 per_s: 49.3e12,
                 dtype: FloatDType::F16,
             }),
+            block_scaled_fp4_flops: None,
         };
         assert_eq!(
             broken.rejected_directions(),
@@ -384,6 +428,7 @@ mod tests {
                 per_s: 49.3e12,
                 dtype: FloatDType::F16,
             }),
+            block_scaled_fp4_flops: None,
         };
         assert!(broken.inconsistent_ceilings().is_some(), "both checks fire");
         assert_eq!(
@@ -406,6 +451,7 @@ mod tests {
                 per_s: 4.5e9,
                 dtype: FloatDType::F16,
             }),
+            block_scaled_fp4_flops: None,
         };
         let findings = odd.findings();
         assert_eq!(findings.len(), 2, "{findings:?}");
@@ -430,6 +476,7 @@ mod tests {
                 per_s: 49.3e12,
                 dtype: FloatDType::F16,
             }),
+            block_scaled_fp4_flops: None,
         };
         assert_eq!(measured.findings(), Vec::new());
     }

@@ -90,6 +90,7 @@ impl InstanceNorm {
                 + bounds::optional_parameter(&self.beta),
             write: instrument::tensor_bytes(input),
             flops: 0,
+            fp4_flops: 0,
         }
     }
 
