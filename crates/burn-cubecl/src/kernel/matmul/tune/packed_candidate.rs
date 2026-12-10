@@ -162,6 +162,7 @@ mod tests {
     use cubek::matmul::kernels::select::problem::OperandKind;
     use cubek::matmul::kernels::{MatmulBatching, OperandKey, PlaneShuffleMatmulRoutine};
     use cubek::std::matmul_dimensions::{K, N};
+    use cubek::std::tune_key::LineAlignment;
     use cubek::std::{Hardware, devices};
 
     const BF16: ElemType = ElemType::Float(FloatKind::BF16);
@@ -231,6 +232,7 @@ mod tests {
                 kind: OperandKind::Quantized(scheme),
                 ..OperandKey::float(Some(K), MatmulBatching::Shared)
             },
+            LineAlignment::MAX,
         )
     }
 
@@ -256,6 +258,7 @@ mod tests {
                 kind: OperandKind::Quantized(scheme),
                 ..OperandKey::float(Some(K), MatmulBatching::Shared)
             },
+            LineAlignment::MAX,
         )
     }
 
@@ -294,6 +297,7 @@ mod tests {
             1,
             OperandKey::float(Some(K), MatmulBatching::Shared),
             OperandKey::float(Some(N), MatmulBatching::Shared),
+            LineAlignment::MAX,
         );
         assert_eq!(candidate.priority(&float_key), CandidatePriority::LAST);
     }
@@ -313,6 +317,7 @@ mod tests {
                 kind: OperandKind::Quantized(QuantScheme::default().with_value(QuantValue::Q8S)),
                 ..OperandKey::float(Some(K), MatmulBatching::Shared)
             },
+            LineAlignment::MAX,
         );
         assert!(unreadable.is_packed());
         assert!(unreadable.packed_problem(&hw).is_none());
