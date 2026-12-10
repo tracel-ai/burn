@@ -1,7 +1,7 @@
 //! What a device can do at best: the ceilings a component's [`Bounds`](crate::Bounds) are
 //! divided by.
 
-use burn_tensor::quantization::{QuantValue, ScaleDtype};
+use burn_tensor::quantization::QuantValue;
 use burn_tensor::{FloatDType, MatmulTile, MemoryAccess, PeakKey};
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +32,7 @@ pub struct Peaks {
     pub flops: Option<ComputePeak>,
     /// Block-scaled FP4 matrix peak, FLOP/s at 2 per multiply-add, where the device implements
     /// block-scaled FP4 matrix instructions.
-    pub block_scaled_fp4_flops: Option<f64>,
+    pub block_scaled_fp4_flops_per_s: Option<f64>,
     /// Seconds one kernel launch takes on the device, launched back to back: the least any
     /// kernel costs, whatever it moves.
     ///
@@ -86,11 +86,17 @@ pub enum PeakFinding {
         predicted_bytes_per_s: f64,
     },
     /// The arithmetic peak came in below the device's own copy bandwidth, so it was dropped and
-    /// components are scored on memory alone. Below one FLOP per byte moved no arithmetic would
-    /// ever be worth doing between two loads, and no accelerator is built that way: such a
-    /// reading is the probe failing.
+    /// components are scored without the float compute ceiling. Below one FLOP per byte moved no
+    /// arithmetic would ever be worth doing between two loads, and no accelerator is built that
+    /// way: such a reading is the probe failing.
     ImpossibleCompute {
         /// What the compute probe reported, FLOP/s.
+        flops_per_s: f64,
+    },
+    /// The block-scaled FP4 matrix peak came in below the device's own copy bandwidth, so it was
+    /// dropped and FP4 components are scored without an FP4 compute ceiling.
+    ImpossibleFp4Compute {
+        /// What the block-scaled FP4 compute probe reported, FLOP/s.
         flops_per_s: f64,
     },
 }
@@ -102,98 +108,6 @@ pub enum PeakFinding {
 /// few percent of noise, so a tight bound would report the model's own error. On a working probe
 /// set the prediction lands within a percent; the inconsistent set this exists for was 61% out.
 const CEILING_TOLERANCE: f64 = 0.25;
-
-impl Peaks {
-    /// These peaks with an impossible reading dropped, so a scorer falls back to a coarser wall
-    /// rather than divide by a broken denominator: an impossible arithmetic peak leaves the
-    /// bytes wall, and an impossible pair of directions leaves the copy ceiling.
-    ///
-    /// A merely implausible reading is kept; see [`PeakFinding::UnpredictedCopyCeiling`].
-    pub fn trusted(self) -> Self {
-        let trusted = match self.rejected_compute().is_some() {
-            true => Self {
-                flops: None,
-                ..self
-            },
-            false => self,
-        };
-        let trusted = match trusted.impossible_fp4_compute() {
-            true => Self {
-                block_scaled_fp4_flops: None,
-                ..trusted
-            },
-            false => trusted,
-        };
-        // Both directions go together: they are scored as a pair, so keeping the believable
-        // half of an impossible pair would divide one direction by a reading and the other
-        // by nothing.
-        match trusted.rejected_directions().is_some() {
-            true => Self {
-                read_bytes_per_s: None,
-                write_bytes_per_s: None,
-                ..trusted
-            },
-            false => trusted,
-        }
-    }
-
-    /// Everything a reader must be told about these peaks, in the order a report says it: what
-    /// was dropped, then what merely disagrees. Empty for a working probe set.
-    ///
-    /// The consistency check reads the [`trusted`](Self::trusted) peaks, so a pair already
-    /// rejected is not also reported as disagreeing with the copy ceiling.
-    pub fn findings(self) -> Vec<PeakFinding> {
-        [
-            self.rejected_directions(),
-            self.trusted().inconsistent_ceilings(),
-            self.rejected_compute(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect()
-    }
-
-    /// The arithmetic peak, when it is too low to believe.
-    fn rejected_compute(self) -> Option<PeakFinding> {
-        let compute = self.flops?.per_s;
-        let memory = self.copy_bytes_per_s?;
-        (compute < memory).then_some(PeakFinding::ImpossibleCompute {
-            flops_per_s: compute,
-        })
-    }
-
-    /// Whether the block-scaled FP4 peak came in below the device's own copy bandwidth.
-    fn impossible_fp4_compute(self) -> bool {
-        matches!(
-            (self.block_scaled_fp4_flops, self.copy_bytes_per_s),
-            (Some(fp4), Some(memory)) if fp4 < memory
-        )
-    }
-
-    /// The read and write ceilings, when they cannot both be true.
-    fn rejected_directions(self) -> Option<PeakFinding> {
-        let read = self.read_bytes_per_s?;
-        let write = self.write_bytes_per_s?;
-        (write > read).then_some(PeakFinding::ImpossibleDirections {
-            read_bytes_per_s: read,
-            write_bytes_per_s: write,
-        })
-    }
-
-    /// The measured copy ceiling and the one the two directions predict, when they are too far
-    /// apart to describe one device.
-    fn inconsistent_ceilings(self) -> Option<PeakFinding> {
-        let copy = self.copy_bytes_per_s?;
-        let read = self.read_bytes_per_s?;
-        let write = self.write_bytes_per_s?;
-        let predicted = 2.0 / (1.0 / read + 1.0 / write);
-        let apart = (predicted - copy).abs() / copy;
-        (apart > CEILING_TOLERANCE).then_some(PeakFinding::UnpredictedCopyCeiling {
-            measured_bytes_per_s: copy,
-            predicted_bytes_per_s: predicted,
-        })
-    }
-}
 
 impl Peaks {
     /// Measure `device`'s peaks, the arithmetic one at `dtype`.
@@ -225,11 +139,134 @@ impl Peaks {
                 .into_iter()
                 .find_map(|key| measured(device, key))
                 .map(|per_s| ComputePeak { per_s, dtype }),
-            block_scaled_fp4_flops: block_scaled_fp4_keys()
-                .into_iter()
-                .find_map(|key| measured(device, key)),
+            block_scaled_fp4_flops_per_s: measured(device, block_scaled_fp4_key()),
             launch_seconds: measured(device, PeakKey::Launch).map(|per_s| 1.0 / per_s),
         }
+    }
+
+    /// These peaks with non-positive, non-finite, or impossible readings dropped, so a scorer
+    /// falls back to a coarser wall rather than divide by a broken denominator: an impossible
+    /// arithmetic peak drops that compute wall, and an impossible pair of directions leaves the
+    /// copy ceiling.
+    ///
+    /// A merely implausible reading is kept; see [`PeakFinding::UnpredictedCopyCeiling`].
+    ///
+    /// # Guarantees
+    ///
+    /// - Every retained rate in the returned [`Peaks`] is finite and strictly positive.
+    /// - When `flops` or `block_scaled_fp4_flops_per_s` falls below `copy_bytes_per_s`, that
+    ///   compute field is cleared independently.
+    /// - When `write_bytes_per_s > read_bytes_per_s`, both directional ceilings are cleared.
+    pub fn trusted(self) -> Self {
+        let cleaned = self.cleaned();
+        let trusted = match cleaned.rejected_compute().is_some() {
+            true => Self {
+                flops: None,
+                ..cleaned
+            },
+            false => cleaned,
+        };
+        let trusted = match trusted.rejected_fp4_compute().is_some() {
+            true => Self {
+                block_scaled_fp4_flops_per_s: None,
+                ..trusted
+            },
+            false => trusted,
+        };
+        // Both directions go together: they are scored as a pair, so keeping the believable
+        // half of an impossible pair would divide one direction by a reading and the other
+        // by nothing.
+        match trusted.rejected_directions().is_some() {
+            true => Self {
+                read_bytes_per_s: None,
+                write_bytes_per_s: None,
+                ..trusted
+            },
+            false => trusted,
+        }
+    }
+
+    /// Everything a reader must be told about these peaks, in the order a report says it: what
+    /// was dropped, then what merely disagrees. Empty for a working probe set.
+    ///
+    /// The consistency check reads the [`trusted`](Self::trusted) peaks, so a pair already
+    /// rejected is not also reported as disagreeing with the copy ceiling.
+    ///
+    /// # Guarantees
+    ///
+    /// - Every rejected reading (`ImpossibleDirections`, `ImpossibleCompute`,
+    ///   `ImpossibleFp4Compute`) appears before any caveat (`UnpredictedCopyCeiling`).
+    /// - Evaluates rejections against the same cleaned (finite, strictly positive) readings that
+    ///   [`trusted`](Self::trusted) evaluates, so `findings` and `trusted` never disagree.
+    /// - Returns an empty vector when no check fires.
+    pub fn findings(self) -> Vec<PeakFinding> {
+        let cleaned = self.cleaned();
+        [
+            cleaned.rejected_directions(),
+            cleaned.rejected_compute(),
+            cleaned.rejected_fp4_compute(),
+            self.trusted().inconsistent_ceilings(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+}
+
+impl Peaks {
+    /// These peaks with non-finite and non-positive readings cleared before plausibility checks.
+    fn cleaned(self) -> Self {
+        Self {
+            copy_bytes_per_s: self.copy_bytes_per_s.and_then(positive_finite),
+            read_bytes_per_s: self.read_bytes_per_s.and_then(positive_finite),
+            write_bytes_per_s: self.write_bytes_per_s.and_then(positive_finite),
+            flops: self
+                .flops
+                .filter(|peak| positive_finite(peak.per_s).is_some()),
+            block_scaled_fp4_flops_per_s: self
+                .block_scaled_fp4_flops_per_s
+                .and_then(positive_finite),
+            launch_seconds: self.launch_seconds.and_then(positive_finite),
+        }
+    }
+    /// The arithmetic peak, when it is too low to believe.
+    fn rejected_compute(self) -> Option<PeakFinding> {
+        let compute = self.flops?.per_s;
+        let memory = self.copy_bytes_per_s?;
+        (compute < memory).then_some(PeakFinding::ImpossibleCompute {
+            flops_per_s: compute,
+        })
+    }
+
+    /// The block-scaled FP4 matrix peak, when it is too low to believe.
+    fn rejected_fp4_compute(self) -> Option<PeakFinding> {
+        let fp4 = self.block_scaled_fp4_flops_per_s?;
+        let memory = self.copy_bytes_per_s?;
+        (fp4 < memory).then_some(PeakFinding::ImpossibleFp4Compute { flops_per_s: fp4 })
+    }
+
+    /// The read and write ceilings, when they cannot both be true.
+    fn rejected_directions(self) -> Option<PeakFinding> {
+        let read = self.read_bytes_per_s?;
+        let write = self.write_bytes_per_s?;
+        (write > read).then_some(PeakFinding::ImpossibleDirections {
+            read_bytes_per_s: read,
+            write_bytes_per_s: write,
+        })
+    }
+
+    /// The measured copy ceiling and the one the two directions predict, when they are too far
+    /// apart to describe one device.
+    fn inconsistent_ceilings(self) -> Option<PeakFinding> {
+        let copy = self.copy_bytes_per_s?;
+        let read = self.read_bytes_per_s?;
+        let write = self.write_bytes_per_s?;
+        let predicted = 2.0 / (1.0 / read + 1.0 / write);
+        let apart = (predicted - copy).abs() / copy;
+        (apart > CEILING_TOLERANCE).then_some(PeakFinding::UnpredictedCopyCeiling {
+            measured_bytes_per_s: copy,
+            predicted_bytes_per_s: predicted,
+        })
     }
 }
 
@@ -261,32 +298,24 @@ fn compute_keys(dtype: FloatDType) -> Vec<PeakKey> {
     }
 }
 
-/// Block-scaled FP4 matrix probes, NVFP4 first and MXFP4 as fallback.
-fn block_scaled_fp4_keys() -> [PeakKey; 2] {
-    let tile = MatmulTile { m: 16, n: 8, k: 64 };
-    [
-        PeakKey::ScaledMatmul {
-            value: QuantValue::E2M1,
-            accumulator: FloatDType::F32.into(),
-            scales: ScaleDtype::UE4M3,
-            tile,
-            scales_factor: 4,
-        },
-        PeakKey::ScaledMatmul {
-            value: QuantValue::E2M1,
-            accumulator: FloatDType::F32.into(),
-            scales: ScaleDtype::UE8M0,
-            tile,
-            scales_factor: 2,
-        },
-    ]
+/// Block-scaled FP4 matrix probe; the backend resolves the device's own scaled MMA tile.
+fn block_scaled_fp4_key() -> PeakKey {
+    PeakKey::ScaledMatmul {
+        value: QuantValue::E2M1,
+        accumulator: FloatDType::F32.into(),
+    }
+}
+
+/// Return `rate` when it is finite and strictly positive.
+fn positive_finite(rate: f64) -> Option<f64> {
+    (rate.is_finite() && rate > 0.0).then_some(rate)
 }
 
 /// One peak, per second, or `None` where the device has none for `key` or reported a reading
 /// that is zero or not finite.
 fn measured(device: &burn_tensor::Device, key: PeakKey) -> Option<f64> {
     let peak = device.measure_peaks(&[key]).into_iter().next()?.ok()?;
-    (peak.per_second.is_finite() && peak.per_second > 0.0).then_some(peak.per_second)
+    positive_finite(peak.per_second)
 }
 
 #[cfg(test)]
@@ -343,7 +372,7 @@ mod tests {
                 per_s: 49.3e12,
                 dtype: FloatDType::F16,
             }),
-            block_scaled_fp4_flops: None,
+            block_scaled_fp4_flops_per_s: None,
         };
         assert_eq!(
             broken.rejected_directions(),
@@ -428,7 +457,7 @@ mod tests {
                 per_s: 49.3e12,
                 dtype: FloatDType::F16,
             }),
-            block_scaled_fp4_flops: None,
+            block_scaled_fp4_flops_per_s: None,
         };
         assert!(broken.inconsistent_ceilings().is_some(), "both checks fire");
         assert_eq!(
@@ -451,18 +480,18 @@ mod tests {
                 per_s: 4.5e9,
                 dtype: FloatDType::F16,
             }),
-            block_scaled_fp4_flops: None,
+            block_scaled_fp4_flops_per_s: None,
         };
         let findings = odd.findings();
         assert_eq!(findings.len(), 2, "{findings:?}");
-        assert!(matches!(
-            findings[0],
-            PeakFinding::UnpredictedCopyCeiling { .. }
-        ));
         assert_eq!(
-            findings[1],
+            findings[0],
             PeakFinding::ImpossibleCompute { flops_per_s: 4.5e9 }
         );
+        assert!(matches!(
+            findings[1],
+            PeakFinding::UnpredictedCopyCeiling { .. }
+        ));
     }
 
     #[test]
@@ -476,7 +505,7 @@ mod tests {
                 per_s: 49.3e12,
                 dtype: FloatDType::F16,
             }),
-            block_scaled_fp4_flops: None,
+            block_scaled_fp4_flops_per_s: None,
         };
         assert_eq!(measured.findings(), Vec::new());
     }
@@ -510,5 +539,67 @@ mod tests {
             partial.trusted().flops.map(|flops| flops.per_s),
             Some(4.5e9)
         );
+    }
+
+    #[test]
+    fn an_fp4_peak_below_the_memory_peak_is_rejected_and_reported() {
+        let broken = Peaks {
+            copy_bytes_per_s: Some(166.1e9),
+            block_scaled_fp4_flops_per_s: Some(4.5e9),
+            ..Peaks::default()
+        };
+        assert_eq!(
+            broken.findings(),
+            vec![PeakFinding::ImpossibleFp4Compute { flops_per_s: 4.5e9 }]
+        );
+        assert_eq!(broken.trusted().block_scaled_fp4_flops_per_s, None);
+    }
+
+    #[test]
+    fn a_valid_fp4_peak_is_kept_by_trusted_and_unreported() {
+        let valid = Peaks {
+            copy_bytes_per_s: Some(166.1e9),
+            block_scaled_fp4_flops_per_s: Some(1600.0e12),
+            ..Peaks::default()
+        };
+        assert_eq!(valid.findings(), Vec::new());
+        assert_eq!(
+            valid.trusted().block_scaled_fp4_flops_per_s,
+            Some(1600.0e12)
+        );
+    }
+
+    #[test]
+    fn non_finite_or_non_positive_peaks_are_dropped_without_contradicting_findings() {
+        let infinite_copy = Peaks {
+            copy_bytes_per_s: Some(f64::INFINITY),
+            flops: Some(ComputePeak {
+                per_s: 50.0e12,
+                dtype: FloatDType::F16,
+            }),
+            block_scaled_fp4_flops_per_s: Some(1600.0e12),
+            ..Peaks::default()
+        };
+        assert_eq!(infinite_copy.findings(), Vec::new());
+        let trusted = infinite_copy.trusted();
+        assert_eq!(trusted.copy_bytes_per_s, None);
+        assert_eq!(trusted.flops.map(|p| p.per_s), Some(50.0e12));
+        assert_eq!(trusted.block_scaled_fp4_flops_per_s, Some(1600.0e12));
+    }
+
+    #[test]
+    fn non_finite_or_non_positive_peaks_are_dropped_by_trusted() {
+        let bad = Peaks {
+            copy_bytes_per_s: Some(166.1e9),
+            block_scaled_fp4_flops_per_s: Some(f64::NAN),
+            flops: Some(ComputePeak {
+                per_s: 0.0,
+                dtype: FloatDType::F16,
+            }),
+            ..Peaks::default()
+        };
+        let trusted = bad.trusted();
+        assert_eq!(trusted.block_scaled_fp4_flops_per_s, None);
+        assert_eq!(trusted.flops, None);
     }
 }

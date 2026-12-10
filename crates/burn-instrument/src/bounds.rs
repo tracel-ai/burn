@@ -9,10 +9,11 @@ use crate::{BoundsScope, bounds_scope};
 /// reaching global memory twice.
 ///
 /// A two-wall roofline. One wall is traffic through global memory, declared per direction as
-/// [`read`](Self::read) and [`write`](Self::write); the other is [`flops`](Self::flops), the
-/// inner loop's logical arithmetic. A component's floor is the taller of the two quotients
-/// against the device's peaks. Neither says anything about shared memory, registers or tensor
-/// cores.
+/// [`read`](Self::read) and [`write`](Self::write); the other is inner-loop logical arithmetic,
+/// split between [`flops`](Self::flops) (float / tensor-core arithmetic) and
+/// [`fp4_flops`](Self::fp4_flops) (block-scaled FP4 matrix hardware). A component's floor is the
+/// taller of the two quotients against the device's peaks. Neither says anything about shared
+/// memory, registers or tensor cores.
 ///
 /// These are **lower bounds**: no execution moves fewer bytes or does less arithmetic, and one
 /// that appears to has been mispriced. They describe the component in isolation, so fusing it
@@ -316,5 +317,16 @@ mod tests {
                 fp4_flops: 16,
             }
         );
+    }
+
+    #[test]
+    fn total_flops_sums_float_and_fp4_buckets() {
+        let bounds = Bounds {
+            read: 0,
+            write: 0,
+            flops: 100,
+            fp4_flops: 250,
+        };
+        assert_eq!(bounds.total_flops(), 350);
     }
 }

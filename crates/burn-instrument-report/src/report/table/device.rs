@@ -23,7 +23,7 @@ impl Display for DeviceHeader<'_, '_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let measurement = self.report.measurement();
         let peaks = self.report.roofline().peaks();
-        let fp4 = match peaks.block_scaled_fp4_flops {
+        let fp4 = match peaks.block_scaled_fp4_flops_per_s {
             Some(fp4) => format!(" · {:.1} TFLOP/s at FP4", fp4 / 1e12),
             None => String::new(),
         };
@@ -85,8 +85,9 @@ impl Display for DeviceHeader<'_, '_> {
                 "         not probed: no component is scored, and the ladder is the measured time"
             )?;
         }
+        let has_trusted_fp4 = peaks.block_scaled_fp4_flops_per_s.is_some();
         for finding in self.report.findings() {
-            for line in note(finding) {
+            for line in note(finding, has_trusted_fp4) {
                 writeln!(f, "         {line}")?;
             }
         }
@@ -101,7 +102,7 @@ impl Display for DeviceHeader<'_, '_> {
 /// ceiling has no way to tell a device that reported no directional peaks from
 /// one whose probe contradicted itself — or to know why no component is held against
 /// `flops`.
-fn note(finding: &PeakFinding) -> Vec<String> {
+fn note(finding: &PeakFinding, has_trusted_fp4: bool) -> Vec<String> {
     match *finding {
         PeakFinding::ImpossibleDirections {
             read_bytes_per_s: read,
@@ -138,14 +139,62 @@ fn note(finding: &PeakFinding) -> Vec<String> {
             "on the directions. Check them against an independent stream".to_string(),
             "before believing the absolutes.".to_string(),
         ],
-        PeakFinding::ImpossibleCompute { flops_per_s } => vec![
+        PeakFinding::ImpossibleCompute { flops_per_s } => {
+            impossible_compute_note(flops_per_s, has_trusted_fp4)
+        }
+        PeakFinding::ImpossibleFp4Compute { flops_per_s } => vec![
             format!(
-                "REJECTED the compute peak: the probe reported {:.4} TFLOP/s,",
+                "REJECTED the block-scaled FP4 compute peak: the probe reported {:.4} TFLOP/s,",
                 flops_per_s / 1e12
             ),
             "below this device's own memory peak. Nothing computes fewer".to_string(),
-            "FLOP/s than it moves bytes/s, so the probe failed — every component".to_string(),
-            "below is scored on memory alone.".to_string(),
+            "FLOP/s than it moves bytes/s, so the probe failed — FP4 components".to_string(),
+            "below are scored without an FP4 compute ceiling.".to_string(),
         ],
+    }
+}
+
+fn impossible_compute_note(flops_per_s: f64, has_trusted_fp4: bool) -> Vec<String> {
+    let (tail_top, tail_bottom) = if has_trusted_fp4 {
+        (
+            "FLOP/s than it moves bytes/s, so the probe failed — components",
+            "below are scored without a float compute ceiling.",
+        )
+    } else {
+        (
+            "FLOP/s than it moves bytes/s, so the probe failed — every component",
+            "below is scored on memory alone.",
+        )
+    };
+    vec![
+        format!(
+            "REJECTED the compute peak: the probe reported {:.4} TFLOP/s,",
+            flops_per_s / 1e12
+        ),
+        "below this device's own memory peak. Nothing computes fewer".to_string(),
+        tail_top.to_string(),
+        tail_bottom.to_string(),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn impossible_compute_note_qualifies_components_when_fp4_peak_is_trusted() {
+        let lines = note(&PeakFinding::ImpossibleCompute { flops_per_s: 4.5e9 }, true);
+        let joined = lines.join(" ");
+        assert!(joined.contains("components below are scored without a float compute ceiling."));
+    }
+
+    #[test]
+    fn impossible_compute_note_covers_every_component_without_trusted_fp4() {
+        let lines = note(
+            &PeakFinding::ImpossibleCompute { flops_per_s: 4.5e9 },
+            false,
+        );
+        let joined = lines.join(" ");
+        assert!(joined.contains("every component below is scored on memory alone."));
     }
 }

@@ -344,6 +344,16 @@ Reports also include the measured cost of a kernel launch.
   ([#6260](https://github.com/tracel-ai/burn/pull/6260))
   [@nathanielsimard](https://github.com/nathanielsimard)
 
+- Added a separate block-scaled FP4 compute ceiling (`Peaks::block_scaled_fp4_flops_per_s`,
+  `PeakKey::ScaledMatmul`, `PeakFinding::ImpossibleFp4Compute`) and `Bounds::fp4_flops` so
+  roofline reports score block-scaled FP4 matrix work against the device's scaled MMA hardware
+  rate instead of its float tensor-core rate.
+  **Breaking:** Add `fp4_flops` to existing `Bounds` struct literals, `block_scaled_fp4_flops_per_s`
+  to existing `Peaks` struct literals, update `PeakKey` / `PeakFinding` matches, and replace
+  `ThroughputKey::from(key)` with `key.to_throughput(features)`. Rerun measurements saved with
+  version 11 or earlier to read them with the version 12 reader. Burn Remote bumped
+  `PROTOCOL_VERSION` to 21.
+
 - A sharded compute device whose members fuse is instrumented on every member: each kernel is
   recorded under its component and the run reads fused. `DispatchDevice::fusion_worker` is replaced
   by `fusion_workers`, one id per member.
