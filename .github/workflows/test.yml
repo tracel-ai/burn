@@ -279,6 +279,4 @@ jobs:
           cache-key: stable-macos-smoke
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Metal tensor and autodiff tests
-        env:
-          CUBECL_AUTOTUNE_CACHE: "0"
         run: cargo xtask test --release --ci github-mac-runner-standard

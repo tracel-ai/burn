@@ -57,7 +57,7 @@ and unfused suites in separate jobs. The unfused job also runs the Metal GPU aut
 To run the standard Metal selection locally on macOS, use
 
 ```sh
-CUBECL_AUTOTUNE_CACHE=0 cargo xtask test --release --ci github-mac-runner-standard
+cargo xtask test --release --ci github-mac-runner-standard
 ```
 
 Linux and Windows standard tests use four shards:
