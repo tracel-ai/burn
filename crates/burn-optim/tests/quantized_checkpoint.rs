@@ -44,6 +44,18 @@ fn quantized_checkpoint_decodes_directly_to_compute_dtype() {
         error.to_string().contains("__precision.stored-statistics"),
         "{error}"
     );
+    let managed = burn_optim::LionConfig::new().build().with_precision(
+        OptimizerPrecision::new(FloatDType::F32)
+            .with_state_storage(burn_optim::OptimizerManagedState),
+    );
+    let error = ModuleOptimizer::from(managed)
+        .from_bytes(bytes.clone())
+        .err()
+        .unwrap();
+    assert!(
+        error.to_string().contains("__precision.stored-statistics"),
+        "{error}"
+    );
     let mut bare =
         bare.load_record(burn_optim::OptimizerRecord::from_bytes(bytes.clone()).unwrap());
     let mut bare_grads = GradientsParams::new();

@@ -1458,9 +1458,10 @@ For example, update custom progress logger implementations:
   custom `StatisticCodec` for each Adam or AdamW moment. Use `AccumulatorStorage::new(codec)`
   for the AdaGrad accumulator. An explicit
   compute dtype overrides Adafactor’s default FP32 promotion for F16 and BF16 parameters.
-  Custom optimizer states can mix floating statistics with integer and boolean tensors, and
-  ordinary checkpoints preserve their native quantized leaves. Global norm clipping rounds each
-  scaled gradient directly to its group's selected update dtype.
+  Use `with_state_storage(OptimizerManagedState)` to combine master weights or an explicit compute dtype
+  with a custom optimizer’s own state representation. Custom optimizer states can mix floating statistics
+  with integer and boolean tensors, and ordinary checkpoints preserve their native quantized leaves.
+  Global norm clipping rounds each scaled gradient directly to its group's selected update dtype.
 - Custom `WeightStorage` policies can retain a correction alongside the model weight. Built-in
   momentum and accumulator components expose their encoders for use in custom optimizers.
   When updating an implementation from an earlier PR revision, derive `StateMappable` on

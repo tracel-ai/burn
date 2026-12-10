@@ -25,6 +25,11 @@ pub trait Optimizer: Send + Sync + Clone + 'static {
     /// Apply a precision policy to this optimizer's parameter updates.
     /// Pass the result to [`ModuleOptimizer::from`](crate::ModuleOptimizer) or
     /// [`ModuleOptimizer::with_group`](crate::ModuleOptimizer::with_group).
+    ///
+    /// # Panics
+    ///
+    /// Panics if this optimizer already has an explicit precision policy. Configure its
+    /// compute dtype, state storage and weight storage together before applying the policy.
     fn with_precision<S, W>(self, precision: OptimizerPrecision<S, W>) -> impl Optimizer
     where
         S: OptimizerStateStorage<Self>,
@@ -54,6 +59,10 @@ pub trait Optimizer: Send + Sync + Clone + 'static {
 
     /// Give an explicit precision wrapper control of the operand dtypes.
     /// Optimizers with a default promotion policy disable it here when wrapped.
+    ///
+    /// # Panics
+    ///
+    /// Panics on an optimizer already wrapped with [`Self::with_precision`].
     fn without_default_precision(self) -> Self {
         self
     }

@@ -29,6 +29,7 @@ impl<S, W> OptimizerPrecision<S, W> {
     /// statistics to one dtype. A [`QuantScheme`](burn_core::tensor::quantization::QuantScheme)
     /// quantizes them on device. Use [`crate::MappedStorage`] for path-based tensor formats.
     /// [`crate::AdamMomentStorage`] composes statistic codecs for Adam and AdamW.
+    /// Use [`crate::OptimizerManagedState`] when the optimizer manages its own state representation.
     /// An [`OptimizerStateStorage`] can supply its own checkpoint record and decoder.
     pub fn with_state_storage<T>(self, storage: T) -> OptimizerPrecision<T, W> {
         OptimizerPrecision {

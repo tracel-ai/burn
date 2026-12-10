@@ -12,10 +12,14 @@ pub trait OptimizerStateStorage<O: Optimizer>: Clone + Send + Sync + 'static {
     /// Checkpointable representation for a parameter of rank `D`.
     type Stored<const D: usize>: Clone + RecordState;
 
+    /// Whether a bare optimizer can read the stored statistics in their recorded representation.
+    /// Policies that encode statistics leave this false so a partial import converts their leaves.
+    const PRESERVES_NATIVE_STATE: bool = false;
+
     /// Encode statistics on the update device after the equation produces the parameter update.
     fn store<const D: usize>(&self, state: O::State<D>) -> Self::Stored<D>;
 
-    /// Reconstruct the statistics for the next update, in its compute dtype.
+    /// Restore the state expected by the optimizer for an update in `compute`.
     fn restore<const D: usize>(&self, stored: Self::Stored<D>, compute: FloatDType) -> O::State<D>;
 
     /// Move the entire encoded record, including auxiliary data, to the update device.

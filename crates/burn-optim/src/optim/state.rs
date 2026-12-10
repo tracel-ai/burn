@@ -281,10 +281,14 @@ impl StateSource {
     pub(crate) fn with_recorded_dtypes<T>(
         &mut self,
         prefix: &str,
-        load: impl FnOnce(&mut Self) -> T,
-    ) -> T {
-        // A checked load must consume the wrapper's marker to claim its stored statistics.
-        self.take_storage_marker(prefix);
+        preserves_native_state: bool,
+        load: impl FnOnce(&mut Self) -> Option<T>,
+    ) -> Option<T> {
+        if self.take_storage_marker(prefix).is_some() && preserves_native_state {
+            // The optimizer owns its decoder and cannot interpret another storage policy's record.
+            self.invalid_field = Some(join_path(prefix, STORED_STATISTICS_KEY));
+            return None;
+        }
         let previous = core::mem::replace(&mut self.precision, LoadPrecision::Recorded);
         let result = load(self);
         self.precision = previous;

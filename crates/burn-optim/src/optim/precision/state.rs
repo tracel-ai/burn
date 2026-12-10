@@ -1,4 +1,7 @@
-use crate::{RecordState, StateSink, StateSource, join_path, optim::state::STORED_STATISTICS_KEY};
+use crate::{
+    Optimizer, OptimizerStateStorage, RecordState, StateSink, StateSource, WeightStorage,
+    join_path, optim::state::STORED_STATISTICS_KEY,
+};
 use burn_core::tensor::Device;
 use burn_pack::Scalar;
 
@@ -9,17 +12,26 @@ const HAS_AUXILIARY_KEY: &str = "__precision.has-auxiliary";
 const STATELESS_KEY: &str = "__precision.stateless";
 
 #[derive(Clone)]
-pub(super) struct PrecisionState<S, A> {
-    pub statistics: Option<S>,
-    pub auxiliary: Option<A>,
+pub(super) struct PrecisionState<
+    O: Optimizer,
+    S: OptimizerStateStorage<O>,
+    W: WeightStorage,
+    const D: usize,
+> {
+    pub statistics: Option<S::Stored<D>>,
+    pub auxiliary: Option<W::Auxiliary<D>>,
 }
 
-impl<S: RecordState, A: RecordState> RecordState for PrecisionState<S, A> {
+impl<O: Optimizer, S: OptimizerStateStorage<O>, W: WeightStorage, const D: usize> RecordState
+    for PrecisionState<O, S, W, D>
+{
     fn state_flatten(&self, prefix: &str, out: &mut StateSink) {
         match &self.statistics {
             Some(state) => {
                 state.state_flatten(prefix, out);
-                out.push_scalar(prefix, STORED_STATISTICS_KEY, true.into());
+                if !S::PRESERVES_NATIVE_STATE {
+                    out.push_scalar(prefix, STORED_STATISTICS_KEY, true.into());
+                }
             }
             None => out.push_scalar(prefix, STATELESS_KEY, true.into()),
         }
@@ -30,27 +42,40 @@ impl<S: RecordState, A: RecordState> RecordState for PrecisionState<S, A> {
     }
 
     fn state_unflatten(prefix: &str, src: &mut StateSource, device: &Device) -> Option<Self> {
-        read_precision_state(
+        let (statistics, auxiliary) = read_precision_state(
             prefix,
             src,
-            |path, src| S::state_unflatten(path, src, device),
-            |path, src| A::state_unflatten(path, src, device),
-        )
+            S::PRESERVES_NATIVE_STATE,
+            |path, src| S::Stored::<D>::state_unflatten(path, src, device),
+            |path, src| W::Auxiliary::<D>::state_unflatten(path, src, device),
+        )?;
+        Some(Self {
+            statistics,
+            auxiliary,
+        })
     }
 
     fn state_validate(prefix: &str, src: &mut StateSource) -> Option<()> {
-        read_precision_state(prefix, src, S::state_validate, A::state_validate).map(|_| ())
+        read_precision_state(
+            prefix,
+            src,
+            S::PRESERVES_NATIVE_STATE,
+            S::Stored::<D>::state_validate,
+            W::Auxiliary::<D>::state_validate,
+        )
+        .map(|_| ())
     }
 }
 
 fn read_precision_state<S, A>(
     prefix: &str,
     src: &mut StateSource,
+    preserves_native_state: bool,
     read_statistics: impl FnOnce(&str, &mut StateSource) -> Option<S>,
     read_auxiliary: impl FnOnce(&str, &mut StateSource) -> Option<A>,
-) -> Option<PrecisionState<S, A>> {
+) -> Option<(Option<S>, Option<A>)> {
     let path = join_path(prefix, MASTER_KEY);
-    src.with_recorded_dtypes(prefix, |src| {
+    src.with_recorded_dtypes(prefix, preserves_native_state, |src| {
         let expected = match src.take_scalar(prefix, HAS_AUXILIARY_KEY) {
             Some(Scalar::Bool(true)) => true,
             None => false,
@@ -68,9 +93,6 @@ fn read_precision_state<S, A>(
             Some(Scalar::Bool(true)) if auxiliary.is_some() => None,
             Some(_) => return None,
         };
-        Some(PrecisionState {
-            statistics,
-            auxiliary,
-        })
+        Some((statistics, auxiliary))
     })
 }

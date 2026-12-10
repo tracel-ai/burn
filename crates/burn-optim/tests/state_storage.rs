@@ -1,11 +1,15 @@
 //! Reuse a downstream statistic codec for Adam moments and the AdaGrad accumulator.
 use burn_core::{
     module::Param,
-    tensor::{DType, Device, FloatDType, Int, IntDType, Tensor},
+    tensor::{
+        DType, Device, FloatDType, Int, IntDType, Tensor,
+        quantization::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype},
+    },
 };
 use burn_optim::{
     AccumulatorStorage, AdaGradConfig, AdamConfig, AdamMomentStorage, AdamWConfig, GradientsParams,
-    ModuleOptimizer, Optimizer, OptimizerPrecision, RecordState, StateMappable, StatisticCodec,
+    LearningRate, ModuleOptimizer, Optimizer, OptimizerManagedState, OptimizerPrecision,
+    RecordState, StateMappable, StatisticCodec,
 };
 
 /// Use each row along the last dimension as a quantization block.
@@ -36,6 +40,72 @@ impl StatisticCodec for RowwiseI8 {
     fn decode<const D: usize>(&self, stored: QuantizedRows<D>, compute: FloatDType) -> Tensor<D> {
         (stored.codes.cast(FloatDType::F32) * stored.scales).cast(compute)
     }
+}
+
+#[derive(Clone)]
+struct QuantizedMomentum(QuantScheme);
+
+impl Optimizer for QuantizedMomentum {
+    type State<const D: usize> = Tensor<D>;
+
+    fn step<const D: usize>(
+        &self,
+        lr: LearningRate,
+        weight: Tensor<D>,
+        grad: Tensor<D>,
+        state: Option<Self::State<D>>,
+    ) -> (Tensor<D>, Option<Self::State<D>>) {
+        let velocity = match state {
+            Some(previous) => {
+                assert_eq!(previous.dtype(), DType::QFloat(self.0));
+                grad + previous.cast(FloatDType::from(weight.dtype())) * 0.5
+            }
+            None => grad,
+        };
+        let state = velocity.clone().quantize_dynamic(&self.0);
+        (weight - velocity.mul_scalar(lr), Some(state))
+    }
+
+    fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> {
+        state.to_device(device)
+    }
+}
+
+#[test]
+fn optimizer_managed_state_resumes_with_master_weights() {
+    let device = Device::default();
+    let scheme = QuantScheme::new(QuantValue::Q8S, QuantStore::Native)
+        .with_levels([BlockScale::per_tensor(ScaleDtype::F32)]);
+    let precision = OptimizerPrecision::new(FloatDType::F32)
+        .with_state_storage(OptimizerManagedState)
+        .with_master_weights();
+    let create = || ModuleOptimizer::from(QuantizedMomentum(scheme).with_precision(precision));
+    let param = Param::from_tensor(Tensor::<1>::ones(
+        [1],
+        (&device.clone().autodiff(), DType::F16),
+    ));
+    let mut optimizer = create();
+    let mut grads = GradientsParams::new();
+    grads.register(param.id, Tensor::<1>::ones([1], (&device, DType::F16)));
+    let lr = 1.0 / 4096.0;
+    let param = optimizer.step(lr, param, grads);
+    assert_eq!(param.val().into_scalar::<f32>(), 1.0);
+
+    let mut bare =
+        ModuleOptimizer::from(QuantizedMomentum(scheme)).load_record(optimizer.to_record());
+    let mut grads = GradientsParams::new();
+    grads.register(param.id, Tensor::<1>::zeros([1], (&device, DType::F16)));
+    let imported = bare.step(1.0, param.clone(), grads);
+    assert_eq!(imported.val().into_scalar::<f32>(), 0.5);
+
+    let mut resumed = create()
+        .from_bytes(optimizer.into_bytes().unwrap())
+        .unwrap();
+    let mut grads = GradientsParams::new();
+    grads.register(param.id, Tensor::<1>::zeros([1], (&device, DType::F16)));
+    let param = resumed.step(lr, param, grads);
+    // Rounding the first step loses half an F16 ulp. The master plus saved momentum crosses it.
+    assert_eq!(param.val().into_scalar::<f32>(), 1.0 - 1.0 / 2048.0);
 }
 
 #[test]
@@ -115,10 +185,6 @@ fn adam_and_adamw_resume_with_the_same_rowwise_first_moment_codec() {
 
 #[test]
 fn adamw_resumes_with_a_native_block_quantized_first_moment() {
-    use burn_core::tensor::quantization::{
-        BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype,
-    };
-
     let device = Device::default();
     let scheme = QuantScheme::new(QuantValue::Q8S, QuantStore::Native)
         .with_levels([BlockScale::per_block([4], ScaleDtype::F32)]);
@@ -173,8 +239,6 @@ fn adamw_resumes_with_a_native_block_quantized_first_moment() {
 
 #[test]
 fn native_scheme_preserves_empty_statistics_without_calibration() {
-    use burn_core::tensor::quantization::QuantScheme;
-
     let statistic = Tensor::<2>::zeros([3, 0], (&Device::default(), DType::F32));
     let stored = QuantScheme::default().encode(statistic);
     assert_eq!(stored.dtype(), DType::F32);

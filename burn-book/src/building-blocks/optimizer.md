@@ -231,8 +231,8 @@ Use `with_weight_storage(policy)` for a custom `WeightStorage` implementation. F
 policy can save just the rounding error alongside each model weight. Resume with matching model
 and optimizer checkpoints. Call `reset_state` if you replace model weights independently.
 
-These policies operate on floating-point model parameters. The optimizer restores statistics to the
-compute dtype before evaluating the equation and encodes them after calculating the new weight.
+These policies operate on floating-point model parameters. Float and quantized storage policies
+decode statistics into the compute dtype for the update and encode them again for storage.
 Integer counters retain their types. Each dtype must be supported on the update device.
 
 To select precision per parameter group, pass the configured optimizer to `with_group`. Supply
@@ -286,16 +286,33 @@ use `ComponentEncoder::encode` and `ComponentEncoder::decode` on that component 
 Use `MappedStorage(mapper)` for a path-based policy when all stored leaves decode by casting
 back to the compute dtype.
 
-Compression reduces the state retained between updates. During an update, the portable optimizer
-decodes each statistic for the equation and re-encodes the result. Include these temporary tensors
-when estimating peak memory.
+If a custom optimizer stores its own encoded state, pass `OptimizerManagedState` to
+`with_state_storage`. The precision policy prepares the weight and gradient in the compute
+dtype. The optimizer receives its own state on the next step and moves it between devices
+with `Optimizer::to_device`. This lets an optimizer keep its own momentum codes and scales
+while using F32 master weights. Resume this policy from statistics in the optimizer’s native
+representation. Externally encoded statistics require their matching storage policy.
+
+```rust,ignore
+use burn::optim::{Optimizer, OptimizerManagedState, OptimizerPrecision};
+use burn::tensor::FloatDType;
+
+let precision = OptimizerPrecision::new(FloatDType::F32)
+    .with_state_storage(OptimizerManagedState)
+    .with_master_weights();
+let optimizer = my_optimizer.with_precision(precision);
+```
+
+Compression reduces the state retained between updates. When using a statistic codec, include
+the temporary tensors used for decoding and encoding in peak memory estimates.
 
 Resume from a matching model checkpoint with the same group definitions and storage policy.
 Checkpoints persist the stored tensors in their actual dtypes and include any master weights.
 The update device must support these representations. Float and native quantized tensor mappers
 preserve the original record names, so an ordinary checkpoint can seed their statistics and
 the model can supply the initial master. To import compatible statistics from a precision
-checkpoint into a bare optimizer, use `load_record`. This discards auxiliary weights and converts
+checkpoint into a bare optimizer, use `load_record`. This discards auxiliary weights. Statistics saved with
+`OptimizerManagedState` retain their recorded representation. For other policies, the import converts
 floating statistics to the update device's default float dtype when first used, decoding native
 quantized tensors as needed. A parameter whose floating statistic is stored as custom integer codes starts fresh
 when the receiving optimizer lacks its decoder.
@@ -400,5 +417,5 @@ To use uniform or per-tensor storage in a custom optimizer, derive `RecordState`
 on its state, including nested structs. Dtype storage casts the floating-point statistics and
 preserves integer and boolean tensors. Implement `MappableOptimizer` and
 delegate `map_state` to `state.map_tensors(mapper)`. The wrapper calls `Optimizer::step` with the parameter,
-gradient and statistics in the selected compute dtype. An optimizer with a default promotion policy
+gradient and mapped floating statistics in the selected compute dtype. An optimizer with a default promotion policy
 can disable it in `without_default_precision` when the wrapper is constructed.

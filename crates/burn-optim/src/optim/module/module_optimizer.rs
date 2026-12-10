@@ -290,8 +290,10 @@ impl ModuleOptimizer {
     /// Stage compatible parameter states for their next update, without acquiring a device.
     ///
     /// Parameters whose state cannot be reconstructed start with fresh statistics. A bare
-    /// optimizer imports compatible statistics in the update device's default float dtype and
-    /// discards auxiliary weights. For checked resume, use [`Self::try_load_record`].
+    /// optimizer retains its native state representation, including statistics saved with
+    /// [`crate::OptimizerManagedState`]. It imports externally encoded floating statistics in
+    /// the update device's default float dtype and discards auxiliary weights. For checked
+    /// resume, use [`Self::try_load_record`].
     pub fn load_record(mut self, record: OptimizerRecord) -> Self {
         self.restore_record(record, false)
             .expect("permissive optimizer loading skips incompatible states");

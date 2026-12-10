@@ -24,7 +24,11 @@ impl<O: Optimizer, S, W> PrecisionOptimizer<O, S, W> {
 impl<O: Optimizer, S: OptimizerStateStorage<O>, W: WeightStorage> Optimizer
     for PrecisionOptimizer<O, S, W>
 {
-    type State<const D: usize> = PrecisionState<S::Stored<D>, W::Auxiliary<D>>;
+    type State<const D: usize> = PrecisionState<O, S, W, D>;
+
+    fn without_default_precision(self) -> Self {
+        panic!("Configure all optimizer precision settings in one with_precision call");
+    }
 
     fn gradient_dtype(&self) -> Option<FloatDType> {
         Some(self.compute)
@@ -70,7 +74,7 @@ mod tests {
         AdamConfig, AdamWConfig, GradientsParams, LionConfig, ModuleOptimizer, SgdConfig,
         grad_clipping::GradientClipping,
     };
-    use crate::{MappableOptimizer, OptimizerPrecision, OptimizerStateMapper};
+    use crate::{OptimizerManagedState, OptimizerPrecision, OptimizerStateMapper};
     use burn_core::module::{Param, ParamGroup};
     use burn_core::tensor::{DType, FloatDType};
 
@@ -309,24 +313,33 @@ mod tests {
         }
         fn to_device<const D: usize>(_: (), _: &Device) {}
     }
-    impl MappableOptimizer for StatelessOptimizer {
-        fn map_state<const D: usize, M: OptimizerStateMapper>(_: (), _: &M) {}
+
+    #[test]
+    #[should_panic(expected = "one with_precision call")]
+    fn rejects_nested_precision_policies() {
+        let outer = DIRECT.with_state_storage(OptimizerManagedState);
+        let _ = AdamConfig::new()
+            .build()
+            .with_precision(DIRECT)
+            .with_precision(outer);
     }
 
     #[test]
     fn master_only_checkpoint_accumulates_unrounded_updates() {
-        let mut optimizer =
-            ModuleOptimizer::from(StatelessOptimizer.with_precision(DIRECT.with_master_weights()));
+        let precision = DIRECT
+            .with_state_storage(OptimizerManagedState)
+            .with_master_weights();
+        let create = || ModuleOptimizer::from(StatelessOptimizer.with_precision(precision));
+        let mut optimizer = create();
         let param = update(
             &mut optimizer,
             parameter(1.0, FloatDType::F16),
             1.0 / 8192.0,
             1.0,
         );
-        let mut restored =
-            ModuleOptimizer::from(StatelessOptimizer.with_precision(DIRECT.with_master_weights()))
-                .from_bytes(optimizer.into_bytes().unwrap())
-                .unwrap();
+        let mut restored = create()
+            .from_bytes(optimizer.into_bytes().unwrap())
+            .unwrap();
         let param = update(&mut restored, param, 1.0 / 8192.0, 1.0);
         let param = update(&mut restored, param, 1.0 / 8192.0, 1.0);
         assert_eq!(param.val().into_scalar::<f32>(), 1.0 - 1.0 / 2048.0);
