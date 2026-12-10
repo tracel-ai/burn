@@ -84,6 +84,22 @@ impl GradientClipping {
         }
     }
 
+    pub(crate) fn clip_for_update<const D: usize>(
+        &self,
+        grad: Tensor<D>,
+        compute_dtype: Option<FloatDType>,
+    ) -> Tensor<D> {
+        let Some(compute_dtype) = compute_dtype else {
+            return self.clip_gradient(grad);
+        };
+        let dtype = if compute_dtype == FloatDType::F64 || grad.dtype() == DType::F64 {
+            FloatDType::F64
+        } else {
+            FloatDType::F32
+        };
+        self.clip_gradient(grad.cast(dtype))
+    }
+
     fn clip_by_value<const D: usize>(&self, grad: Tensor<D>, threshold: f32) -> Tensor<D> {
         let greater_mask = grad.clone().greater_scalar(threshold);
         let lower_mask = grad.clone().lower_scalar(-threshold);

@@ -2,7 +2,8 @@ use burn_core as burn;
 use burn_core::module::ParamGroup;
 
 use super::global_norm::GlobalNorm;
-use super::{ModuleLearningRate, Optimizer, ParameterContext};
+use super::group::RegisteredGroup;
+use super::{ModuleLearningRate, OptimizerGroup, ParameterContext};
 use crate::{
     DynOptimizer, DynState, MultiGradientsParams, OptimizerRecord, RecordTensor, StateSink,
     StateSource, grad_clipping::GradientClipping, optim::GradientsParams, optim::state::join_path,
@@ -23,14 +24,7 @@ use hashbrown::HashMap;
 /// scalar field named `__rank`, as it would collide with this key in the record.
 const RANK_KEY: &str = "__rank";
 
-#[derive(Clone)]
-struct OptimizerGroup {
-    group: ParamGroup,
-    optim: Arc<dyn DynOptimizer>,
-    grad_clipping: Option<GradientClipping>,
-}
-
-fn matching_group(groups: &[OptimizerGroup], id: ParamId, path: Option<&str>) -> usize {
+fn matching_group(groups: &[RegisteredGroup], id: ParamId, path: Option<&str>) -> usize {
     groups
         .iter()
         .rposition(|g| g.group.matches(&id, path))
@@ -55,7 +49,7 @@ enum ParameterState {
     },
 }
 
-/// Optimizes a whole module by applying a per-parameter [`Optimizer`] to each of its parameters.
+/// Optimizes a whole module by applying a per-parameter [`Optimizer`](crate::Optimizer) to each of its parameters.
 ///
 /// It is non-generic over the module and optimizer: any `O: Optimizer` is type-erased behind a
 /// dynamic optimizer, and per-parameter states are kept as type-erased states keyed by
@@ -67,22 +61,21 @@ enum ParameterState {
 /// provided group.
 #[derive(Clone)]
 pub struct ModuleOptimizer {
-    optimizers: Vec<OptimizerGroup>,
+    optimizers: Vec<RegisteredGroup>,
     param_context: HashMap<ParamId, OptimizationContext>,
 }
 
-impl<O> From<O> for ModuleOptimizer
-where
-    O: Optimizer,
-{
+impl<O: DynOptimizer + 'static> From<O> for ModuleOptimizer {
     fn from(optim: O) -> Self {
+        Self::from(OptimizerGroup::new(optim))
+    }
+}
+
+impl<O: DynOptimizer + 'static> From<OptimizerGroup<O>> for ModuleOptimizer {
+    fn from(group: OptimizerGroup<O>) -> Self {
         Self {
             param_context: HashMap::new(),
-            optimizers: vec![OptimizerGroup {
-                group: ParamGroup::all(),
-                optim: Arc::new(optim),
-                grad_clipping: None,
-            }],
+            optimizers: vec![group.register(ParamGroup::all(), None)],
         }
     }
 }
@@ -142,7 +135,7 @@ impl ModuleOptimizer {
                 let f64_updates = self
                     .optimizers
                     .iter()
-                    .any(|group| group.optim.gradient_dtype_dyn() == Some(FloatDType::F64));
+                    .any(|group| group.compute_dtype == Some(FloatDType::F64));
                 let (grads, norm) = GlobalNorm::prepare(&module, grads, *max_norm, f64_updates);
                 (grads.into(), norm)
             }
@@ -161,7 +154,7 @@ impl ModuleOptimizer {
     /// Adds an optimizer specific to a parameter group.
     ///
     /// Parameters matching this group will be optimized using the provided optimizer
-    /// and gradient clipping configuration.
+    /// and gradient clipping configuration. Pass an [`OptimizerGroup`] for an explicit precision policy.
     ///
     /// ### Matching Rules
     /// * **Precedence:** If a parameter matches multiple groups, the *last* group added takes precedence.
@@ -179,7 +172,7 @@ impl ModuleOptimizer {
     pub fn with_group<O>(
         mut self,
         group: ParamGroup,
-        optim: O,
+        optim: impl Into<OptimizerGroup<O>>,
         grad_clipping: Option<GradientClipping>,
     ) -> Self
     where
@@ -194,11 +187,8 @@ impl ModuleOptimizer {
                 || !matches!(self.grad_clipping(), Some(GradientClipping::GlobalNorm(_))),
             "GlobalNorm requires all parameter groups to use None for clipping"
         );
-        self.optimizers.push(OptimizerGroup {
-            group: group.clone(),
-            optim: Arc::new(optim),
-            grad_clipping,
-        });
+        self.optimizers
+            .push(optim.into().register(group.clone(), grad_clipping));
         self.param_context
             .retain(|id, param_state| !group.matches(id, param_state.path.as_deref()));
         self
@@ -506,7 +496,7 @@ impl GradAdaptor {
 
 struct ModuleOptimizerMapper<'a> {
     path: Vec<String>,
-    optimizer_groups: &'a [OptimizerGroup],
+    optimizer_groups: &'a [RegisteredGroup],
     global_norm: Option<GlobalNorm>,
     states: &'a mut HashMap<ParamId, OptimizationContext>,
     grads: &'a mut GradAdaptor,
@@ -602,14 +592,10 @@ impl ModuleMapper for ModuleOptimizerMapper<'_> {
                 device,
                 "The gradient is on the provided device"
             );
-            let grad = match (&self.global_norm, optim.gradient_dtype_dyn()) {
-                (Some(norm), dtype) => norm.clip(id, grad, &device, dtype),
-                (None, Some(dtype)) => grad.cast(dtype),
+            let clipped_grad = match (&self.global_norm, &group.grad_clipping) {
+                (Some(norm), _) => norm.clip(id, grad, &device, group.compute_dtype),
+                (None, Some(clipping)) => clipping.clip_for_update(grad, group.compute_dtype),
                 (None, None) => grad,
-            };
-            let clipped_grad = match &group.grad_clipping {
-                Some(GradientClipping::GlobalNorm(_)) | None => grad,
-                Some(clipping) => clipping.clip_gradient(grad),
             };
 
             debug_assert_eq!(
@@ -651,7 +637,7 @@ impl ModuleMapper for ModuleOptimizerMapper<'_> {
 mod tests {
     use super::*;
     use crate::{
-        AdamConfig, GradientsParams, OptimizerPrecision, SgdConfig,
+        AdamConfig, GradientsParams, Optimizer, OptimizerGroup, OptimizerPrecision, SgdConfig,
         lr_scheduler::module_lr_scheduler::ModuleLearningRate,
     };
     use burn::module::ParamGroup;
@@ -1025,8 +1011,7 @@ mod tests {
             .with_grad_clipping(GradientClipping::GlobalNorm(limit))
             .with_group(
                 ParamGroup::from_ids(vec![model[1].id]),
-                SgdConfig::new()
-                    .build()
+                OptimizerGroup::new(SgdConfig::new().build())
                     .with_precision(OptimizerPrecision::new(FloatDType::F32)),
                 None,
             );
@@ -1036,6 +1021,27 @@ mod tests {
         // its 4 * 2^-30 gradient until the learning rate makes the update representable.
         assert_eq!(bare.val().into_scalar::<f32>(), 0.0);
         assert_eq!(wrapped.val().into_scalar::<f32>(), -1.0 / 8192.0);
+    }
+
+    #[test]
+    fn norm_clips_f32_gradients_before_f16_updates() {
+        let device = Device::default().autodiff();
+        let model = Param::from_tensor(Tensor::<1>::zeros([2], (&device, DType::F32)));
+        let mut grads = GradientsParams::new();
+        grads.register(
+            model.id,
+            Tensor::<1>::from_floats([80_000.0, 60_000.0], &device.inner()),
+        );
+        let mut optim = ModuleOptimizer::from(
+            OptimizerGroup::new(SgdConfig::new().build())
+                .with_precision(OptimizerPrecision::new(FloatDType::F16)),
+        )
+        .with_grad_clipping(GradientClipping::Norm(5.0));
+        let clipped = optim.step(1.0, model, grads);
+        clipped
+            .val()
+            .into_data()
+            .assert_eq(&[-4.0_f32, -3.0].into(), true);
     }
 
     #[test]
@@ -1050,8 +1056,7 @@ mod tests {
             );
         }
         let mut optim = ModuleOptimizer::from(
-            SgdConfig::new()
-                .build()
+            OptimizerGroup::new(SgdConfig::new().build())
                 .with_precision(OptimizerPrecision::new(FloatDType::F64)),
         )
         .with_grad_clipping(GradientClipping::GlobalNorm(small));
@@ -1067,8 +1072,7 @@ mod tests {
             .with_grad_clipping(GradientClipping::GlobalNorm(limit))
             .with_group(
                 ParamGroup::from_path("1"),
-                SgdConfig::new()
-                    .build()
+                OptimizerGroup::new(SgdConfig::new().build())
                     .with_precision(OptimizerPrecision::new(FloatDType::F64)),
                 None,
             );

@@ -1,4 +1,6 @@
 mod global_norm;
+mod group;
+pub use group::OptimizerGroup;
 
 mod base;
 pub use base::*;

@@ -208,19 +208,20 @@ nested key, so move it before resuming training. Optimizer state checkpoints req
 ## Optimizer Precision
 
 For an F16 model, Adam's second moment and its epsilon can both round to zero. Choose the
-dtype of the optimizer equation when building the per-parameter optimizer. By default, each
-optimizer retains its own state representation. This group evaluates AdamW in F32 and stores
-its moments in BF16 between updates.
+dtype of the optimizer equation on an `OptimizerGroup`. By default, each optimizer retains its
+own state representation. This group evaluates AdamW in F32 and stores its moments in BF16
+between updates.
 
 ```rust,ignore
-use burn::optim::{AdamWConfig, ModuleOptimizer, Optimizer, OptimizerPrecision};
+use burn::optim::{AdamWConfig, ModuleOptimizer, OptimizerGroup, OptimizerPrecision};
 use burn::tensor::FloatDType;
 
 let precision = OptimizerPrecision::new(FloatDType::F32)
     .with_state_storage(FloatDType::BF16)
     .with_master_weights();
 let adamw = AdamWConfig::new().with_epsilon(1e-8).build();
-let mut optimizer = ModuleOptimizer::from(adamw.with_precision(precision));
+let group = OptimizerGroup::new(adamw).with_precision(precision);
+let mut optimizer = ModuleOptimizer::from(group);
 ```
 
 By default, AdamW reads the F16 weight from the model on every step, so an update that rounds
@@ -241,16 +242,19 @@ moments, then casts the moments back for storage. A backend can fuse these casts
 update arithmetic. When they execute separately, the update can allocate full-size temporary
 tensors in the compute dtype. Peak memory and step time therefore depend on the backend.
 
-To select precision per parameter group, pass the configured optimizer to `with_group`. Supply
-clipping with `ModuleOptimizer::with_grad_clipping` or the group's clipping argument.
+Pass an `OptimizerGroup` to `ModuleOptimizer::from` for the fallback group or to `with_group`
+for selected parameters. Both methods also accept a bare optimizer. Configure clipping with
+`ModuleOptimizer::with_grad_clipping` or the clipping argument to `with_group`.
 The compute dtype applies to the optimizer update. `GradientsAccumulator` sums microbatches
 in the incoming gradient dtype, as does `step_multi` across devices without global norm clipping.
 F16 sums can therefore overflow before an F32 update. Cast contributions to F32 before
 accumulating when those sums need the wider range. Module-wide norm clipping uses
 one coefficient for all accumulated gradients. If a group requests F64 or a gradient uses F64,
 Burn computes the coefficient in F64 on a participating device that supports it. F32-only devices
-round that coefficient to F32. Each group receives its scaled gradient in its selected dtype.
-With per-parameter clipping, the group casts to that dtype before applying the limit.
+round that coefficient to F32. For a group with an explicit precision policy, per-parameter
+`Value` and `Norm` clipping use F64 if the incoming gradient or the selected compute dtype is
+F64, and F32 otherwise. The clipped gradient is rounded once to the group's compute dtype as it
+enters the optimizer update.
 
 ### Choosing storage per statistic
 
@@ -259,7 +263,10 @@ The AMSGrad maximum uses the second codec by default. Use `with_maximum` when it
 representation. This example quantizes the first moment in blocks of 32 and keeps the second in F32.
 
 ```rust,ignore
-use burn::optim::{AdamConfig, AdamMomentStorage, AdamWConfig, Optimizer, OptimizerPrecision};
+use burn::module::ParamGroup;
+use burn::optim::{
+    AdamConfig, AdamMomentStorage, AdamWConfig, ModuleOptimizer, OptimizerGroup, OptimizerPrecision,
+};
 use burn::tensor::{
     FloatDType,
     quantization::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype},
@@ -269,8 +276,11 @@ let scheme = QuantScheme::new(QuantValue::Q8S, QuantStore::Native)
     .with_levels([BlockScale::per_block([32], ScaleDtype::F32)]);
 let moments = AdamMomentStorage::new(scheme, FloatDType::F32);
 let precision = OptimizerPrecision::new(FloatDType::F32).with_state_storage(moments);
-let adam = AdamConfig::new().build().with_precision(precision);
-let adamw = AdamWConfig::new().build().with_precision(precision.with_master_weights());
+let adam = OptimizerGroup::new(AdamConfig::new().build()).with_precision(precision);
+let adamw = OptimizerGroup::new(AdamWConfig::new().build())
+    .with_precision(precision.with_master_weights());
+let optimizer = ModuleOptimizer::from(adam)
+    .with_group(ParamGroup::from_path("encoder.weight"), adamw, None);
 ```
 
 Pass `scheme` directly to `with_state_storage` to apply it to all floating statistics.
@@ -308,11 +318,12 @@ policy manages F32 master weights. Resume this policy from statistics in the opt
 representation. Use the matching storage policy for externally encoded statistics.
 
 ```rust,ignore
-use burn::optim::{Optimizer, OptimizerPrecision};
+use burn::optim::{ModuleOptimizer, OptimizerGroup, OptimizerPrecision};
 use burn::tensor::FloatDType;
 
 let precision = OptimizerPrecision::new(FloatDType::F32).with_master_weights();
-let optimizer = my_optimizer.with_precision(precision);
+let group = OptimizerGroup::new(my_optimizer).with_precision(precision);
+let optimizer = ModuleOptimizer::from(group);
 ```
 
 Resume from a matching model checkpoint with the same group definitions and storage policy.
@@ -426,8 +437,9 @@ its own update, including a backend extension that operates on those tensors dir
 `to_device` moves every tensor held by the state to the requested device.
 
 To apply one dtype or quantization scheme to the floating statistics of a custom optimizer,
-derive `RecordState` and `StateMappable` on its state, including nested structs. Dtype storage casts the floating-point statistics and
-preserves integer and boolean tensors. Implement `MappableOptimizer` and
-delegate `map_state` to `state.map_tensors(mapper)`. The wrapper calls `Optimizer::step` with the parameter,
-gradient and mapped floating statistics in the selected compute dtype. An optimizer with a default promotion policy
-can disable it in `without_default_precision` when the wrapper is constructed.
+derive `RecordState` and `StateMappable` on its state, including nested structs. Dtype storage
+casts floating-point statistics and preserves integer and boolean tensors. Implement
+`MappableOptimizer` and delegate `map_state` to `state.map_tensors(mapper)`. For these storage
+policies the group passes the parameter, gradient, and restored floating statistics to
+`Optimizer::step` in the selected compute dtype. If the optimizer normally promotes its inputs,
+implement `without_default_precision` to let the group's explicit policy choose the dtype.

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 /// The update device must support the selected representations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OptimizerPrecision<S = OptimizerManagedState, W = DirectWeights> {
-    compute: FloatDType,
+    pub(crate) compute: FloatDType,
     storage: S,
     weights: W,
 }

@@ -1,14 +1,12 @@
 use alloc::sync::Arc;
 use core::any::Any;
 
-use crate::{
-    OptimizerPrecision, OptimizerStateStorage, RecordState, StateSink, StateSource, WeightStorage,
-};
+use crate::{RecordState, StateSink, StateSource};
 use burn_core as burn;
 use burn_core::tensor::kind::BridgeTensor;
 
 use crate::LearningRate;
-use burn::tensor::{Device, FloatDType, Tensor};
+use burn::tensor::{Device, Tensor};
 
 /// An opinionated trait to simplify the process of implementing an optimizer.
 ///
@@ -22,33 +20,10 @@ pub trait Optimizer: Send + Sync + Clone + 'static {
     /// decomposed into named tensors and scalars for the burnpack format.
     type State<const D: usize>: Clone + RecordState;
 
-    /// Apply a precision policy to this optimizer's parameter updates.
-    /// Pass the result to [`ModuleOptimizer::from`](crate::ModuleOptimizer) or
-    /// [`ModuleOptimizer::with_group`](crate::ModuleOptimizer::with_group).
-    ///
-    /// # Panics
-    ///
-    /// Panics if this optimizer already has an explicit precision policy. Configure its
-    /// compute dtype, state storage and weight storage together before applying the policy.
-    fn with_precision<S, W>(self, precision: OptimizerPrecision<S, W>) -> impl Optimizer
-    where
-        S: OptimizerStateStorage<Self>,
-        W: WeightStorage,
-    {
-        precision.apply_to(self)
-    }
-
     /// Precision for floating-point statistics restored from a checkpoint. By default, the
     /// optimizer reads its own stored representation, including native quantized tensors.
     /// Return a compute precision when the update expects ordinary floating-point statistics.
     fn checkpoint_precision(&self) -> Option<crate::ComputePrecision> {
-        None
-    }
-
-    /// Select the gradient dtype for the update and per-parameter clipping.
-    /// Global norm clipping scales the accumulated gradient before rounding to this dtype.
-    /// The default preserves the input gradient dtype.
-    fn gradient_dtype(&self) -> Option<FloatDType> {
         None
     }
 
@@ -64,12 +39,7 @@ pub trait Optimizer: Send + Sync + Clone + 'static {
         state: Option<Self::State<D>>,
     ) -> (Tensor<D>, Option<Self::State<D>>);
 
-    /// Give an explicit precision wrapper control of the operand dtypes.
-    /// Optimizers with a default promotion policy disable it here when wrapped.
-    ///
-    /// # Panics
-    ///
-    /// Panics on an optimizer already wrapped with [`Self::with_precision`].
+    /// Disable the optimizer’s default operand promotion when its group specifies compute precision.
     fn without_default_precision(self) -> Self {
         self
     }
@@ -176,11 +146,6 @@ macro_rules! dispatch_rank {
 /// Object-safe view over an [`Optimizer`], allowing [`ModuleOptimizer`](crate::optim::ModuleOptimizer)
 /// to stay non-generic. Rank-generic operations are dispatched on a runtime rank.
 pub trait DynOptimizer: Send + Sync {
-    /// Gradient dtype used for the update, as in [`Optimizer::gradient_dtype`].
-    fn gradient_dtype_dyn(&self) -> Option<FloatDType> {
-        None
-    }
-
     /// Perform an optimizer step for a single parameter of the given `rank`.
     fn step_dyn(
         &self,
@@ -218,10 +183,6 @@ pub trait DynOptimizer: Send + Sync {
 }
 
 impl<O: Optimizer> DynOptimizer for O {
-    fn gradient_dtype_dyn(&self) -> Option<FloatDType> {
-        self.gradient_dtype()
-    }
-
     fn step_dyn(
         &self,
         rank: usize,

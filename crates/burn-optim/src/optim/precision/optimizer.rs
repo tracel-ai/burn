@@ -26,10 +26,6 @@ impl<O: Optimizer, S: OptimizerStateStorage<O>, W: WeightStorage> Optimizer
 {
     type State<const D: usize> = PrecisionState<S::Stored<D>, W::Auxiliary<D>>;
 
-    fn without_default_precision(self) -> Self {
-        panic!("Configure all optimizer precision settings in one with_precision call");
-    }
-
     fn checkpoint_precision(&self) -> Option<crate::ComputePrecision> {
         if S::PRESERVES_NATIVE_STATE {
             self.optimizer
@@ -38,10 +34,6 @@ impl<O: Optimizer, S: OptimizerStateStorage<O>, W: WeightStorage> Optimizer
         } else {
             None
         }
-    }
-
-    fn gradient_dtype(&self) -> Option<FloatDType> {
-        Some(self.compute)
     }
 
     fn step<const D: usize>(
@@ -80,11 +72,11 @@ impl<O: Optimizer, S: OptimizerStateStorage<O>, W: WeightStorage> Optimizer
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::OptimizerPrecision;
     use crate::{
         AdamConfig, AdamWConfig, GradientsParams, LionConfig, ModuleOptimizer, SgdConfig,
         grad_clipping::GradientClipping,
     };
+    use crate::{OptimizerGroup, OptimizerPrecision};
     use burn_core::module::{Param, ParamGroup};
     use burn_core::tensor::{DType, FloatDType};
 
@@ -127,7 +119,10 @@ mod tests {
     #[test]
     fn adam_small_f16_gradients_follow_bias_corrected_updates() {
         let adam = AdamConfig::new().with_epsilon(1e-8).build();
-        check_small_gradients(adam.with_precision(DIRECT).into(), [0.9375, 0.9604492]);
+        check_small_gradients(
+            OptimizerGroup::new(adam).with_precision(DIRECT).into(),
+            [0.9375, 0.9604492],
+        );
     }
 
     #[test]
@@ -136,17 +131,22 @@ mod tests {
             .with_epsilon(1e-8)
             .with_weight_decay(0.25)
             .build();
-        check_small_gradients(adamw.with_precision(DIRECT).into(), [0.921875, 0.9301758]);
+        check_small_gradients(
+            OptimizerGroup::new(adamw).with_precision(DIRECT).into(),
+            [0.921875, 0.9301758],
+        );
     }
 
     #[test]
     fn only_master_group_accumulates_sub_rounding_steps() {
         let sgd = SgdConfig::new().build();
-        let mut optim = ModuleOptimizer::from(sgd.clone().with_precision(DIRECT)).with_group(
-            ParamGroup::from_path("1"),
-            sgd.with_precision(DIRECT.with_master_weights()),
-            Some(GradientClipping::Value(0.5)),
-        );
+        let mut optim =
+            ModuleOptimizer::from(OptimizerGroup::new(sgd.clone()).with_precision(DIRECT))
+                .with_group(
+                    ParamGroup::from_path("1"),
+                    OptimizerGroup::new(sgd).with_precision(DIRECT.with_master_weights()),
+                    Some(GradientClipping::Value(0.5)),
+                );
         let mut params: [_; 2] = core::array::from_fn(|_| parameter(1.0, FloatDType::F16));
         for _ in 0..4 {
             let mut grads = gradients(&params[0], 0.5);
@@ -168,7 +168,8 @@ mod tests {
     fn next_update_uses_rounded_statistics_with_f32_parameters() {
         let lion = LionConfig::new().with_beta_1(0.5).with_beta_2(0.5).build();
         let policy = DIRECT.with_state_storage(FloatDType::BF16);
-        let mut optim = ModuleOptimizer::from(lion.clone().with_precision(policy));
+        let mut optim =
+            ModuleOptimizer::from(OptimizerGroup::new(lion.clone()).with_precision(policy));
         let param = update(&mut optim, parameter(0.0, FloatDType::F32), 1.0, 1.003);
         let record = optim.to_record();
         assert_eq!(record.len(), 1);
@@ -179,7 +180,7 @@ mod tests {
                 .keys()
                 .all(|key| !key.contains(".__precision."))
         );
-        let fixed = lion.clone().with_precision(DIRECT);
+        let fixed = OptimizerGroup::new(lion.clone()).with_precision(DIRECT);
         let error = ModuleOptimizer::from(fixed)
             .try_load_record(optim.to_record())
             .err()
@@ -197,8 +198,9 @@ mod tests {
     #[test]
     fn explicit_compute_overrides_adafactor_half_promotion() {
         let policy = OptimizerPrecision::new(FloatDType::F16).with_state_storage(FloatDType::F32);
-        let mut optimizer =
-            ModuleOptimizer::from(crate::AdafactorConfig::new().build().with_precision(policy));
+        let mut optimizer = ModuleOptimizer::from(
+            OptimizerGroup::new(crate::AdafactorConfig::new().build()).with_precision(policy),
+        );
         let _ = update(
             &mut optimizer,
             parameter(1.0, FloatDType::F32),
@@ -223,10 +225,11 @@ mod tests {
         )
         .map(|tensor| tensor.cast(FloatDType::F16));
 
-        let mut optimizer =
-            ModuleOptimizer::from(config.build().with_precision(DIRECT.with_master_weights()))
-                .try_load_record(ordinary.to_record())
-                .unwrap();
+        let mut optimizer = ModuleOptimizer::from(
+            OptimizerGroup::new(config.build()).with_precision(DIRECT.with_master_weights()),
+        )
+        .try_load_record(ordinary.to_record())
+        .unwrap();
         let param = update(&mut optimizer, param, 0.0625, -1.0 / 2048.0);
         assert_eq!(param.val().into_scalar::<f32>(), 0.9604492);
     }
@@ -234,8 +237,7 @@ mod tests {
     #[test]
     fn promotion_precedes_clipping() {
         let mut optimizer = ModuleOptimizer::from(
-            SgdConfig::new()
-                .build()
+            OptimizerGroup::new(SgdConfig::new().build())
                 .with_precision(DIRECT.with_master_weights()),
         )
         .with_grad_clipping(GradientClipping::Value(1e-8));
@@ -275,8 +277,7 @@ mod tests {
     #[test]
     fn reset_discards_master_after_model_replacement() {
         let mut optimizer = ModuleOptimizer::from(
-            SgdConfig::new()
-                .build()
+            OptimizerGroup::new(SgdConfig::new().build())
                 .with_precision(DIRECT.with_master_weights()),
         );
         let param = update(&mut optimizer, parameter(1.0, FloatDType::F16), 0.01, 1.0);
@@ -303,18 +304,11 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "one with_precision call")]
-    fn rejects_nested_precision_policies() {
-        let _ = AdamConfig::new()
-            .build()
-            .with_precision(DIRECT)
-            .with_precision(DIRECT);
-    }
-
-    #[test]
     fn master_only_checkpoint_accumulates_unrounded_updates() {
         let precision = DIRECT.with_master_weights();
-        let create = || ModuleOptimizer::from(StatelessOptimizer.with_precision(precision));
+        let create = || {
+            ModuleOptimizer::from(OptimizerGroup::new(StatelessOptimizer).with_precision(precision))
+        };
         let mut optimizer = create();
         let param = update(
             &mut optimizer,

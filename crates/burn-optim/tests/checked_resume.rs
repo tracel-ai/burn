@@ -113,7 +113,7 @@ fn load_record_skips_custom_integer_codes_in_optional_statistics() {
 #[test]
 fn adafactor_resume_requires_column_moment_for_a_matrix() {
     use burn_core::tensor::FloatDType;
-    use burn_optim::{Optimizer, OptimizerPrecision};
+    use burn_optim::{OptimizerGroup, OptimizerPrecision};
     let bytes = Writer::new(vec![field(
         "7.second_moment",
         7,
@@ -124,9 +124,8 @@ fn adafactor_resume_requires_column_moment_for_a_matrix() {
     .into_bytes()
     .unwrap();
     let precision = OptimizerPrecision::new(FloatDType::F32);
-    let optimizer = burn_optim::AdafactorConfig::new()
-        .build()
-        .with_precision(precision);
+    let optimizer =
+        OptimizerGroup::new(burn_optim::AdafactorConfig::new().build()).with_precision(precision);
     let error = ModuleOptimizer::from(optimizer)
         .from_bytes(bytes)
         .err()

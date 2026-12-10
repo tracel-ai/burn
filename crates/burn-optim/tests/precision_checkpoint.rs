@@ -4,7 +4,8 @@ use burn_core::{
     tensor::{DType, Device, FloatDType, Tensor},
 };
 use burn_optim::{
-    AdamMomentStorage, AdamWConfig, GradientsParams, ModuleOptimizer, Optimizer, OptimizerPrecision,
+    AdamMomentStorage, AdamWConfig, GradientsParams, ModuleOptimizer, OptimizerGroup,
+    OptimizerPrecision,
 };
 use burn_pack::Reader;
 
@@ -27,7 +28,7 @@ fn checkpoint_preserves_master_and_moments_on_f16_default_device() {
         let policy = OptimizerPrecision::new(FloatDType::F32)
             .with_master_weights()
             .with_state_storage(AdamMomentStorage::new(FloatDType::BF16, FloatDType::BF16));
-        ModuleOptimizer::from(adamw.build().with_precision(policy))
+        ModuleOptimizer::from(OptimizerGroup::new(adamw.build()).with_precision(policy))
     };
 
     let mut original = create();
