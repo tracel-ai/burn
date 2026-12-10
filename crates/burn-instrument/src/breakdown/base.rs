@@ -461,19 +461,16 @@ fn summed(parts: impl Iterator<Item = Bounds>) -> Option<Bounds> {
 #[serde(deny_unknown_fields)]
 pub struct PerMember {
     /// Each timing lane, in the order of the first member on it. Members sharing a device share
-    /// its lane, so the first lane is always the lead's.
+    /// its lane, so the first lane is always the lead's. Every member is on exactly one lane.
     pub members: Vec<MemberTime>,
-    /// How many members there are: more than there are lanes where two share a device, whose
-    /// lane then holds both.
-    pub member_count: usize,
     /// Whether the members worked at once or in turn.
     pub schedule: MemberSchedule,
     /// The device time of kernels that ran on no member's device: credited to their components,
     /// on no member.
     #[serde(with = "super::nanoseconds")]
     pub off_members: Duration,
-    /// The collectives the run issued, one entry per operation, path and size, in the order
-    /// each was first issued.
+    /// The collectives the run issued, one entry per origin, operation, path and size, in the
+    /// order each was first issued.
     pub collectives: Vec<CollectiveTime>,
 }
 
@@ -490,9 +487,12 @@ pub enum MemberSchedule {
 
 /// What one member of a sharded compute device, or one device a run is timed across, did over an
 /// instrumented run.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MemberTime {
+    /// The members timed on this lane, in member order: more than one where members share a
+    /// device. Lane 0 holds member 0.
+    pub members: Vec<usize>,
     /// The device time of the kernels that ran on it.
     #[serde(with = "super::nanoseconds")]
     pub on_device: Duration,
@@ -501,11 +501,13 @@ pub struct MemberTime {
     pub idle: Duration,
 }
 
-/// The collectives of one operation, path and size over an instrumented run, and what they cost
-/// each member of a sharded compute device.
+/// The collectives of one origin, operation, path and size over an instrumented run, and what
+/// they cost each member of a sharded compute device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CollectiveTime {
+    /// Where the collectives were issued, kept apart as kernels are.
+    pub origin: CollectiveOrigin,
     /// The operation as the runtime names it, such as `all_reduce`.
     pub operation: String,
     /// How they ran.
@@ -519,6 +521,18 @@ pub struct CollectiveTime {
     /// Only a native collective has parts, so an emulated or skipped one reads zero here: an
     /// emulated one's transfers and kernels are timed as kernels, and a skipped one ran nothing.
     pub members: Vec<CollectiveMemberTime>,
+}
+
+/// Where a collective was issued: the component open on the thread that issued it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum CollectiveOrigin {
+    /// Under the component at this path from the root.
+    Component(ComponentPath),
+    /// With no component open.
+    Untagged,
+    /// During the sync that ends the run.
+    EndOfRun,
 }
 
 /// How a collective ran.

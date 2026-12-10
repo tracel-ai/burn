@@ -7,8 +7,9 @@ use std::time::Duration;
 use cubecl::logging::{Communication, Execution, ExecutionId, ExecutionKind, WaitTarget};
 use cubecl::profile::ProfileDuration;
 
+use super::cursor::Attribution;
 use super::members::{Member, MemberList, RanOn};
-use crate::breakdown::{CollectiveMemberTime, CollectivePath, CollectiveTime};
+use crate::breakdown::{CollectiveMemberTime, CollectiveOrigin, CollectivePath, CollectiveTime};
 
 /// Every collective a run issued, in issue order, and the parts and waits measured under each.
 #[derive(Default)]
@@ -30,12 +31,39 @@ struct IssuedCollective {
     measured: Vec<(Share, ProfileDuration)>,
 }
 
-/// What collectives are counted together under: the same operation, path and size.
+/// What collectives are counted together under: the same attribution, operation, path and size.
 #[derive(Clone, PartialEq, Eq)]
 struct CollectiveKind {
+    /// What the issuing thread was attributing when the collective was observed.
+    attribution: Attribution,
     operation: String,
     path: CollectivePath,
     bytes: u64,
+}
+
+/// The collectives of one kind a run issued, and what they cost each member, not yet placed on a
+/// component.
+pub struct SettledCollectives {
+    pub attribution: Attribution,
+    pub operation: String,
+    pub path: CollectivePath,
+    pub bytes: u64,
+    pub count: usize,
+    pub members: Vec<CollectiveMemberTime>,
+}
+
+impl SettledCollectives {
+    /// The row for the collectives issued at `origin`.
+    pub fn into_row(self, origin: CollectiveOrigin) -> CollectiveTime {
+        CollectiveTime {
+            origin,
+            operation: self.operation,
+            path: self.path,
+            bytes: self.bytes,
+            count: self.count,
+            members: self.members,
+        }
+    }
 }
 
 /// A part or a wait of one collective, on one member.
@@ -57,10 +85,18 @@ enum ShareRole {
 
 impl CollectiveLedger {
     /// Keep `execution` where it is a collective, or a part or wait of one placed on a member.
-    pub fn issued(&mut self, execution: &Execution, members: &MemberList) {
+    ///
+    /// `attribution` is the issuing thread's, and is read only for a collective: a part or wait
+    /// can be observed on another thread, under another component.
+    pub fn issued(
+        &mut self,
+        execution: &Execution,
+        members: &MemberList,
+        attribution: Attribution,
+    ) {
         match &execution.kind {
             ExecutionKind::Communication(communication) => {
-                self.collective(execution, communication)
+                self.collective(execution, communication, attribution)
             }
             ExecutionKind::Part { place } => self.part(execution, members.ran_on(place)),
             ExecutionKind::Wait { place, awaits } => {
@@ -81,8 +117,8 @@ impl CollectiveLedger {
 
     /// Read every measurement back, waiting for each, and sum the collectives of each kind: how
     /// many ran and what they cost each of `members`, in the order each kind was first issued.
-    pub fn settle(self, members: &MemberList) -> Vec<CollectiveTime> {
-        let mut settled: Vec<CollectiveTime> = Vec::new();
+    pub fn settle(self, members: &MemberList) -> Vec<SettledCollectives> {
+        let mut settled: Vec<SettledCollectives> = Vec::new();
         for collective in self.collectives {
             let row = match settled.iter().position(|row| collective.kind.matches(row)) {
                 Some(row) => row,
@@ -105,7 +141,12 @@ impl CollectiveLedger {
         settled
     }
 
-    fn collective(&mut self, execution: &Execution, communication: &Communication) {
+    fn collective(
+        &mut self,
+        execution: &Execution,
+        communication: &Communication,
+        attribution: Attribution,
+    ) {
         let Communication::Collective {
             operation,
             bytes,
@@ -118,6 +159,7 @@ impl CollectiveLedger {
         self.by_id.insert(execution.id, self.collectives.len());
         self.collectives.push(IssuedCollective {
             kind: CollectiveKind {
+                attribution,
                 operation: operation.to_string(),
                 path: path.into(),
                 bytes: *bytes,
@@ -164,13 +206,17 @@ impl CollectiveLedger {
 }
 
 impl CollectiveKind {
-    fn matches(&self, row: &CollectiveTime) -> bool {
-        self.operation == row.operation && self.path == row.path && self.bytes == row.bytes
+    fn matches(&self, row: &SettledCollectives) -> bool {
+        self.attribution == row.attribution
+            && self.operation == row.operation
+            && self.path == row.path
+            && self.bytes == row.bytes
     }
 
     /// A row of this kind with nothing counted yet, over `members` members.
-    fn row(&self, members: usize) -> CollectiveTime {
-        CollectiveTime {
+    fn row(&self, members: usize) -> SettledCollectives {
+        SettledCollectives {
+            attribution: self.attribution,
             operation: self.operation.clone(),
             path: self.path.clone(),
             bytes: self.bytes,

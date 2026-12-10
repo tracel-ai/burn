@@ -480,8 +480,12 @@ mod tests {
         now.breakdown.tree[0].kernels[0].members = vec![Duration::from_micros(100)];
         now.breakdown.tree[0].kernels[0].member_launches = vec![1];
         now.breakdown.per_member = Some(PerMember {
-            members: vec![MemberTime::default(); 2],
-            member_count: 2,
+            members: (0..2)
+                .map(|member| MemberTime {
+                    members: vec![member],
+                    ..MemberTime::default()
+                })
+                .collect(),
             schedule: MemberSchedule::Concurrent,
             ..PerMember::default()
         });
