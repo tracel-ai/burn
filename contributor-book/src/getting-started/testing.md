@@ -49,16 +49,8 @@ The standard Linux and Windows jobs run the host-only cases. For a local CUDA de
 cargo test -p burn-cubecl --lib --features cuda tune::
 ```
 
-PRs and pushes to `main` run fused f32 and f16 `wgpu-msl` tensor and autodiff tests on Blaze with
-default autotuning. They run two forward attention cases and defer the remaining attention,
-KV-cache, and convolution backward tests to nightly. The nightly workflow runs the full fused
-and unfused suites in separate jobs. The unfused job also runs the Metal GPU autotune tests.
-
-To run the standard Metal selection locally on macOS, use
-
-```sh
-cargo xtask test --release --ci github-mac-runner-standard
-```
+PRs and pushes to `main` run a subset of the fused Metal tensor and autodiff tests. The full
+fused and unfused Metal suites run nightly.
 
 Linux and Windows standard tests use four shards:
 
