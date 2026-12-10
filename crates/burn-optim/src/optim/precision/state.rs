@@ -5,7 +5,7 @@ use crate::{
 use burn_core::tensor::Device;
 use burn_pack::Scalar;
 
-const MASTER_KEY: &str = "__precision.master";
+const WEIGHT_AUX_KEY: &str = "__precision.weight_aux";
 // Older records only identify an auxiliary by its leaves. New records also say when
 // one was saved, so losing the complete subtree cannot turn a resume into a warm start.
 const HAS_AUXILIARY_KEY: &str = "__precision.has-auxiliary";
@@ -37,7 +37,7 @@ impl<O: Optimizer, S: OptimizerStateStorage<O>, W: WeightStorage, const D: usize
         }
         if let Some(auxiliary) = &self.auxiliary {
             out.push_scalar(prefix, HAS_AUXILIARY_KEY, true.into());
-            out.push_present(&join_path(prefix, MASTER_KEY), auxiliary);
+            out.push_present(&join_path(prefix, WEIGHT_AUX_KEY), auxiliary);
         }
     }
 
@@ -74,15 +74,21 @@ fn read_precision_state<S, A>(
     read_statistics: impl FnOnce(&str, &mut StateSource) -> Option<S>,
     read_auxiliary: impl FnOnce(&str, &mut StateSource) -> Option<A>,
 ) -> Option<(Option<S>, Option<A>)> {
-    let path = join_path(prefix, MASTER_KEY);
     src.with_recorded_dtypes(prefix, preserves_native_state, |src| {
         let expected = match src.take_scalar(prefix, HAS_AUXILIARY_KEY) {
             Some(Scalar::Bool(true)) => true,
             None => false,
             Some(_) => return None,
         };
+        let mut path = join_path(prefix, WEIGHT_AUX_KEY);
+        if !src.has_record(&path) {
+            let legacy = join_path(prefix, "__precision.master");
+            if src.has_record(&legacy) {
+                path = legacy;
+            }
+        }
         let auxiliary = if expected || src.has_record(&path) {
-            Some(src.restore_required(prefix, MASTER_KEY, |src| {
+            Some(src.restore_required("", &path, |src| {
                 src.restore_optional(&path, |src| read_auxiliary(&path, src))
             })?)
         } else {

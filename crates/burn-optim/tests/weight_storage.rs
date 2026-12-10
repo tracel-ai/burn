@@ -81,7 +81,7 @@ fn signed_byte_residual_restores_sub_rounding_updates() {
     let [codes] = record.as_slice() else {
         panic!("expected only the weight correction")
     };
-    assert!(codes.name.ends_with(".__precision.master.codes"));
+    assert!(codes.name.ends_with(".__precision.weight_aux.codes"));
     assert_eq!(codes.dtype, DType::I8);
 
     let mut resumed = optimizer().from_bytes(bytes).unwrap();
@@ -134,7 +134,7 @@ fn checked_resume_detects_a_missing_full_master_despite_intact_statistics() {
     let reader = burn_pack::Reader::from_bytes(original.into_bytes().unwrap()).unwrap();
     let scalars = reader.scalars().clone();
     let mut tensors = reader.into_tensors().unwrap();
-    tensors.retain(|tensor| !tensor.name.ends_with(".__precision.master"));
+    tensors.retain(|tensor| !tensor.name.ends_with(".__precision.weight_aux"));
     let [momentum] = tensors.as_slice() else {
         panic!("expected the intact Lion statistic")
     };
@@ -147,5 +147,8 @@ fn checked_resume_detects_a_missing_full_master_despite_intact_statistics() {
         .from_bytes(writer.into_bytes().unwrap())
         .err()
         .expect("missing full master");
-    assert!(error.to_string().contains("__precision.master"), "{error}");
+    assert!(
+        error.to_string().contains("__precision.weight_aux"),
+        "{error}"
+    );
 }

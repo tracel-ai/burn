@@ -337,8 +337,10 @@ two codecs that interpret the same bytes differently.
 
 A `WeightStorage` policy reconstructs a parameter from the model weight and its optional saved
 record. After the equation runs, the policy receives the unrounded update and returns both the
-weight in the model dtype and the record for the next step. The optimizer handles this record
-alongside the statistics during checkpointing and device migration. Derive `RecordState` and
+weight in the model dtype and the record for the next step. The optimizer checkpoint stores this
+optional record under `<param_id>.__precision.weight_aux`. It can hold a full master weight or a
+custom correction. To resume, load model and optimizer records from the same step with the same
+weight policy. Derive `RecordState` and
 `StateMappable` on a custom auxiliary record. Use `DirectWeights` or
 `FullMasterWeights` directly when a custom policy delegates to the built-in behavior. The
 [downstream weight policy example](https://github.com/tracel-ai/burn/blob/main/crates/burn-optim/tests/weight_storage.rs)

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// The visible model tensor and the optional auxiliary record together represent a weight.
 /// The record belongs to one parameter, travels with it, and is saved under
-/// `__precision.master` in its optimizer checkpoint. Resume with the same policy and
+/// `__precision.weight_aux` in its optimizer checkpoint. Resume with the same policy and
 /// matching model weights. Reset optimizer state when replacing the model weights.
 pub trait WeightStorage: Clone + Send + Sync + 'static {
     /// Additional information retained alongside a model weight of rank `D`. Its mapped

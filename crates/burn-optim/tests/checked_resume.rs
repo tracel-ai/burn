@@ -84,7 +84,7 @@ fn checked_weight_policy_distinguishes_empty_auxiliary_from_unexpected_fields() 
     let record = |tensors| {
         Writer::new(tensors)
             .with_scalar("12.__rank", 1_usize.into())
-            .with_scalar("12.__precision.master", true.into())
+            .with_scalar("12.__precision.weight_aux", true.into())
             .into_bytes()
             .unwrap()
     };
@@ -92,16 +92,40 @@ fn checked_weight_policy_distinguishes_empty_auxiliary_from_unexpected_fields() 
     direct().from_bytes(record(vec![])).unwrap();
     let error = direct()
         .from_bytes(record(vec![field(
-            "12.__precision.master.history",
+            "12.__precision.weight_aux.history",
             12,
             TensorData::from([1_i8]),
         )]))
         .err()
         .expect("the direct weight policy has no auxiliary tensors");
     assert!(
-        error.to_string().contains("12.__precision.master.history"),
+        error
+            .to_string()
+            .contains("12.__precision.weight_aux.history"),
         "{error}"
     );
+}
+
+#[test]
+fn checked_resume_restores_weights_from_the_legacy_master_key() {
+    use burn_core::tensor::FloatDType;
+    use burn_optim::{Optimizer, OptimizerPrecision};
+
+    let bytes = Writer::new(vec![field(
+        "7.__precision.master",
+        7,
+        TensorData::from([3.0_f32]),
+    )])
+    .with_scalar("7.__rank", 1_usize.into())
+    .with_scalar("7.__precision.has-auxiliary", true.into())
+    .with_scalar("7.__precision.master", true.into())
+    .into_bytes()
+    .unwrap();
+    let precision = OptimizerPrecision::new(FloatDType::F32).with_master_weights();
+    let mut optimizer = ModuleOptimizer::from(SgdConfig::new().build().with_precision(precision))
+        .from_bytes(bytes)
+        .unwrap();
+    assert_eq!(step_with_zero_gradients(&mut optimizer), [3.0, 4.0]);
 }
 
 #[test]

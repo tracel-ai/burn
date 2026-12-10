@@ -39,7 +39,10 @@ fn checkpoint_preserves_master_and_moments_on_f16_default_device() {
 
     // A checked resume must retain the master. Importing into bare AdamW discards it.
     let error = adamw.init().from_bytes(bytes.clone()).err().unwrap();
-    assert!(error.to_string().contains("__precision.master"), "{error}");
+    assert!(
+        error.to_string().contains("__precision.weight_aux"),
+        "{error}"
+    );
     let mut bare = adamw
         .init()
         .load_record(burn_optim::OptimizerRecord::from_bytes(bytes).unwrap());
@@ -70,7 +73,7 @@ fn checkpoint_preserves_master_and_moments_on_f16_default_device() {
         .unwrap();
     assert_eq!(saved.len(), 4);
     for tensor in saved {
-        let dtype = if tensor.name.ends_with(".__precision.master") {
+        let dtype = if tensor.name.ends_with(".__precision.weight_aux") {
             DType::F32
         } else {
             DType::BF16
