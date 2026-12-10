@@ -968,6 +968,11 @@ own a random generator.
 - Add dtype-aware `TensorData::random_dtype`, `zeros_dtype`, and `ones_dtype` constructors.
   ([#6088](https://github.com/tracel-ai/burn/pull/6088))
 
+#### Tensor data conversion
+
+- Add `TensorData::try_into_scalar` to extract a single value in the requested dtype from tensor
+  data, including results read with `Transaction`.
+
 #### Tensor expansion
 
 - Reject `expand(Shape)` arguments whose rank differs from the output tensor rank, with a clear
