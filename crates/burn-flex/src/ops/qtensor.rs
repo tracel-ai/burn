@@ -15,10 +15,10 @@ use burn_backend::{
     },
     tensor::{Device, FloatTensor, IntTensor, QuantizedTensor},
 };
-use burn_std::{Bytes, Shape, Slice, bf16, f16};
+use burn_std::{Shape, Slice, bf16, f16};
 
 use super::float_storage_as_f32;
-use crate::{Flex, FlexQTensor, FlexTensor, Layout, quant_codes::QuantCodes};
+use crate::{Flex, FlexBuf, FlexQTensor, FlexTensor, Layout, quant_codes::QuantCodes};
 
 /// The blocks over `shape`, which must be a whole number of blocks along every axis.
 fn block_layout(shape: &Shape, block: &BlockSize) -> BlockLayout {
@@ -87,7 +87,7 @@ impl QTensorOps<Flex> for Flex {
             }
         };
 
-        let bytes = Bytes::from_elems(quantized);
+        let bytes = FlexBuf::into_bytes(quantized);
         let layout = Layout::contiguous(shape);
         let qt = FlexTensor::new(bytes, layout, DType::I8);
 
@@ -125,7 +125,7 @@ impl QTensorOps<Flex> for Flex {
                 .collect::<Vec<f32>>()
         });
 
-        let quantized = match inner_level(scheme).size {
+        let quantized: FlexBuf<_> = match inner_level(scheme).size {
             BlockSize::TENSOR => {
                 let scale = scales[0];
                 scheme.value.encode_all(&float_data, move |_| scale)
@@ -139,7 +139,7 @@ impl QTensorOps<Flex> for Flex {
             }
         };
 
-        let bytes = Bytes::from_elems(quantized);
+        let bytes = FlexBuf::into_bytes(quantized);
         let layout = Layout::contiguous(shape);
         let qt = FlexTensor::new(bytes, layout, DType::I8);
 
@@ -151,7 +151,7 @@ impl QTensorOps<Flex> for Flex {
         let qt = tensor.tensor.to_contiguous();
         let q_data: &[i8] = qt.storage();
 
-        let dequantized = match inner_level(&tensor.scheme).size {
+        let dequantized: FlexBuf<_> = match inner_level(&tensor.scheme).size {
             BlockSize::TENSOR => {
                 let scale = tensor.scales[0];
                 tensor.scheme.value.decode_all(q_data, move |_| scale)
@@ -169,19 +169,28 @@ impl QTensorOps<Flex> for Flex {
         let layout = Layout::contiguous(shape);
         match dtype {
             FloatDType::F32 | FloatDType::Flex32 => {
-                FlexTensor::new(Bytes::from_elems(dequantized), layout, DType::F32)
+                FlexTensor::new(FlexBuf::into_bytes(dequantized), layout, DType::F32)
             }
             FloatDType::F64 => {
-                let data: Vec<f64> = dequantized.iter().map(|&v| v as f64).collect();
-                FlexTensor::new(Bytes::from_elems(data), layout, DType::F64)
+                let data: FlexBuf<f64> = dequantized
+                    .iter()
+                    .map(|&v| f64::from(v))
+                    .collect::<FlexBuf<_>>();
+                FlexTensor::new(FlexBuf::into_bytes(data), layout, DType::F64)
             }
             FloatDType::F16 => {
-                let data: Vec<f16> = dequantized.iter().map(|&v| f16::from_f32(v)).collect();
-                FlexTensor::new(Bytes::from_elems(data), layout, DType::F16)
+                let data: FlexBuf<f16> = dequantized
+                    .iter()
+                    .map(|&v| f16::from_f32(v))
+                    .collect::<FlexBuf<_>>();
+                FlexTensor::new(FlexBuf::into_bytes(data), layout, DType::F16)
             }
             FloatDType::BF16 => {
-                let data: Vec<bf16> = dequantized.iter().map(|&v| bf16::from_f32(v)).collect();
-                FlexTensor::new(Bytes::from_elems(data), layout, DType::BF16)
+                let data: FlexBuf<bf16> = dequantized
+                    .iter()
+                    .map(|&v| bf16::from_f32(v))
+                    .collect::<FlexBuf<_>>();
+                FlexTensor::new(FlexBuf::into_bytes(data), layout, DType::BF16)
             }
         }
     }
@@ -324,7 +333,7 @@ fn quantize_per_tensor(
     values: &[f32],
     scheme: &QuantScheme,
     range: f32,
-) -> (Vec<i8>, Vec<f32>, Option<Vec<f32>>) {
+) -> (FlexBuf<i8>, Vec<f32>, Option<Vec<f32>>) {
     let scale = validated_scale(
         block_max_abs_scale(values, range),
         inner_level(scheme).dtype,
@@ -344,7 +353,7 @@ fn quantize_two_level(
     scheme: &QuantScheme,
     range: f32,
     coarser_dtype: ScaleDtype,
-) -> (Vec<i8>, Vec<f32>, Option<Vec<f32>>) {
+) -> (FlexBuf<i8>, Vec<f32>, Option<Vec<f32>>) {
     let raw: Vec<f32> = block_max_abs(values, finest)
         .into_iter()
         .map(|alpha| 2.0 * alpha / range)
@@ -381,7 +390,7 @@ fn quantize_per_block(
     blocks: &BlockLayout,
     scheme: &QuantScheme,
     range: f32,
-) -> (Vec<i8>, Vec<f32>, Option<Vec<f32>>) {
+) -> (FlexBuf<i8>, Vec<f32>, Option<Vec<f32>>) {
     let scales: Vec<f32> = block_max_abs(values, blocks)
         .into_iter()
         .map(|alpha| validated_scale(2.0 * alpha / range, inner_level(scheme).dtype))
@@ -469,6 +478,7 @@ mod tests {
         TensorMetadata,
         quantization::{BlockScale, QuantStore, QuantValue},
     };
+    use burn_std::Bytes;
 
     fn data_of(tensor: QuantizedTensor<Flex>) -> TensorData {
         burn_std::reader::try_read_sync(Flex::q_into_data(tensor))
