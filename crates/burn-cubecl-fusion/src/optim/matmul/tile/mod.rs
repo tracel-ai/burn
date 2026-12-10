@@ -143,10 +143,11 @@ fn matmul_call(
     context: &Context<CubeFusionHandle>,
 ) -> Result<MatmulCall, TileFusedMatmulError> {
     let op = &info.matmul.op;
-    let lhs = TraceOperand::new(context, &op.lhs).call_input([M, K])?;
-    let rhs = TraceOperand::new(context, &op.rhs).call_input([K, N])?;
+    let hw = Hardware::from_client(&info.client);
+    let lhs = TraceOperand::new(context, &op.lhs).call_input(&hw, [M, K])?;
+    let rhs = TraceOperand::new(context, &op.rhs).call_input(&hw, [K, N])?;
     Ok(MatmulCall {
-        hw: Hardware::from_client(&info.client),
+        hw,
         client: info.client.clone(),
         tune_id: CubeTuneId::new(&info.client, &info.device),
         lhs,

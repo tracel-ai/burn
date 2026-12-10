@@ -12,6 +12,7 @@ use cubek::matmul::kernels::{
     select::problem::OperandKind,
     tensor::{PlainTensor, StoredTensor},
 };
+use cubek::std::Hardware;
 
 /// One operand of a fused product: the tensor the trace names, and the handle it lies in.
 pub(super) struct TraceOperand<'a> {
@@ -43,6 +44,7 @@ impl<'a> TraceOperand<'a> {
     /// quantized, under its scales ([`StoredTensor::of_quantized`]).
     pub(super) fn call_input(
         &self,
+        hw: &Hardware,
         dimensions: [Dimension; 2],
     ) -> Result<MatmulCallInput, TileFusedMatmulError> {
         let (tensor, handle) = (self.tensor, self.handle);
@@ -60,6 +62,7 @@ impl<'a> TraceOperand<'a> {
         let coarser_scales = qparams.coarser.as_ref().map(|scale| self.param(scale));
         let stored = StoredTensor::of_quantized(
             &handle.client,
+            hw,
             values,
             scheme,
             block_scales,
