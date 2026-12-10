@@ -14,7 +14,7 @@ use alloc::sync::Arc;
 use alloc::{vec, vec::Vec};
 use burn::module::{Module, ModuleMapper, Param, ParamId};
 use burn::store::RecordError;
-use burn::tensor::{Bytes, DType, Device, Tensor};
+use burn::tensor::{Bytes, DType, Device, FloatDType, Tensor};
 use hashbrown::HashMap;
 
 /// Scalar key (per parameter) under which the parameter's state rank is persisted.
@@ -139,7 +139,11 @@ impl ModuleOptimizer {
     ) -> M {
         let (mut grads, global_norm) = match self.grad_clipping() {
             Some(GradientClipping::GlobalNorm(max_norm)) => {
-                let (grads, norm) = GlobalNorm::prepare(&module, grads, *max_norm);
+                let f64_updates = self
+                    .optimizers
+                    .iter()
+                    .any(|group| group.optim.gradient_dtype_dyn() == Some(FloatDType::F64));
+                let (grads, norm) = GlobalNorm::prepare(&module, grads, *max_norm, f64_updates);
                 (grads.into(), norm)
             }
             _ => (grads, None),
@@ -1053,6 +1057,28 @@ mod tests {
         .with_grad_clipping(GradientClipping::GlobalNorm(small));
         let [small_param, _] = optim.step(1.0, model, grads);
         assert_eq!(small_param.val().into_scalar::<f64>(), -2.0_f64.powi(-160));
+    }
+
+    #[test]
+    fn global_norm_shares_the_f64_coefficient_across_groups() {
+        let model = scalar_params(DType::F32);
+        let limit = 2.0_f32.powi(-80);
+        let mut optim = sgd()
+            .with_grad_clipping(GradientClipping::GlobalNorm(limit))
+            .with_group(
+                ParamGroup::from_path("1"),
+                SgdConfig::new()
+                    .build()
+                    .with_precision(OptimizerPrecision::new(FloatDType::F64)),
+                None,
+            );
+        let grads = scalar_grads(&model, [2.0_f32.powi(100); 2]);
+        let clipped = optim.step(1.0, model, grads);
+        // The shared scale underflows in F32, but both updates fit their F32 parameters.
+        let expected = -limit * core::f32::consts::FRAC_1_SQRT_2;
+        for param in clipped {
+            assert_eq!(param.val().into_scalar::<f32>(), expected);
+        }
     }
 
     #[test]

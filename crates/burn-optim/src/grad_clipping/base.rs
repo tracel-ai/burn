@@ -49,9 +49,10 @@ pub enum GradientClipping {
 
     /// Limit the joint L2 norm of all parameter gradients in a module optimizer step.
     ///
-    /// When the F32 scale `max_norm / joint_norm` is subnormal, rounding can leave the
-    /// clipped norm above or below the requested limit. If the scale rounds to zero,
-    /// every finite gradient component scaled by it becomes zero.
+    /// The joint scale `max_norm / joint_norm` uses F64 when an optimizer group requests
+    /// F64 or a gradient uses F64, and a participating device supports it. Devices limited
+    /// to F32 round the scale to F32 before applying it. A subnormal scale can leave the
+    /// clipped norm above or below the limit. A scale rounded to zero zeros finite components.
     GlobalNorm(f32),
 }
 

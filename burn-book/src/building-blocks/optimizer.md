@@ -247,9 +247,10 @@ The compute dtype applies to the optimizer update. `GradientsAccumulator` sums m
 in the incoming gradient dtype, as does `step_multi` across devices without global norm clipping.
 F16 sums can therefore overflow before an F32 update. Cast contributions to F32 before
 accumulating when those sums need the wider range. Module-wide norm clipping uses
-one coefficient for all accumulated gradients and rounds the scaled result directly to each
-group's selected gradient dtype. With per-parameter clipping, the group casts to that dtype
-before applying the limit.
+one coefficient for all accumulated gradients. If a group requests F64 or a gradient uses F64,
+Burn computes the coefficient in F64 on a participating device that supports it. F32-only devices
+round that coefficient to F32. Each group receives its scaled gradient in its selected dtype.
+With per-parameter clipping, the group casts to that dtype before applying the limit.
 
 ### Choosing storage per statistic
 
