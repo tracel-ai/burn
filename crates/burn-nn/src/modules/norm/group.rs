@@ -115,6 +115,7 @@ impl GroupNorm {
                 + bounds::optional_parameter(&self.beta),
             write: instrument::tensor_bytes(input),
             flops: 0,
+            fp4_flops: 0,
         }
     }
 
@@ -247,6 +248,7 @@ mod tests {
                 read: 2 * 4 * 5 * 4,
                 write: 2 * 4 * 5 * 4,
                 flops: 0,
+                fp4_flops: 0,
             })
         );
     }

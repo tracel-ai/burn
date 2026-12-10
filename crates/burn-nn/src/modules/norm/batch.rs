@@ -122,6 +122,7 @@ impl BatchNorm {
                 + statistics,
             write: instrument::tensor_bytes(input) + updated,
             flops: 0,
+            fp4_flops: 0,
         }
     }
 

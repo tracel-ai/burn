@@ -14,6 +14,7 @@ mod kernel;
 mod prediction;
 mod predictor;
 mod priority;
+mod priority_resolver;
 mod roofline;
 #[cfg(all(test, any(feature = "cuda", feature = "wgpu", feature = "metal")))]
 mod tests;
