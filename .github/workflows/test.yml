@@ -276,7 +276,7 @@ jobs:
         uses: tracel-ai/github-actions/install-rust@v12
         with:
           rust-toolchain: stable
-          cache-key: stable-macos-smoke
+          cache-key: stable-macos-standard
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Metal tensor and autodiff tests
         run: cargo xtask test --release --ci github-mac-runner-standard

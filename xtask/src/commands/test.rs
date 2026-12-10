@@ -41,7 +41,6 @@ pub enum CiTestType {
     Examples,
     // Other runners
     GithubRunner,
-    GithubMacRunner,
     /// Fused Metal tensor and autodiff tests for PRs and pushes to main.
     GithubMacRunnerStandard,
     GithubMacRunnerFusion,
@@ -727,11 +726,6 @@ pub(crate) fn handle_command(
                         env.clone(),
                         context.clone(),
                     )?;
-                }
-                CiTestType::GithubMacRunner => {
-                    run_gpu_autotune_tests("wgpu-msl", args.release)?;
-                    handle_macos_tests(args.release, MacosTestSuite::Fusion)?;
-                    handle_macos_tests(args.release, MacosTestSuite::NoFusion)?;
                 }
                 CiTestType::GithubMacRunnerStandard => {
                     run_macos_standard_tests(args.release)?;
