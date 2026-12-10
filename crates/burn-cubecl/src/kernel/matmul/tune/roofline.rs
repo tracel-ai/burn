@@ -6,7 +6,8 @@ use cubecl::ir::{ElemType, FloatKind};
 use cubecl::throughput::{CmmaDims, MemoryAccess, ThroughputKey};
 use cubecl::tune::Work;
 use cubek::matmul::definition::{MatmulCost, MatmulGlobalElems, MatmulInputBytes};
-use cubek::matmul::kernels::plan::MatmulCall;
+use cubek::matmul::kernels::plan::{MatmulCall, MatmulCallInput};
+use cubek::matmul::kernels::select::problem::MatmulProblem;
 use cubek::matmul::kernels::{MatmulRoutineProblem, MatmulTuneKey};
 use cubek::std::{Hardware, Instructions};
 
@@ -14,19 +15,32 @@ use cubek::std::{Hardware, Instructions};
 const ACCUMULATION_ELEM: ElemType = ElemType::Float(FloatKind::F32);
 
 /// What a product costs, for the roofline a round stops at: the contraction's operations and the
-/// bytes of the three operands. A packed input counts its packed bytes, what a kernel streaming it
-/// at its stored width reads, so the floor every candidate is measured against is the same.
-fn work(key: &MatmulTuneKey, call: &MatmulCall) -> Work {
-    let shape = key.shape();
+/// bytes of the three operands, read from the call's actual logical extents rather than the
+/// bucketed tuning key. A packed input counts its packed bytes, what a kernel streaming it at its
+/// stored width reads, so the floor every candidate is measured against is the same.
+fn work(call: &MatmulCall) -> Work {
+    let logical = |input: &MatmulCallInput| {
+        input
+            .meta
+            .logical_shape()
+            .expect("a tensor's tiling describes its own rank")
+    };
+    let (lhs_shape, rhs_shape) = (logical(&call.lhs), logical(&call.rhs));
+    let MatmulProblem {
+        m, k, n, batches, ..
+    } = MatmulProblem::new(
+        (&lhs_shape, call.lhs.tensor.kind()),
+        (&rhs_shape, call.rhs.tensor.kind()),
+    );
     MatmulCost {
-        batches: shape.batch,
-        m: shape.m,
-        n: shape.n,
-        k: shape.k,
+        batches,
+        m,
+        n,
+        k,
         elems: MatmulGlobalElems {
-            lhs: shape.elem,
-            rhs: shape.elem,
-            out: shape.elem,
+            lhs: call.out,
+            rhs: call.out,
+            out: call.out,
         },
         inputs: MatmulInputBytes::Stored {
             lhs: call.lhs.tensor.bytes(),
@@ -39,11 +53,11 @@ fn work(key: &MatmulTuneKey, call: &MatmulCall) -> Work {
 /// The few-rows autotune's roofline: the bus, read. A routine that does not stage streams its rhs
 /// past a handful of lhs rows and writes a fraction of what it reads, so its ceiling is the read
 /// bandwidth at the product's footprint.
-pub fn few_rows(key: &MatmulTuneKey, call: &MatmulCall) -> Roofline {
+pub fn few_rows(_key: &MatmulTuneKey, call: &MatmulCall) -> Roofline {
     Roofline {
         client: call.client.clone(),
         ceiling: Ceiling::Memory(MemoryAccess::Read),
-        work: work(key, call),
+        work: work(call),
     }
 }
 
@@ -58,7 +72,7 @@ pub fn many_rows(key: &MatmulTuneKey, call: &MatmulCall) -> Roofline {
     Roofline {
         client: call.client.clone(),
         ceiling: many_rows_ceiling(&call.hw, key),
-        work: work(key, call),
+        work: work(call),
     }
 }
 
@@ -151,6 +165,7 @@ mod tests {
     use cubek::std::devices;
     use cubek::std::layout::tile_order::TileWords;
     use cubek::std::matmul_dimensions::{K, N};
+    use cubek::std::tune_key::LineAlignment;
 
     const BF16: ElemType = ElemType::Float(FloatKind::BF16);
     const F16: ElemType = ElemType::Float(FloatKind::F16);
@@ -261,7 +276,7 @@ mod tests {
     }
 
     fn matmul_key(lhs: OperandKey, rhs: OperandKey) -> MatmulTuneKey {
-        MatmulTuneKey::new(BF16, 5120, 34816, 2048, 1, lhs, rhs)
+        MatmulTuneKey::new(BF16, 5120, 34816, 2048, 1, lhs, rhs, LineAlignment::MAX)
     }
 
     fn fp8_lhs_packed_rhs_key(lhs_scheme: QuantScheme) -> MatmulTuneKey {

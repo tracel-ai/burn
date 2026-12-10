@@ -29,7 +29,7 @@ use cubecl::{
     tune::{LocalTuner, Tunable, TunableSet, local_tuner},
 };
 use cubek::matmul::kernels::{
-    MatmulOpStrategy, MatmulRoutineSettings, MatmulTuneKey, create_key,
+    MatmulOpStrategy, MatmulRoutineSettings, MatmulTuneKey,
     plan::MatmulCall,
     select::{problem::MatmulProblem, selector::measured_autotune},
 };
@@ -198,11 +198,16 @@ fn create_autotune_key(input: &TuneInput<MatmulOptimizationTuneArg>) -> TileFuse
     let opt = input.optimization();
     let op = &opt.info.matmul.op;
     let routine = opt.routine.map(|settings| settings.to_string());
-    let lhs = TraceOperand::new(input.context(), &op.lhs).key();
-    let rhs = TraceOperand::new(input.context(), &op.rhs).key();
     let out = dtype_to_storage_type(input.tensors()[&op.out.id].dtype);
+    let lhs = TraceOperand::new(input.context(), &op.lhs).key(out);
+    let rhs = TraceOperand::new(input.context(), &op.rhs).key(out);
     TileFusedMatmulAutotuneKey::new(
-        create_key(out, (&lhs.0, lhs.1), (&rhs.0, rhs.1)),
+        MatmulTuneKey::of(
+            out,
+            (&lhs.0, lhs.1, lhs.2, lhs.3),
+            (&rhs.0, rhs.1, rhs.2, rhs.3),
+            None,
+        ),
         opt.info.num_output_buffers(),
         opt.info.num_ops_fused(),
         routine,
