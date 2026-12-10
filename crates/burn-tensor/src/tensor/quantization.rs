@@ -5,6 +5,7 @@ use crate::{
 use burn_backend::quantization;
 
 // User-facing quantization data types come from burn-std.
+pub use burn_backend::quantization::{QuantConversion, QuantJoin};
 use burn_dispatch::Dispatch;
 pub use burn_std::quantization::*;
 
@@ -50,9 +51,9 @@ pub fn compute_q_params(scheme: &QuantScheme, range: CalibrationRange) -> Quanti
             let qparams = quantization::compute_q_params::<Dispatch>(scheme, min, max);
             QuantizationParameters {
                 scales: Tensor::new(BridgeTensor::float(qparams.scales)),
-                global: qparams
-                    .global
-                    .map(|global| Tensor::new(BridgeTensor::float(global))),
+                coarser: qparams
+                    .coarser
+                    .map(|coarser| Tensor::new(BridgeTensor::float(coarser))),
             }
         }
         _ => unreachable!(),

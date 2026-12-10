@@ -1,9 +1,9 @@
-use super::{block_scaled, few_rows, many_rows};
+use super::{block_scaled, few_rows, few_rows_block_scaled, many_rows};
 use crate::tune::{Autotune, CandidateIdentity, GroupPriority, Predictor};
 use cubecl::CubeTuneId;
 use cubecl::client::Client;
 use cubecl::std::tensor::TensorHandle;
-use cubecl::tune::{AutotuneOutput, LocalTuner, TunableSet, local_tuner};
+use cubecl::tune::{AutotuneOutput, LocalTuner, Tunable, TunableSet, local_tuner};
 use cubek::matmul::kernels::plan::{MatmulCall, MatmulPlan};
 use cubek::matmul::kernels::select::MatmulAutotune;
 use cubek::matmul::kernels::{MatmulRoutineSettings, MatmulTuneKey};
@@ -12,7 +12,8 @@ use std::sync::Arc;
 
 /// The priority each autotune's routines ship at: a caller's to set, since which group a device
 /// measures first is a deployment's call, and fixed for the process once an autotune is first
-/// built. The block-scaled autotune races one kernel's settings in a group of its own.
+/// built. The block-scaled autotune races one kernel's settings in a group of its own; the few-rows
+/// block-scaled one races at the few-rows priority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MatmulAutotuneGroups {
     /// The few-rows autotune's.
@@ -50,6 +51,9 @@ pub(super) type RoutineIdentity = CandidateIdentity<MatmulRoutineSettings>;
 pub(super) type MatmulTunables =
     TunableSet<MatmulTuneKey, MatmulCall, MatmulProduct, RoutineIdentity>;
 
+/// One candidate of any autotune.
+pub(super) type MatmulTunable = Tunable<MatmulTuneKey, MatmulCall, MatmulProduct, RoutineIdentity>;
+
 /// An autotune being built.
 pub(super) type CandidateList = Autotune<MatmulTuneKey, MatmulCall, MatmulProduct, RoutineIdentity>;
 
@@ -65,14 +69,21 @@ pub(super) struct MatmulProduct {
 
 impl AutotuneOutput for MatmulProduct {
     #[cfg(feature = "autotune-checks")]
-    fn check_equivalence(&self, other: Self) {
-        crate::tune::assert_equivalent(&self.client, self.handle.clone(), other.handle);
+    fn check_equivalence(&self, other: Self) -> Result<(), String> {
+        crate::tune::check_equivalent(&self.client, self.handle.clone(), other.handle)
     }
 }
 
-static FEW_ROWS_TUNER: LocalTuner<MatmulTuneKey, CubeTuneId> = local_tuner!("few-rows");
+/// A stored winner is read back under its table's name and its candidates' names
+/// (`autotunes.txt`). Where the kernels behind the same names change, the table takes a new
+/// version and the earlier one is left as it is, never read again: version 2, the staged routine's
+/// fill engine chosen by the launch rather than by the routine, which keeps the one-step packed
+/// candidates' names.
+static FEW_ROWS_TUNER: LocalTuner<MatmulTuneKey, CubeTuneId> = local_tuner!("few-rows-v2");
 static MANY_ROWS_TUNER: LocalTuner<MatmulTuneKey, CubeTuneId> = local_tuner!("many-rows");
 static BLOCK_SCALED_TUNER: LocalTuner<MatmulTuneKey, CubeTuneId> = local_tuner!("block-scaled");
+static FEW_ROWS_BLOCK_SCALED_TUNER: LocalTuner<MatmulTuneKey, CubeTuneId> =
+    local_tuner!("few-rows-block-scaled");
 
 /// `call` through `autotune`'s fastest candidate, its groups at `groups`, measuring first where no
 /// winner is settled for its key: into the call's destination, allocated once before the race
@@ -106,7 +117,7 @@ pub fn fastest_routine(
     let (tuner, tunables) = tunables(autotune, call, groups);
     let key = tunables.generate_key(call);
     tuner
-        .fastest_identity(&call.tune_id, &tunables, &key)?
+        .winner_identity(&call.tune_id, &tunables, &key)?
         .routine()
 }
 
@@ -128,6 +139,10 @@ fn tunables(
             MatmulAutotune::FewRows => (&FEW_ROWS_TUNER, few_rows::candidates),
             MatmulAutotune::ManyRows => (&MANY_ROWS_TUNER, many_rows::candidates),
             MatmulAutotune::BlockScaled => (&BLOCK_SCALED_TUNER, block_scaled::candidates),
+            MatmulAutotune::FewRowsBlockScaled => (
+                &FEW_ROWS_BLOCK_SCALED_TUNER,
+                few_rows_block_scaled::candidates,
+            ),
         };
     let tunables = tuner.init(&call.tune_id, move || candidates(predictor.clone(), groups));
     (tuner, tunables)

@@ -37,6 +37,7 @@
 //! - `std` (default): standard library support. Without it the crate is `no_std` with `alloc`.
 //! - Backends: `cuda`, `rocm`, `wgpu`, `metal`, `vulkan`, `webgpu`, `cpu`, and `flex`.
 //! - `autodiff`, `fusion`: backend decorators.
+//! - `external`: run an application-provided backend in the current process.
 //! - `remote`, `remote-server`, `remote-websocket`: devices hosted by another machine.
 //! - `capture`: record operation graphs instead of executing them.
 //! - `extension`: access to backend primitives for backend extensions.
@@ -88,7 +89,7 @@ pub use burn_derive::{__assert_shape, __debug_assert_shape, __einsum};
 pub use burn_dispatch::GradientCheckpointingStrategy;
 pub use burn_std::{
     AllocationProperty, Bytes, bf16,
-    distributed::{Sharding, ShardingError, Shards, ShardsError},
+    distributed::{ReshardingTally, Sharding, ShardingError, Shards, ShardsError},
     f16, flex32,
     reader::{read_sync, try_read_sync},
     stream::StreamId,

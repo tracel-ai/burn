@@ -6,10 +6,12 @@ use crate::devices::*;
 #[cfg(feature = "capture")]
 use burn_capture::CaptureDevice;
 #[cfg(feature = "shard")]
-use burn_shard::{ShardCustomOps, ShardError, ShardedComputeDevice};
+use burn_shard::{ShardCustomOps, ShardError, ShardedComputeDevice, SplitGathers};
 
 #[cfg(feature = "autodiff")]
 use alloc::boxed::Box;
+#[cfg(cube_backend)]
+use alloc::string::ToString;
 use alloc::vec::Vec;
 
 // The capabilities come from `burn-backend` (which takes them from cubecl), so
@@ -47,6 +49,10 @@ pub enum DispatchDevice {
     #[cfg(feature = "flex")]
     Flex(FlexDevice),
 
+    /// A configured in-process external interpreter.
+    #[cfg(feature = "external")]
+    External(ExternalDevice),
+
     /// The [remote backend](crate::backends::Remote) device, identified by a network address.
     #[cfg(feature = "remote")]
     Remote(RemoteDevice),
@@ -72,9 +78,9 @@ pub const CAPABILITIES_QUERY: &str = "burn.cubecl.capabilities";
 #[cfg(feature = "cubecl")]
 impl DispatchDevice {
     /// What the cubecl device behind this one can do, opening it: its features, limits, memory,
-    /// identity and compile target. An autodiff device answers for the device it wraps, a remote
-    /// device with what its server's device reports. `None` for a device on no cubecl runtime,
-    /// and for a server that does not answer.
+    /// identity, hardware and compile target. An autodiff device answers for the device it wraps,
+    /// a remote device with what its server's device reports. `None` for a device on no cubecl
+    /// runtime, and for a server that does not answer.
     pub fn capabilities(&self) -> Option<CubeCapabilities> {
         match self {
             #[cfg(cube_backend)]
@@ -82,6 +88,7 @@ impl DispatchDevice {
                 let client = device.client();
                 Some(CubeCapabilities {
                     properties: client.properties().clone(),
+                    hardware: client.hardware_identity().to_string(),
                     target: client.target_properties().clone(),
                 })
             }
@@ -181,6 +188,8 @@ impl core::fmt::Debug for DispatchDevice {
             Self::Cube(device) => f.debug_tuple("Cube").field(device).finish(),
             #[cfg(feature = "flex")]
             Self::Flex(device) => f.debug_tuple("Flex").field(device).finish(),
+            #[cfg(feature = "external")]
+            Self::External(device) => f.debug_tuple("External").field(device).finish(),
             #[cfg(feature = "remote")]
             Self::Remote(device) => f.debug_tuple("Remote").field(device).finish(),
             #[cfg(feature = "shard")]
@@ -201,7 +210,7 @@ impl core::fmt::Debug for DispatchDevice {
 impl Default for DispatchDevice {
     /// Select an enabled backend in this order: CUDA, Metal, ROCm, Vulkan, WebGPU,
     /// wgpu, CPU, Flex, Remote. `BURN_DEVICE` overrides this in
-    /// std builds. Capture devices must be constructed explicitly.
+    /// std builds. External and capture devices must be constructed explicitly.
     ///
     /// The `metal`, `vulkan`, and `webgpu` overrides require their matching Cargo features
     /// and pin the graphics API. Explicit Metal selection requires native MSL support.
@@ -333,6 +342,9 @@ impl Default for DispatchDevice {
         #[cfg(feature = "remote")]
         return Self::Remote(RemoteDevice::default());
 
+        #[cfg(feature = "external")]
+        panic!("External devices must be constructed with Device::external::<B>(device).");
+
         panic!(
             "No execution backend is enabled. Enable a Burn backend feature such as `flex`, \
              `wgpu`, or `cuda`. To record a graph without executing it, enable `capture` \
@@ -342,9 +354,7 @@ impl Default for DispatchDevice {
 }
 
 impl PartialEq for DispatchDevice {
-    /// Compares devices based on hardware identity.
-    ///
-    /// Returns `true` if both devices represent the same compute resource.
+    /// Compares external devices by interpreter identity and other devices by hardware identity.
     /// Note that this comparison ignores autodiff and checkpointing settings.
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -362,6 +372,8 @@ impl PartialEq for DispatchDevice {
             (Self::Cube(a), Self::Cube(b)) => a == b,
             #[cfg(feature = "flex")]
             (Self::Flex(a), Self::Flex(b)) => a == b,
+            #[cfg(feature = "external")]
+            (Self::External(a), Self::External(b)) => a == b,
             #[cfg(feature = "remote")]
             (Self::Remote(a), Self::Remote(b)) => a == b,
             #[cfg(feature = "shard")]
@@ -392,7 +404,8 @@ impl DispatchDevice {
     /// rest of the process.
     ///
     /// Each of its default dtypes is the first of the members' configured ones, in member order,
-    /// that every member supports. Every member runs the handlers of `custom_ops`.
+    /// that every member supports. Every member runs the handlers of `custom_ops`, and gathers a
+    /// split input as `split_gathers` says.
     ///
     /// # Errors
     ///
@@ -405,9 +418,11 @@ impl DispatchDevice {
     ///
     /// When the process already has 65,536 sharded compute devices.
     #[cfg(feature = "shard")]
+    #[cfg_attr(not(any(cube_backend, feature = "flex")), allow(unused_variables))]
     pub fn shard(
         devices: alloc::vec::Vec<DispatchDevice>,
         custom_ops: ShardCustomOps,
+        split_gathers: SplitGathers,
     ) -> Result<Self, ShardError> {
         if let Some(error) = devices.iter().find_map(Self::refused_as_member) {
             return Err(error);
@@ -417,14 +432,18 @@ impl DispatchDevice {
             Some(Self::Cube(_)) => {
                 let members = shard_members!(devices, Cube)?;
                 ShardedComputeDevice::with_member_settings::<crate::backends::Cube>(
-                    &members, custom_ops,
+                    &members,
+                    custom_ops,
+                    split_gathers,
                 )
             }
             #[cfg(feature = "flex")]
             Some(Self::Flex(_)) => {
                 let members = shard_members!(devices, Flex)?;
                 ShardedComputeDevice::with_member_settings::<crate::backends::Flex>(
-                    &members, custom_ops,
+                    &members,
+                    custom_ops,
+                    split_gathers,
                 )
             }
             Some(other) => unreachable!("{other:?} was refused as a member"),
@@ -453,6 +472,20 @@ impl DispatchDevice {
             }
             #[cfg(feature = "autodiff")]
             Self::Autodiff(device) => device.inner.shard_members(),
+            #[allow(unreachable_patterns)]
+            _ => None,
+        }
+    }
+
+    /// Every resharding an op asked for that sends part of its input between the members of this
+    /// sharded compute device, as [`ShardedComputeDevice::reshardings`] tallies them, or `None`
+    /// when it is not one.
+    #[cfg(feature = "shard")]
+    pub fn shard_reshardings(&self) -> Option<Vec<burn_shard::ReshardingTally>> {
+        match self {
+            Self::ShardedCompute(device) => Some(device.reshardings()),
+            #[cfg(feature = "autodiff")]
+            Self::Autodiff(device) => device.inner.shard_reshardings(),
             #[allow(unreachable_patterns)]
             _ => None,
         }
@@ -581,6 +614,8 @@ impl DispatchDevice {
             Self::Cube(_) => DispatchDeviceId::Cube,
             #[cfg(feature = "flex")]
             Self::Flex(_) => DispatchDeviceId::Flex,
+            #[cfg(feature = "external")]
+            Self::External(_) => DispatchDeviceId::External,
             #[cfg(feature = "remote")]
             Self::Remote(_) => DispatchDeviceId::Remote,
             #[cfg(feature = "shard")]
@@ -593,7 +628,7 @@ impl DispatchDevice {
     }
 
     /// Encode variant ID and backend type ID into a unique `type_id`.
-    fn encode_type_id(&self, backend_type_id: u16) -> u16 {
+    pub(crate) fn encode_type_id(&self, backend_type_id: u16) -> u16 {
         // Use the lower 8 bits for the backend's internal type ID
         let internal_type_id = backend_type_id & INTERNAL_ID_MASK;
         // Use the upper 8 bits for the DispatchDevice/DispatchDeviceId
@@ -624,6 +659,7 @@ pub enum DispatchDeviceId {
     Remote = 10,
     Capture = 11,
     ShardedCompute = 12,
+    External = 13,
 }
 
 impl From<DispatchDeviceId> for u16 {
@@ -641,6 +677,8 @@ impl TryFrom<u16> for DispatchDeviceId {
             0 => Ok(Self::Cube),
             #[cfg(feature = "flex")]
             4 => Ok(Self::Flex),
+            #[cfg(feature = "external")]
+            13 => Ok(Self::External),
             #[cfg(feature = "remote")]
             10 => Ok(Self::Remote),
             #[cfg(feature = "shard")]
@@ -653,6 +691,17 @@ impl TryFrom<u16> for DispatchDeviceId {
 }
 
 impl DeviceOps for DispatchDevice {
+    #[cfg(feature = "external")]
+    fn settings_key(&self) -> (DeviceId, core::any::TypeId) {
+        match self {
+            Self::External(device) => device.settings_key(),
+            #[cfg(feature = "autodiff")]
+            Self::Autodiff(device) => device.inner.settings_key(),
+            #[allow(unreachable_patterns)]
+            _ => (self.id(), core::any::TypeId::of::<Self>()),
+        }
+    }
+
     fn defaults(&self) -> DeviceSettings {
         match self {
             #[cfg(not(backend_enabled))]
@@ -661,6 +710,8 @@ impl DeviceOps for DispatchDevice {
             Self::Cube(device) => device.defaults(),
             #[cfg(feature = "flex")]
             Self::Flex(device) => device.defaults(),
+            #[cfg(feature = "external")]
+            Self::External(device) => device.defaults(),
             #[cfg(feature = "remote")]
             Self::Remote(device) => device.defaults(),
             #[cfg(feature = "shard")]
@@ -684,6 +735,8 @@ impl burn_backend::Device for DispatchDevice {
             DispatchDeviceId::Cube => Self::Cube(burn_backend::Device::from_id(device_id)),
             #[cfg(feature = "flex")]
             DispatchDeviceId::Flex => Self::Flex(FlexDevice::from_id(device_id)),
+            #[cfg(feature = "external")]
+            DispatchDeviceId::External => Self::External(ExternalDevice::from_id(device_id)),
             #[cfg(feature = "remote")]
             DispatchDeviceId::Remote => Self::Remote(RemoteDevice::from_id(device_id)),
             #[cfg(feature = "shard")]
@@ -704,6 +757,8 @@ impl burn_backend::Device for DispatchDevice {
             Self::Cube(device) => device.to_id(),
             #[cfg(feature = "flex")]
             Self::Flex(device) => device.to_id(),
+            #[cfg(feature = "external")]
+            Self::External(device) => device.to_id(),
             #[cfg(feature = "remote")]
             Self::Remote(device) => device.to_id(),
             #[cfg(feature = "shard")]
@@ -773,6 +828,13 @@ impl From<WgpuDevice> for DispatchDevice {
 impl From<FlexDevice> for DispatchDevice {
     fn from(device: FlexDevice) -> Self {
         DispatchDevice::Flex(device)
+    }
+}
+
+#[cfg(feature = "external")]
+impl From<ExternalDevice> for DispatchDevice {
+    fn from(device: ExternalDevice) -> Self {
+        Self::External(device)
     }
 }
 

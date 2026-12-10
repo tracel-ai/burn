@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 use burn_backend::{
-    DType, Distribution, RandomKey, Shape, Slice, SliceOps, calculate_matmul_output,
+    DType, Distribution, IntDType, RandomKey, Shape, Slice, SliceOps, calculate_matmul_output,
     ops::{
         conv::{
             calculate_conv_output_shape, calculate_conv_transpose_output_shape,
@@ -13,6 +13,7 @@ use burn_backend::{
     quantization::QuantScheme,
     tensor::IndexingUpdateOp,
 };
+use burn_std::IntRange;
 
 use crate::{ScalarIr, TensorId, TensorIr};
 
@@ -79,6 +80,22 @@ impl RandomOpIr {
             distribution,
             key: key.into(),
         }
+    }
+}
+
+impl ArangeOpIr {
+    pub fn create(range: IntRange, dtype: IntDType, new_id: impl FnOnce() -> TensorId) -> Self {
+        range.validate_dtype(dtype);
+        Self {
+            start: ScalarIr::Int(range.start()),
+            step: ScalarIr::UInt(range.step()),
+            out: TensorIr::uninit(new_id(), Shape::new([range.len()]), dtype.into()),
+        }
+    }
+
+    /// Returns the range after its scalar and shape bindings have been resolved.
+    pub fn range(&self) -> IntRange {
+        IntRange::from_parts(self.start.elem(), self.step.elem(), self.out.shape[0])
     }
 }
 

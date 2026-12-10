@@ -535,6 +535,10 @@ impl FloatTensorOps<Self> for CubeBackend {
         unary_basic::launch::<_>(tensor, |_| BasicFloatUnaryKind::Log1p)
     }
 
+    fn float_expm1(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
+        unary_basic::launch::<_>(tensor, |_| BasicFloatUnaryKind::Expm1)
+    }
+
     fn float_powi_scalar_impl(lhs: FloatTensor<Self>, rhs: Scalar) -> FloatTensor<Self> {
         let exponent = rhs.elem::<f64>();
         // CubeCL's powi takes i32; preserve the fallback rather than narrowing the exponent.

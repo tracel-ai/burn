@@ -13,7 +13,7 @@ use cubecl::std::tensor::TensorHandle;
 use cubecl::tile::launch::Decline;
 use cubecl::tune::{AutotuneOutput, LocalTuner, TunableSet, local_tuner};
 use cubecl::{CubeTuneId, Device};
-use cubek::matmul::kernels::tensor::LhsOutput;
+use cubek::matmul::kernels::tensor::StoredTensor;
 use cubek::std::Hardware;
 use cubek::std::routine::Routine;
 use cubek::swiglu::kernels::{
@@ -42,8 +42,8 @@ struct SwigluOutput {
 
 impl AutotuneOutput for SwigluOutput {
     #[cfg(feature = "autotune-checks")]
-    fn check_equivalence(&self, other: Self) {
-        crate::tune::assert_equivalent(&self.client, self.handle.clone(), other.handle);
+    fn check_equivalence(&self, other: Self) -> Result<(), String> {
+        crate::tune::check_equivalent(&self.client, self.handle.clone(), other.handle)
     }
 }
 
@@ -102,7 +102,7 @@ pub fn launch_into_tuned(
     call: &SwigluCall,
     device: &Device,
     tile: GroupPriority,
-    out: LhsOutput,
+    out: StoredTensor,
 ) -> Result<(), Decline> {
     if let Some(elected) = fastest_swiglu_routine(call, device, tile)
         && elected.launch_into(call, out.clone()).is_ok()
@@ -123,7 +123,7 @@ fn fastest_swiglu_routine(
     let id = CubeTuneId::new(&call.client, device);
     let tunables = tunables(&id, &call.client, tile);
     TUNER
-        .fastest_identity(&id, &tunables, &SwigluKey::from(&call.both))?
+        .winner_identity(&id, &tunables, &SwigluKey::from(&call.both))?
         .routine()
 }
 

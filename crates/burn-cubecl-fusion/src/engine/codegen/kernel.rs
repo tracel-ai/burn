@@ -1,14 +1,13 @@
 use crate::engine::codegen::{DynElem, DynSize};
 
 use super::{io::*, ir::*};
+use burn_std::quantization::inner_level;
 use burn_std::quantization::{QuantScheme, QuantStore, QuantValue};
 use cubecl::{
     ir::{ElemType, FloatKind, UIntKind},
     prelude::*,
 };
-use cubek::quantization::{
-    dequantize::dequantize_symmetric_packed_value_at, scale::Scales, scheme::QuantMode,
-};
+use cubek::quantization::{dequantize::dequantize_symmetric_packed_value_at, scale::Scales};
 
 #[cube]
 /// Fuse element-wise operations at the given write position.
@@ -254,10 +253,15 @@ fn fuse(
             FuseOp::Sqrt(op) => sqrt::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::IsNan(op) => is_nan::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::BoolOr(op) => bool_or::<N>(inputs, outputs, locals, pos, op, config),
+            FuseOp::Sign(op) => sign::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::Abs(op) => abs::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::Log(op) => log::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::Log1p(op) => log1p::<E, N>(inputs, outputs, locals, pos, op, config),
+            FuseOp::Expm1(op) => expm1::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::Recip(op) => recip::<E, N>(inputs, outputs, locals, pos, op, config),
+            FuseOp::Arange { start, step, out } => {
+                arange::<E, N>(inputs, outputs, locals, pos, start, step, out, config)
+            }
             FuseOp::Assign(op) => assign::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::Exp(op) => exp::<E, N>(inputs, outputs, locals, pos, op, config),
             FuseOp::Cos(op) => cos::<E, N>(inputs, outputs, locals, pos, op, config),
@@ -502,6 +506,33 @@ fn assign<C: Scalar, N: Size>(
     let input = read::<C, N>(inputs, &*outputs, &*locals, write_pos, op.input, config);
 
     write::<C, N>(inputs, outputs, locals, write_pos, input, op.out, config);
+}
+
+#[cube]
+fn arange<C: Int, N: Size>(
+    inputs: &GlobalArgs,
+    outputs: &mut GlobalArgs,
+    locals: &mut LocalArgs,
+    pos: usize,
+    #[comptime] start: FuseArg,
+    #[comptime] step: FuseArg,
+    #[comptime] out: FuseArg,
+    #[comptime] config: &FuseBlockConfig,
+) {
+    let define!(U) = step.precision().into_elem();
+    let start = U::cast_from(read_scalar::<C>(inputs, start));
+    let step = read_scalar::<U>(inputs, step);
+
+    // The range is the block's reference, so pos counts vectors in the range.
+    let first = pos * N::value();
+    let mut values = Vector::<C, N>::empty();
+    #[unroll]
+    for lane in 0..N::value() {
+        let index = U::cast_from(first + lane);
+        values.insert(lane, C::cast_from(start + index * step));
+    }
+
+    write::<C, N>(inputs, outputs, locals, pos, values, out, config);
 }
 
 #[cube]
@@ -1020,10 +1051,9 @@ fn dequantize<C: Float, N: Size>(
     #[comptime] scheme: QuantScheme,
     #[comptime] config: &FuseBlockConfig,
 ) {
-    comptime!(assert_eq!(
-        scheme.mode,
-        QuantMode::Symmetric,
-        "Only symmetric quantization mode is supported."
+    comptime!(assert!(
+        !scheme.value.is_index(),
+        "a fused dequantize reads numbers, not indices into a lookup table"
     ));
 
     let quant_ty = comptime![match scheme.store {
@@ -1036,6 +1066,7 @@ fn dequantize<C: Float, N: Size>(
             | QuantValue::Q2F
             | QuantValue::Q2S
             | QuantValue::E2M1 => unreachable!("Can't store native sub-byte values"),
+            other => unreachable!("no fused dequantize reads {other:?}: fusion declines it"),
         },
         QuantStore::PackedU32(_) => ElemType::UInt(UIntKind::U32),
         QuantStore::PackedNative(_) => match scheme.value {
@@ -1043,7 +1074,7 @@ fn dequantize<C: Float, N: Size>(
             other => panic!("{other:?} doesn't support native packing"),
         },
     }];
-    let scale_ty = comptime![ElemType::from_scale_dtype(scheme.finest().dtype)];
+    let scale_ty = comptime![ElemType::from_scale_dtype(inner_level(&scheme).dtype)];
     let define!(QStoreType) = quant_ty;
     let define!(QScaleType) = scale_ty;
     let size!(NumQuant) = scheme.num_quants();
@@ -1062,8 +1093,8 @@ fn dequantize<C: Float, N: Size>(
     set_polyfill_typed::<Vector<C, N>, DynElem, DynSize>();
     let grid =
         input_as_scales_view::<QScaleType, Const<1>>(inputs, pos, tensor_pos, scheme, config);
-    // A two-level scheme never reaches a fused kernel, so there is no per-tensor scale to apply.
-    let scales = Scales::<QScaleType>::new(&grid, ComptimeOption::new_None());
+    // A two-level scheme never reaches a fused kernel, so there is no coarser scale to apply.
+    let scales = Scales::<QScaleType>::new(grid, ComptimeOption::new_None());
 
     let mut vector = Vector::empty();
     let packed_dim = comptime![match scheme.store {
@@ -1189,16 +1220,50 @@ fn fmod_vector<F: Float, N: Size>(lhs: Vector<F, N>, rhs: Vector<F, N>) -> Vecto
     select_many(Vector::is_inf(rhs), inf_divisor, lhs % rhs)
 }
 
+const F32_MAGNITUDE_MASK: u32 = 0x7fff_ffff;
+const F32_INFINITY_BITS: u32 = f32::INFINITY.to_bits();
+
+/// Returns ±1 for nonzero numbers and zero for either signed zero or NaN.
+#[cube]
+fn sign_vector<F: Float, N: Size>(input: Vector<F, N>) -> Vector<F, N> {
+    let zero = Vector::new(F::new(0.0));
+    let one = Vector::new(F::new(1.0));
+    let minus_one = Vector::new(F::new(-1.0));
+
+    let dtype = elem_type_of::<F>().comptime();
+    if comptime!(matches!(
+        dtype,
+        ElemType::Float(FloatKind::F32 | FloatKind::Flex32)
+    )) {
+        // Floating-point comparisons may flush subnormals to zero on WebGPU.
+        let bits = Vector::<u32, N>::reinterpret(input);
+        let magnitude = bits & Vector::new(F32_MAGNITUDE_MASK);
+        let nonzero = magnitude.not_equal(&Vector::new(0u32));
+        let non_nan = magnitude.less_equal(&Vector::new(F32_INFINITY_BITS));
+        let negative = bits.greater_than(&Vector::new(F32_MAGNITUDE_MASK));
+        select_many(
+            nonzero.vec_and(non_nan),
+            select_many(negative, minus_one, one),
+            zero,
+        )
+    } else {
+        let sign = select_many(input.less_than(&zero), minus_one, zero);
+        select_many(input.greater_than(&zero), one, sign)
+    }
+}
+
 unary_func!(is_nan, Vector::<C, N>::is_nan, Float);
 unary_func!(exp, Vector::<C, N>::exp, Float);
 unary_func!(log, Vector::<C, N>::ln, Float);
 unary_func!(log1p, Vector::<C, N>::log1p, Float);
+unary_func!(expm1, Vector::<C, N>::exp_m1, Float);
 unary_func!(sqrt, Vector::<C, N>::sqrt, Float);
 unary_func!(cos, Vector::<C, N>::cos, Float);
 unary_func!(sin, Vector::<C, N>::sin, Float);
 unary_func!(tanh, Vector::<C, N>::tanh, Float);
 unary_func!(erf, Vector::<C, N>::erf, Float);
 unary_func!(recip, Vector::<C, N>::recip, Float);
+unary_func!(sign, sign_vector::<C, N>, Float);
 unary_func!(abs, Vector::<C, N>::abs, Numeric);
 
 #[cfg(test)]

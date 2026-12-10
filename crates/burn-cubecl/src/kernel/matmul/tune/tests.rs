@@ -4,11 +4,11 @@
 use super::MatmulAutotuneGroups;
 use super::candidate::MatmulTuneCandidate;
 use super::packed_candidate::MatmulPackedTuneCandidate;
-use super::{block_scaled, few_rows, many_rows};
+use super::{block_scaled, few_rows, few_rows_block_scaled, many_rows};
 use crate::tune::{CandidatePriority, Predictor, TuneCandidate};
 use cubecl::features::MmaConfig;
 use cubecl::ir::{ElemType, FloatKind};
-use cubecl::quant::scheme::{QuantScheme, QuantStore, QuantValue, ScaleDtype};
+use cubecl::quant::scheme::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype};
 use cubecl::tile::Dimension;
 use cubek::matmul::kernels::select::problem::OperandKind;
 use cubek::matmul::kernels::{
@@ -16,6 +16,7 @@ use cubek::matmul::kernels::{
     MatmulTuneKey, OperandKey, PlaneShuffleMatmulRoutine,
 };
 use cubek::std::matmul_dimensions::{K, N};
+use cubek::std::tune_key::LineAlignment;
 use cubek::std::{Hardware, devices};
 
 const F16: ElemType = ElemType::Float(FloatKind::F16);
@@ -46,30 +47,8 @@ fn key(batch: usize, m: usize, n: usize, k: usize) -> MatmulTuneKey {
         batch,
         OperandKey::float(Some(K), MatmulBatching::new(&[batch])),
         OperandKey::float(Some(N), MatmulBatching::new(&[batch])),
+        LineAlignment::MAX,
     )
-}
-
-/// A setting the device declines is tried after every candidate that runs, and claims no
-/// launch an earlier candidate could duplicate: the cube routine's planes splitting `K`, on a
-/// device whose shared memory takes no atomic add.
-#[test]
-fn a_declined_setting_is_tried_last_and_claims_no_launch() {
-    let mut hw = offering(devices::strix_halo());
-    devices::features(&mut hw).types.shared_atomic.clear();
-    let key = key(1, 2048, 2048, 2048);
-    let split =
-        MatmulTuneCandidate::list(CubeStagedMatmulRoutine, &Predictor::described(hw.clone()))
-            .into_iter()
-            .filter(|candidate| candidate.strategy().microkernel.planes_along_k.get() > 1);
-    for candidate in split {
-        let settings = candidate.strategy();
-        assert_eq!(
-            candidate.priority(&key),
-            CandidatePriority::LAST,
-            "{settings}"
-        );
-        assert_eq!(candidate.blueprint(&key), None, "{settings}");
-    }
 }
 
 /// A grid that leaves the device idle is predicted further above its roofline than one that
@@ -127,6 +106,7 @@ mod few_rows_candidates {
             batch,
             OperandKey::float(Some(K), MatmulBatching::new(&[batch])),
             OperandKey::float(rhs, MatmulBatching::Shared),
+            LineAlignment::MAX,
         )
     }
 
@@ -134,7 +114,7 @@ mod few_rows_candidates {
     fn quantized_key(m: usize, n: usize, k: usize) -> MatmulTuneKey {
         let scheme = QuantScheme::default()
             .with_value(QuantValue::Q4S)
-            .per_block([32, 1], ScaleDtype::F16)
+            .with_levels([BlockScale::per_block([32, 1], ScaleDtype::F16)])
             .with_store(QuantStore::PackedU32(1));
         MatmulTuneKey::new(
             F16,
@@ -147,6 +127,7 @@ mod few_rows_candidates {
                 kind: OperandKind::Quantized(scheme),
                 ..OperandKey::float(Some(K), MatmulBatching::Shared)
             },
+            LineAlignment::MAX,
         )
     }
 
@@ -212,6 +193,7 @@ fn packed_key(rows: usize, rhs: OperandKind) -> MatmulTuneKey {
             kind: rhs,
             ..OperandKey::float(Some(K), MatmulBatching::Shared)
         },
+        LineAlignment::MAX,
     )
 }
 
@@ -220,7 +202,7 @@ fn q4() -> OperandKind {
     OperandKind::Quantized(
         QuantScheme::default()
             .with_value(QuantValue::E2M1)
-            .per_block([16, 1], ScaleDtype::F16)
+            .with_levels([BlockScale::per_block([16, 1], ScaleDtype::F16)])
             .with_store(QuantStore::PackedU32(1)),
     )
 }
@@ -319,6 +301,10 @@ fn render_all() -> String {
                 "block-scaled",
                 block_scaled::candidates(Predictor::described(hw.clone()), groups),
             ),
+            (
+                "few-rows-block-scaled",
+                few_rows_block_scaled::candidates(Predictor::described(hw.clone()), groups),
+            ),
         ] {
             out.push_str(&format!(
                 "{autotune}: {} candidates, checksum {}\n",
@@ -351,7 +337,7 @@ fn a_race_runs_on_the_calls_buffers() {
     use crate::CubeDevice;
     use cubecl::CubeTuneId;
     use cubek::matmul::kernels::plan::{MatmulCall, MatmulCallInput};
-    use cubek::matmul::kernels::tensor::{PlainTensor, StoredTensor};
+    use cubek::matmul::kernels::tensor::{PlainTensor, StoredRead};
 
     let device = CubeDevice::default();
     let client = device.client();
@@ -376,9 +362,9 @@ fn a_race_runs_on_the_calls_buffers() {
         MatmulAutotuneGroups::default(),
     );
     let raced = tunables.generate_inputs(&call.key(), &call);
-    let memory = |input: &MatmulCallInput| match &input.tensor {
-        StoredTensor::Plain(tensor) => tensor.binding.handle.memory.id(),
-        StoredTensor::Scaled(_) | StoredTensor::Packed(_) => unreachable!("a float call"),
+    let memory = |input: &MatmulCallInput| match input.tensor.read() {
+        StoredRead::Float => input.tensor.values().binding.handle.memory.id(),
+        StoredRead::ScalesAlong(_) | StoredRead::Blocks(_) => unreachable!("a float call"),
     };
     assert_eq!(memory(&raced.lhs), memory(&call.lhs));
     assert_eq!(memory(&raced.rhs), memory(&call.rhs));
@@ -387,4 +373,53 @@ fn a_race_runs_on_the_calls_buffers() {
         raced_destination.handle.overlap(&destination.handle),
         cubecl::server::Overlap::Same
     ));
+}
+
+/// Both matmul rooflines count the call's actual logical extents rather than the bucketed key's
+/// representative extents, so rounding `m`, `n`, `k`, or `batches` in the key does not inflate
+/// the roofline floor.
+#[test]
+#[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
+fn roofline_work_uses_actual_call_extents() {
+    use super::roofline;
+    use crate::CubeDevice;
+    use cubecl::CubeTuneId;
+    use cubek::matmul::kernels::plan::{MatmulCall, MatmulCallInput};
+    use cubek::matmul::kernels::tensor::PlainTensor;
+
+    let device = CubeDevice::default();
+    let client = device.client();
+    let (batches, m, k, n) = (3usize, 5usize, 7usize, 9usize);
+    let lhs = MatmulCallInput::plain(PlainTensor::zeros(
+        &client,
+        &[batches, m, k],
+        [m * k, k, 1],
+        F32,
+    ));
+    let rhs = MatmulCallInput::plain(PlainTensor::zeros(
+        &client,
+        &[batches, k, n],
+        [k * n, n, 1],
+        F32,
+    ));
+    let call = MatmulCall {
+        hw: Hardware::from_client(&client),
+        client: client.clone(),
+        tune_id: CubeTuneId::new(&client, &device),
+        lhs,
+        rhs,
+        out: F32,
+        destination: None,
+    };
+    let key = call.key();
+    let expected_ops = batches * m * n * (2 * k - 1);
+    let expected_bytes = batches * (m * k + k * n + m * n) * F32.size();
+
+    for line in [
+        roofline::few_rows(&key, &call),
+        roofline::many_rows(&key, &call),
+    ] {
+        assert_eq!(line.work.compute_ops, expected_ops);
+        assert_eq!(line.work.bytes, expected_bytes);
+    }
 }

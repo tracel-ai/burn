@@ -7,7 +7,7 @@ use super::devices::DeviceList;
 use super::pricing::{Floors, Pricing};
 use super::recorder::RunRecorder;
 use super::watching::{Claim, Watching};
-use crate::{Breakdown, ComponentObservation, Measurement, Peaks};
+use crate::{BoundsScope, Breakdown, ComponentObservation, Measurement, Peaks};
 
 /// Measures a model on a device into a [`Measurement`]: one instrumented
 /// run's [`Breakdown`], the device's [`Peaks`], and the wall time of a clean
@@ -231,15 +231,15 @@ impl Instrument {
     /// on a sharded compute device, again at the lead's share, in a run of its own so each entry
     /// evaluates its bounds once per run.
     fn price<T>(&self, model: &mut impl FnMut() -> T) -> Floors {
-        let device = self.priced(model, false);
-        let lead = (self.devices.sharded()).then(|| self.priced(model, true));
+        let device = self.priced(model, BoundsScope::Whole);
+        let lead = (self.devices.sharded()).then(|| self.priced(model, BoundsScope::Lead));
         Floors::new(device, lead)
     }
 
-    /// One pricing run of `model`, its output held to the sync, at the lead's share where `lead`.
-    fn priced<T>(&self, model: &mut impl FnMut() -> T, lead: bool) -> Pricing {
+    /// One pricing run of `model`, its output held to the sync, for `scope`'s share.
+    fn priced<T>(&self, model: &mut impl FnMut() -> T, scope: BoundsScope) -> Pricing {
         self.devices.seed(Self::SEED);
-        let pricing = Pricing::new(lead);
+        let pricing = Pricing::new(scope);
         let observation = ComponentObservation::new(Box::new(pricing.clone()));
         let output = model();
         drop(observation);

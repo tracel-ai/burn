@@ -98,7 +98,12 @@ impl TraceRunner for ElemwiseRunner {
             RefLayout::Virtual(_) => inputs.shape_ref(&config.ref_layout, config.rank),
         };
         let working_units = shape.iter().product::<usize>() / config.width;
-        let cube_dim = CubeDim::new(client, working_units);
+        let cube_dim = CubeDim::new(client, working_units.min(u32::MAX as usize));
+        let required_cubes = working_units.div_ceil(cube_dim.num_elems() as usize);
+        assert!(
+            u32::try_from(required_cubes).is_ok(),
+            "elementwise fusion requires {required_cubes} workgroups, exceeding CubeCL's workgroup count limit"
+        );
         let cube_count = calculate_cube_count_elemwise(client, working_units, cube_dim);
         let address_type = inputs
             .required_address_type()

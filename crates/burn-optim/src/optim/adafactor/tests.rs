@@ -1,5 +1,5 @@
 use super::*;
-use crate::GradientsParams;
+use crate::{GradientsParams, grad_clipping::GradientClipping};
 use burn::{
     module::Param,
     tensor::{DType, FloatDType, TensorData, Tolerance},
@@ -315,8 +315,8 @@ fn module_optimizer_applies_configured_gradient_clipping() {
         .with_epsilon_1(1.0)
         .with_relative_step(false)
         .with_scale_parameter(false)
-        .with_grad_clipping(Some(GradientClippingConfig::Value(0.1)))
-        .init();
+        .init()
+        .with_grad_clipping(GradientClipping::Value(0.1));
     let grads = GradientsParams::from_grads(linear.forward(input).backward(), &linear);
 
     let linear = optimizer.step(0.1, linear, grads);

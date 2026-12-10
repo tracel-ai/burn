@@ -328,6 +328,7 @@ mod tests {
                 unplaced: Unplaced::default(),
                 unfused: false,
                 per_member: None,
+                reshardings: Vec::new(),
             },
         }
     }
@@ -340,6 +341,7 @@ mod tests {
             sites: Vec::new(),
             bounds: None,
             lead_bounds: None,
+            lead_entries: 0,
             entries: 1,
             children,
             kernels: match micros {

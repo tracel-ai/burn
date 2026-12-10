@@ -6,6 +6,7 @@ use crate::dataset::{
 use crate::model::LstmNetworkConfig;
 use burn::{
     data::dataloader::DataLoaderBuilder,
+    grad_clipping::GradientClippingConfig,
     module::Module,
     nn::loss::{MseLoss, Reduction::Mean},
     optim::{AdamConfig, GradientsParams},
@@ -16,6 +17,7 @@ use burn::{
 pub struct TrainingConfig {
     pub model: LstmNetworkConfig,
     pub optimizer: AdamConfig,
+    pub grad_clipping: Option<GradientClippingConfig>,
 
     #[config(default = 30)]
     pub num_epochs: usize,
@@ -47,6 +49,9 @@ pub fn train(artifact_dir: &str, config: TrainingConfig, device: Device) {
     // Create the model and optimizer
     let mut model = config.model.init(&autodiff_device);
     let mut optim = config.optimizer.init();
+    if let Some(clipping) = &config.grad_clipping {
+        optim = optim.with_grad_clipping(clipping.init());
+    }
 
     // Create the batcher
     let batcher = SequenceBatcher::default();

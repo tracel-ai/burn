@@ -30,7 +30,7 @@ pub use burn_dispatch::__remote::{
     },
     telemetry,
 };
-use burn_dispatch::__remote::{ir::BackendIr, server::ServerSettings};
+use burn_dispatch::__remote::{ir::IrBackend, server::ServerSettings};
 
 use crate::{Device, remote::DeviceQueryId};
 use telemetry::TelemetryProbe;
@@ -70,7 +70,7 @@ impl RemoteServer {
     /// Run `handler` for the custom operation `id` on backend `B`, which must be the devices'
     /// backend. Every CubeCL runtime is the backend `Cube`, so a handler for one branches on the
     /// device's runtime.
-    pub fn with_custom_op<B: BackendIr, F>(mut self, id: &str, handler: F) -> Self
+    pub fn with_custom_op<B: IrBackend, F>(mut self, id: &str, handler: F) -> Self
     where
         F: Fn(&mut HandleContainer<B::Handle>, &CustomOpIr, &B::Device) + Send + Sync + 'static,
     {
@@ -85,7 +85,7 @@ impl RemoteServer {
     /// The handler holds up the asking session's work while it runs. A panic is that query's
     /// error and the session goes on serving, but every session shares the handler: a panic while
     /// it holds a `Mutex` of its own poisons that `Mutex` for all of them.
-    pub fn with_device_query<B: BackendIr, F>(
+    pub fn with_device_query<B: IrBackend, F>(
         mut self,
         id: impl Into<DeviceQueryId>,
         handler: F,
@@ -98,7 +98,7 @@ impl RemoteServer {
     }
 
     /// Replace backend `B`'s custom operations with `registry`.
-    pub fn with_custom_ops<B: BackendIr>(mut self, registry: CustomOpRegistry<B>) -> Self {
+    pub fn with_custom_ops<B: IrBackend>(mut self, registry: CustomOpRegistry<B>) -> Self {
         self.settings = self.settings.with_custom_ops(registry);
         self
     }
