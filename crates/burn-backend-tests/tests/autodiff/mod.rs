@@ -70,6 +70,7 @@ mod neg;
 mod nonzero;
 mod permute;
 mod pow;
+mod prelu;
 #[cfg(feature = "quantization")]
 mod quantization;
 mod recip;
