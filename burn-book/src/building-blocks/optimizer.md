@@ -231,9 +231,15 @@ Use `with_weight_storage(policy)` for a custom `WeightStorage` implementation. F
 policy can save just the rounding error alongside each model weight. Resume with matching model
 and optimizer checkpoints. Call `reset_state` if you replace model weights independently.
 
-These policies operate on floating-point model parameters. Float and quantized storage policies
-decode statistics into the compute dtype for the update and encode them again for storage.
-Integer counters retain their types. Each dtype must be supported on the update device.
+These policies operate on floating-point model parameters and require device support for the
+selected dtypes. Storing Adam's two moments in BF16 uses 4 bytes per parameter between updates,
+compared with 8 bytes in F32. Master weights use additional memory. Integer counters retain
+their types.
+
+The portable update casts the stored moments to the compute dtype, updates the weight and
+moments, then casts the moments back for storage. A backend can fuse these casts with the
+update arithmetic. When they execute separately, the update can allocate full-size temporary
+tensors in the compute dtype. Peak memory and step time therefore depend on the backend.
 
 To select precision per parameter group, pass the configured optimizer to `with_group`. Supply
 clipping with `ModuleOptimizer::with_grad_clipping` or the group's clipping argument.
@@ -268,6 +274,12 @@ Choose a scheme supported by the device and the shapes in the parameter group. F
 the block above requires the trailing dimension to be divisible by 32. Empty statistics stay
 in the compute dtype.
 
+Quantized statistics retain their representation between updates and in checkpoints. For stock
+AdamW, the portable path decodes each quantized moment for the update, then computes fresh
+scales and quantizes the updated moment. Selecting a `QuantScheme` alone does not guarantee
+a fused GPU kernel that performs all three operations a block at a time. Budget for
+compute-dtype temporaries on this path.
+
 To supply your own format, implement `StatisticCodec`. Its `encode` method receives a
 floating-point tensor. Its `decode` method reconstructs the original shape in the requested
 compute dtype. A custom encoded record can hold integer codes and per-block scales. Derive
@@ -289,8 +301,9 @@ back to the compute dtype.
 If a custom optimizer stores its own encoded state, pass `OptimizerManagedState` to
 `with_state_storage`. The precision policy prepares the weight and gradient in the compute
 dtype. The optimizer receives its own state on the next step and moves it between devices
-with `Optimizer::to_device`. This lets an optimizer keep its own momentum codes and scales
-while using F32 master weights. Resume this policy from statistics in the optimizer’s native
+with `Optimizer::to_device`. For example, a custom update kernel can read momentum codes and
+scales directly, decode one block at a time, and write the updated codes and scales while the
+policy manages F32 master weights. Resume this policy from statistics in the optimizer’s native
 representation. Externally encoded statistics require their matching storage policy.
 
 ```rust,ignore
@@ -302,9 +315,6 @@ let precision = OptimizerPrecision::new(FloatDType::F32)
     .with_master_weights();
 let optimizer = my_optimizer.with_precision(precision);
 ```
-
-Compression reduces the state retained between updates. When using a statistic codec, include
-the temporary tensors used for decoding and encoding in peak memory estimates.
 
 Resume from a matching model checkpoint with the same group definitions and storage policy.
 Checkpoints persist the stored tensors in their actual dtypes and include any master weights.

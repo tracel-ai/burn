@@ -1456,8 +1456,9 @@ For example, update custom progress logger implementations:
   and choose checkpointable storage per statistic or parameter group. Pass a native `QuantScheme`
   to compress floating statistics, or use `AdamMomentStorage` to select a scheme, float dtype, or
   custom `StatisticCodec` for each Adam or AdamW moment. Use `AccumulatorStorage::new(codec)`
-  for the AdaGrad accumulator. An explicit
-  compute dtype overrides Adafactor’s default FP32 promotion for F16 and BF16 parameters.
+  for the AdaGrad accumulator. Lower-precision storage reduces persistent state memory.
+  The portable update can still allocate full-size compute-dtype temporaries.
+  An explicit compute dtype overrides Adafactor’s default FP32 promotion for F16 and BF16 parameters.
   Use `with_state_storage(OptimizerManagedState)` to combine master weights or an explicit compute dtype
   with a custom optimizer’s own state representation. Custom optimizer states can mix floating statistics
   with integer and boolean tensors, and ordinary checkpoints preserve their native quantized leaves.
