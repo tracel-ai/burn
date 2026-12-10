@@ -89,7 +89,8 @@ impl Probe {
     /// the packed autotunes race them: each estimated on the packed problem the call's key states.
     fn sweep_packed<R, M, SM>(&self, name: &str, routine: R, settings: Vec<R::Settings>)
     where
-        M: MatmulMicrokernel,
+        M: MatmulMicrokernel + Send,
+        SM: Send,
         R: MatmulRoutine<M, SM> + Routine<Problem = MatmulRoutineProblem> + Copy + Sync,
         R::Settings: Display + Sync,
     {
