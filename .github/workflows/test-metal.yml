@@ -19,7 +19,7 @@ jobs:
         include:
           - suite: fusion
             ci-type: github-mac-runner-fusion
-            cache-key: stable-macos
+            cache-key: stable-macos-fusion
           - suite: no-fusion
             ci-type: github-mac-runner-no-fusion
             cache-key: stable-macos-no-fusion
