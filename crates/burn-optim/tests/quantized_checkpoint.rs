@@ -40,10 +40,7 @@ fn quantized_checkpoint_decodes_directly_to_compute_dtype() {
     // Even without auxiliary weights, decoding quantized statistics in F16 is a lossy import.
     let bare = burn_optim::LionConfig::new().init();
     let error = bare.clone().from_bytes(bytes.clone()).err().unwrap();
-    assert!(
-        error.to_string().contains("__precision.stored-statistics"),
-        "{error}"
-    );
+    assert!(error.to_string().contains(".momentum"), "{error}");
     let managed = burn_optim::LionConfig::new().build().with_precision(
         OptimizerPrecision::new(FloatDType::F32)
             .with_state_storage(burn_optim::OptimizerManagedState),
@@ -52,10 +49,7 @@ fn quantized_checkpoint_decodes_directly_to_compute_dtype() {
         .from_bytes(bytes.clone())
         .err()
         .unwrap();
-    assert!(
-        error.to_string().contains("__precision.stored-statistics"),
-        "{error}"
-    );
+    assert!(error.to_string().contains(".momentum"), "{error}");
     let mut bare =
         bare.load_record(burn_optim::OptimizerRecord::from_bytes(bytes.clone()).unwrap());
     let mut bare_grads = GradientsParams::new();

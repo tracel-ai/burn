@@ -1467,8 +1467,8 @@ For example, update custom progress logger implementations:
   momentum and accumulator components expose their encoders for use in custom optimizers.
   When updating an implementation from an earlier PR revision, derive `StateMappable` on
   encoded statistics and auxiliary weights and remove the policy’s `to_device` method.
-  New auxiliary weight state uses `__precision.weight_aux`. Earlier records using
-  `__precision.master` remain readable and keep that key until the parameter’s next update.
+  Optional weight state is saved under `__precision.weight_aux`. Floating statistics retain
+  their ordinary field names and recorded tensor dtypes.
 - Optimizer file and byte loads and learner checkpoint resume now report incompatible records.
   Use `ModuleOptimizer::try_load_record` for checked in-memory resume or `load_record` to reuse
   compatible state. Bare optimizers discard master weights and skip parameters whose floating

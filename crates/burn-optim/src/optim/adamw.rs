@@ -67,6 +67,10 @@ pub struct AdamWRecord<Component: StateMappable> {
 impl Optimizer for AdamW {
     type State<const D: usize> = AdamWState<D>;
 
+    fn checkpoint_precision(&self) -> Option<crate::ComputePrecision> {
+        Some(crate::ComputePrecision::Input)
+    }
+
     /// A single optimization step for any tensor that represents the parameters of a model.
     fn step<const D: usize>(
         &self,

@@ -44,6 +44,10 @@ pub struct AdaGradRecord<Component: StateMappable> {
 impl Optimizer for AdaGrad {
     type State<const D: usize> = AdaGradState<D>;
 
+    fn checkpoint_precision(&self) -> Option<crate::ComputePrecision> {
+        Some(crate::ComputePrecision::Input)
+    }
+
     fn step<const D: usize>(
         &self,
         lr: LearningRate,

@@ -6,14 +6,14 @@ use burn_core::tensor::{Device, FloatDType, Tensor, quantization::QuantScheme};
 /// The stored record owns all data needed to decode it, including per-block scales or other
 /// auxiliary tensors. Its record schema determines checkpoint compatibility. Use the same
 /// storage implementation to resume a checkpoint with a custom schema. Reserve the
-/// top-level record name `__precision` for optional master weights. Use [`RecordState`]'s
+/// top-level record name `__precision` for the precision wrapper. Use [`RecordState`]'s
 /// derive or [`crate::StateSource::restore_tensor`] to restore leaves in their stored dtypes.
 pub trait OptimizerStateStorage<O: Optimizer>: Clone + Send + Sync + 'static {
     /// Checkpointable representation for a parameter of rank `D`.
     type Stored<const D: usize>: Clone + RecordState;
 
-    /// Whether a bare optimizer can read the stored statistics in their recorded representation.
-    /// Policies that encode statistics leave this false so a partial import converts their leaves.
+    /// Whether the optimizer's own checkpoint reader also applies to these statistics.
+    /// Storage policies with their own decoder read tensors in their recorded representation.
     const PRESERVES_NATIVE_STATE: bool = false;
 
     /// Encode statistics on the update device after the equation produces the parameter update.

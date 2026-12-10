@@ -14,7 +14,7 @@ use alloc::sync::Arc;
 use alloc::{vec, vec::Vec};
 use burn::module::{Module, ModuleMapper, Param, ParamId};
 use burn::store::RecordError;
-use burn::tensor::{Bytes, Device, Tensor};
+use burn::tensor::{Bytes, DType, Device, Tensor};
 use hashbrown::HashMap;
 
 /// Scalar key (per parameter) under which the parameter's state rank is persisted.
@@ -49,7 +49,7 @@ struct OptimizationContext {
 enum ParameterState {
     Live(DynState),
     Recorded {
-        rank: usize,
+        rank: Option<usize>,
         source: Arc<StateSource>,
         checked: bool,
     },
@@ -212,7 +212,7 @@ impl ModuleOptimizer {
     /// # Panics
     ///
     /// Panics if `GlobalNorm` receives a quantized parameter gradient or if a checked checkpoint
-    /// cannot be reconstructed by a manually implemented state reader.
+    /// is incompatible with the parameter's rank, its update dtype, or its state reader.
     pub fn step<M: Module>(
         &mut self,
         lr_module: impl Into<ModuleLearningRate>,
@@ -234,7 +234,7 @@ impl ModuleOptimizer {
     /// # Panics
     ///
     /// Panics if `GlobalNorm` receives a quantized gradient contribution or if a checked checkpoint
-    /// cannot be reconstructed by a manually implemented state reader.
+    /// is incompatible with the parameter's rank, its update dtype, or its state reader.
     pub fn step_multi<M: Module>(
         &mut self,
         lr_module: impl Into<ModuleLearningRate>,
@@ -256,7 +256,7 @@ impl ModuleOptimizer {
             let prefix = id.val().to_string();
             let (rank, sink) = match &param_state.state {
                 ParameterState::Live(state) => (
-                    state.rank(),
+                    Some(state.rank()),
                     self.flatten_live_state(param_state.group_index, &prefix, state),
                 ),
                 ParameterState::Recorded { rank, source, .. } => (*rank, source.to_sink()),
@@ -265,7 +265,9 @@ impl ModuleOptimizer {
             // Persist the parameter rank explicitly so the state can be reconstructed even when it
             // carries no tensors, and without inferring the rank from tensor shapes.
             scalars.extend(sink.scalars);
-            scalars.insert(join_path(&prefix, RANK_KEY), burn_pack::Scalar::from(rank));
+            if let Some(rank) = rank {
+                scalars.insert(join_path(&prefix, RANK_KEY), burn_pack::Scalar::from(rank));
+            }
             // Save parameter path to be able to match to the right group when loading.
             if let Some(path) = &param_state.path {
                 paths.insert(prefix, path.clone());
@@ -290,10 +292,10 @@ impl ModuleOptimizer {
     /// Stage compatible parameter states for their next update, without acquiring a device.
     ///
     /// Parameters whose state cannot be reconstructed start with fresh statistics. A bare
-    /// optimizer retains its native state representation, including statistics saved with
-    /// [`crate::OptimizerManagedState`]. It imports externally encoded floating statistics in
-    /// the update device's default float dtype and discards auxiliary weights. For checked
-    /// resume, use [`Self::try_load_record`].
+    /// optimizer discards auxiliary weights. Built-in optimizers import compatible floating
+    /// and native quantized statistics in the parameter's update dtype. Custom optimizers
+    /// preserve their stored representation by default. A record without rank metadata uses
+    /// the live parameter's rank on its first update. Use [`Self::try_load_record`] for checked resume.
     pub fn load_record(mut self, record: OptimizerRecord) -> Self {
         self.restore_record(record, false)
             .expect("permissive optimizer loading skips incompatible states");
@@ -309,6 +311,8 @@ impl ModuleOptimizer {
     ///
     /// Returns a validation error for incompatible record structure. Manually implemented state
     /// readers without a metadata validator are checked when their state is first reconstructed.
+    /// For optimizers that require a parameter-dependent float dtype, that dtype is also
+    /// checked on the parameter's first update.
     /// Use [`Self::load_record`] to import compatible statistics from another storage policy.
     pub fn try_load_record(mut self, record: OptimizerRecord) -> Result<Self, RecordError> {
         self.restore_record(record, true)?;
@@ -359,11 +363,7 @@ impl ModuleOptimizer {
                     "Optimizer tensor {name} does not belong to parameter {id}"
                 )));
             }
-            let (rank, source) = sources.entry(id).or_default();
-            if rank.is_none() && !source.has_under(&join_path(&id.to_string(), "__precision")) {
-                rank.get_or_insert(data.rank());
-            }
-            source.insert_tensor(name, data);
+            sources.entry(id).or_default().1.insert_tensor(name, data);
         }
 
         let mut paths: BTreeMap<_, _> = record
@@ -375,17 +375,14 @@ impl ModuleOptimizer {
         for (id, (rank, source)) in sources {
             let prefix = id.to_string();
             let path = paths.remove(&id);
-            let Some(rank) = rank else {
-                if checked {
-                    return Err(RecordError::Validation(alloc::format!(
-                        "Missing {RANK_KEY} for optimizer parameter {id}"
-                    )));
-                }
-                continue;
-            };
             let id = ParamId::from(id);
             let group_index = matching_group(&self.optimizers, id, path.as_deref());
             if checked {
+                let rank = rank.ok_or_else(|| {
+                    RecordError::Validation(alloc::format!(
+                        "Missing {RANK_KEY} for optimizer parameter {id}"
+                    ))
+                })?;
                 let mut metadata = source.metadata_only();
                 metadata.take_scalar(&prefix, RANK_KEY);
                 let valid =
@@ -515,7 +512,12 @@ struct ModuleOptimizerMapper<'a> {
 }
 
 impl ModuleOptimizerMapper<'_> {
-    fn prepare_state(&mut self, id: ParamId, device: &Device) -> Option<(usize, DynState)> {
+    fn prepare_state<const D: usize>(
+        &mut self,
+        id: ParamId,
+        device: &Device,
+        param: &Tensor<D>,
+    ) -> Option<(usize, DynState)> {
         let context = self.states.remove(&id)?;
         let group_index = context.group_index;
         let optim = self.optimizer_groups[group_index].optim.as_ref();
@@ -526,17 +528,28 @@ impl ModuleOptimizerMapper<'_> {
                 source,
                 checked,
             } => {
+                if let Some(rank) = rank
+                    && rank != D
+                {
+                    assert!(
+                        !checked,
+                        "Checkpoint rank {rank} does not match rank {D} for parameter {id}"
+                    );
+                    return None;
+                }
                 let prefix = id.val().to_string();
                 let mut source = Arc::unwrap_or_clone(source);
+                source.set_parameter_dtype(match param.dtype() {
+                    DType::QFloat(_) => device.settings().float_dtype,
+                    dtype => dtype.into(),
+                });
                 if checked {
                     source.check_fields();
                     source.take_scalar(&prefix, RANK_KEY);
-                } else {
-                    source.begin_partial_load(&prefix);
                 }
                 // The placement device may carry a different autodiff context than the gradient.
                 let state = optim.state_unflatten(
-                    rank,
+                    D,
                     &prefix,
                     &mut source,
                     &device.clone().without_autodiff(),
@@ -575,7 +588,7 @@ impl ModuleMapper for ModuleOptimizerMapper<'_> {
             };
 
             let path = self.path.join(".");
-            let (group_index, state) = match self.prepare_state(id, &device) {
+            let (group_index, state) = match self.prepare_state(id, &device, &tensor) {
                 Some((group_index, state)) => (group_index, Some(state)),
                 // An incomplete record follows the same group selection as a new parameter.
                 None => (matching_group(self.optimizer_groups, id, Some(&path)), None),

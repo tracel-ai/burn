@@ -61,6 +61,10 @@ pub struct AdanState<const D: usize> {
 impl Optimizer for Adan {
     type State<const D: usize> = AdanState<D>;
 
+    fn checkpoint_precision(&self) -> Option<crate::ComputePrecision> {
+        Some(crate::ComputePrecision::Input)
+    }
+
     fn step<const D: usize>(
         &self,
         lr: LearningRate,

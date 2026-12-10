@@ -304,7 +304,7 @@ dtype. The optimizer receives its own state on the next step and moves it betwee
 with `Optimizer::to_device`. For example, a custom update kernel can read momentum codes and
 scales directly, decode one block at a time, and write the updated codes and scales while the
 policy manages F32 master weights. Resume this policy from statistics in the optimizer’s native
-representation. Externally encoded statistics require their matching storage policy.
+representation. Use the matching storage policy for externally encoded statistics.
 
 ```rust,ignore
 use burn::optim::{Optimizer, OptimizerManagedState, OptimizerPrecision};
@@ -321,17 +321,15 @@ Checkpoints persist the stored tensors in their actual dtypes and include any ma
 The update device must support these representations. Float and native quantized tensor mappers
 preserve the original record names, so an ordinary checkpoint can seed their statistics and
 the model can supply the initial master. To import compatible statistics from a precision
-checkpoint into a bare optimizer, use `load_record`. This discards auxiliary weights. Statistics saved with
-`OptimizerManagedState` retain their recorded representation. For other policies, the import converts
-floating statistics to the update device's default float dtype when first used, decoding native
-quantized tensors as needed. A parameter whose floating statistic is stored as custom integer codes starts fresh
-when the receiving optimizer lacks its decoder.
-Choose a device default dtype suitable for the bare optimizer's update. For mixed-dtype groups, select the
-compute dtype explicitly.
-An ordinary custom optimizer loading its own quantized state retains the recorded scheme.
+checkpoint into a bare optimizer, use `load_record`. This discards auxiliary weights. Burn's
+built-in optimizers read compatible floating statistics in the parameter's update dtype, decoding
+native quantized tensors on import. A custom optimizer receives its native tensor dtypes by default.
+A parameter whose expected floating statistic contains custom integer codes starts fresh when the
+receiving optimizer lacks its decoder.
 For a custom codec, include any scales, layout information, and format version needed to
-interpret its payload in its checkpoint record. Matching field names alone cannot distinguish
-two codecs that interpret the same bytes differently.
+interpret its payload in its checkpoint record. Give a transformed statistic a distinct record
+field or validate its format identifier on load. A bare optimizer will interpret an ordinary
+floating tensor under `moment_2` as the second moment, even if a custom codec stored its square root there.
 
 ### Choosing weight storage
 
@@ -339,8 +337,11 @@ A `WeightStorage` policy reconstructs a parameter from the model weight and its 
 record. After the equation runs, the policy receives the unrounded update and returns both the
 weight in the model dtype and the record for the next step. The optimizer checkpoint stores this
 optional record under `<param_id>.__precision.weight_aux`. It can hold a full master weight or a
-custom correction. To resume, load model and optimizer records from the same step with the same
-weight policy. Derive `RecordState` and
+custom correction. When saving it, the wrapper writes `__precision.has-auxiliary` so checked
+resume can detect a missing payload. It also writes `__precision.stateless` if the optimizer
+returned no statistics for that parameter. Ordinary BF16 moments with direct weights use only
+the optimizer's usual fields. To resume, load model and optimizer records from the same step
+with the same weight policy. Derive `RecordState` and
 `StateMappable` on a custom auxiliary record. Use `DirectWeights` or
 `FullMasterWeights` directly when a custom policy delegates to the built-in behavior. The
 [downstream weight policy example](https://github.com/tracel-ai/burn/blob/main/crates/burn-optim/tests/weight_storage.rs)

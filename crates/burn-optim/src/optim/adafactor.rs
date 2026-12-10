@@ -183,6 +183,10 @@ impl AdafactorConfig {
 impl Optimizer for Adafactor {
     type State<const D: usize> = AdafactorState<D>;
 
+    fn checkpoint_precision(&self) -> Option<crate::ComputePrecision> {
+        Some(self.compute)
+    }
+
     fn step<const D: usize>(
         &self,
         lr: LearningRate,

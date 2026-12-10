@@ -24,10 +24,20 @@ impl<O: Optimizer, S, W> PrecisionOptimizer<O, S, W> {
 impl<O: Optimizer, S: OptimizerStateStorage<O>, W: WeightStorage> Optimizer
     for PrecisionOptimizer<O, S, W>
 {
-    type State<const D: usize> = PrecisionState<O, S, W, D>;
+    type State<const D: usize> = PrecisionState<S::Stored<D>, W::Auxiliary<D>>;
 
     fn without_default_precision(self) -> Self {
         panic!("Configure all optimizer precision settings in one with_precision call");
+    }
+
+    fn checkpoint_precision(&self) -> Option<crate::ComputePrecision> {
+        if S::PRESERVES_NATIVE_STATE {
+            self.optimizer
+                .checkpoint_precision()
+                .map(|precision| crate::ComputePrecision::Fixed(precision.dtype(self.compute)))
+        } else {
+            None
+        }
     }
 
     fn gradient_dtype(&self) -> Option<FloatDType> {
@@ -158,11 +168,28 @@ mod tests {
     fn next_update_uses_rounded_statistics_with_f32_parameters() {
         let lion = LionConfig::new().with_beta_1(0.5).with_beta_2(0.5).build();
         let policy = DIRECT.with_state_storage(FloatDType::BF16);
-        let mut optim = ModuleOptimizer::from(lion.with_precision(policy));
+        let mut optim = ModuleOptimizer::from(lion.clone().with_precision(policy));
         let param = update(&mut optim, parameter(0.0, FloatDType::F32), 1.0, 1.003);
         let record = optim.to_record();
         assert_eq!(record.len(), 1);
         assert_eq!(record.tensors[0].data.dtype(), DType::BF16);
+        assert!(
+            record
+                .scalars
+                .keys()
+                .all(|key| !key.contains(".__precision."))
+        );
+        let fixed = lion
+            .clone()
+            .with_precision(DIRECT.with_state_storage(OptimizerManagedState));
+        let error = ModuleOptimizer::from(fixed)
+            .try_load_record(optim.to_record())
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains(".momentum"), "{error}");
+        let mut imported = ModuleOptimizer::from(lion).load_record(record);
+        let with_momentum = update(&mut imported, param.clone(), 1.0, 0.0);
+        assert_eq!(with_momentum.val().into_scalar::<f32>(), -2.0);
         // BF16 rounds the stored momentum from 0.5015 to 0.5. These give
         // opposite signs when interpolated with the next gradient.
         let param = update(&mut optim, param, 1.0, -0.50075);

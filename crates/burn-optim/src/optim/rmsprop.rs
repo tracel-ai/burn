@@ -79,6 +79,10 @@ pub struct RmsProp {
 impl Optimizer for RmsProp {
     type State<const D: usize> = RmsPropState<D>;
 
+    fn checkpoint_precision(&self) -> Option<crate::ComputePrecision> {
+        Some(crate::ComputePrecision::Input)
+    }
+
     fn step<const D: usize>(
         &self,
         lr: LearningRate,

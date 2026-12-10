@@ -38,6 +38,13 @@ pub trait Optimizer: Send + Sync + Clone + 'static {
         precision.apply_to(self)
     }
 
+    /// Precision for floating-point statistics restored from a checkpoint. By default, the
+    /// optimizer reads its own stored representation, including native quantized tensors.
+    /// Return a compute precision when the update expects ordinary floating-point statistics.
+    fn checkpoint_precision(&self) -> Option<crate::ComputePrecision> {
+        None
+    }
+
     /// Select the gradient dtype for the update and per-parameter clipping.
     /// Global norm clipping scales the accumulated gradient before rounding to this dtype.
     /// The default preserves the input gradient dtype.
@@ -255,6 +262,7 @@ impl<O: Optimizer> DynOptimizer for O {
         src: &mut StateSource,
         device: &Device,
     ) -> Option<DynState> {
+        src.set_compute_precision(self.checkpoint_precision());
         dispatch_rank!(rank, D => {
             let state = <O::State<D> as RecordState>::state_unflatten(prefix, src, device)?;
             Some(DynState::create(state, D))
@@ -262,6 +270,7 @@ impl<O: Optimizer> DynOptimizer for O {
     }
 
     fn state_validate(&self, rank: usize, prefix: &str, src: &mut StateSource) -> Option<()> {
+        src.set_compute_precision(self.checkpoint_precision());
         dispatch_rank!(rank, D => {
             <O::State<D> as RecordState>::state_validate(prefix, src)
         }, _ => None)

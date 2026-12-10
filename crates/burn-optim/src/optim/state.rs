@@ -17,23 +17,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use burn_core::tensor::{
-    DType, Device, Tensor, TensorData,
+    DType, Device, FloatDType, Tensor, TensorData,
     kind::{Basic, Kind},
 };
 use burn_pack::Scalar;
 use core::ops::Bound::{Included, Unbounded};
-
-// A hyphen distinguishes this metadata from fields emitted by legacy RecordState derives.
-pub(super) const STORED_STATISTICS_KEY: &str = "__precision.stored-statistics";
-const LEGACY_QUANTIZED_KEY: &str = "__precision.quantized-storage";
-
-#[derive(Clone, Copy, Debug, Default)]
-enum LoadPrecision {
-    #[default]
-    Compatible,
-    ImportStatistics,
-    Recorded,
-}
 
 /// Join a `prefix` and a `leaf` into a dot-separated path (`"prefix.leaf"`).
 ///
@@ -96,7 +84,8 @@ impl StateSink {
 /// scalars are looked up by name and left in place.
 #[derive(Clone, Default, Debug)]
 pub struct StateSource {
-    precision: LoadPrecision,
+    parameter_dtype: Option<FloatDType>,
+    compute_precision: Option<crate::ComputePrecision>,
     checked: bool,
     invalid_field: Option<String>,
     tensors: BTreeMap<String, RecordedTensor>,
@@ -140,9 +129,7 @@ impl StateSource {
                 .into_iter()
                 .map(|(name, value)| (name, RecordedScalar { value, read: false }))
                 .collect(),
-            precision: LoadPrecision::Compatible,
-            checked: false,
-            invalid_field: None,
+            ..Self::default()
         }
     }
 
@@ -265,39 +252,22 @@ impl StateSource {
             .map(String::as_str)
     }
 
-    fn take_storage_marker(&mut self, prefix: &str) -> Option<Scalar> {
-        self.take_scalar(prefix, STORED_STATISTICS_KEY)
-            .or_else(|| self.take_scalar(prefix, LEGACY_QUANTIZED_KEY))
+    pub(crate) fn set_parameter_dtype(&mut self, dtype: FloatDType) {
+        self.parameter_dtype = Some(dtype);
     }
 
-    pub(super) fn begin_partial_load(&mut self, prefix: &str) {
-        self.invalid_field = None;
-        self.precision = match self.take_storage_marker(prefix) {
-            Some(Scalar::Bool(true)) => LoadPrecision::ImportStatistics,
-            _ => LoadPrecision::Compatible,
-        };
+    pub(crate) fn set_compute_precision(&mut self, precision: Option<crate::ComputePrecision>) {
+        self.compute_precision = precision;
     }
 
-    pub(crate) fn with_recorded_dtypes<T>(
-        &mut self,
-        prefix: &str,
-        preserves_native_state: bool,
-        load: impl FnOnce(&mut Self) -> Option<T>,
-    ) -> Option<T> {
-        if self.take_storage_marker(prefix).is_some() && preserves_native_state {
-            // The optimizer owns its decoder and cannot interpret another storage policy's record.
-            self.invalid_field = Some(join_path(prefix, STORED_STATISTICS_KEY));
-            return None;
-        }
-        let previous = core::mem::replace(&mut self.precision, LoadPrecision::Recorded);
-        let result = load(self);
-        self.precision = previous;
-        result
+    pub(crate) fn with_native_tensors<T>(&mut self, load: impl FnOnce(&mut Self) -> T) -> T {
+        let precision = self.compute_precision.take();
+        let value = load(self);
+        self.compute_precision = precision;
+        value
     }
 
-    /// Reconstruct a tensor leaf in its recorded representation for a storage policy,
-    /// or in its compatible saved numeric dtype. Ordinary quantized leaves retain their
-    /// scheme unless the checkpoint identifies them as encoded optimizer statistics.
+    /// Reconstruct a tensor leaf from its recorded representation.
     pub fn restore_tensor<const D: usize, K: Basic>(
         &mut self,
         prefix: &str,
@@ -306,25 +276,19 @@ impl StateSource {
     ) -> Option<Tensor<D, K>> {
         let data = self.read_tensor::<D, K>(prefix, leaf)?.into_data()?;
         let dtype = data.dtype();
-        let compatible = match K::KIND {
-            Kind::Float => dtype.is_float(),
-            Kind::Int => dtype.is_int() || dtype.is_uint(),
-            Kind::Bool => false, // Bool storage is device-specific.
-        };
-        Some(match self.precision {
-            LoadPrecision::ImportStatistics
-                if K::KIND == Kind::Float && matches!(dtype, DType::QFloat(_)) =>
-            {
-                let decoded = Tensor::<D>::from_data(data, device).dequantize();
-                Tensor::from_bridge(decoded.into_bridge())
-            }
-            LoadPrecision::ImportStatistics if K::KIND == Kind::Float && dtype.is_float() => {
-                Tensor::from_data(data, device)
-            }
-            LoadPrecision::Recorded => Tensor::from_data(data, (device, dtype)),
-            _ if compatible => Tensor::from_data(data, (device, dtype)),
-            _ => Tensor::from_data(data, device),
-        })
+        if let Some(precision) = self.compute_precision
+            && K::KIND == Kind::Float
+        {
+            let input = self.parameter_dtype.unwrap_or_else(|| match dtype {
+                DType::QFloat(_) => device.settings().float_dtype,
+                _ => dtype.into(),
+            });
+            let target = precision.dtype(input);
+            // Native quantized data stays quantized on upload and needs an explicit cast.
+            let tensor = Tensor::<D>::from_data(data, (device, target.into())).cast(target);
+            return Some(Tensor::from_bridge(tensor.into_bridge()));
+        }
+        Some(Tensor::from_data(data, (device, dtype)))
     }
 
     fn read_tensor<const D: usize, K: Basic>(
@@ -335,12 +299,18 @@ impl StateSource {
         let tensor = self.tensors.remove(&join_path(prefix, leaf))?;
         let (rank, dtype) = tensor.metadata();
         let kind_matches = match K::KIND {
-            Kind::Float => dtype.is_float() || matches!(dtype, DType::QFloat(_)),
+            Kind::Float => match (self.compute_precision, dtype) {
+                (Some(_), DType::QFloat(_)) => !self.checked,
+                (None, DType::QFloat(_)) => true,
+                (Some(precision), dtype) if self.checked && dtype.is_float() => precision
+                    .known_dtype(self.parameter_dtype)
+                    .is_none_or(|target| dtype == DType::from(target)),
+                (_, dtype) => dtype.is_float(),
+            },
             Kind::Int => dtype.is_int() || dtype.is_uint(),
             Kind::Bool => dtype.is_bool(),
         };
-        let check_kind = self.checked || !matches!(self.precision, LoadPrecision::Compatible);
-        (rank == D && (!check_kind || kind_matches)).then_some(tensor)
+        (rank == D && kind_matches).then_some(tensor)
     }
 
     pub(crate) fn defer_validation(&mut self, path: &str) {

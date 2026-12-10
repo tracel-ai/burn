@@ -362,6 +362,10 @@ pub struct MuonState<const D: usize> {
 impl Optimizer for Muon {
     type State<const D: usize> = MuonState<D>;
 
+    fn checkpoint_precision(&self) -> Option<crate::ComputePrecision> {
+        Some(crate::ComputePrecision::Input)
+    }
+
     /// Perform a single Muon optimization step.
     ///
     /// # Algorithm

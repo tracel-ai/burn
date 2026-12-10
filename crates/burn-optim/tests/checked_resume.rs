@@ -59,6 +59,7 @@ fn present_optional_component_must_decode_all_required_fields() {
         12,
         TensorData::from([1_i8]),
     )])
+    .with_scalar("12.__rank", 1_usize.into())
     .into_bytes()
     .unwrap();
     let error = SgdConfig::new()
@@ -84,7 +85,7 @@ fn checked_weight_policy_distinguishes_empty_auxiliary_from_unexpected_fields() 
     let record = |tensors| {
         Writer::new(tensors)
             .with_scalar("12.__rank", 1_usize.into())
-            .with_scalar("12.__precision.weight_aux", true.into())
+            .with_scalar("12.__precision.has-auxiliary", true.into())
             .into_bytes()
             .unwrap()
     };
@@ -107,35 +108,24 @@ fn checked_weight_policy_distinguishes_empty_auxiliary_from_unexpected_fields() 
 }
 
 #[test]
-fn checked_resume_restores_weights_from_the_legacy_master_key() {
-    use burn_core::tensor::FloatDType;
-    use burn_optim::{Optimizer, OptimizerPrecision};
-
-    let bytes = Writer::new(vec![field(
-        "7.__precision.master",
-        7,
-        TensorData::from([3.0_f32]),
-    )])
-    .with_scalar("7.__rank", 1_usize.into())
-    .with_scalar("7.__precision.has-auxiliary", true.into())
-    .with_scalar("7.__precision.master", true.into())
+fn checked_resume_requires_rank_and_partial_import_uses_the_parameter_rank() {
+    // The first stored tensor has a different rank from the live parameter.
+    let bytes = Writer::new(vec![
+        field("7.extra", 7, TensorData::from([[1.0_f32]])),
+        field("7.momentum", 7, TensorData::from([1.0_f32])),
+    ])
     .into_bytes()
     .unwrap();
-    let precision = OptimizerPrecision::new(FloatDType::F32).with_master_weights();
-    let mut optimizer = ModuleOptimizer::from(SgdConfig::new().build().with_precision(precision))
-        .from_bytes(bytes)
+    let error = LionConfig::new()
+        .init()
+        .from_bytes(bytes.clone())
+        .err()
         .unwrap();
-    assert_eq!(step_with_zero_gradients(&mut optimizer), [3.0, 4.0]);
-}
-
-#[test]
-fn checked_resume_requires_the_parameter_rank_for_encoded_statistics() {
-    let bytes = Writer::new(vec![field("7.momentum", 7, TensorData::from([1.0_f32]))])
-        .with_scalar("7.__precision.stored-statistics", true.into())
-        .into_bytes()
-        .unwrap();
-    let error = LionConfig::new().init().from_bytes(bytes).err().unwrap();
     assert!(error.to_string().contains("Missing __rank"), "{error}");
+    let mut imported = LionConfig::new()
+        .init()
+        .load_record(OptimizerRecord::from_bytes(bytes).unwrap());
+    assert_eq!(step_with_zero_gradients(&mut imported), [3.0, 4.0]);
 }
 
 #[test]
@@ -147,7 +137,6 @@ fn load_record_skips_custom_integer_codes_in_optional_statistics() {
         field("9.momentum.velocity", 9, TensorData::from([0.5_f32])),
     ])
     .with_scalar("7.__rank", 1_usize.into())
-    .with_scalar("7.__precision.stored-statistics", true.into())
     .with_scalar("9.__rank", 1_usize.into())
     .into_bytes()
     .unwrap();
