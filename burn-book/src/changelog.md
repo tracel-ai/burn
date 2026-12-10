@@ -1452,28 +1452,9 @@ For example, update custom progress logger implementations:
 
 #### Optimizer precision
 
-- Use `optimizer.with_precision(precision)` to evaluate updates in a chosen dtype, optionally retain master weights,
-  and choose checkpointable storage per statistic or parameter group. Pass a native `QuantScheme`
-  to compress floating statistics, or use `AdamMomentStorage` to select a scheme, float dtype, or
-  custom `StatisticCodec` for each Adam or AdamW moment. Use `AccumulatorStorage::new(codec)`
-  for the AdaGrad accumulator. Lower-precision storage reduces persistent state memory.
-  The portable update can still allocate full-size compute-dtype temporaries.
-  An explicit compute dtype overrides Adafactor’s default FP32 promotion for F16 and BF16 parameters.
-  Compute precision and master weights preserve the optimizer’s own state representation by default.
-  Custom optimizer states can mix floating statistics with integer and boolean tensors, and ordinary
-  checkpoints preserve their native quantized leaves.
-  Global norm clipping rounds each scaled gradient directly to its group's selected update dtype.
-- Custom `WeightStorage` policies can retain a correction alongside the model weight. Built-in
-  momentum and accumulator components expose their encoders for use in custom optimizers.
-  When updating an implementation from an earlier PR revision, derive `StateMappable` on
-  encoded statistics and auxiliary weights and remove the policy’s `to_device` method.
-  Only weight-policy data is saved under `__precision.weight_aux`. Empty statistics resume as `None`.
-  Floating statistics retain their ordinary field names and recorded tensor dtypes.
-- Optimizer file and byte loads and learner checkpoint resume now report incompatible records.
-  Use `ModuleOptimizer::try_load_record` for checked in-memory resume or `load_record` to reuse
-  compatible state. Bare optimizers discard master weights and skip parameters whose floating
-  statistics require a custom integer decoder. Checked Adafactor resume requires both factored
-  moments for matrices and higher-rank parameters.
+- Use `with_precision` to choose the update dtype, keep master weights, and store optimizer
+  statistics in lower precision per parameter group. See [Optimizer precision](./building-blocks/optimizer.md#optimizer-precision).
+- Checkpoint resume now reports incompatible optimizer state. Use `load_record` for partial imports.
 
 #### Optimizer-step metrics
 
