@@ -21,7 +21,7 @@ const FORMAT_BEFORE_VERSION_3: &str = "burn-instrument pass";
 ///
 /// Every change to what a file serializes as (a field added, removed, renamed or re-encoded) is a
 /// new version, so a saved measurement is read back as it was taken or not at all.
-pub const MEASUREMENT_FILE_VERSION: u32 = 10;
+pub const MEASUREMENT_FILE_VERSION: u32 = 11;
 
 /// An instrumented run and what it is scored against: what a measurement file holds.
 ///
@@ -209,13 +209,13 @@ mod tests {
         assert_eq!(read.clean_wall, None);
     }
 
-    /// The format version 10 is, field for field. A change that fails this test is a new
+    /// The format version 11 is, field for field. A change that fails this test is a new
     /// [`MEASUREMENT_FILE_VERSION`], not an edit to the expected text.
     #[test]
-    fn version_ten_is_pinned() {
+    fn version_eleven_is_pinned() {
         let expected = r#"{
   "format": "burn-instrument measurement",
-  "version": 10,
+  "version": 11,
   "device": "Rocm(0)",
   "peaks": {
     "copy_bytes_per_s": 161000000000.0,
@@ -225,6 +225,7 @@ mod tests {
       "per_s": 49300000000000.0,
       "dtype": "F16"
     },
+    "block_scaled_fp4_flops": 1600000000000000.0,
     "launch_seconds": 2.5e-6
   },
   "clean_wall": 2000,
@@ -244,12 +245,14 @@ mod tests {
         "bounds": {
           "read": 64,
           "write": 16,
-          "flops": 128
+          "flops": 128,
+          "fp4_flops": 256
         },
         "lead_bounds": {
           "read": 40,
           "write": 16,
-          "flops": 64
+          "flops": 64,
+          "fp4_flops": 128
         },
         "lead_entries": 2,
         "entries": 2,
@@ -342,7 +345,7 @@ mod tests {
 }"#;
         assert_eq!(written(&measurement()), expected);
         assert_eq!(
-            Measurement::read(expected.as_bytes()).expect("version 10 reads"),
+            Measurement::read(expected.as_bytes()).expect("version 11 reads"),
             measurement(),
             "and reads back as the measurement it pins"
         );
@@ -433,6 +436,7 @@ mod tests {
                     per_s: 49.3e12,
                     dtype: FloatDType::F16,
                 }),
+                block_scaled_fp4_flops: Some(1600.0e12),
             }),
             clean_wall: Some(Duration::from_nanos(2_000)),
             breakdown: Breakdown {
@@ -447,11 +451,13 @@ mod tests {
                         read: 64,
                         write: 16,
                         flops: 128,
+                        fp4_flops: 256,
                     }),
                     lead_bounds: Some(Bounds {
                         read: 40,
                         write: 16,
                         flops: 64,
+                        fp4_flops: 128,
                     }),
                     lead_entries: 2,
                     entries: 2,

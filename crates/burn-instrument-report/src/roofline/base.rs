@@ -103,12 +103,24 @@ impl Floor {
                 .filter(|peak| *peak > 0.0)
                 .map(|peak| bounds.bytes() as f64 / peak),
         };
-        let flops = peaks
-            .flops
-            .map(|peak| peak.per_s)
+        let float_peak = peaks.flops.map(|peak| peak.per_s).filter(|peak| *peak > 0.0);
+        let fp4_peak = peaks
+            .block_scaled_fp4_flops
             .filter(|peak| *peak > 0.0)
-            .filter(|_| bounds.flops > 0)
-            .map(|peak| bounds.flops as f64 / peak);
+            .or(float_peak);
+        let float_time = match (bounds.flops > 0, float_peak) {
+            (true, Some(peak)) => Some(bounds.flops as f64 / peak),
+            _ => None,
+        };
+        let fp4_time = match (bounds.fp4_flops > 0, fp4_peak) {
+            (true, Some(peak)) => Some(bounds.fp4_flops as f64 / peak),
+            _ => None,
+        };
+        let flops = match (float_time, fp4_time) {
+            (Some(float), Some(fp4)) => Some(float + fp4),
+            (Some(time), None) | (None, Some(time)) => Some(time),
+            (None, None) => None,
+        };
 
         // The binding constraint is the longer floor, which is also what names
         // the wall — no ridge point to compute, and no way for the two to
@@ -224,12 +236,14 @@ mod tests {
                 per_s: 50.0e12,
                 dtype: FloatDType::F16,
             }),
+            block_scaled_fp4_flops: None,
         };
         // 230 MB read, 11.5 MB written: 1 ms of reading and 0.1 ms of writing.
         let bounds = Bounds {
             read: 230_000_000,
             write: 11_500_000,
             flops: 0,
+            fp4_flops: 0,
         };
         let scored = Score::new(bounds, Duration::from_micros(1_100), &peaks).expect("scored");
         assert_eq!(scored.floor.bound, Bound::Bytes);
@@ -256,6 +270,7 @@ mod tests {
             read: 150_000_000,
             write: 50_000_000,
             flops: 0,
+            fp4_flops: 0,
         };
         let scored = Score::new(bounds, Duration::from_millis(2), &peaks).expect("scored");
         // 200 MB over 200 GB/s is a millisecond, whatever the mix.
@@ -284,6 +299,7 @@ mod tests {
             read: 150_000_000,
             write: 50_000_000,
             flops: 0,
+            fp4_flops: 0,
         };
         let scored = Score::new(bounds, Duration::from_millis(2), &half).expect("scored");
         // 200 MB over the 200 GB/s copy ceiling, not 150 over 230.
@@ -302,6 +318,7 @@ mod tests {
             read: 18_750_000,
             write: 6_250_000,
             flops: 25_000_000_000,
+            fp4_flops: 0,
         };
         let matmul =
             Score::new(matmul, Duration::from_millis(1), &peaks()).expect("both peaks known");
@@ -312,6 +329,7 @@ mod tests {
             read: 18_750_000,
             write: 6_250_000,
             flops: 1_000_000,
+            fp4_flops: 0,
         };
         let norm = Score::new(norm, Duration::from_millis(1), &peaks()).expect("both peaks known");
         assert_eq!(norm.floor.bound, Bound::Bytes);
@@ -323,6 +341,7 @@ mod tests {
             read: 149_175_000_000,
             write: 49_725_000_000,
             flops: 0,
+            fp4_flops: 0,
         };
         // A second's worth of traffic, measured in a second.
         let scored = Score::new(bounds, Duration::from_secs(1), &peaks()).expect("a memory peak");
@@ -338,7 +357,8 @@ mod tests {
                 Bounds {
                     read: 1,
                     write: 0,
-                    flops: 1
+                    flops: 1,
+                    fp4_flops: 0,
                 },
                 Duration::from_millis(1),
                 &blank
@@ -354,6 +374,7 @@ mod tests {
             read: 750_000,
             write: 250_000,
             flops: 0,
+            fp4_flops: 0,
         };
         let gather = Score::new(gather, Duration::from_millis(1), &peaks()).expect("a memory peak");
         assert_eq!(gather.floor.bound, Bound::Bytes);
@@ -413,5 +434,54 @@ mod tests {
         };
         assert_eq!(ladder.from_kernels(), Duration::ZERO);
         assert_eq!(ladder.from_fusion(), Duration::ZERO);
+    }
+
+    #[test]
+    fn fp4_arithmetic_uses_the_block_scaled_fp4_ceiling_when_measured() {
+        let peaks = Peaks {
+            copy_bytes_per_s: Some(1000.0e9),
+            flops: Some(ComputePeak {
+                per_s: 200.0e12,
+                dtype: FloatDType::BF16,
+            }),
+            block_scaled_fp4_flops: Some(1600.0e12),
+            ..Peaks::default()
+        };
+        // 200 GFLOP float (1 ms at 200 TFLOP/s) + 1600 GFLOP fp4 (1 ms at 1600 TFLOP/s) = 2 ms.
+        let mixed = Bounds {
+            read: 1_000,
+            write: 1_000,
+            flops: 200_000_000_000,
+            fp4_flops: 1_600_000_000_000,
+        };
+        let floor = Floor::new(mixed, &peaks).expect("both compute ceilings known");
+        assert_eq!(floor.bound, Bound::Flops);
+        assert!(
+            (floor.time.as_secs_f64() - 0.002).abs() < 1e-9,
+            "{:?}",
+            floor.time
+        );
+
+        // Without an FP4 ceiling, FP4 FLOPs fall back to the float ceiling.
+        let no_fp4 = Peaks {
+            block_scaled_fp4_flops: None,
+            ..peaks
+        };
+        let fallback = Floor::new(
+            Bounds {
+                read: 1_000,
+                write: 1_000,
+                flops: 0,
+                fp4_flops: 200_000_000_000,
+            },
+            &no_fp4,
+        )
+        .expect("fallback compute ceiling");
+        assert_eq!(fallback.bound, Bound::Flops);
+        assert!(
+            (fallback.time.as_secs_f64() - 0.001).abs() < 1e-9,
+            "{:?}",
+            fallback.time
+        );
     }
 }

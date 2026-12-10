@@ -76,6 +76,7 @@ impl LocalResponseNorm {
             read: instrument::tensor_bytes(input),
             write: instrument::tensor_bytes(input),
             flops: 0,
+            fp4_flops: 0,
         }
     }
 

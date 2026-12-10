@@ -328,6 +328,7 @@ mod tests {
                 read: distinct.len() as u64,
                 write: 0,
                 flops: 0,
+                fp4_flops: 0,
             }
         }
 
@@ -355,6 +356,7 @@ mod tests {
                 read: 3,
                 write: 0,
                 flops: 0,
+                fp4_flops: 0,
             })
         );
     }
@@ -367,7 +369,7 @@ mod tests {
         struct Router;
 
         impl Router {
-            #[compute(label = "routes", bounds = Bounds { read: 100, write: 0, flops: 0 })]
+            #[compute(label = "routes", bounds = Bounds { read: 100, write: 0, flops: 0, fp4_flops: 0 })]
             fn routes(&self) -> u64 {
                 10
             }
@@ -377,6 +379,7 @@ mod tests {
                     read: self.routes() * 100,
                     write: 0,
                     flops: 0,
+                    fp4_flops: 0,
                 }
             }
 
