@@ -32,11 +32,6 @@ pub trait Optimizer: Send + Sync + Clone + 'static {
         state: Option<Self::State<D>>,
     ) -> (Tensor<D>, Option<Self::State<D>>);
 
-    /// Disable the optimizer’s default operand promotion when its group specifies compute precision.
-    fn without_default_precision(self) -> Self {
-        self
-    }
-
     /// Change the device of the state.
     ///
     /// This function will be called accordingly to have the state on the same device as the

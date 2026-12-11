@@ -54,6 +54,10 @@ let optimizer = AdafactorConfig::new()
     .init();
 ```
 
+For F16 or BF16 models, use an [F32 optimizer precision policy](#optimizer-precision)
+to keep Adafactor’s squared gradients and moments in F32. In native F16, a small gradient
+can square to zero, and the default `epsilon_1` also rounds to zero.
+
 ## Custom Training Loop
 
 In a custom loop, first run backpropagation and associate the tensor gradients with the module's

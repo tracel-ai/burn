@@ -10,10 +10,10 @@ pub(super) struct PrecisionOptimizer<O, S, W> {
     weights: W,
 }
 
-impl<O: Optimizer, S, W> PrecisionOptimizer<O, S, W> {
+impl<O, S, W> PrecisionOptimizer<O, S, W> {
     pub(super) fn new(optimizer: O, compute: FloatDType, storage: S, weights: W) -> Self {
         Self {
-            optimizer: optimizer.without_default_precision(),
+            optimizer,
             compute,
             storage,
             weights,
@@ -205,20 +205,19 @@ mod tests {
     }
 
     #[test]
-    fn explicit_compute_overrides_adafactor_half_promotion() {
-        let policy = OptimizerPrecision::new(FloatDType::F16).with_state_storage(FloatDType::F32);
+    fn adafactor_f32_compute_preserves_small_f16_gradients() {
         let mut optimizer =
-            ModuleOptimizer::with_precision(crate::AdafactorConfig::new().build(), policy);
-        let _ = update(
-            &mut optimizer,
-            parameter(1.0, FloatDType::F32),
-            0.01,
-            1.0 + 1.0 / 1024.0,
-        );
+            ModuleOptimizer::with_precision(crate::AdafactorConfig::new().build(), DIRECT);
+        // The gradient is representable in F16, but its square is below the F16 range.
+        let grad = 1.0 / 16384.0;
+        let param = update(&mut optimizer, parameter(1.0, FloatDType::F16), 0.125, grad);
+        assert_eq!(param.val().dtype(), DType::F16);
+        assert_eq!(param.val().into_scalar::<f32>(), 0.875);
         let record = optimizer.to_record();
-        let moment = &record.tensors[0].data;
-        // The square in F32 also includes 2^-20, which the F16 equation drops.
-        assert_eq!(moment.as_slice::<f32>().unwrap(), &[1.0 + 1.0 / 512.0]);
+        assert_eq!(
+            record.tensors[0].data.as_slice::<f32>().unwrap(),
+            &[grad * grad]
+        );
     }
 
     #[test]
