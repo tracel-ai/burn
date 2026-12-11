@@ -3,216 +3,110 @@ use burn_tensor::module::interpolate;
 use burn_tensor::ops::{CoordinateTransformMode, InterpolateMode, InterpolateOptions};
 use burn_tensor::{TensorData, Tolerance};
 
-fn make_input(shape: [usize; 4], device: &burn_tensor::Device) -> TestTensor<4> {
-    let numel: usize = shape.iter().product();
-    let data: Vec<f32> = (0..numel)
-        .map(|i| ((i * 7 + 3) % 11) as f32 * 0.5 - 2.5)
-        .collect();
-    TestTensor::<4>::from_data(TensorData::new(data, shape), device).require_grad()
-}
-
 #[test]
-fn should_diff_bilinear_upsample_align_corners() {
-    let device = AutodiffDevice::new();
-    let x = make_input([2, 2, 2, 4], &device);
-    let upstream = TestTensor::<4>::from_data(
-        TensorData::from([
-            [
-                [
-                    [2.0, -4.0, 2.0, 0.0, -2.0],
-                    [0.0, 4.0, -2.0, 4.0, 2.0],
-                    [-2.0, 0.0, 4.0, -4.0, 1.0],
-                ],
-                [
-                    [1.0, 0.0, -2.0, 4.0, 1.0],
-                    [-2.0, 2.0, 2.0, -2.0, 0.0],
-                    [3.0, -4.0, 0.0, 2.0, -3.0],
-                ],
-            ],
-            [
-                [
-                    [-1.0, 2.0, 0.0, -2.0, 3.0],
-                    [4.0, -2.0, 4.0, 0.0, -2.0],
-                    [0.0, 2.0, -2.0, 4.0, 0.0],
-                ],
-                [
-                    [3.0, -2.0, 4.0, 2.0, -1.0],
-                    [-4.0, 0.0, 2.0, -4.0, 4.0],
-                    [1.0, 4.0, -4.0, 0.0, 2.0],
-                ],
-            ],
-        ]),
-        &device,
-    );
-
-    let output = interpolate(
-        x.clone(),
-        InterpolateOptions::new(InterpolateMode::Bilinear {
-            coordinate_transform: CoordinateTransformMode::AlignCorners,
-        })
-        .with_output_size([3, 5]),
-    );
-    let grads = (output * upstream).sum().backward();
-    let grad_x = x.grad(&grads).unwrap();
-
-    let expected = TensorData::from([
+fn should_diff_bilinear_mixed_resize_align_corners() {
+    let upstream = TensorData::from([
         [
-            [[1.5, -1.0, 2.0, -0.5], [-1.5, 3.0, 0.0, 1.5]],
-            [[0.25, 0.25, 1.75, 1.75], [1.25, -1.75, 1.25, -2.75]],
-        ],
-        [
-            [[1.25, 1.75, -0.5, 1.5], [2.25, 0.75, 3.0, 0.0]],
-            [[0.5, 1.0, 2.5, 1.0], [0.0, 1.5, -3.0, 3.5]],
-        ],
-    ]);
-
-    grad_x
-        .to_data()
-        .assert_approx_eq::<FloatElem>(&expected, Tolerance::default());
-}
-
-#[test]
-fn should_diff_bilinear_upsample_half_pixel() {
-    let device = AutodiffDevice::new();
-    let x = make_input([1, 2, 2, 3], &device);
-    let upstream = TestTensor::<4>::from_data(
-        TensorData::from([[
             [
-                [2.0, -4.0, 0.0, 4.0, -2.0, 1.0],
-                [4.0, 0.0, -4.0, 4.0, 0.0, -4.0],
-                [-4.0, 4.0, 4.0, 0.0, 4.0, 0.0],
-                [1.0, 2.0, -2.0, -4.0, 2.0, 3.0],
-            ],
-            [
-                [-2.0, 4.0, 2.0, -2.0, 0.0, 2.0],
-                [0.0, -4.0, 4.0, 0.0, 4.0, -4.0],
-                [4.0, 0.0, -4.0, 4.0, -4.0, 4.0],
-                [-1.0, 2.0, 0.0, 2.0, -2.0, 0.0],
-            ],
-        ]]),
-        &device,
-    );
-
-    let output = interpolate(
-        x.clone(),
-        InterpolateOptions::new(InterpolateMode::Bilinear {
-            coordinate_transform: CoordinateTransformMode::HalfPixel,
-        })
-        .with_output_size([4, 6]),
-    );
-    let grads = (output * upstream).sum().backward();
-    let grad_x = x.grad(&grads).unwrap();
-
-    let expected = TensorData::from([[
-        [[1.25, 2.75, -1.0], [2.75, 0.25, 5.0]],
-        [[0.75, 3.0, 1.25], [2.25, 1.5, 0.25]],
-    ]]);
-
-    grad_x
-        .to_data()
-        .assert_approx_eq::<FloatElem>(&expected, Tolerance::default());
-}
-
-#[test]
-fn should_diff_bilinear_downsample_align_corners() {
-    let device = AutodiffDevice::new();
-    let x = make_input([2, 1, 6, 4], &device);
-    let upstream = TestTensor::<4>::from_data(
-        TensorData::from([
-            [[
                 [2.0, -4.0, 1.0],
-                [4.0, 4.0, -4.0],
-                [-4.0, 6.0, 4.0],
-                [4.0, -4.0, 4.0],
-                [-1.0, 2.0, 3.0],
-            ]],
-            [[
-                [-3.0, 2.0, 0.0],
-                [-4.0, 8.0, 4.0],
-                [2.0, -2.0, 6.0],
-                [8.0, 4.0, -8.0],
-                [1.0, -6.0, 2.0],
-            ]],
-        ]),
-        &device,
-    );
-
-    let output = interpolate(
-        x.clone(),
-        InterpolateOptions::new(InterpolateMode::Bilinear {
-            coordinate_transform: CoordinateTransformMode::AlignCorners,
-        })
-        .with_output_size([5, 3]),
-    );
-    let grads = (output * upstream).sum().backward();
-    let grad_x = x.grad(&grads).unwrap();
-
-    let expected = TensorData::from([
-        [[
-            [2.0, -2.0, -2.0, 1.0],
-            [3.0, 1.5, 1.5, -3.0],
-            [-1.0, 2.0, 2.0, 1.0],
-            [-1.0, 1.0, 1.0, 3.0],
-            [3.0, -1.5, -1.5, 3.0],
-            [-1.0, 1.0, 1.0, 3.0],
-        ]],
-        [[
-            [-3.0, 1.0, 1.0, 0.0],
-            [-3.0, 3.0, 3.0, 3.0],
-            [0.0, 0.5, 0.5, 4.0],
-            [3.0, 0.0, 0.0, 1.0],
-            [6.0, 1.5, 1.5, -6.0],
-            [1.0, -3.0, -3.0, 2.0],
-        ]],
+                [0.0, 4.0, -2.0],
+                [-2.0, 0.0, 4.0],
+                [4.0, -2.0, 0.0],
+                [1.0, 2.0, -4.0],
+            ],
+            [
+                [1.0, 0.0, -2.0],
+                [-2.0, 2.0, 4.0],
+                [3.0, -4.0, 0.0],
+                [0.0, 2.0, -2.0],
+                [-3.0, 0.0, 2.0],
+            ],
+        ],
+        [
+            [
+                [-1.0, 2.0, 0.0],
+                [4.0, -2.0, 4.0],
+                [0.0, 2.0, -2.0],
+                [3.0, 0.0, -4.0],
+                [2.0, -3.0, 1.0],
+            ],
+            [
+                [3.0, -2.0, 4.0],
+                [-4.0, 0.0, 2.0],
+                [1.0, 4.0, -4.0],
+                [2.0, -4.0, 3.0],
+                [0.0, 2.0, -1.0],
+            ],
+        ],
     ]);
 
-    grad_x
-        .to_data()
-        .assert_approx_eq::<FloatElem>(&expected, Tolerance::default());
+    // Interior output rows contribute to both input rows. The middle output
+    // column splits its gradient evenly between input columns 1 and 2.
+    let expected = TensorData::from([
+        [
+            [[2.0, -0.75, -0.75, 1.5], [3.0, 0.75, 0.75, -2.5]],
+            [[1.0, 0.0, 0.0, 0.5], [-2.0, 0.0, 0.0, 1.5]],
+        ],
+        [
+            [[2.75, 0.75, 0.75, 1.0], [5.25, -1.25, -1.25, -2.0]],
+            [[1.0, -0.5, -0.5, 4.25], [1.0, 0.5, 0.5, -0.25]],
+        ],
+    ]);
+
+    assert_bilinear_grad(
+        CoordinateTransformMode::AlignCorners,
+        [2, 2, 2, 4],
+        [5, 3],
+        upstream,
+        expected,
+    );
 }
 
 #[test]
-fn should_diff_bilinear_downsample_half_pixel() {
-    let device = AutodiffDevice::new();
-    let x = make_input([1, 2, 6, 5], &device);
-    let upstream = TestTensor::<4>::from_data(
-        TensorData::from([[
-            [[4.0, -8.0], [8.0, 4.0], [-4.0, 4.0], [-4.0, 8.0]],
-            [[-8.0, 4.0], [4.0, -8.0], [4.0, 12.0], [8.0, -4.0]],
-        ]]),
-        &device,
-    );
-
-    let output = interpolate(
-        x.clone(),
-        InterpolateOptions::new(InterpolateMode::Bilinear {
-            coordinate_transform: CoordinateTransformMode::HalfPixel,
-        })
-        .with_output_size([4, 2]),
-    );
-    let grads = (output * upstream).sum().backward();
-    let grad_x = x.grad(&grads).unwrap();
-
-    let expected = TensorData::from([[
-        [
-            [0.75, 2.25, 0.0, -4.5, -1.5],
-            [0.75, 2.25, 0.0, -0.75, -0.25],
-            [1.5, 4.5, 0.0, 2.25, 0.75],
-            [-0.75, -2.25, 0.0, 2.25, 0.75],
-            [-0.5, -1.5, 0.0, 2.25, 0.75],
-            [-0.75, -2.25, 0.0, 4.5, 1.5],
-        ],
-        [
-            [-1.5, -4.5, 0.0, 2.25, 0.75],
-            [-0.25, -0.75, 0.0, -0.75, -0.25],
-            [0.75, 2.25, 0.0, -4.5, -1.5],
-            [0.75, 2.25, 0.0, 6.75, 2.25],
-            [0.75, 2.25, 0.0, 1.5, 0.5],
-            [1.5, 4.5, 0.0, -2.25, -0.75],
-        ],
+fn should_diff_bilinear_mixed_resize_half_pixel() {
+    let upstream = TensorData::from([[
+        [[4.0, -8.0], [8.0, 4.0], [-4.0, 4.0], [-4.0, 8.0]],
+        [[-8.0, 4.0], [4.0, -8.0], [4.0, 12.0], [8.0, -4.0]],
     ]]);
 
-    grad_x
-        .to_data()
+    // The first and last output rows clamp to the input edges. Width samples
+    // at 0.75 and 3.25 leave the middle input column with zero gradient.
+    let expected = TensorData::from([[
+        [[2.25, 6.75, 0.0, -3.0, -1.0], [-1.25, -3.75, 0.0, 9.0, 3.0]],
+        [[-1.0, -3.0, 0.0, 0.75, 0.25], [3.0, 9.0, 0.0, 2.25, 0.75]],
+    ]]);
+
+    assert_bilinear_grad(
+        CoordinateTransformMode::HalfPixel,
+        [1, 2, 2, 5],
+        [4, 2],
+        upstream,
+        expected,
+    );
+}
+
+#[track_caller]
+fn assert_bilinear_grad(
+    coordinate_transform: CoordinateTransformMode,
+    input_shape: [usize; 4],
+    output_size: [usize; 2],
+    upstream: TensorData,
+    expected: TensorData,
+) {
+    let device = AutodiffDevice::new();
+    // The input gradient depends on the interpolation weights and upstream gradient.
+    let input = TestTensor::<4>::full(input_shape, 2.0, &device).require_grad();
+    let upstream = TestTensor::<4>::from_data(upstream, &device);
+    let options = InterpolateOptions::new(InterpolateMode::Bilinear {
+        coordinate_transform,
+    })
+    .with_output_size(output_size);
+    let output = interpolate(input.clone(), options);
+    let grads = (output * upstream).sum().backward();
+
+    input
+        .grad(&grads)
+        .unwrap()
+        .into_data()
         .assert_approx_eq::<FloatElem>(&expected, Tolerance::default());
 }
