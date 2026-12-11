@@ -83,6 +83,10 @@ impl GraphMemoryManagement {
         mem::swap(&mut self.leaves, &mut new_leaves);
 
         self.clear_unused_roots(&mut deletables);
+        // `leaves` and `nodes` iterate in a random order that differs per map instance. Freeing a
+        // node drops its step and saved tensors, so free in node creation order: the same graph
+        // then frees its tensors in the same order every step.
+        deletables.sort_unstable();
 
         self.statuses.clear();
         for node_to_delete in deletables {
@@ -94,6 +98,7 @@ impl GraphMemoryManagement {
     pub(crate) fn free_unused_roots(&mut self, mut on_free_graph: impl FnMut(&NodeId)) {
         let mut deletables = Vec::new();
         self.clear_unused_roots(&mut deletables);
+        deletables.sort_unstable();
 
         for node_id in deletables {
             self.nodes.remove(&node_id);
@@ -301,5 +306,43 @@ impl PopNodeSet {
     #[inline(always)]
     fn insert(&mut self, node_id: NodeId) {
         self.hash_set.insert(node_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_nodes_are_freed_in_creation_order() {
+        let mut memory = GraphMemoryManagement::default();
+        let parent = NodeId::new();
+        let left = NodeId::new();
+        let right = NodeId::new();
+        let parents = [Parent::new(parent, true)];
+        memory.register(Arc::new(parent), &[]);
+        memory.register(Arc::new(left), &parents);
+        memory.register(Arc::new(right), &parents);
+
+        let mut order = Vec::new();
+        memory.free_unavailable_nodes(|id| order.push(*id));
+
+        // Both branches and the unused-root sweep can discover the same parent.
+        order.dedup();
+        assert_eq!(order, [parent, left, right]);
+    }
+
+    #[test]
+    fn unused_roots_are_freed_in_creation_order() {
+        let mut memory = GraphMemoryManagement::default();
+        let roots: [NodeId; 32] = core::array::from_fn(|_| NodeId::new());
+        for id in roots.iter().rev() {
+            memory.register(Arc::new(*id), &[]);
+        }
+
+        let mut order = Vec::new();
+        memory.free_unused_roots(|id| order.push(*id));
+
+        assert_eq!(order, roots);
     }
 }
