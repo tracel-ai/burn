@@ -14,7 +14,7 @@ use cubecl::{
     tile::Geometry,
     tune::{LocalTuner, Tunable, TunableSet, local_tuner},
 };
-use cubek::reduce::kernels::{ReduceElements, ReduceKey, ReducePartials, ReduceRoutineProblem};
+use cubek::reduce::{ReduceElements, ReduceKey};
 use hashbrown::HashMap;
 use serde::{Deserialize, Serialize};
 
@@ -95,7 +95,7 @@ fn reduce_key(info: &ReduceOptimizationInfo, tensors: &HashMap<TensorId, TensorI
     let reduce = &info.reduce;
     let input = tensors.get(&reduce.op.input.id).unwrap();
     let out = tensors.get(&reduce.op.out.id).unwrap();
-    let problem = ReduceRoutineProblem::stated(
+    let key = ReduceKey::stated(
         &Geometry::row_major(&input.shape),
         &Geometry::row_major(&out.shape),
         reduce.axis,
@@ -108,10 +108,10 @@ fn reduce_key(info: &ReduceOptimizationInfo, tensors: &HashMap<TensorId, TensorI
     );
     // The unfused reduce and the fused launch both give cubek scratch, which its key tells apart
     // from a call given none.
-    ReduceKey::from(&ReduceRoutineProblem {
-        partials: Some(ReducePartials::default()),
-        ..problem
-    })
+    ReduceKey {
+        has_workspace: true,
+        ..key
+    }
 }
 
 /// The reduce on its elected routine, through the trace's read block, then the write block; on the

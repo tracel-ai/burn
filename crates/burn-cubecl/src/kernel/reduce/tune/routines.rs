@@ -10,9 +10,8 @@ use cubecl::ir::{ElemType, FloatKind};
 use cubecl::throughput::MemoryAccess;
 use cubecl::tune::{LocalTuner, TunableSet, local_tuner};
 use cubecl::{CubeTuneId, Device};
-use cubek::reduce::kernels::{
-    Reduce, ReduceCandidate, ReduceKernel, ReduceKey, ReduceOpStrategy, ReducePrepared,
-    ReduceTensors,
+use cubek::reduce::{
+    Reduce, ReduceCandidate, ReduceKernel, ReduceKey, ReducePrepared, ReduceStrategy, ReduceTensors,
 };
 use cubek::std::routine::EstimatedProblem;
 use std::sync::Arc;
@@ -63,7 +62,19 @@ fn tunables(id: &CubeTuneId, client: &Client) -> ReduceTunables {
 #[derive(Debug, Clone)]
 struct ReduceTuneCandidate {
     candidate: ReduceCandidate,
+    /// The candidate's name, which the tuning cache is keyed by.
+    name: String,
     predictor: Predictor,
+}
+
+impl ReduceTuneCandidate {
+    fn new(candidate: ReduceCandidate, predictor: Predictor) -> Self {
+        Self {
+            name: candidate.name().to_string(),
+            candidate,
+            predictor,
+        }
+    }
 }
 
 impl TuneCandidate for ReduceTuneCandidate {
@@ -72,14 +83,16 @@ impl TuneCandidate for ReduceTuneCandidate {
     type Blueprint = ReducePrepared;
 
     fn strategy(&self) -> &String {
-        self.candidate.name()
+        &self.name
     }
 
     /// The routine's estimate at this setting, timed at the device's peaks, against the
     /// reduction's roofline, the arithmetic counted in `f32`.
     fn priority(&self, key: &ReduceKey) -> CandidatePriority {
         self.predictor.priority_of(
-            self.candidate.estimate(key),
+            self.candidate
+                .prepared(key)
+                .map(|prepared| prepared.estimate().clone()),
             Arithmetic::plain(ElemType::Float(FloatKind::F32)),
         )
     }
@@ -96,10 +109,7 @@ fn candidates(predictor: Predictor) -> TunableSet<ReduceKey, ReduceTensors, (), 
     let tile = autotune.group("tile", GroupPriority::DEFAULT);
     let raced = ReduceCandidate::list(predictor.hardware())
         .into_iter()
-        .map(|candidate| ReduceTuneCandidate {
-            candidate,
-            predictor: predictor.clone(),
-        })
+        .map(|candidate| ReduceTuneCandidate::new(candidate, predictor.clone()))
         .collect();
     autotune
         .identified(
@@ -116,12 +126,12 @@ fn candidates(predictor: Predictor) -> TunableSet<ReduceKey, ReduceTensors, (), 
         .bounded(|_, tensors: &ReduceTensors| Roofline {
             client: tensors.client().clone(),
             ceiling: Ceiling::Memory(MemoryAccess::Read),
-            work: tensors.problem().demand(),
+            work: tensors.demand(),
         })
         .floor(ReduceIdentity::named(
             "unit-direct-reduce floor",
             |tensors: ReduceTensors| {
-                Reduce::new(ReduceOpStrategy::Specific(ReduceKernel::Unit))
+                Reduce::new(ReduceStrategy::Specific(ReduceKernel::Unit))
                     .launch(tensors)
                     .map_err(|error| error.to_string())
             },
@@ -134,8 +144,8 @@ mod tests {
     use super::*;
     use cubecl::ir::{ElemType, FloatKind};
     use cubecl::tile::Geometry;
+    use cubek::reduce::ReduceElements;
     use cubek::reduce::ReduceOperation;
-    use cubek::reduce::kernels::{ReduceElements, ReduceRoutineProblem};
     use cubek::std::devices;
 
     const F32: ElemType = ElemType::Float(FloatKind::F32);
@@ -143,13 +153,13 @@ mod tests {
 
     /// The key of sums of `rows` rows of [`ROW_LEN`] values, in `elements`.
     fn key_of_rows_in(rows: usize, elements: ReduceElements) -> ReduceKey {
-        ReduceKey::from(&ReduceRoutineProblem::stated(
+        ReduceKey::stated(
             &Geometry::row_major(&[rows, ROW_LEN]),
             &Geometry::row_major(&[rows, 1]),
             1,
             ReduceOperation::Sum,
             elements,
-        ))
+        )
     }
 
     /// The key of sums of `rows` rows of [`ROW_LEN`] values, in f32.
@@ -166,10 +176,7 @@ mod tests {
             .into_iter()
             .find(|candidate| candidate.name().starts_with(routine))
             .expect("the routine lists a setting on every device");
-        ReduceTuneCandidate {
-            candidate,
-            predictor,
-        }
+        ReduceTuneCandidate::new(candidate, predictor)
     }
 
     /// A candidate that prepares on the device is placed by its prediction, which never puts it
