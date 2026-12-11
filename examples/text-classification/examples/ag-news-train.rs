@@ -65,12 +65,6 @@ pub fn launch(strategy: ExecutionStrategy) {
         AdamConfig::new().with_weight_decay(Some(WeightDecayConfig::new(5e-5))),
     );
 
-    // bf16 only has 8 bits of mantissa, so with the default schedule (peak lr ~3e-5) every Adam
-    // step is smaller than the weights' rounding step and is lost. Without f32 master weights,
-    // the updates have to be large enough to survive the rounding.
-    #[cfg(feature = "bf16")]
-    let config = config.with_lr_factor(0.4);
-
     text_classification::training::train::<AgNewsDataset>(
         strategy,
         AgNewsDataset::train(),

@@ -15,8 +15,9 @@ use burn::{
     data::{dataloader::DataLoaderBuilder, dataset::transform::SamplerDataset},
     lr_scheduler::noam::NoamLrSchedulerConfig,
     nn::{attention::SeqLengthOption, transformer::TransformerEncoderConfig},
-    optim::AdamConfig,
+    optim::{AdamConfig, ModuleOptimizer, OptimizerPrecision},
     prelude::*,
+    tensor::FloatDType,
     train::metric::{
         AccuracyMetric, CudaMetric, IterationSpeedMetric, LearningRateMetric, LossMetric,
     },
@@ -81,7 +82,17 @@ pub fn train<D: TextClassificationDataset + 'static>(
         .build(SamplerDataset::new(dataset_test, 2500));
 
     // Initialize optimizer
-    let optim = config.optimizer.init();
+    let optim = if strategy.main_device().settings().float_dtype == FloatDType::BF16 {
+        // Accumulate small updates in F32 while keeping the model and stored moments in BF16.
+        ModuleOptimizer::with_precision(
+            config.optimizer.build(),
+            OptimizerPrecision::new(FloatDType::F32)
+                .with_master_weights()
+                .with_state_storage(FloatDType::BF16),
+        )
+    } else {
+        config.optimizer.init()
+    };
 
     // Initialize learning rate scheduler
     let lr_scheduler = NoamLrSchedulerConfig::new(config.lr_factor)
