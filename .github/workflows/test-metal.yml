@@ -1,0 +1,39 @@
+name: CI Metal
+
+on:
+  schedule:
+    - cron: "37 23 * * *"
+      timezone: "America/Toronto"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  macos-std-tests:
+    runs-on: blaze/macos-15
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: fusion
+            ci-type: github-mac-runner-fusion
+            cache-key: stable-macos-fusion
+          - suite: no-fusion
+            ci-type: github-mac-runner-no-fusion
+            cache-key: stable-macos-no-fusion
+    name: Metal (${{ matrix.suite }})
+    steps:
+      - name: checkout
+        uses: actions/checkout@v7
+      - name: Setup Rust
+        uses: tracel-ai/github-actions/install-rust@v12
+        with:
+          rust-toolchain: stable
+          cache-key: ${{ matrix.cache-key }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Device check
+        run: system_profiler SPHardwareDataType SPDisplaysDataType
+      - name: Tests
+        run: cargo xtask test --release --ci ${{ matrix.ci-type }}

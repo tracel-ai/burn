@@ -3117,8 +3117,7 @@ where
     ///
     /// The scalar value of the tensor.
     pub fn try_into_scalar<E: Element>(self) -> Result<E, TensorReadError> {
-        let data = self.try_into_data()?;
-        Self::_unpack_scalar::<E>(data)
+        self.try_into_data()?.try_into_scalar()
     }
 
     /// Convert the tensor into a scalar asynchronously.
@@ -3134,7 +3133,8 @@ where
     pub async fn into_scalar_async<E: Element>(self) -> Result<E, ExecutionError> {
         check!(TensorCheck::into_scalar::<D>(&self.shape()));
         let data = self.into_data_async().await?;
-        Ok(Self::_unpack_scalar::<E>(data)
+        Ok(data
+            .try_into_scalar()
             .unwrap_or_else(|err| panic!("Failed to convert tensor data to a scalar: {err}")))
     }
 
@@ -3145,29 +3145,7 @@ where
     /// Returns an error if the tensor doesn't contain exactly one element, the backend fails to
     /// read its data, or the data can't be converted to `E`.
     pub async fn try_into_scalar_async<E: Element>(self) -> Result<E, TensorReadError> {
-        let data = self.into_data_async().await?;
-        Self::_unpack_scalar::<E>(data)
-    }
-
-    fn _unpack_scalar<E: Element>(data: TensorData) -> Result<E, TensorReadError> {
-        let actual = data.num_elements();
-        if actual != 1 {
-            return Err(TensorReadError::InvalidShape {
-                expected: 1,
-                actual,
-            });
-        }
-
-        let mut values = data.try_into_vec_as::<E>()?;
-        let actual = values.len();
-        if actual != 1 {
-            return Err(TensorReadError::InvalidShape {
-                expected: 1,
-                actual,
-            });
-        }
-
-        Ok(values.pop().expect("scalar element count was validated"))
+        self.into_data_async().await?.try_into_scalar()
     }
 
     /// Broadcast the tensor to the given shape.
@@ -3895,26 +3873,6 @@ mod tests {
 
         assert_eq!(tensor.len(), 3);
         assert_eq!(empty.len(), 0);
-    }
-
-    #[test]
-    fn scalar_read_returns_shape_error() {
-        let error = Tensor::<1>::_unpack_scalar::<f32>(TensorData::from([1.0, 2.0])).unwrap_err();
-
-        assert!(matches!(
-            error,
-            TensorReadError::InvalidShape {
-                expected: 1,
-                actual: 2
-            }
-        ));
-    }
-
-    #[test]
-    fn scalar_read_converts_to_requested_element() {
-        let scalar = Tensor::<1>::_unpack_scalar::<f32>(TensorData::from([3i32])).unwrap();
-
-        assert_eq!(scalar, 3.0);
     }
 
     #[test]

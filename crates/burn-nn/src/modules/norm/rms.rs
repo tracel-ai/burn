@@ -69,6 +69,7 @@ impl RmsNorm {
             read: instrument::tensor_bytes(x) + instrument::tensor_bytes(&self.gamma.val()),
             write: instrument::tensor_bytes(x),
             flops: 0,
+            fp4_flops: 0,
         }
     }
 

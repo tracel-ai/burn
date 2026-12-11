@@ -24,7 +24,7 @@
 //! One claim is a proof rather than a judgement, and it takes a candidate out
 //! of the round: a setting that compiles a launch an earlier candidate already
 //! compiles *is* that candidate ([`TuneCandidate::blueprint`], read by
-//! [`priority_of`]).
+//! [`super::priority_of`]).
 //!
 //! # What the type holds that the plumbing could not
 //!
@@ -51,8 +51,9 @@
 //!   any key arrives, and what moves with the shape is the candidates'
 //!   priority.
 
+use super::priority_resolver::PriorityResolver;
 use super::roofline::{Bounded, ReadCold};
-use super::{CandidatePriority, GroupPriority, Roofline, TuneCandidate, priority_of};
+use super::{CandidatePriority, GroupPriority, Roofline, TuneCandidate};
 use core::fmt::Display;
 use cubecl::config::{CubeClRuntimeConfig, RuntimeConfig};
 use cubecl::tune::{
@@ -209,7 +210,7 @@ impl<K: AutotuneKey, I: TuneInputs, O: 'static, Id: Identity> Autotune<K, I, O, 
     }
 
     /// Add a family's whole candidate list to `group`, each entry a candidate,
-    /// named by its setting, tried in the order [`priority_of`] gives **for the
+    /// named by its setting, tried in the order [`super::priority_of`] gives **for the
     /// problem**, and run by `run`.
     ///
     /// The list arrives whole because a candidate's place is not a candidate's
@@ -255,7 +256,7 @@ impl<K: AutotuneKey, I: TuneInputs, O: 'static, Id: Identity> Autotune<K, I, O, 
         })
     }
 
-    /// Every candidate of the list in `group`, run by `run`, placed per key by [`priority_of`],
+    /// Every candidate of the list in `group`, run by `run`, placed per key by [`super::priority_of`],
     /// and made a tunable by `tunable` around its launch.
     fn listed<C, Run>(
         self,
@@ -269,14 +270,14 @@ impl<K: AutotuneKey, I: TuneInputs, O: 'static, Id: Identity> Autotune<K, I, O, 
         Run: for<'a> Fn(&C, <I as TuneInputs>::At<'a>) -> Result<O, String> + Send + Sync + 'static,
     {
         let candidates: Arc<[C]> = candidates.into();
+        let resolver = Arc::new(PriorityResolver::new(candidates.clone()));
         let run = Arc::new(run);
         let mut autotune = self;
         for position in 0..candidates.len() {
-            let (prioritized_against, running, run) =
-                (candidates.clone(), candidates.clone(), run.clone());
+            let (resolver, running, run) = (resolver.clone(), candidates.clone(), run.clone());
             let launch: Box<Launch<I, O>> = Box::new(move |inputs| run(&running[position], inputs));
             autotune = autotune.at(group, tunable(&candidates[position], launch), move |key| {
-                priority_of(&prioritized_against, position, key)
+                resolver.resolve(position, key)
             });
         }
         autotune
