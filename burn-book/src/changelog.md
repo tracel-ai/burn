@@ -580,6 +580,14 @@ See [runtime configuration](./advanced/runtime-configuration.md#cubek-matmul-pre
 ([#5999](https://github.com/tracel-ai/burn/pull/5999),
 [#6009](https://github.com/tracel-ai/burn/pull/6009))
 
+#### Profiling windows
+
+- `Device::open_profile_window` opens a device-time window that `ProfileWindow::close` ends, for
+  work that cannot run inside the `Send` closure `Device::profile` takes, such as the replay of a
+  captured graph held by a value that is not `Send`. One window per device times each device's
+  share of work queued on several. A device without a device clock opens none, and a window
+  dropped unclosed is abandoned.
+
 #### WGPU device handling
 
 - Fix incorrect Vulkan results on NVIDIA GPUs caused by shared-memory atomic operations returning
