@@ -5,11 +5,18 @@ use tracel_xtask::{
 
 use crate::NO_STD_CRATES;
 
+mod runner;
+
+use runner::TestRunner;
+
 #[macros::extend_command_args(TestCmdArgs, Target, TestSubCommand)]
 pub struct BurnTestCmdArgs {
     /// Test in CI mode which excludes unsupported crates.
     #[arg(long)]
     pub ci: CiTestType,
+    /// Finish independent GPU test suites before reporting failures.
+    #[arg(long, conflicts_with = "miri")]
+    pub keep_going: bool,
 }
 
 // `cargo check` for examples
@@ -74,6 +81,15 @@ pub(crate) fn handle_backend_tests(
     backend: TestBackend,
     context: Context,
 ) -> anyhow::Result<()> {
+    run_backend_tests(args, backend, context, &mut TestRunner::default())
+}
+
+fn run_backend_tests(
+    args: TestCmdArgs,
+    backend: TestBackend,
+    context: Context,
+    runner: &mut TestRunner,
+) -> anyhow::Result<()> {
     let backend_name = backend.to_string();
     set_burn_device(&backend_name); // default device
 
@@ -107,17 +123,16 @@ pub(crate) fn handle_backend_tests(
         let mut fusion_args = test_args.clone();
         fusion_args.extend(["--features", "fusion"]);
 
-        build_helpers::custom_crates_tests(
-            vec!["burn-backend-tests"],
-            handle_test_args(&fusion_args, args.release),
-            None,
-            None,
+        runner.test_crate(
+            "burn-backend-tests",
+            &fusion_args,
+            args.release,
             "fusion backend tests",
         )?;
 
         let mut extension_fusion_features = extension_features.clone();
         extension_fusion_features.extend(["burn-linalg/fusion", "burn-signal/fusion"]);
-        run_test_group(
+        runner.test_group(
             &extension_packages,
             &extension_fusion_features,
             args.release,
@@ -126,42 +141,38 @@ pub(crate) fn handle_backend_tests(
     }
 
     if matches!(backend, TestBackend::Wgpu) && matches!(context, Context::Std) {
-        for (features, remote_features) in [
-            ("std,cpu,wgpu,fusion", "client,server,websocket,fusion"),
-            ("std,cpu,wgpu", "client,server,websocket"),
+        for (suite, features, remote_features) in [
+            (
+                "fusion",
+                "std,cpu,wgpu,fusion",
+                "client,server,websocket,fusion",
+            ),
+            ("no fusion", "std,cpu,wgpu", "client,server,websocket"),
         ] {
-            build_helpers::custom_crates_tests(
-                vec!["burn-backend-tests"],
-                handle_test_args(
-                    &[
-                        "--no-default-features",
-                        "--features",
-                        features,
-                        "--test",
-                        "bool_transfer",
-                    ],
-                    args.release,
-                ),
-                None,
-                None,
-                "CPU/WGSL bool transfer tests",
+            runner.test_crate(
+                "burn-backend-tests",
+                &[
+                    "--no-default-features",
+                    "--features",
+                    features,
+                    "--test",
+                    "bool_transfer",
+                ],
+                args.release,
+                &format!("CPU/WGSL bool transfer tests ({suite})"),
             )?;
-            build_helpers::custom_crates_tests(
-                vec!["burn-remote"],
-                handle_test_args(
-                    &[
-                        "--no-default-features",
-                        "--features",
-                        remote_features,
-                        "--test",
-                        "websocket",
-                        "bool_transfer::",
-                    ],
-                    args.release,
-                ),
-                None,
-                None,
-                "remote bool transfer tests",
+            runner.test_crate(
+                "burn-remote",
+                &[
+                    "--no-default-features",
+                    "--features",
+                    remote_features,
+                    "--test",
+                    "websocket",
+                    "bool_transfer::",
+                ],
+                args.release,
+                &format!("remote bool transfer tests ({suite})"),
             )?;
         }
     }
@@ -175,18 +186,17 @@ pub(crate) fn handle_backend_tests(
         let backend_feature = format!("burn-backend-tests/{backend_name}");
         let mut features = extension_features.clone();
         features.extend([backend_feature.as_str(), "burn-backend-tests/std"]);
-        run_test_group(
+        runner.test_group(
             &packages,
             &features,
             args.release,
             &format!("{backend_name} backend and extension tests"),
         )?;
     } else {
-        build_helpers::custom_crates_tests(
-            vec!["burn-backend-tests"],
-            handle_test_args(&test_args, args.release),
-            None,
-            None,
+        runner.test_crate(
+            "burn-backend-tests",
+            &test_args,
+            args.release,
             "backend tests",
         )?;
     }
@@ -249,7 +259,7 @@ pub(crate) fn handle_backend_tests(
     }
 
     if !group_cpu_tests {
-        run_test_group(
+        runner.test_group(
             &extension_packages,
             &extension_features,
             args.release,
@@ -259,7 +269,11 @@ pub(crate) fn handle_backend_tests(
     Ok(())
 }
 
-fn run_crate_unit_tests(packages: &[&str], args: &TestCmdArgs) -> anyhow::Result<()> {
+fn run_crate_unit_tests(
+    packages: &[&str],
+    args: &TestCmdArgs,
+    runner: &mut TestRunner,
+) -> anyhow::Result<()> {
     let mut selected = args.clone();
     selected.only = packages
         .iter()
@@ -270,15 +284,55 @@ fn run_crate_unit_tests(packages: &[&str], args: &TestCmdArgs) -> anyhow::Result
     if selected.only.is_empty() {
         return Ok(());
     }
-    base_commands::test::run_unit(&Target::Crates, &selected)
+    if !runner.keep_going() {
+        return base_commands::test::run_unit(&Target::Crates, &selected);
+    }
+
+    // The base unit runner stops at the first failed crate. Keep the same Cargo targets and
+    // run each selected crate through the nightly runner so failures are recorded separately.
+    let mut cargo_args = vec!["--lib", "--bins", "--examples"];
+    let features = args.features.as_deref().unwrap_or_default().join(",");
+    if !features.is_empty() {
+        cargo_args.extend(["--features", &features]);
+    }
+    if args.no_default_features {
+        cargo_args.push("--no-default-features");
+    }
+    let jobs = args.jobs.map(|jobs| jobs.to_string());
+    if let Some(jobs) = jobs.as_deref() {
+        cargo_args.extend(["--jobs", jobs]);
+    }
+    if let Some(filter) = args.test.as_deref().filter(|filter| !filter.is_empty()) {
+        cargo_args.push(filter);
+    }
+    cargo_args.extend(["--", "--color=always"]);
+    let threads = args.threads.map(|threads| threads.to_string());
+    if let Some(threads) = threads.as_deref() {
+        cargo_args.extend(["--test-threads", threads]);
+    }
+    if args.no_capture {
+        cargo_args.push("--nocapture");
+    }
+    for package in selected.only.iter().filter(|p| !args.exclude.contains(p)) {
+        runner.test_crate(
+            package,
+            &cargo_args,
+            args.release,
+            &format!("{package} unit tests"),
+        )?;
+    }
+    Ok(())
 }
 
-fn run_gpu_autotune_tests(runtime: &str, release: bool) -> anyhow::Result<()> {
-    build_helpers::custom_crates_tests(
-        vec!["burn-cubecl"],
-        handle_test_args(&["--lib", "--features", runtime, "tune::"], release),
-        None,
-        None,
+fn run_gpu_autotune_tests(
+    runtime: &str,
+    release: bool,
+    runner: &mut TestRunner,
+) -> anyhow::Result<()> {
+    runner.test_crate(
+        "burn-cubecl",
+        &["--lib", "--features", runtime, "tune::"],
+        release,
         "GPU autotune tests",
     )
 }
@@ -356,7 +410,11 @@ fn run_macos_standard_tests(release: bool) -> anyhow::Result<()> {
 ///
 /// The suites run on wgpu's Metal path: cubecl's own Metal runtime needs Metal 3, which the
 /// GitHub macOS runners' paravirtual device lacks.
-fn handle_macos_tests(release: bool, suite: MacosTestSuite) -> anyhow::Result<()> {
+fn handle_macos_tests(
+    release: bool,
+    suite: MacosTestSuite,
+    runner: &mut TestRunner,
+) -> anyhow::Result<()> {
     set_burn_device("wgpu-msl");
 
     let mut packages = vec!["burn-backend-tests", "burn-linalg", "burn-signal"];
@@ -373,7 +431,7 @@ fn handle_macos_tests(release: bool, suite: MacosTestSuite) -> anyhow::Result<()
     ];
 
     if matches!(suite, MacosTestSuite::NoFusion) {
-        return run_test_group(&packages, &features, release, "Metal without fusion");
+        return runner.test_group(&packages, &features, release, "Metal without fusion");
     }
 
     packages.extend(["burn-wgpu", "burn-core", "burn-vision"]);
@@ -392,7 +450,7 @@ fn handle_macos_tests(release: bool, suite: MacosTestSuite) -> anyhow::Result<()
         "burn-vision/default",
         "burn-vision/wgpu-msl",
     ]);
-    run_test_group(&packages, &features, release, "Metal with fusion")
+    runner.test_group(&packages, &features, release, "Metal with fusion")
 }
 
 fn run_test_group(
@@ -401,26 +459,7 @@ fn run_test_group(
     release: bool,
     description: &str,
 ) -> anyhow::Result<()> {
-    // An empty discovered group must not turn into an implicit workspace test.
-    if packages.is_empty() {
-        return Ok(());
-    }
-    let features = features.join(",");
-    let mut args = vec!["test", "--color", "always", "--no-default-features"];
-    for package in packages {
-        args.extend(["-p", package]);
-    }
-    args.extend(["--features", &features]);
-    if release {
-        args.push("--release");
-    }
-
-    // custom_crates_tests loops over packages and invokes Cargo once per package.
-    // One invocation is required here for Cargo to unify their dependency features.
-    group!("Tests: {}", description);
-    let result = run_process("cargo", &args, None, None, description);
-    endgroup!();
-    result
+    TestRunner::default().test_group(packages, features, release, description)
 }
 
 const EXCLUDE_CRATES: &[&str] = &[
@@ -650,6 +689,7 @@ pub(crate) fn handle_command(
             Ok(())
         }
         Context::Std => {
+            let mut runner = TestRunner::new(args.keep_going);
             // 1) Tests with default features
             // ------------------------------
             match args.ci {
@@ -688,26 +728,28 @@ pub(crate) fn handle_command(
                     run_macos_standard_tests(args.release)?;
                 }
                 CiTestType::GithubMacRunnerFusion => {
-                    handle_macos_tests(args.release, MacosTestSuite::Fusion)?;
+                    handle_macos_tests(args.release, MacosTestSuite::Fusion, &mut runner)?;
                 }
                 CiTestType::GithubMacRunnerNoFusion => {
-                    run_gpu_autotune_tests("wgpu-msl", args.release)?;
-                    handle_macos_tests(args.release, MacosTestSuite::NoFusion)?;
+                    run_gpu_autotune_tests("wgpu-msl", args.release, &mut runner)?;
+                    handle_macos_tests(args.release, MacosTestSuite::NoFusion, &mut runner)?;
                 }
                 CiTestType::GcpCudaRunner => {
-                    run_gpu_autotune_tests("cuda", args.release)?;
-                    handle_backend_tests(
+                    run_gpu_autotune_tests("cuda", args.release, &mut runner)?;
+                    run_backend_tests(
                         args.clone().try_into().unwrap(),
                         TestBackend::Cuda,
                         context,
+                        &mut runner,
                     )?;
                 }
                 CiTestType::GcpVulkanRunner => {
-                    run_gpu_autotune_tests("vulkan", args.release)?;
-                    handle_backend_tests(
+                    run_gpu_autotune_tests("vulkan", args.release, &mut runner)?;
+                    run_backend_tests(
                         args.clone().try_into().unwrap(),
                         TestBackend::Vulkan,
                         context,
+                        &mut runner,
                     )?;
 
                     let mut args_vulkan = args.clone();
@@ -717,25 +759,31 @@ pub(crate) fn handle_command(
                         .push("vulkan".to_string());
 
                     let args_vulkan = args_vulkan.try_into().unwrap();
-                    run_crate_unit_tests(&["burn-wgpu", "burn-core", "burn-vision"], &args_vulkan)?;
+                    run_crate_unit_tests(
+                        &["burn-wgpu", "burn-core", "burn-vision"],
+                        &args_vulkan,
+                        &mut runner,
+                    )?;
 
                     // Enable burn-core/vulkan
                     args.features
                         .get_or_insert_with(Vec::new)
                         .push("burn-core/vulkan".to_string());
                     let args_vulkan = args.clone().try_into().unwrap();
-                    run_crate_unit_tests(&["burn-optim", "burn-nn"], &args_vulkan)?;
+                    run_crate_unit_tests(&["burn-optim", "burn-nn"], &args_vulkan, &mut runner)?;
                 }
                 CiTestType::GcpWgpuRunner => {
-                    run_gpu_autotune_tests("wgpu", args.release)?;
-                    handle_backend_tests(
+                    run_gpu_autotune_tests("wgpu", args.release, &mut runner)?;
+                    run_backend_tests(
                         args.clone().try_into().unwrap(),
                         TestBackend::Wgpu,
                         context,
+                        &mut runner,
                     )?;
                     run_crate_unit_tests(
                         &["burn-cubecl-fusion"],
                         &args.clone().try_into().unwrap(),
+                        &mut runner,
                     )?;
 
                     let mut args_wgpu = args.clone();
@@ -745,44 +793,27 @@ pub(crate) fn handle_command(
                         .push("webgpu".to_string());
 
                     let args_wgpu = args_wgpu.try_into().unwrap();
-                    run_crate_unit_tests(&["burn-wgpu", "burn-core", "burn-vision"], &args_wgpu)?;
+                    run_crate_unit_tests(
+                        &["burn-wgpu", "burn-core", "burn-vision"],
+                        &args_wgpu,
+                        &mut runner,
+                    )?;
 
                     // Enable burn-core/webgpu
                     args.features
                         .get_or_insert_with(Vec::new)
                         .push("burn-core/webgpu".to_string());
                     let args_wgpu = args.clone().try_into().unwrap();
-                    run_crate_unit_tests(&["burn-optim", "burn-nn"], &args_wgpu)?;
+                    run_crate_unit_tests(&["burn-optim", "burn-nn"], &args_wgpu, &mut runner)?;
                 }
             }
 
-            Ok(())
+            runner.finish()
         }
         Context::All => Context::value_variants()
             .iter()
             .filter(|ctx| **ctx != Context::All)
-            .try_for_each(|ctx| {
-                handle_command(
-                    BurnTestCmdArgs {
-                        command: args.command.clone(),
-                        target: args.target.clone(),
-                        exclude: args.exclude.clone(),
-                        only: args.only.clone(),
-                        threads: args.threads,
-                        jobs: args.jobs,
-                        ci: args.ci.clone(),
-                        features: args.features.clone(),
-                        no_default_features: args.no_default_features,
-                        release: args.release,
-                        test: args.test.clone(),
-                        force: args.force,
-                        no_capture: args.no_capture,
-                        miri: args.miri,
-                    },
-                    env.clone(),
-                    ctx.clone(),
-                )
-            }),
+            .try_for_each(|ctx| handle_command(args.clone(), env.clone(), ctx.clone())),
     }
 }
 

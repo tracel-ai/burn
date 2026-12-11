@@ -36,4 +36,6 @@ jobs:
       - name: Device check
         run: system_profiler SPHardwareDataType SPDisplaysDataType
       - name: Tests
-        run: cargo xtask test --release --ci ${{ matrix.ci-type }}
+        run: >-
+          cargo xtask test --release --ci ${{ matrix.ci-type }}
+          ${{ github.event_name == 'schedule' && '--keep-going' || '' }}
