@@ -1,7 +1,7 @@
 //! What a device is doing, or can do: the answers that have to run something —
 //! read its counters, look through its allocator, launch probes.
 
-use burn_std::DType;
+use burn_std::{DType, QuantValue, ScaleDtype};
 
 /// One reading of the counters the card behind a device keeps: how busy it and
 /// its memory are, how hot it runs and what it draws. A figure is `None` where
@@ -43,6 +43,22 @@ pub enum PeakKey {
         accumulator: DType,
         /// The shape the hardware multiplies at once.
         tile: MatmulTile,
+    },
+    /// A block-scaled matrix product on the device's scaled matrix hardware,
+    /// operands of `value` under `scales` block scales (`scales_factor` per tile
+    /// along `k`) summed in `accumulator`, one `tile` at a time, in operations
+    /// per second.
+    ScaledMatmul {
+        /// The quantized element type of the operands.
+        value: QuantValue,
+        /// The running sum's type.
+        accumulator: DType,
+        /// The element type of the block scales.
+        scales: ScaleDtype,
+        /// The shape the hardware multiplies at once.
+        tile: MatmulTile,
+        /// Number of scales per tile row or column along `k`.
+        scales_factor: u32,
     },
     /// Kernel launches, in launches per second.
     Launch,

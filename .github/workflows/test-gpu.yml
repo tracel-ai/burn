@@ -1,6 +1,9 @@
 name: CI GPU
 
 on:
+  schedule:
+    - cron: "37 23 * * *"
+      timezone: "America/Toronto"
   workflow_dispatch:
     inputs:
       pr_number:
@@ -62,8 +65,8 @@ env:
   TEST_RELEASE_FLAG: "--release"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 
 jobs:
   prepare-checks:

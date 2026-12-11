@@ -436,7 +436,8 @@ impl HeldBounds {
     /// parts' arithmetic, are a floor of only part of its work.
     pub(crate) fn of_all_its_work(self, component: &Component) -> bool {
         let every_entry = |component: &Component| component.lead_entries == component.entries;
-        let computes = |bounds: Option<Bounds>| bounds.is_some_and(|bounds| bounds.flops > 0);
+        let computes =
+            |bounds: Option<Bounds>| bounds.is_some_and(|bounds| bounds.total_flops() > 0);
         let parts = || {
             (component.children.iter())
                 .filter(|part| computes(part.bounds))

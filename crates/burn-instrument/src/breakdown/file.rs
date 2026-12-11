@@ -225,6 +225,7 @@ mod tests {
       "per_s": 49300000000000.0,
       "dtype": "F16"
     },
+    "block_scaled_fp4_flops": 1600000000000000.0,
     "launch_seconds": 2.5e-6
   },
   "clean_wall": 2000,
@@ -244,12 +245,14 @@ mod tests {
         "bounds": {
           "read": 64,
           "write": 16,
-          "flops": 128
+          "flops": 128,
+          "fp4_flops": 256
         },
         "lead_bounds": {
           "read": 40,
           "write": 16,
-          "flops": 64
+          "flops": 64,
+          "fp4_flops": 128
         },
         "lead_entries": 2,
         "entries": 2,
@@ -443,6 +446,7 @@ mod tests {
                     per_s: 49.3e12,
                     dtype: FloatDType::F16,
                 }),
+                block_scaled_fp4_flops: Some(1600.0e12),
             }),
             clean_wall: Some(Duration::from_nanos(2_000)),
             breakdown: Breakdown {
@@ -457,11 +461,13 @@ mod tests {
                         read: 64,
                         write: 16,
                         flops: 128,
+                        fp4_flops: 256,
                     }),
                     lead_bounds: Some(Bounds {
                         read: 40,
                         write: 16,
                         flops: 64,
+                        fp4_flops: 128,
                     }),
                     lead_entries: 2,
                     entries: 2,

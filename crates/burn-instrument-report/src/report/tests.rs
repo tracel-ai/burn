@@ -72,6 +72,7 @@ fn tree() -> Vec<Component> {
                 read: 15_000_000,
                 write: 5_000_000,
                 flops: 0,
+                fp4_flops: 0,
             }),
             kernels: vec![kernel("Gather", 1, 50)],
             ..component()
@@ -83,6 +84,7 @@ fn tree() -> Vec<Component> {
                 read: 82_500_000,
                 write: 27_500_000,
                 flops: 3_000_000_000,
+                fp4_flops: 0,
             }),
             children: vec![
                 Component {
@@ -92,6 +94,7 @@ fn tree() -> Vec<Component> {
                         read: 15_000_000,
                         write: 5_000_000,
                         flops: 0,
+                        fp4_flops: 0,
                     }),
                     kernels: vec![kernel("RmsNormKernel", 2, 70)],
                     ..component()
@@ -103,6 +106,7 @@ fn tree() -> Vec<Component> {
                         read: 45_000_000,
                         write: 15_000_000,
                         flops: 900_000_000,
+                        fp4_flops: 0,
                     }),
                     children: vec![
                         Component {
@@ -112,6 +116,7 @@ fn tree() -> Vec<Component> {
                                 read: 30_000_000,
                                 write: 10_000_000,
                                 flops: 300_000_000,
+                                fp4_flops: 0,
                             }),
                             kernels: vec![kernel("Matmul", 2, 160)],
                             ..component()
@@ -123,6 +128,7 @@ fn tree() -> Vec<Component> {
                                 read: 30_000_000,
                                 write: 10_000_000,
                                 flops: 12_000_000_000,
+                                fp4_flops: 0,
                             }),
                             kernels: vec![kernel("FlashAttention", 2, 220)],
                             ..component()
@@ -137,6 +143,7 @@ fn tree() -> Vec<Component> {
                         read: 45_000_000,
                         write: 15_000_000,
                         flops: 2_000_000_000,
+                        fp4_flops: 0,
                     }),
                     children: vec![
                         Component {
@@ -146,6 +153,7 @@ fn tree() -> Vec<Component> {
                                 read: 30_000_000,
                                 write: 10_000_000,
                                 flops: 800_000_000,
+                                fp4_flops: 0,
                             }),
                             kernels: vec![kernel("Matmul", 2, 240)],
                             ..component()
@@ -157,6 +165,7 @@ fn tree() -> Vec<Component> {
                                 read: 30_000_000,
                                 write: 10_000_000,
                                 flops: 800_000_000,
+                                fp4_flops: 0,
                             }),
                             kernels: vec![kernel("Matmul", 2, 240)],
                             ..component()
@@ -173,6 +182,7 @@ fn tree() -> Vec<Component> {
                 read: 7_500_000,
                 write: 2_500_000,
                 flops: 0,
+                fp4_flops: 0,
             }),
             kernels: vec![kernel("RmsNormKernel", 1, 30)],
             ..component()
@@ -183,6 +193,7 @@ fn tree() -> Vec<Component> {
                 read: 22_500_000,
                 write: 7_500_000,
                 flops: 1_000_000_000,
+                fp4_flops: 0,
             }),
             children: vec![Component {
                 label: "head projection".into(),
@@ -190,6 +201,7 @@ fn tree() -> Vec<Component> {
                     read: 30_000_000,
                     write: 10_000_000,
                     flops: 1_000_000_000,
+                    fp4_flops: 0,
                 }),
                 kernels: vec![kernel("Matmul", 1, 260)],
                 ..component()
@@ -906,6 +918,7 @@ fn at_once() -> Measurement {
             read: 19_890_000,
             write: 0,
             flops: 0,
+            fp4_flops: 0,
         }),
         lead_bounds: Some(lead_bounds()),
         lead_entries: 1,
@@ -941,6 +954,7 @@ fn lead_bounds() -> Bounds {
         read: 9_945_000,
         write: 0,
         flops: 0,
+        fp4_flops: 0,
     }
 }
 
@@ -1348,6 +1362,7 @@ fn a_composite_is_held_to_the_arithmetic_of_its_parts() {
             read: 1_000_000,
             write: 1_000,
             flops: 0,
+            fp4_flops: 0,
         }),
         children: measurement.breakdown.tree.clone(),
         ..component()
@@ -1361,6 +1376,7 @@ fn a_composite_is_held_to_the_arithmetic_of_its_parts() {
         read: 1_000_000,
         write: 1_000,
         flops: parts,
+        fp4_flops: 0,
     };
     let expected = Floor::new(held, &peaks()).expect("the device was probed");
     assert_eq!(
@@ -1404,6 +1420,7 @@ fn a_priced_component_over_an_unpriced_subtree_keeps_its_own_floor() {
             read: 45_000_000,
             write: 15_000_000,
             flops: 0,
+            fp4_flops: 0,
         }),
         children: vec![Component {
             label: "wrapper".into(),
@@ -1504,6 +1521,7 @@ fn an_impossible_write_ceiling_is_reported_not_divided_by() {
             per_s: 49.3e12,
             dtype: FloatDType::F16,
         }),
+        block_scaled_fp4_flops: None,
     };
     let measurement = Measurement {
         peaks: Some(broken),
@@ -1542,6 +1560,7 @@ fn ceilings_that_do_not_predict_each_other_are_a_caveat_not_a_fallback() {
             per_s: 49.3e12,
             dtype: FloatDType::F16,
         }),
+        block_scaled_fp4_flops: None,
     };
     let measurement = Measurement {
         peaks: Some(odd),
@@ -1624,6 +1643,7 @@ fn a_row_past_the_peak_is_marked_and_still_shows_its_numbers() {
         read: 240_000_000,
         write: 80_000_000,
         flops: 0,
+        fp4_flops: 0,
     });
     measurement.breakdown.tree[0].children.clear();
     measurement.breakdown.tree[0].kernels = vec![kernel("TheHead", 1, 1_700)];
@@ -2138,4 +2158,62 @@ fn a_component_fused_elsewhere_reads_no_time() {
     assert_eq!((norm.time, norm.share, norm.host), (None, None, None));
     assert!(norm.score.is_none(), "nothing of its own to score");
     assert!(norm.floor.is_none(), "its floor is the fused kernel's");
+}
+
+#[test]
+fn the_device_header_prints_the_fp4_ceiling_when_measured() {
+    let mut measurement = measurement();
+    assert!(!Report::new(&measurement).to_string().contains("at FP4"));
+
+    measurement.peaks = Some(Peaks {
+        block_scaled_fp4_flops: Some(1600.0e12),
+        ..peaks()
+    });
+    let table = Report::new(&measurement).to_string();
+    assert!(
+        table.contains("· 1600.0 TFLOP/s at FP4"),
+        "expected FP4 ceiling in device header:\n{table}"
+    );
+}
+
+#[test]
+fn a_composite_is_held_to_the_fp4_arithmetic_of_its_parts() {
+    let mut measurement = measurement();
+    let peaks = Peaks {
+        block_scaled_fp4_flops: Some(1600.0e12),
+        ..peaks()
+    };
+    let child = Component {
+        label: "fp4 linear".into(),
+        bounds: Some(Bounds {
+            read: 1_000,
+            write: 1_000,
+            flops: 0,
+            fp4_flops: 1_600_000_000_000,
+        }),
+        ..component()
+    };
+    let parent = Component {
+        label: "model".into(),
+        bounds: Some(Bounds {
+            read: 1_000,
+            write: 1_000,
+            flops: 0,
+            fp4_flops: 0,
+        }),
+        children: vec![child],
+        ..component()
+    };
+    measurement.breakdown.tree = vec![parent];
+
+    let roofline = Roofline::new(&measurement.breakdown, peaks, TimeReading::InPlace);
+    let floor = roofline
+        .floor_of(&measurement.breakdown.tree[0])
+        .expect("the composite declared bounds");
+    assert_eq!(floor.bound, Bound::Flops);
+    assert!(
+        (floor.time.as_secs_f64() - 0.001).abs() < 1e-9,
+        "{:?}",
+        floor.time
+    );
 }

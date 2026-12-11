@@ -40,6 +40,7 @@ impl Project {
             read: tensor_bytes(lhs) + tensor_bytes(rhs),
             write: (rows * columns * size_of::<f32>()) as u64,
             flops: 2 * (rows * inner * columns) as u64,
+            fp4_flops: 0,
         }
     }
 }
@@ -263,6 +264,7 @@ fn the_lead_is_priced_at_its_own_shards() {
             read: (2 * SIDE * lead * size_of::<f32>()) as u64,
             write: (SIDE * SIDE * size_of::<f32>()) as u64,
             flops: (2 * SIDE * lead * SIDE) as u64,
+            fp4_flops: 0,
         })
     );
 }
@@ -291,6 +293,7 @@ fn a_sharded_device_of_one_card_is_a_plain_device() {
             read: (2 * SIDE * SIDE * size_of::<f32>()) as u64,
             write: (SIDE * SIDE * size_of::<f32>()) as u64,
             flops: (2 * SIDE * SIDE * SIDE) as u64,
+            fp4_flops: 0,
         })
     );
     let own_copy = (device.measure_peaks(&[PeakKey::Memory(MemoryAccess::Copy)]))

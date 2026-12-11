@@ -23,9 +23,13 @@ impl Display for DeviceHeader<'_, '_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let measurement = self.report.measurement();
         let peaks = self.report.roofline().peaks();
+        let fp4 = match peaks.block_scaled_fp4_flops {
+            Some(fp4) => format!(" · {:.1} TFLOP/s at FP4", fp4 / 1e12),
+            None => String::new(),
+        };
         writeln!(
             f,
-            "device   {} · {} · {}",
+            "device   {} · {} · {}{fp4}",
             measurement.device,
             match peaks.copy_bytes_per_s {
                 Some(copy) => format!("{:.1} GB/s", copy / 1e9),

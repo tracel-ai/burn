@@ -612,6 +612,7 @@ mod tests {
                     read: 7,
                     write: 3,
                     flops: 3,
+                    fp4_flops: 0,
                 }),
                 ..declared("attention")
             });
@@ -622,7 +623,8 @@ mod tests {
             Some(Bounds {
                 read: 28,
                 write: 12,
-                flops: 12
+                flops: 12,
+                fp4_flops: 0,
             })
         );
     }
@@ -636,6 +638,7 @@ mod tests {
                 read,
                 write: 1,
                 flops: 2,
+                fp4_flops: 0,
             }));
             components.exit();
         }
@@ -646,6 +649,7 @@ mod tests {
                 read: 9,
                 write: 2,
                 flops: 4,
+                fp4_flops: 0,
             })
         );
     }
