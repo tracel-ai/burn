@@ -36,7 +36,10 @@ pub enum CiTestType {
     Examples,
     // Other runners
     GithubRunner,
+    /// Fused Metal tensor and autodiff tests for PRs and pushes to main.
     GithubMacRunner,
+    GithubMacRunnerFusion,
+    GithubMacRunnerNoFusion,
     GcpCudaRunner,
     GcpVulkanRunner,
     GcpWgpuRunner,
@@ -280,17 +283,84 @@ fn run_gpu_autotune_tests(runtime: &str, release: bool) -> anyhow::Result<()> {
     )
 }
 
+enum MacosTestSuite {
+    Fusion,
+    NoFusion,
+}
+
+fn run_macos_standard_tests(release: bool) -> anyhow::Result<()> {
+    set_burn_device("wgpu-msl");
+
+    let mut cargo_test_args = handle_test_args(&["test", "--locked"], release);
+    cargo_test_args.extend([
+        "-p",
+        "burn-backend-tests",
+        "--no-default-features",
+        "--features",
+        "std,wgpu-msl,fusion",
+    ]);
+    let run_tests = |selection: &[&str], description: &str| {
+        let mut args = cargo_test_args.clone();
+        args.extend_from_slice(selection);
+        run_process("cargo", &args, None, None, description)
+    };
+
+    // The full attention and KV-cache suites run nightly.
+    run_tests(
+        &[
+            "--test",
+            "tensor",
+            "--test",
+            "tensor_f16",
+            "--",
+            "--skip",
+            "::module::attention::",
+            "--skip",
+            "::module::attention_cache::",
+        ],
+        "Metal tensor tests",
+    )?;
+
+    // Attention and convolution backward account for most slow autodiff cases.
+    run_tests(
+        &[
+            "--test",
+            "autodiff",
+            "--test",
+            "autodiff_f16",
+            "--",
+            "--skip",
+            "::attention::",
+            "--skip",
+            "::conv1d::",
+            "--skip",
+            "::conv2d::",
+            "--skip",
+            "::conv3d::",
+            "--skip",
+            "::conv_transpose1d::",
+            "--skip",
+            "::conv_transpose2d::",
+            "--skip",
+            "::conv_transpose3d::",
+            "--skip",
+            "::deform_conv2d::",
+        ],
+        "Metal autodiff tests",
+    )
+}
+
 /// Compile compatible Metal suites together instead of rebuilding their shared GPU stack
 /// for every package. Keep defaults out of the non-fusion group: the WGPU, core, and
 /// vision defaults enable fusion transitively.
 ///
 /// The suites run on wgpu's Metal path: cubecl's own Metal runtime needs Metal 3, which the
 /// GitHub macOS runners' paravirtual device lacks.
-fn handle_macos_tests(release: bool) -> anyhow::Result<()> {
+fn handle_macos_tests(release: bool, suite: MacosTestSuite) -> anyhow::Result<()> {
     set_burn_device("wgpu-msl");
 
-    let packages = ["burn-backend-tests", "burn-linalg", "burn-signal"];
-    let features = [
+    let mut packages = vec!["burn-backend-tests", "burn-linalg", "burn-signal"];
+    let mut features = vec![
         "burn-backend-tests/wgpu-msl",
         "burn-backend-tests/std",
         "burn-linalg/wgpu-msl",
@@ -302,10 +372,12 @@ fn handle_macos_tests(release: bool) -> anyhow::Result<()> {
         "burn-signal/autotune",
     ];
 
-    let mut fusion_packages = packages.to_vec();
-    fusion_packages.extend(["burn-wgpu", "burn-core", "burn-vision"]);
-    let mut fusion_features = features.to_vec();
-    fusion_features.extend([
+    if matches!(suite, MacosTestSuite::NoFusion) {
+        return run_test_group(&packages, &features, release, "Metal without fusion");
+    }
+
+    packages.extend(["burn-wgpu", "burn-core", "burn-vision"]);
+    features.extend([
         "burn-backend-tests/fusion",
         "burn-linalg/fusion",
         "burn-signal/fusion",
@@ -320,13 +392,7 @@ fn handle_macos_tests(release: bool) -> anyhow::Result<()> {
         "burn-vision/default",
         "burn-vision/wgpu-msl",
     ]);
-    run_test_group(
-        &fusion_packages,
-        &fusion_features,
-        release,
-        "Metal with fusion",
-    )?;
-    run_test_group(&packages, &features, release, "Metal without fusion")
+    run_test_group(&packages, &features, release, "Metal with fusion")
 }
 
 fn run_test_group(
@@ -619,8 +685,14 @@ pub(crate) fn handle_command(
                     )?;
                 }
                 CiTestType::GithubMacRunner => {
+                    run_macos_standard_tests(args.release)?;
+                }
+                CiTestType::GithubMacRunnerFusion => {
+                    handle_macos_tests(args.release, MacosTestSuite::Fusion)?;
+                }
+                CiTestType::GithubMacRunnerNoFusion => {
                     run_gpu_autotune_tests("wgpu-msl", args.release)?;
-                    handle_macos_tests(args.release)?;
+                    handle_macos_tests(args.release, MacosTestSuite::NoFusion)?;
                 }
                 CiTestType::GcpCudaRunner => {
                     run_gpu_autotune_tests("cuda", args.release)?;

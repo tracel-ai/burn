@@ -178,9 +178,14 @@ impl<'a> Roofline<'a> {
     /// floor and its percentage cannot be of two different bounds.
     fn held(&self, component: &Component) -> Option<Bounds> {
         let own = self.held_bounds.bounds(component)?;
-        let flops = (self.held_bounds.parts_bounds(component))
-            .map_or(own.flops, |parts| own.flops.max(parts.flops));
-        Some(Bounds { flops, ..own })
+        let parts = self.held_bounds.parts_bounds(component);
+        let flops = parts.map_or(own.flops, |parts| own.flops.max(parts.flops));
+        let fp4_flops = parts.map_or(own.fp4_flops, |parts| own.fp4_flops.max(parts.fp4_flops));
+        Some(Bounds {
+            flops,
+            fp4_flops,
+            ..own
+        })
     }
 
     /// Device time in `component`'s own kernels that no declaration beneath it

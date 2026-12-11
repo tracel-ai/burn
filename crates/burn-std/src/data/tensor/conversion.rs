@@ -10,9 +10,33 @@ use crate::{
     BoolStore, QuantScheme, QuantValue, QuantizedBytes, Reader, Writer, bf16, f16, flex32,
 };
 
-use super::{DataError, TensorData};
+use super::{DataError, TensorData, TensorReadError};
 
 impl TensorData {
+    /// Converts the sole element to `E` regardless of the tensor's rank.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TensorReadError::InvalidShape`] if the data does not contain exactly one element,
+    /// or [`TensorReadError::Data`] if the element cannot be read or converted.
+    pub fn try_into_scalar<E: Element>(self) -> Result<E, TensorReadError> {
+        let actual = self.num_elements();
+        if actual != 1 {
+            return Err(TensorReadError::InvalidShape {
+                expected: 1,
+                actual,
+            });
+        }
+
+        match self.try_into_vec_as::<E>()?.as_slice() {
+            [value] => Ok(*value),
+            values => Err(TensorReadError::InvalidShape {
+                expected: 1,
+                actual: values.len(),
+            }),
+        }
+    }
+
     /// Copies and converts the data to a [`Vec<E>`].
     ///
     /// By contract, this is equivalent to:
@@ -486,5 +510,47 @@ impl TensorData {
         }
 
         Ok(TensorData::new(out, self.shape))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scalar_read_converts_to_requested_element() {
+        let scalar = TensorData::from([3i32]).try_into_scalar::<u64>().unwrap();
+
+        assert_eq!(scalar, 3);
+    }
+
+    #[test]
+    fn scalar_read_rejects_multiple_elements() {
+        let error = TensorData::from([1i32, 2])
+            .try_into_scalar::<u64>()
+            .unwrap_err();
+
+        assert!(matches!(
+            error,
+            TensorReadError::InvalidShape {
+                expected: 1,
+                actual: 2
+            }
+        ));
+    }
+
+    #[test]
+    fn scalar_read_rejects_empty_data() {
+        let error = TensorData::from([0i32; 0])
+            .try_into_scalar::<u64>()
+            .unwrap_err();
+
+        assert!(matches!(
+            error,
+            TensorReadError::InvalidShape {
+                expected: 1,
+                actual: 0
+            }
+        ));
     }
 }

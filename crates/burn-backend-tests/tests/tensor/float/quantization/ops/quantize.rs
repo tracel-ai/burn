@@ -787,7 +787,8 @@ fn should_read_back_the_data_of_a_tensor_under_a_coarser_scale_for_each_row() {
 fn should_round_trip_mxfp4_factored_by_row() {
     let device = Default::default();
     let codes = [0.0f32, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
-    let rows = [0.37f32, 5.0, 0.002, 1.0];
+    // Keep each product of a row scale and an FP4 code exact in the f16 suite too.
+    let rows = [0.375f32, 5.0, 9.0 / 4096.0, 1.0];
     let values: Vec<f32> = (0..rows.len() * 64)
         .map(|i| {
             let (row, col) = (i / 64, i % 64);

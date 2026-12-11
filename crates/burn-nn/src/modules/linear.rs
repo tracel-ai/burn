@@ -132,6 +132,7 @@ impl Linear {
                 + bounds::optional_parameter(&self.bias),
             write: rows * d_output * input.dtype().size() as u64,
             flops: 2 * rows * d_input * d_output,
+            fp4_flops: 0,
         }
     }
 
@@ -210,6 +211,7 @@ mod tests {
                 read: (2 * 5 * 3 + 3 * 4 + 4) * 4,
                 write: 2 * 5 * 4 * 4,
                 flops: 2 * 2 * 5 * 3 * 4,
+                fp4_flops: 0,
             })
         );
     }
