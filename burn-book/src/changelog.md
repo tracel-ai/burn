@@ -404,9 +404,10 @@ Reports also include the measured cost of a kernel launch.
   The measurement file is version 12.
   **Breaking:** `PerMember::member_count` is removed, `MemberTime` is no longer `Copy`, and
   `CollectiveTime` and `MemberTime` gain a field. Add `origin: CollectiveOrigin::Untagged` and
-  `members: vec![member]` (the member indices on that lane) to existing struct literals, replace `member_count` with the sum of the
-  lanes' `members.len()`, and clone a `MemberTime` where it was copied. Rerun measurements saved
-  with version 10 or earlier to read them with this release's reader.
+  `members: vec![member]` (the member indices on that lane) to existing struct literals, replace
+  `member_count` with the sum of the lanes' `members.len()`, and clone a `MemberTime` where it was
+  copied. Rerun measurements saved with version 11 or earlier to read them with the version 12
+  reader.
 
 #### External backends
 
