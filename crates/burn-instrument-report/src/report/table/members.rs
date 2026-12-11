@@ -41,11 +41,16 @@ impl Display for Members<'_, '_> {
                 "members", "—"
             );
         }
-        for (index, member) in per_member.members.iter().enumerate() {
+        for member in &per_member.members {
+            let named: Vec<String> = member.members.iter().map(usize::to_string).collect();
+            let label = match member.members.len() {
+                1 => format!("member {}", named[0]),
+                _ => format!("members {}", named.join(", ")),
+            };
             writeln!(
                 f,
                 "  {:<width$} {:>8} ms   on device, {} ms idle in the instrumented run",
-                format!("member {index}"),
+                label,
                 Millis(member.on_device),
                 Millis(member.idle),
             )?;

@@ -184,8 +184,12 @@ impl Timeline {
             .sort_by_key(|window| (window.ran_on, window.start));
         let mut idle = Vec::with_capacity(self.windows.len());
         let mut per_member = self.members.timed_apart().then(|| PerMember {
-            members: vec![MemberTime::default(); self.members.count()],
-            member_count: self.members.named(),
+            members: (0..self.members.count())
+                .map(|lane| MemberTime {
+                    members: self.members.on_lane(lane).to_vec(),
+                    ..MemberTime::default()
+                })
+                .collect(),
             schedule: self.members.schedule(),
             off_members: Duration::ZERO,
             collectives: Vec::new(),
@@ -323,15 +327,16 @@ mod tests {
             Some(PerMember {
                 members: vec![
                     MemberTime {
+                        members: vec![0],
                         on_device: micros(20),
                         idle: micros(20),
                     },
                     MemberTime {
+                        members: vec![1],
                         on_device: micros(35),
                         idle: micros(5),
                     },
                 ],
-                member_count: 2,
                 schedule: MemberSchedule::Concurrent,
                 off_members: micros(16),
                 collectives: Vec::new(),
@@ -340,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn two_members_on_one_device_share_its_lane_and_are_both_counted() {
+    fn members_on_one_device_share_a_lane() {
         let [first, second] =
             [1, 2].map(|index_id| ServiceId::of::<()>(DeviceId::new(0, index_id)));
         let timeline = Timeline::new(
@@ -349,13 +354,17 @@ mod tests {
         );
 
         let per_member = timeline.settle().per_member.expect("two lanes");
-        assert_eq!(per_member.members.len(), 2);
-        assert_eq!(per_member.member_count, 3);
+        let lanes: Vec<_> = per_member
+            .members
+            .iter()
+            .map(|lane| &lane.members)
+            .collect();
+        assert_eq!(lanes, [&vec![0, 1], &vec![2]]);
     }
 
     /// `[GPU 0, GPU 0]`: one lane, and still two members working at once.
     #[test]
-    fn two_members_on_one_device_keep_their_schedule_and_count() {
+    fn two_members_on_one_device_keep_their_schedule_and_lane() {
         let epoch = Instant::now();
         let device = ServiceId::of::<()>(DeviceId::new(0, 1));
         let mut timeline = Timeline::new(
@@ -368,8 +377,8 @@ mod tests {
 
         let per_member = timeline.settle().per_member.expect("two members");
         assert_eq!(per_member.schedule, MemberSchedule::Concurrent);
-        assert_eq!(per_member.member_count, 2);
         assert_eq!(per_member.members.len(), 1);
+        assert_eq!(per_member.members[0].members, [0, 1]);
         assert_eq!(per_member.members[0].on_device, micros(100));
     }
 
@@ -414,10 +423,12 @@ mod tests {
             settled.per_member.map(|per_member| per_member.members),
             Some(vec![
                 MemberTime {
+                    members: vec![0],
                     on_device: micros(20),
                     idle: micros(110),
                 },
                 MemberTime {
+                    members: vec![1],
                     on_device: micros(10),
                     idle: Duration::ZERO,
                 },

@@ -39,7 +39,7 @@ use cubecl::logging::{
 };
 use cubecl::profile::{ProfileDuration, TimingMethod};
 
-use super::collective_ledger::CollectiveLedger;
+use super::collective_ledger::{CollectiveLedger, SettledCollectives};
 use super::component_tree::ComponentTree;
 use super::cursor::{Attribution, LaunchCursor};
 use super::devices::DeviceList;
@@ -49,7 +49,7 @@ use super::origins::{BlockOrigin, OperationId, OperationOrigins};
 use super::pricing::Floors;
 use super::timing::{ReadTiming, Timeline, Timings, UnreadTiming};
 use super::watching::Watching;
-use crate::breakdown::{Breakdown, CollectiveTime, PerMember};
+use crate::breakdown::{Breakdown, PerMember};
 use crate::{ComponentObserver, Declaration};
 
 /// Records a run's events into its component tree.
@@ -273,7 +273,12 @@ impl ExecutionObserver for RunRecorder {
     fn observe(&self, execution: &Execution) {
         match execution.kind {
             ExecutionKind::Kernel { name, .. } => self.count_launch(name),
-            _ => self.locked().collectives.issued(execution, &self.members),
+            _ => {
+                let attribution = LaunchCursor::current();
+                self.locked()
+                    .collectives
+                    .issued(execution, &self.members, attribution)
+            }
         }
     }
 
@@ -385,7 +390,7 @@ impl State {
         read: Vec<ReadTiming>,
         epoch: Instant,
         members: &MemberList,
-        collectives: Vec<CollectiveTime>,
+        collectives: Vec<SettledCollectives>,
         reshardings: Vec<ReshardingTally>,
     ) {
         let mut timeline = Timeline::new(epoch, members.clone());
@@ -407,6 +412,12 @@ impl State {
         for (attribution, idle) in settled.idle {
             self.tree.charge_idle(attribution, idle);
         }
+        let collectives = (collectives.into_iter())
+            .map(|settled| {
+                let origin = self.tree.origin_of(settled.attribution);
+                settled.into_row(origin)
+            })
+            .collect();
         self.per_member = settled.per_member.map(|per_member| PerMember {
             collectives,
             ..per_member
@@ -457,8 +468,10 @@ mod tests {
 
     use super::super::test_observation::minted;
     use super::*;
+    use crate::ComponentPath;
     use crate::breakdown::{
-        CollectiveMemberTime, CollectivePath, Component, MemberSchedule, MemberTime, Unplaced,
+        CollectiveMemberTime, CollectiveOrigin, CollectivePath, Component, MemberSchedule,
+        MemberTime, Unplaced,
     };
 
     /// A launch on the thread driving the model lands under the component that
@@ -665,6 +678,72 @@ mod tests {
         );
     }
 
+    /// The same collective issued under two components and under none is three rows, as the
+    /// same kernel is.
+    #[test]
+    fn collectives_are_counted_apart_per_origin() {
+        let [first, second, third, fourth] = minted();
+        let recorder = sharded();
+        for (label, id) in [("attention", first), ("feed forward", second)] {
+            recorder.enter(declared(label));
+            recorder.issue(id, None, all_reduce(4096, native()));
+            recorder.exit();
+        }
+        recorder.issue(third, None, all_reduce(4096, native()));
+        recorder.enter(declared("attention"));
+        recorder.issue(fourth, None, all_reduce(4096, native()));
+        recorder.exit();
+
+        recorder.end_run();
+        let rows: Vec<_> = (recorder.collectives().into_iter())
+            .map(|row| (row.origin, row.count))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (
+                    CollectiveOrigin::Component(ComponentPath::new(["attention"])),
+                    2
+                ),
+                (
+                    CollectiveOrigin::Component(ComponentPath::new(["feed forward"])),
+                    1
+                ),
+                (CollectiveOrigin::Untagged, 1),
+            ]
+        );
+    }
+
+    /// A collective is where its thread was when the runtime observed it. Its part, observed
+    /// later on a worker the cursor never reached, moves nothing, and still counts to it. This is
+    /// the test that tells capture at issue from capture at the part.
+    #[test]
+    fn a_collective_is_placed_where_it_was_issued() {
+        let [collective, part_0, wait_0] = minted();
+        let recorder = std::sync::Arc::new(sharded());
+        recorder.enter(declared("block"));
+        recorder.enter(declared("attention"));
+        recorder.issue(collective, None, all_reduce(4096, native()));
+        recorder.exit();
+        recorder.exit();
+
+        let elsewhere = std::sync::Arc::clone(&recorder);
+        std::thread::spawn(move || {
+            elsewhere.share(part_0, collective, part(0), 30);
+            elsewhere.share(wait_0, collective, wait(0, WaitTarget::Part(part_0)), 10);
+        })
+        .join()
+        .expect("the other thread ran");
+
+        recorder.end_run();
+        let [row] = recorder.collectives().try_into().expect("one row");
+        assert_eq!(
+            row.origin,
+            CollectiveOrigin::Component(ComponentPath::new(["block", "attention"]))
+        );
+        assert_eq!(row.members[0], member_time(30, 10));
+    }
+
     /// A kernel is on the member whose device its place names, whichever thread launched it,
     /// and one on a device that is no member's is on none: in each member's totals, and in the
     /// part of the kernel's own time each member ran.
@@ -687,7 +766,13 @@ mod tests {
         recorder.end_run();
         let breakdown = recorder.breakdown();
         let per_member = breakdown.per_member.expect("two members");
-        assert_eq!(per_member.members[0], MemberTime::default());
+        assert_eq!(
+            per_member.members[0],
+            MemberTime {
+                members: vec![0],
+                ..MemberTime::default()
+            }
+        );
         assert_eq!(per_member.members[1].on_device, Duration::from_micros(9));
         assert_eq!(per_member.off_members, Duration::from_micros(4));
         let matmul = &breakdown.untagged[0];
