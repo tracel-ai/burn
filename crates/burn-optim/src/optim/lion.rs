@@ -66,10 +66,6 @@ impl LionConfig {
 impl Optimizer for Lion {
     type State<const D: usize> = LionState<D>;
 
-    fn checkpoint_precision(&self) -> Option<crate::ComputePrecision> {
-        Some(crate::ComputePrecision::Input)
-    }
-
     fn step<const D: usize>(
         &self,
         lr: LearningRate,

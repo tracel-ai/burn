@@ -37,22 +37,24 @@ fn checkpoint_preserves_master_and_moments_on_f16_default_device() {
     let bytes = original.into_bytes().unwrap();
     let mut restored = create().from_bytes(bytes.clone()).unwrap();
 
-    // A checked resume must retain the master. Importing into bare AdamW discards it.
+    // A checked resume must account for the saved master.
     let error = adamw.init().from_bytes(bytes.clone()).err().unwrap();
     assert!(
         error.to_string().contains("__precision.weight_aux"),
         "{error}"
     );
-    let mut bare = adamw
-        .init()
+    // Import without the master. The destination storage policy converts the BF16
+    // moments for its F16 update and writes them back in F16.
+    let direct = OptimizerPrecision::new(FloatDType::F16).with_state_storage(FloatDType::F16);
+    let mut direct = ModuleOptimizer::with_precision(adamw.build(), direct)
         .load_record(burn_optim::OptimizerRecord::from_bytes(bytes).unwrap());
     let mut grads = GradientsParams::new();
     grads.register(param.id, Tensor::<1>::from_data([0.125], &device));
-    let updated = bare.step(0.125, param.clone(), grads);
+    let updated = direct.step(0.125, param.clone(), grads);
     assert!(updated.val().into_scalar::<f32>() < 1.0);
-    let bare_bytes = bare.into_bytes().unwrap();
+    let direct_bytes = direct.into_bytes().unwrap();
     // The ordinary record stores the optional AMSGrad maximum as a plain tensor leaf.
-    let imported = create().from_bytes(bare_bytes.clone()).unwrap();
+    let imported = create().from_bytes(direct_bytes.clone()).unwrap();
     let imported = Reader::from_bytes(imported.into_bytes().unwrap()).unwrap();
     let maximum = imported
         .tensor_names()
@@ -60,12 +62,12 @@ fn checkpoint_preserves_master_and_moments_on_f16_default_device() {
         .find(|name| name.ends_with(".max_moment_2"))
         .unwrap();
     assert!(!imported.scalars().contains_key(maximum));
-    let bare = Reader::from_bytes(bare_bytes)
+    let tensors = Reader::from_bytes(direct_bytes)
         .unwrap()
         .into_tensors()
         .unwrap();
-    assert_eq!(bare.len(), 3);
-    assert!(bare.iter().all(|tensor| tensor.dtype == DType::F16));
+    assert_eq!(tensors.len(), 3);
+    assert!(tensors.iter().all(|tensor| tensor.dtype == DType::F16));
 
     let saved = Reader::from_bytes(restored.into_bytes().unwrap())
         .unwrap()

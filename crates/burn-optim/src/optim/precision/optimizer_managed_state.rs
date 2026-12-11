@@ -10,8 +10,6 @@ pub struct OptimizerManagedState;
 impl<O: Optimizer> OptimizerStateStorage<O> for OptimizerManagedState {
     type Stored<const D: usize> = O::State<D>;
 
-    const PRESERVES_NATIVE_STATE: bool = true;
-
     fn store<const D: usize>(&self, state: O::State<D>) -> Self::Stored<D> {
         state
     }

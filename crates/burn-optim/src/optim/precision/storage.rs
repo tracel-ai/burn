@@ -12,10 +12,6 @@ pub trait OptimizerStateStorage<O: Optimizer>: Clone + Send + Sync + 'static {
     /// Checkpointable representation for a parameter of rank `D`. An empty record resumes as `None`.
     type Stored<const D: usize>: Clone + RecordState;
 
-    /// Whether the optimizer's own checkpoint reader also applies to these statistics.
-    /// Storage policies with their own decoder read tensors in their recorded representation.
-    const PRESERVES_NATIVE_STATE: bool = false;
-
     /// Encode statistics on the update device after the equation produces the parameter update.
     fn store<const D: usize>(&self, state: O::State<D>) -> Self::Stored<D>;
 

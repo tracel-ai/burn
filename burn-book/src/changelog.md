@@ -1454,7 +1454,7 @@ For example, update custom progress logger implementations:
 
 - Use `ModuleOptimizer::with_precision(optimizer, policy)` to choose the update dtype, keep
   master weights, and store optimizer statistics in lower precision per parameter group. See [Optimizer precision](./building-blocks/optimizer.md#optimizer-precision).
-- Checkpoint resume now reports incompatible optimizer state. Use `load_record` for partial imports.
+- Optimizer checkpoints preserve saved tensor dtypes and check record structure on resume. Use `load_record` for partial imports.
 
 #### Optimizer-step metrics
 

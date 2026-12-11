@@ -1,6 +1,5 @@
 mod accumulator;
 mod adam;
-mod compute;
 mod config;
 mod device_mapper;
 mod mappable;
@@ -18,7 +17,6 @@ pub use statistic::StatisticCodec;
 pub use storage::*;
 pub use weight::{DirectWeights, FullMasterWeights, WeightStorage};
 
-pub use compute::ComputePrecision;
 pub use config::*;
 pub(crate) use device_mapper::move_state;
 pub use mappable::*;

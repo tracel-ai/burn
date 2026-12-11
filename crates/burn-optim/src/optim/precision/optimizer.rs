@@ -26,16 +26,6 @@ impl<O: Optimizer, S: OptimizerStateStorage<O>, W: WeightStorage> Optimizer
 {
     type State<const D: usize> = PrecisionState<S::Stored<D>, W::Auxiliary<D>>;
 
-    fn checkpoint_precision(&self) -> Option<crate::ComputePrecision> {
-        if S::PRESERVES_NATIVE_STATE {
-            self.optimizer
-                .checkpoint_precision()
-                .map(|precision| crate::ComputePrecision::Fixed(precision.dtype(self.compute)))
-        } else {
-            None
-        }
-    }
-
     fn step<const D: usize>(
         &self,
         lr: LearningRate,
@@ -178,16 +168,40 @@ mod tests {
                 .keys()
                 .all(|key| !key.contains(".__precision."))
         );
-        let fixed = ModuleOptimizer::with_precision(lion.clone(), DIRECT);
-        let error = fixed.try_load_record(optim.to_record()).err().unwrap();
-        assert!(error.to_string().contains(".momentum"), "{error}");
-        let mut imported = ModuleOptimizer::from(lion).load_record(record);
-        let with_momentum = update(&mut imported, param.clone(), 1.0, 0.0);
-        assert_eq!(with_momentum.val().into_scalar::<f32>(), -2.0);
+        let mut restored = ModuleOptimizer::with_precision(lion, policy)
+            .try_load_record(record)
+            .unwrap();
         // BF16 rounds the stored momentum from 0.5015 to 0.5. These give
         // opposite signs when interpolated with the next gradient.
-        let param = update(&mut optim, param, 1.0, -0.50075);
+        let param = update(&mut restored, param, 1.0, -0.50075);
         assert_eq!(param.val().into_scalar::<f32>(), 0.0);
+    }
+
+    #[test]
+    fn restoring_lion_momentum_preserves_its_saved_dtype() {
+        use crate::{DynOptimizer, StateSink, StateSource};
+
+        let device = Device::default();
+        let saved = Tensor::<1>::from_floats([0.5], &device)
+            .cast(FloatDType::BF16)
+            .into_data();
+        let mut source = StateSource::default();
+        source.insert_tensor("7.momentum".into(), saved.clone());
+
+        let optimizer = DIRECT.apply_to(LionConfig::new().build());
+        assert!(
+            optimizer
+                .state_validate(1, "7", &mut source.metadata_only())
+                .is_some()
+        );
+        let state = optimizer
+            .state_unflatten(1, "7", &mut source, &device)
+            .unwrap();
+        let mut restored = StateSink::default();
+        optimizer.state_flatten("7", &state, &mut restored);
+        let data = &restored.tensors[0].1;
+        assert_eq!(data.dtype(), DType::BF16);
+        assert_eq!(data.as_bytes(), saved.as_bytes());
     }
 
     #[test]

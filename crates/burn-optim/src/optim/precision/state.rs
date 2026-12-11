@@ -41,7 +41,7 @@ fn read_precision_state<S, A>(
 ) -> Option<PrecisionState<S, A>> {
     let path = join_path(prefix, WEIGHT_AUX_KEY);
     let auxiliary = if src.has_record(&path) {
-        Some(src.with_native_tensors(|src| read_auxiliary(&path, src))?)
+        Some(read_auxiliary(&path, src)?)
     } else {
         None
     };

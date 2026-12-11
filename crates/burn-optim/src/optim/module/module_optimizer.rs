@@ -16,7 +16,7 @@ use alloc::sync::Arc;
 use alloc::{vec, vec::Vec};
 use burn::module::{Module, ModuleMapper, Param, ParamId};
 use burn::store::RecordError;
-use burn::tensor::{Bytes, DType, Device, FloatDType, Tensor};
+use burn::tensor::{Bytes, Device, FloatDType, Tensor};
 use hashbrown::HashMap;
 
 /// Scalar key (per parameter) under which the parameter's state rank is persisted.
@@ -221,13 +221,13 @@ impl ModuleOptimizer {
     ///
     /// # Assumptions
     ///
-    /// When resuming from a checkpoint, each update device supports the recorded numeric dtypes
-    /// for the parameter states it restores.
+    /// On resume, the update device must support the saved dtypes. The optimizer or its
+    /// storage policy must be able to use the saved statistics with the update operands.
     ///
     /// # Panics
     ///
     /// Panics if `GlobalNorm` receives a quantized parameter gradient or if a checked checkpoint
-    /// is incompatible with the parameter's rank, its update dtype, or its state reader.
+    /// is incompatible with the parameter's rank or its state reader.
     pub fn step<M: Module>(
         &mut self,
         lr_module: impl Into<ModuleLearningRate>,
@@ -249,7 +249,7 @@ impl ModuleOptimizer {
     /// # Panics
     ///
     /// Panics if `GlobalNorm` receives a quantized gradient contribution or if a checked checkpoint
-    /// is incompatible with the parameter's rank, its update dtype, or its state reader.
+    /// is incompatible with the parameter's rank or its state reader.
     pub fn step_multi<M: Module>(
         &mut self,
         lr_module: impl Into<ModuleLearningRate>,
@@ -307,9 +307,8 @@ impl ModuleOptimizer {
     /// Stage compatible parameter states for their next update, without acquiring a device.
     ///
     /// Parameters whose state cannot be reconstructed start with fresh statistics. A bare
-    /// optimizer discards auxiliary weights. Built-in optimizers import compatible floating
-    /// and native quantized statistics in the parameter's update dtype. Custom optimizers
-    /// preserve their stored representation by default. A record without rank metadata uses
+    /// optimizer reads its statistics in their saved dtypes and ignores auxiliary weights
+    /// when the parameter is updated. A record without rank metadata uses
     /// the live parameter's rank on its first update. Use [`Self::try_load_record`] for checked resume.
     pub fn load_record(mut self, record: OptimizerRecord) -> Self {
         self.restore_record(record, false)
@@ -326,8 +325,8 @@ impl ModuleOptimizer {
     ///
     /// Returns a validation error for incompatible record structure. Manually implemented state
     /// readers without a metadata validator are checked when their state is first reconstructed.
-    /// For optimizers that require a parameter-dependent float dtype, that dtype is also
-    /// checked on the parameter's first update.
+    /// Tensor dtypes are preserved. The optimizer and its storage policy must support
+    /// the saved representation when the parameter is updated.
     /// Use [`Self::load_record`] to import compatible statistics from another storage policy.
     pub fn try_load_record(mut self, record: OptimizerRecord) -> Result<Self, RecordError> {
         self.restore_record(record, true)?;
@@ -529,7 +528,6 @@ impl ModuleOptimizerMapper<'_> {
         &mut self,
         id: ParamId,
         device: &Device,
-        param: &Tensor<D>,
     ) -> Option<(usize, DynState)> {
         let context = self.states.remove(&id)?;
         let group_index = context.group_index;
@@ -552,10 +550,6 @@ impl ModuleOptimizerMapper<'_> {
                 }
                 let prefix = id.val().to_string();
                 let mut source = Arc::unwrap_or_clone(source);
-                source.set_parameter_dtype(match param.dtype() {
-                    DType::QFloat(_) => device.settings().float_dtype,
-                    dtype => dtype.into(),
-                });
                 if checked {
                     source.check_fields();
                 }
@@ -600,7 +594,7 @@ impl ModuleMapper for ModuleOptimizerMapper<'_> {
             };
 
             let path = self.path.join(".");
-            let (group_index, state) = match self.prepare_state(id, &device, &tensor) {
+            let (group_index, state) = match self.prepare_state::<D>(id, &device) {
                 Some((group_index, state)) => (group_index, Some(state)),
                 // An incomplete record follows the same group selection as a new parameter.
                 None => (matching_group(self.optimizer_groups, id, Some(&path)), None),

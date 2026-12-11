@@ -60,10 +60,6 @@ pub struct AdamRecord<Component: StateMappable> {
 impl Optimizer for Adam {
     type State<const D: usize> = AdamState<D>;
 
-    fn checkpoint_precision(&self) -> Option<crate::ComputePrecision> {
-        Some(crate::ComputePrecision::Input)
-    }
-
     fn step<const D: usize>(
         &self,
         lr: LearningRate,

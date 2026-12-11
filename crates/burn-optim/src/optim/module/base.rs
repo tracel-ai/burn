@@ -20,13 +20,6 @@ pub trait Optimizer: Send + Sync + Clone + 'static {
     /// decomposed into named tensors and scalars for the burnpack format.
     type State<const D: usize>: Clone + RecordState;
 
-    /// Precision for floating-point statistics restored from a checkpoint. By default, the
-    /// optimizer reads its own stored representation, including native quantized tensors.
-    /// Return a compute precision when the update expects ordinary floating-point statistics.
-    fn checkpoint_precision(&self) -> Option<crate::ComputePrecision> {
-        None
-    }
-
     /// The optimizer step is performed for one tensor at a time with its gradient and state.
     ///
     /// Note that the state is passed as parameter, so implementations don't have to handle
@@ -223,7 +216,6 @@ impl<O: Optimizer> DynOptimizer for O {
         src: &mut StateSource,
         device: &Device,
     ) -> Option<DynState> {
-        src.set_compute_precision(self.checkpoint_precision());
         dispatch_rank!(rank, D => {
             let state = <O::State<D> as RecordState>::state_unflatten(prefix, src, device)?;
             Some(DynState::create(state, D))
@@ -231,7 +223,6 @@ impl<O: Optimizer> DynOptimizer for O {
     }
 
     fn state_validate(&self, rank: usize, prefix: &str, src: &mut StateSource) -> Option<()> {
-        src.set_compute_precision(self.checkpoint_precision());
         dispatch_rank!(rank, D => {
             <O::State<D> as RecordState>::state_validate(prefix, src)
         }, _ => None)

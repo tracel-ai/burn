@@ -17,7 +17,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use burn_core::tensor::{
-    DType, Device, FloatDType, Tensor, TensorData,
+    DType, Device, Tensor, TensorData,
     kind::{Basic, Kind},
 };
 use burn_pack::Scalar;
@@ -71,8 +71,6 @@ impl StateSink {
 /// scalars are looked up by name and left in place.
 #[derive(Clone, Default, Debug)]
 pub struct StateSource {
-    parameter_dtype: Option<FloatDType>,
-    compute_precision: Option<crate::ComputePrecision>,
     checked: bool,
     invalid_field: Option<String>,
     tensors: BTreeMap<String, RecordedTensor>,
@@ -241,21 +239,6 @@ impl StateSource {
             .map(String::as_str)
     }
 
-    pub(crate) fn set_parameter_dtype(&mut self, dtype: FloatDType) {
-        self.parameter_dtype = Some(dtype);
-    }
-
-    pub(crate) fn set_compute_precision(&mut self, precision: Option<crate::ComputePrecision>) {
-        self.compute_precision = precision;
-    }
-
-    pub(crate) fn with_native_tensors<T>(&mut self, load: impl FnOnce(&mut Self) -> T) -> T {
-        let precision = self.compute_precision.take();
-        let value = load(self);
-        self.compute_precision = precision;
-        value
-    }
-
     /// Reconstruct a tensor leaf from its recorded representation.
     pub fn restore_tensor<const D: usize, K: Basic>(
         &mut self,
@@ -265,18 +248,6 @@ impl StateSource {
     ) -> Option<Tensor<D, K>> {
         let data = self.read_tensor::<D, K>(prefix, leaf)?.into_data()?;
         let dtype = data.dtype();
-        if let Some(precision) = self.compute_precision
-            && K::KIND == Kind::Float
-        {
-            let input = self.parameter_dtype.unwrap_or_else(|| match dtype {
-                DType::QFloat(_) => device.settings().float_dtype,
-                _ => dtype.into(),
-            });
-            let target = precision.dtype(input);
-            // Native quantized data stays quantized on upload and needs an explicit cast.
-            let tensor = Tensor::<D>::from_data(data, (device, target.into())).cast(target);
-            return Some(Tensor::from_bridge(tensor.into_bridge()));
-        }
         Some(Tensor::from_data(data, (device, dtype)))
     }
 
@@ -288,14 +259,7 @@ impl StateSource {
         let tensor = self.tensors.remove(&join_path(prefix, leaf))?;
         let (rank, dtype) = tensor.metadata();
         let kind_matches = match K::KIND {
-            Kind::Float => match (self.compute_precision, dtype) {
-                (Some(_), DType::QFloat(_)) => !self.checked,
-                (None, DType::QFloat(_)) => true,
-                (Some(precision), dtype) if self.checked && dtype.is_float() => precision
-                    .known_dtype(self.parameter_dtype)
-                    .is_none_or(|target| dtype == DType::from(target)),
-                (_, dtype) => dtype.is_float(),
-            },
+            Kind::Float => dtype.is_float() || matches!(dtype, DType::QFloat(_)),
             Kind::Int => dtype.is_int() || dtype.is_uint(),
             Kind::Bool => dtype.is_bool(),
         };

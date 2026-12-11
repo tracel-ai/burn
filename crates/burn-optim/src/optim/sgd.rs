@@ -56,10 +56,6 @@ impl SgdConfig {
 impl Optimizer for Sgd {
     type State<const D: usize> = SgdState<D>;
 
-    fn checkpoint_precision(&self) -> Option<crate::ComputePrecision> {
-        Some(crate::ComputePrecision::Input)
-    }
-
     fn step<const D: usize>(
         &self,
         lr: LearningRate,

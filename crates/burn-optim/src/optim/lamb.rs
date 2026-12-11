@@ -63,10 +63,6 @@ pub struct LambState<const D: usize> {
 impl Optimizer for Lamb {
     type State<const D: usize> = LambState<D>;
 
-    fn checkpoint_precision(&self) -> Option<crate::ComputePrecision> {
-        Some(crate::ComputePrecision::Input)
-    }
-
     fn step<const D: usize>(
         &self,
         lr: LearningRate,

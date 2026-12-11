@@ -2,12 +2,12 @@ use burn_core as burn;
 
 use burn::{
     config::Config,
-    tensor::{Device, Tensor},
+    tensor::{DType, Device, FloatDType, Tensor},
 };
 
 use crate::{LearningRate, RecordState, StateSink, StateSource, join_path};
 
-use super::{ModuleOptimizer, Optimizer, precision::ComputePrecision};
+use super::{ModuleOptimizer, Optimizer};
 
 #[cfg(not(feature = "std"))]
 #[allow(unused_imports)]
@@ -56,7 +56,7 @@ pub struct AdafactorConfig {
 /// Configured by [`AdafactorConfig`].
 #[derive(Clone)]
 pub struct Adafactor {
-    compute: ComputePrecision,
+    promote_half: bool,
     epsilon_1: f32,
     epsilon_2: f32,
     clip_threshold: f32,
@@ -163,7 +163,7 @@ impl AdafactorConfig {
         );
 
         Adafactor {
-            compute: ComputePrecision::PromoteHalf,
+            promote_half: true,
             epsilon_1: self.epsilon_1,
             epsilon_2: self.epsilon_2,
             clip_threshold: self.clip_threshold,
@@ -183,10 +183,6 @@ impl AdafactorConfig {
 impl Optimizer for Adafactor {
     type State<const D: usize> = AdafactorState<D>;
 
-    fn checkpoint_precision(&self) -> Option<crate::ComputePrecision> {
-        Some(self.compute)
-    }
-
     fn step<const D: usize>(
         &self,
         lr: LearningRate,
@@ -194,14 +190,22 @@ impl Optimizer for Adafactor {
         grad: Tensor<D>,
         state: Option<Self::State<D>>,
     ) -> (Tensor<D>, Option<Self::State<D>>) {
-        let (tensor, state) = self.compute.apply(tensor, grad, |tensor, grad| {
-            self.update(lr, tensor, grad, state)
-        });
-        (tensor, Some(state))
+        let dtype = tensor.dtype();
+        if self.promote_half && matches!(dtype, DType::F16 | DType::BF16) {
+            let (updated, state) = self.update(
+                lr,
+                tensor.cast(FloatDType::F32),
+                grad.cast(FloatDType::F32),
+                state,
+            );
+            return (updated.cast(dtype), Some(state));
+        }
+        let (updated, state) = self.update(lr, tensor, grad, state);
+        (updated, Some(state))
     }
 
     fn without_default_precision(mut self) -> Self {
-        self.compute = ComputePrecision::Input;
+        self.promote_half = false;
         self
     }
 

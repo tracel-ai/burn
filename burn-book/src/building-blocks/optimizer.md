@@ -332,13 +332,12 @@ Resume from a matching model checkpoint with the same group definitions and stor
 Checkpoints persist the stored tensors in their actual dtypes and include any master weights.
 The update device must support these representations. Float and native quantized tensor mappers
 preserve the original record names, so an ordinary checkpoint can seed their statistics and
-the model can supply the initial master. When changing a built-in optimizer’s compute dtype
-with default state storage, use `load_record` to convert compatible statistics. Checked resume
-requires their saved dtype to match the update dtype. Importing into a bare optimizer also
-discards auxiliary weights. Burn's built-in optimizers read compatible floating statistics in
-the parameter's update dtype, decoding native quantized tensors on import. A custom optimizer receives its native tensor dtypes by default.
-A parameter whose expected floating statistic contains custom integer codes starts fresh when the
-receiving optimizer lacks its decoder.
+the model can supply the initial master. Both checked resume and partial imports restore tensors
+in their saved dtypes. A configured storage codec decodes its statistics into the compute dtype
+at the next update. With optimizer-managed state, the optimizer receives the saved representation
+directly. Changing precision policies can therefore cause a dtype mismatch at the next update.
+With a partial import, a parameter whose floating statistic contains unrecognized integer codes
+starts fresh.
 For a custom codec, include any scales, layout information, and format version needed to
 interpret its payload in its checkpoint record. Give a transformed statistic a distinct record
 field or validate its format identifier on load. A bare optimizer will interpret an ordinary
