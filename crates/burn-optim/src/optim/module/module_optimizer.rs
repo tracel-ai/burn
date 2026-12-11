@@ -304,12 +304,15 @@ impl ModuleOptimizer {
         }
     }
 
-    /// Stage compatible parameter states for their next update, without acquiring a device.
+    /// Reuse compatible per-parameter state from a partial record.
     ///
-    /// Parameters whose state cannot be reconstructed start with fresh statistics. A bare
-    /// optimizer reads its statistics in their saved dtypes and ignores auxiliary weights
-    /// when the parameter is updated. A record without rank metadata uses
-    /// the live parameter's rank on its first update. Use [`Self::try_load_record`] for checked resume.
+    /// Each parameter's first update restores its statistics in their saved dtypes. A parameter
+    /// whose state cannot be reconstructed starts with fresh statistics. If rank metadata is
+    /// absent, the reader uses the live parameter's rank.
+    ///
+    /// Migration between storage policies is unsupported. Saving before a parameter receives
+    /// a gradient copies its staged record as supplied, including any auxiliary weights.
+    /// Use [`Self::try_load_record`] for checked training resume.
     pub fn load_record(mut self, record: OptimizerRecord) -> Self {
         self.restore_record(record, false)
             .expect("permissive optimizer loading skips incompatible states");
@@ -318,16 +321,15 @@ impl ModuleOptimizer {
 
     /// Check and stage optimizer state without acquiring a device.
     ///
-    /// Each parameter's state is restored directly on its first update device, which must support
-    /// the recorded representations. Codecs with identical layouts must agree on their contents.
+    /// Resume with the matching model checkpoint, parameter groups, optimizer, and precision
+    /// policy for each group. The first update restores each parameter's state on its update
+    /// device in the saved dtypes. The device and storage policy must support that representation.
     ///
     /// # Errors
     ///
-    /// Returns a validation error for incompatible record structure. Manually implemented state
-    /// readers without a metadata validator are checked when their state is first reconstructed.
-    /// Tensor dtypes are preserved. The optimizer and its storage policy must support
-    /// the saved representation when the parameter is updated.
-    /// Use [`Self::load_record`] to import compatible statistics from another storage policy.
+    /// Returns a validation error for incompatible record structure. Codecs that use the same
+    /// fields must agree on their meaning. Manual readers can defer validation until the first
+    /// update. Use [`Self::load_record`] to reuse compatible state from a partial record.
     pub fn try_load_record(mut self, record: OptimizerRecord) -> Result<Self, RecordError> {
         self.restore_record(record, true)?;
         Ok(self)

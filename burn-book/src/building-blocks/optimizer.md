@@ -328,16 +328,11 @@ let precision = OptimizerPrecision::new(FloatDType::F32).with_master_weights();
 let optimizer = ModuleOptimizer::with_precision(my_optimizer, precision);
 ```
 
-Resume from a matching model checkpoint with the same group definitions and storage policy.
-Checkpoints persist the stored tensors in their actual dtypes and include any master weights.
-The update device must support these representations. Float and native quantized tensor mappers
-preserve the original record names, so an ordinary checkpoint can seed their statistics and
-the model can supply the initial master. Both checked resume and partial imports restore tensors
-in their saved dtypes. A configured storage codec decodes its statistics into the compute dtype
-at the next update. With optimizer-managed state, the optimizer receives the saved representation
-directly. Changing precision policies can therefore cause a dtype mismatch at the next update.
-With a partial import, a parameter whose floating statistic contains unrecognized integer codes
-starts fresh.
+Both checked resume and partial imports restore tensors in their saved dtypes. A configured
+storage codec decodes its statistics into the compute dtype at the next update. With
+optimizer-managed state, the optimizer receives the saved representation directly. An update
+can fail if its arithmetic requires different dtypes.
+
 For a custom codec, include any scales, layout information, and format version needed to
 interpret its payload in its checkpoint record. Give a transformed statistic a distinct record
 field or validate its format identifier on load. A bare optimizer will interpret an ordinary
@@ -377,12 +372,19 @@ optimizer state is restored directly on the device that applies its first update
 device must support the recorded representation. A new checkpoint includes any state still
 waiting for an update. The `Learner` handles checkpoints when checkpointers are enabled.
 
-Use `ModuleOptimizer::try_load_record` to check an in-memory record before resuming. The file and
-byte loaders also check the record. Optional components are identified by their saved tensors
-and scalars. A wholly absent component resumes as `None`. If any of its fields are present,
-checked resume requires the component to decode. Use `ModuleOptimizer::load_record` to reuse
-compatible state from a partial record.
-Parameters whose state cannot be reconstructed start with fresh statistics on their next update.
+To resume training, load the model and optimizer checkpoints from the same step. Recreate the
+same parameter groups and use the matching optimizer, compute dtype, and statistic and weight
+storage policies for each group. `ModuleOptimizer::try_load_record`, `load`, and `from_bytes`
+check the record structure. Optional components are identified by their saved tensors and
+scalars. A wholly absent component resumes as `None`. If any of its fields are present,
+checked resume requires the component to decode. Codecs that use the same field names must
+agree on what those fields represent.
+
+Use `ModuleOptimizer::load_record` to reuse compatible state from a partial record. Parameters
+whose state cannot be reconstructed start with fresh statistics. Migration between storage
+policies is unsupported. For example, after importing a master-weight record into a direct-weight
+optimizer, saving before a parameter receives a gradient can carry its old master weight into
+the new checkpoint. A subsequent checked resume can reject that field.
 
 See [Record](./record.md) for the common save, load, and in-memory byte APIs.
 
