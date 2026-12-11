@@ -12,11 +12,12 @@ use cubek::microkernel::matmul::cube::MatmulPlaneLayout;
 use cubek::std::Hardware;
 use cubek::std::plan::Step;
 
-/// Every matmul autotune's floor: [`UnitRegistersMatmulRoutine`], using full-cube planes on
-/// single-unit-plane hardware and its default setting elsewhere, with every packed input decoded
-/// first ([`Decoded`]). It asks nothing of the device, so it serves what no other candidate binds:
-/// an input laid out no body can describe, or two packed inputs whose scales group `k` apart, which
-/// every routine reading packed inputs as stored declines. A float input passes through as it is.
+/// Every matmul autotune's floor: [`UnitRegistersMatmulRoutine`], using as many planes as fit the
+/// device's `cube_dim.y` budget on single-unit-plane hardware and its default setting elsewhere,
+/// with every packed input decoded first ([`Decoded`]). It asks nothing of the device, so it serves
+/// what no other candidate binds: an input laid out no body can describe, or two packed inputs
+/// whose scales group `k` apart, which every routine reading packed inputs as stored declines. A
+/// float input passes through as it is.
 ///
 /// It is named apart from the unit routine, as a candidate with its activation decoded is
 /// (`MatmulPackedTuneCandidate::activation_decoded_identity`): one set of candidates serves float
@@ -35,23 +36,41 @@ pub(super) fn decoded(
     })
 }
 
-/// The `UnitRegistersMatmulRoutine` candidate that backs [`decoded`]: full-cube planes within the
-/// device's `cube_dim.y` budget on single-unit-plane hardware so every unit in a cube participates
-/// when packed matmuls fall through to the decoded floor, and the default setting elsewhere.
+/// The `UnitRegistersMatmulRoutine` candidate that backs [`decoded`]: the default setting with the
+/// largest listed `along_m × 1` plane layout fitting the device's `cube_dim.y` budget on
+/// single-unit-plane hardware so every unit in a cube participates when packed matmuls fall through
+/// to the decoded floor, and the default setting elsewhere.
 fn floor_candidate(hw: &Hardware) -> MatmulRoutineCandidate<UnitRegistersMatmulRoutine> {
     let mut list = MatmulRoutineCandidate::list(UnitRegistersMatmulRoutine, hw);
-    let full_cube = UnitRegistersMatmulRoutineSettings {
-        planes: MatmulPlaneLayout::new(hw.strip_budget(1), 1),
-        ..UnitRegistersMatmulRoutineSettings::DEFAULT
-    };
     let index = if hw.plane_size() == Ok(1) {
-        list.iter()
-            .position(|candidate| *candidate.settings() == full_cube)
-            .unwrap_or(0)
+        single_unit_plane_index(&list, hw)
     } else {
         0
     };
     list.swap_remove(index)
+}
+
+/// Index in `list` of the candidate matching [`UnitRegistersMatmulRoutineSettings::DEFAULT`] except
+/// for an `along_m × 1` plane layout with the largest `along_m` fitting `hw.strip_budget(1)`, or
+/// `0` if none fits.
+fn single_unit_plane_index(
+    list: &[MatmulRoutineCandidate<UnitRegistersMatmulRoutine>],
+    hw: &Hardware,
+) -> usize {
+    let budget = hw.strip_budget(1);
+    list.iter()
+        .enumerate()
+        .filter_map(|(index, candidate)| {
+            let settings = candidate.settings();
+            let along_m = settings.planes.along_m.get();
+            let expected = UnitRegistersMatmulRoutineSettings {
+                planes: MatmulPlaneLayout::new(along_m, 1),
+                ..UnitRegistersMatmulRoutineSettings::DEFAULT
+            };
+            (along_m <= budget && *settings == expected).then_some((along_m, index))
+        })
+        .max_by_key(|&(along_m, _)| along_m)
+        .map_or(0, |(_, index)| index)
 }
 
 #[cfg(test)]
@@ -72,10 +91,9 @@ mod tests {
     #[test]
     fn decoded_floor_respects_cube_dim_y_budget_on_single_unit_planes() {
         let mut hw = devices::cpu_12();
-        let max_planes = 8;
-        devices::topology(&mut hw).max_cube_dim.1 = max_planes;
+        devices::topology(&mut hw).max_cube_dim.1 = 3;
         let expected = UnitRegistersMatmulRoutineSettings {
-            planes: MatmulPlaneLayout::new(max_planes as usize, 1),
+            planes: MatmulPlaneLayout::new(2, 1),
             ..UnitRegistersMatmulRoutineSettings::DEFAULT
         };
         assert_eq!(*floor_candidate(&hw).settings(), expected);
