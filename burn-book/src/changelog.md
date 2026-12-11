@@ -401,7 +401,7 @@ Reports also include the measured cost of a kernel launch.
   breakdown counts the same collective apart per component, as it does kernels. Each
   `MemberTime::members` lists the members timed on its lane, and `Report::reads_at_lead` says
   whether a report reads its components at the lead; it is false when two members share a device.
-  The measurement file is version 11.
+  The measurement file is version 12.
   **Breaking:** `PerMember::member_count` is removed, `MemberTime` is no longer `Copy`, and
   `CollectiveTime` and `MemberTime` gain a field. Add `origin: CollectiveOrigin::Untagged` and
   `members: vec![member]` (the member indices on that lane) to existing struct literals, replace `member_count` with the sum of the
