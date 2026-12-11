@@ -8,7 +8,7 @@ use cubecl::{Device, client::Client};
 use cubek::matmul::kernels::MatmulRoutineSettings;
 use cubek::matmul::kernels::plan::MatmulCall;
 use cubek::matmul::kernels::select::MatmulAutotune;
-use cubek::reduce::kernels::{ReduceCandidate, ReduceKey};
+use cubek::reduce::{ReduceCandidate, ReduceKey};
 use std::sync::OnceLock;
 
 /// The elector the backend installed ([`RoutineElector::install`]).

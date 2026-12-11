@@ -39,6 +39,8 @@ pub struct MemberList {
     /// Each member's device with the runtime serving it, as an execution's place names it.
     services: Vec<ServiceId>,
     schedule: MemberSchedule,
+    /// The members on each device, in the order of `services`.
+    lanes: Vec<Vec<usize>>,
     /// How many members were named, a device named twice counted twice.
     named: usize,
 }
@@ -75,14 +77,20 @@ impl MemberList {
     pub fn over(services: Vec<ServiceId>, schedule: MemberSchedule) -> Self {
         let named = services.len();
         let mut kept: Vec<ServiceId> = Vec::with_capacity(services.len());
-        for service in services {
-            if !kept.contains(&service) {
-                kept.push(service);
+        let mut lanes: Vec<Vec<usize>> = Vec::with_capacity(services.len());
+        for (member, service) in services.into_iter().enumerate() {
+            match kept.iter().position(|kept| *kept == service) {
+                Some(lane) => lanes[lane].push(member),
+                None => {
+                    kept.push(service);
+                    lanes.push(vec![member]);
+                }
             }
         }
         Self {
             services: kept,
             schedule,
+            lanes,
             named,
         }
     }
@@ -92,9 +100,9 @@ impl MemberList {
         self.services.len().max(1)
     }
 
-    /// How many members there are, more than [`count`](Self::count) where two share a device.
-    pub fn named(&self) -> usize {
-        self.named
+    /// The members timed on `lane`, in member order: none for a device of one.
+    pub fn on_lane(&self, lane: usize) -> &[usize] {
+        self.lanes.get(lane).map_or(&[], Vec::as_slice)
     }
 
     /// Whether the members worked at once or in turn.
@@ -167,7 +175,7 @@ mod tests {
         );
 
         assert!(!members.several());
-        assert_eq!(members.named(), 2);
+        assert_eq!(members.on_lane(0), [0, 1]);
         assert_eq!(
             members.ran_on(&place(service::<u8>(3))),
             RanOn::Member(Member(0))

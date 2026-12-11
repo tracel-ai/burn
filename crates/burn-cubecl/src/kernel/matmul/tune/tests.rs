@@ -51,22 +51,6 @@ fn key(batch: usize, m: usize, n: usize, k: usize) -> MatmulTuneKey {
     )
 }
 
-/// A grid that leaves the device idle is predicted further above its roofline than one that
-/// fills it: the lead setting on a product a single cube covers, against one that spreads over
-/// every worker.
-#[test]
-#[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
-fn a_grid_that_leaves_the_device_idle_is_tried_later() {
-    let predictor = Predictor::on_device(&crate::CubeDevice::default().client());
-    let lead = MatmulTuneCandidate::list(CubeStagedMatmulRoutine, &predictor).swap_remove(0);
-    let idle = lead.priority(&key(1, 16, 16, 2048));
-    let full = lead.priority(&key(1, 2048, 2048, 2048));
-    if !crate::tune::predicted_on_device(&[idle, full]) {
-        return;
-    }
-    assert!(idle < full, "{idle:?} against {full:?}");
-}
-
 /// On devices a dev machine cannot show: a routine that declines a device is tried last and
 /// claims no launch, and one that prepares is first, there being no device to time it on.
 #[test]

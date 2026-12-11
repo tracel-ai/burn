@@ -407,6 +407,18 @@ Reports also include the measured cost of a kernel launch.
   ([#6612](https://github.com/tracel-ai/burn/pull/6612))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
+- `CollectiveTime::origin` (a `CollectiveOrigin`) says which component issued a collective, so a
+  breakdown counts the same collective apart per component, as it does kernels. Each
+  `MemberTime::members` lists the members timed on its lane, and `Report::reads_at_lead` says
+  whether a report reads its components at the lead; it is false when two members share a device.
+  The measurement file is version 12.
+  **Breaking:** `PerMember::member_count` is removed, `MemberTime` is no longer `Copy`, and
+  `CollectiveTime` and `MemberTime` gain a field. Add `origin: CollectiveOrigin::Untagged` and
+  `members: vec![member]` (the member indices on that lane) to existing struct literals, replace
+  `member_count` with the sum of the lanes' `members.len()`, and clone a `MemberTime` where it was
+  copied. Rerun measurements saved with version 11 or earlier to read them with the version 12
+  reader.
+
 #### External backends
 
 Enable `external` to run a backend from an ordinary Cargo dependency. Construct a device with
@@ -577,6 +589,14 @@ See [runtime configuration](./advanced/runtime-configuration.md#cubek-matmul-pre
 `Tch` and their feature flags with a supported backend, such as `Flex` for CPU execution.
 ([#5999](https://github.com/tracel-ai/burn/pull/5999),
 [#6009](https://github.com/tracel-ai/burn/pull/6009))
+
+#### Profiling windows
+
+- `Device::open_profile_window` opens a device-time window that `ProfileWindow::close` ends, for
+  work that cannot run inside the `Send` closure `Device::profile` takes, such as the replay of a
+  captured graph held by a value that is not `Send`. One window per device times each device's
+  share of work queued on several. A device without a device clock opens none, and a window
+  dropped unclosed is abandoned.
 
 #### WGPU device handling
 

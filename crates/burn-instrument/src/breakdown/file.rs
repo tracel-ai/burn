@@ -181,8 +181,8 @@ mod tests {
 
     use super::*;
     use crate::breakdown::{
-        CollectiveMemberTime, CollectivePath, CollectiveTime, Component, Kernel, MemberSchedule,
-        MemberTime, PerMember, Unplaced, Variant,
+        CollectiveMemberTime, CollectiveOrigin, CollectivePath, CollectiveTime, Component, Kernel,
+        MemberSchedule, MemberTime, PerMember, Unplaced, Variant,
     };
     use crate::{Bounds, ComponentPath, ComputePeak};
 
@@ -294,19 +294,29 @@ mod tests {
     "per_member": {
       "members": [
         {
+          "members": [
+            0
+          ],
           "on_device": 900,
           "idle": 40
         },
         {
+          "members": [
+            1
+          ],
           "on_device": 600,
           "idle": 340
         }
       ],
-      "member_count": 2,
       "schedule": "Concurrent",
       "off_members": 25,
       "collectives": [
         {
+          "origin": {
+            "Component": [
+              "attention"
+            ]
+          },
           "operation": "all_reduce",
           "path": {
             "Native": {
@@ -483,18 +493,20 @@ mod tests {
                 per_member: Some(PerMember {
                     members: vec![
                         MemberTime {
+                            members: vec![0],
                             on_device: Duration::from_nanos(900),
                             idle: Duration::from_nanos(40),
                         },
                         MemberTime {
+                            members: vec![1],
                             on_device: Duration::from_nanos(600),
                             idle: Duration::from_nanos(340),
                         },
                     ],
-                    member_count: 2,
                     schedule: MemberSchedule::Concurrent,
                     off_members: Duration::from_nanos(25),
                     collectives: vec![CollectiveTime {
+                        origin: CollectiveOrigin::Component(ComponentPath::new(["attention"])),
                         operation: "all_reduce".to_string(),
                         path: CollectivePath::Native {
                             transport: "Nccl".to_string(),
