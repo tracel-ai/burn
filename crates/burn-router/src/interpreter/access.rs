@@ -29,7 +29,7 @@ macro_rules! tensor_access {
 /// # Guarantees
 /// Every access borrows the same handle table exclusively for the duration of its closure.
 /// Built-in operations execute between accesses. Custom handlers borrow the table for their call.
-pub(super) trait InterpreterAccess<B: BackendIr> {
+pub(crate) trait InterpreterAccess<B: BackendIr> {
     fn access<T>(&mut self, f: impl FnOnce(&mut HandleContainer<B::Handle>) -> T) -> T;
 
     tensor_access!(
@@ -70,5 +70,13 @@ impl<B: BackendIr> InterpreterAccess<B> for InterpreterContext<B> {
     #[inline]
     fn access<T>(&mut self, f: impl FnOnce(&mut HandleContainer<B::Handle>) -> T) -> T {
         f(&mut self.handles)
+    }
+}
+
+#[cfg(feature = "external")]
+impl<B: BackendIr> InterpreterAccess<B> for &burn_std::sync::Mutex<HandleContainer<B::Handle>> {
+    #[inline]
+    fn access<T>(&mut self, f: impl FnOnce(&mut HandleContainer<B::Handle>) -> T) -> T {
+        f(&mut self.lock())
     }
 }

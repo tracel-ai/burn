@@ -44,6 +44,11 @@ where
         self.streams.drain(&mut self.handles, id)
     }
 
+    /// Drain every stream, as [`drain_stream`](Self::drain_stream) drains one.
+    pub fn drain_streams(&mut self) {
+        self.streams.drain_all(&mut self.handles)
+    }
+
     /// Ready `id`'s stream for reading `tensor` and return the IR the handle
     /// lookup must use.
     ///

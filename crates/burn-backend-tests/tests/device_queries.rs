@@ -85,6 +85,35 @@ fn the_memory_report_holds_a_live_tensor() {
     core::mem::drop(kept);
 }
 
+/// A cleanup gives back what a tensor held once it is dropped, even while its drop waits behind
+/// work still queued on its stream: no sync comes first.
+#[test]
+fn a_cleanup_gives_back_a_tensor_dropped_behind_queued_work() {
+    let device = Device::default();
+    device.sync().unwrap();
+    device.memory_cleanup();
+    let before = device
+        .measure_memory()
+        .expect("the allocator reports")
+        .usage;
+
+    let dropped = TestTensor::<2>::ones([2048, 2048], &device) * 2.0;
+    device.sync().unwrap();
+    let queued = TestTensor::<1>::ones([16], &device) * 3.0;
+    core::mem::drop(dropped);
+    device.memory_cleanup();
+    let after = device
+        .measure_memory()
+        .expect("the allocator reports")
+        .usage;
+
+    assert!(
+        after.bytes_reserved < before.bytes_reserved + 2048 * 2048 * 4,
+        "{before:?} then {after:?}"
+    );
+    core::mem::drop(queued);
+}
+
 /// A cubecl device states what it can do: who it is, and what its kernels compile for. A
 /// remote device states its server's device, without the card.
 #[cfg(feature = "cube")]

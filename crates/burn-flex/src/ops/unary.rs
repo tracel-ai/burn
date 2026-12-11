@@ -229,6 +229,11 @@ pub fn log1p(tensor: FlexTensor) -> FlexTensor {
     unary_op(tensor, |x| x.ln_1p(), |x| x.ln_1p())
 }
 
+/// Exponential minus 1: e^x - 1
+pub fn expm1(tensor: FlexTensor) -> FlexTensor {
+    unary_op(tensor, |x| x.exp_m1(), |x| x.exp_m1())
+}
+
 /// Square root
 pub fn sqrt(tensor: FlexTensor) -> FlexTensor {
     unary_op(tensor, |x| x.sqrt(), |x| x.sqrt())

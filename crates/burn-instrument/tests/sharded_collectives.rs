@@ -7,7 +7,8 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use burn_instrument::{
-    Bounds, CollectivePath, Instrument, Peaks, compute, tensor_bytes, tensor_dims,
+    Bounds, CollectiveOrigin, CollectivePath, ComponentPath, Instrument, Peaks, compute,
+    tensor_bytes, tensor_dims,
 };
 use burn_tensor::{
     Device, DeviceType, Distribution, FloatDType, MemoryAccess, PeakKey, Sharding, Shards, Tensor,
@@ -39,7 +40,22 @@ impl Project {
             read: tensor_bytes(lhs) + tensor_bytes(rhs),
             write: (rows * columns * size_of::<f32>()) as u64,
             flops: 2 * (rows * inner * columns) as u64,
+            fp4_flops: 0,
         }
+    }
+}
+
+/// A component of its own, named for its type, that computes what a [`Project`] does.
+struct Second;
+
+impl Second {
+    #[compute(bounds = Self::bounds)]
+    fn forward(&self, lhs: Tensor<2>, rhs: Tensor<2>) -> Tensor<2> {
+        lhs.matmul(rhs).exp()
+    }
+
+    fn bounds(&self, lhs: &Tensor<2>, rhs: &Tensor<2>) -> Bounds {
+        Project.bounds(lhs, rhs)
     }
 }
 
@@ -157,6 +173,43 @@ fn an_all_reduce_is_one_row_with_each_members_part_timed() {
     }
 }
 
+/// End to end, on a fused run: two components each issue one all-reduce, and each gets a row of
+/// its own.
+#[test]
+fn a_collective_is_placed_where_it_was_issued() {
+    let _cards = hold_cards();
+    let (device, _, lhs, rhs) = two_cards();
+    let breakdown = Instrument::new(&device).breakdown(|| {
+        let first = Project.forward(lhs.clone(), rhs.clone());
+        let second = Second.forward(lhs.clone(), rhs.clone());
+        (first, second)
+    });
+
+    assert!(!breakdown.unfused, "the run is fused");
+    let origins: Vec<CollectiveOrigin> = breakdown
+        .tree
+        .iter()
+        .map(|component| CollectiveOrigin::Component(ComponentPath::new([&component.label])))
+        .collect();
+    assert_eq!(origins.len(), 2, "two components: {:?}", breakdown.tree);
+    let per_member = breakdown.per_member.expect("two members are timed apart");
+    let rows: Vec<_> = per_member
+        .collectives
+        .iter()
+        .filter(|row| row.operation == "all_reduce")
+        .map(|row| (row.origin.clone(), row.count))
+        .collect();
+    assert_eq!(
+        rows,
+        origins
+            .into_iter()
+            .map(|origin| (origin, 1))
+            .collect::<Vec<_>>(),
+        "{:?}",
+        per_member.collectives
+    );
+}
+
 #[test]
 fn each_members_part_of_a_kernel_is_kept() {
     let _cards = hold_cards();
@@ -211,6 +264,7 @@ fn the_lead_is_priced_at_its_own_shards() {
             read: (2 * SIDE * lead * size_of::<f32>()) as u64,
             write: (SIDE * SIDE * size_of::<f32>()) as u64,
             flops: (2 * SIDE * lead * SIDE) as u64,
+            fp4_flops: 0,
         })
     );
 }
@@ -239,6 +293,7 @@ fn a_sharded_device_of_one_card_is_a_plain_device() {
             read: (2 * SIDE * SIDE * size_of::<f32>()) as u64,
             write: (SIDE * SIDE * size_of::<f32>()) as u64,
             flops: (2 * SIDE * SIDE * SIDE) as u64,
+            fp4_flops: 0,
         })
     );
     let own_copy = (device.measure_peaks(&[PeakKey::Memory(MemoryAccess::Copy)]))

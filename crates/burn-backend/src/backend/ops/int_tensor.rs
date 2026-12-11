@@ -8,7 +8,9 @@ use crate::{Backend, Distribution, TensorData, TensorMetadata};
 use crate::{Scalar, get_or_init_device_settings};
 use alloc::vec::Vec;
 use burn_std::reader::try_read_sync;
-use burn_std::{BoolDType, FloatDType, IndexingUpdateOp, IntDType, PadMode, Shape, Slice};
+use burn_std::{
+    BoolDType, FloatDType, IndexingUpdateOp, IntDType, IntRange, PadMode, Shape, Slice,
+};
 use core::ops::Range;
 
 /// Int Tensor API for basic and numeric operations, see
@@ -1267,25 +1269,14 @@ pub trait IntTensorOps<B: Backend> {
         key: RandomKey,
     ) -> IntTensor<B>;
 
-    /// Creates a new tensor with values from the given range with the given step size.
+    /// Creates a one-dimensional tensor containing the values emitted by `range`.
     ///
-    /// # Arguments
+    /// # Panics
     ///
-    /// * `range` - The range of values.
-    /// * `step` - The step size.
-    /// * `device` - The device to create the tensor on.
-    /// * `dtype` - The target data type.
-    ///
-    /// # Returns
-    ///
-    /// The tensor with the given values.
-    fn int_arange_step(
-        range: Range<i64>,
-        step: usize,
-        device: &Device<B>,
-        dtype: IntDType,
-    ) -> IntTensor<B> {
-        let value = range.step_by(step).collect::<Vec<_>>();
+    /// Panics if an emitted value does not fit the output dtype.
+    fn int_arange_step(range: IntRange, device: &Device<B>, dtype: IntDType) -> IntTensor<B> {
+        range.validate_dtype(dtype);
+        let value = range.iter().collect::<Vec<_>>();
         let shape = Shape::new([value.len()]);
         let data = TensorData::new(value, shape).convert_dtype(dtype.into());
         B::int_from_data(data, device)
@@ -1306,7 +1297,7 @@ pub trait IntTensorOps<B: Backend> {
     ///
     /// Uses `arange_step` with a step size of 1 under the hood.
     fn int_arange(range: Range<i64>, device: &Device<B>, dtype: IntDType) -> IntTensor<B> {
-        Self::int_arange_step(range, 1, device, dtype)
+        Self::int_arange_step(IntRange::new(range, 1), device, dtype)
     }
 
     /// Tests if any element in the int `tensor` evaluates to True.

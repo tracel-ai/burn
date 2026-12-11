@@ -208,8 +208,10 @@ impl ConfigAnalyzer for ConfigStructAnalyzer {
             let (ty, value) = self.field_input(field);
             let docs = field.docs();
 
-            body.extend(quote! {
-                #name: #value,
+            // Shorthand when the argument is the value as is.
+            body.extend(match self.fields_into.contains(&name) {
+                true => quote! { #name: #value, },
+                false => quote! { #name, },
             });
             args.push(quote! {
                 #name: #ty

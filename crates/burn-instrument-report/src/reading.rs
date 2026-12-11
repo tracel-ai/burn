@@ -370,15 +370,19 @@ fn breakdown_schedule(breakdown: &Breakdown) -> Option<MemberSchedule> {
     (breakdown.per_member.as_ref()).map(|per_member| per_member.schedule)
 }
 
-/// Whether members that ran at once can be read at the lead: the lead has a lane of its own,
-/// every timing was placed and measured some time, and every kernel's time is on the members'
-/// lanes, so the lead's lane holds all of its work and none of another member's.
+/// Whether members that ran at once can be read at the lead: every lane holds exactly one
+/// member, so the lead has a lane of its own, every timing was placed and measured some time, and
+/// every kernel's time is on the members' lanes, so the lead's lane holds all of its work and none
+/// of another member's.
 fn lead_readable(breakdown: &Breakdown) -> bool {
     let Some(per_member) = &breakdown.per_member else {
         return false;
     };
     per_member.schedule == MemberSchedule::Concurrent
-        && per_member.member_count == per_member.members.len()
+        && per_member
+            .members
+            .iter()
+            .all(|lane| lane.members.len() == 1)
         && breakdown.unplaced.timings == 0
         && breakdown.untimed().next().is_none()
         && breakdown.kernels().all(|kernel| {
@@ -423,6 +427,25 @@ impl HeldBounds {
             Self::Device => component.bounds,
             Self::Lead => component.lead_bounds,
             Self::Neither => None,
+        }
+    }
+
+    /// False only at the lead, for a `component` some of whose entries declined the floor the
+    /// others declared, or that states no arithmetic of its own while a part with arithmetic at
+    /// the device declined its lead floor in an entry: its [`bounds`](Self::bounds), with its
+    /// parts' arithmetic, are a floor of only part of its work.
+    pub(crate) fn of_all_its_work(self, component: &Component) -> bool {
+        let every_entry = |component: &Component| component.lead_entries == component.entries;
+        let computes =
+            |bounds: Option<Bounds>| bounds.is_some_and(|bounds| bounds.total_flops() > 0);
+        let parts = || {
+            (component.children.iter())
+                .filter(|part| computes(part.bounds))
+                .all(every_entry)
+        };
+        match self {
+            Self::Lead => every_entry(component) && (computes(component.lead_bounds) || parts()),
+            Self::Device | Self::Neither => true,
         }
     }
 

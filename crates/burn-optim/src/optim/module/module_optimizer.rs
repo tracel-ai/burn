@@ -42,7 +42,16 @@ struct OptimizationContext {
     // Groups are append-only. Cache the match while using its current clipping configuration.
     group_index: usize,
     path: Option<String>,
-    state: DynState,
+    state: ParameterState,
+}
+
+#[derive(Clone)]
+enum ParameterState {
+    Live(DynState),
+    Recorded {
+        rank: usize,
+        source: Arc<StateSource>,
+    },
 }
 
 /// Optimizes a whole module by applying a per-parameter [`Optimizer`] to each of its parameters.
@@ -189,6 +198,11 @@ impl ModuleOptimizer {
 impl ModuleOptimizer {
     /// Update the `module` parameters with the given `gradients`, advancing the optimizer state.
     ///
+    /// # Assumptions
+    ///
+    /// When resuming from a checkpoint, each update device supports the recorded numeric dtypes
+    /// for the parameter states it restores.
+    ///
     /// # Panics
     ///
     /// Panics if `GlobalNorm` receives a quantized parameter gradient.
@@ -206,6 +220,10 @@ impl ModuleOptimizer {
     /// With `GlobalNorm`, each parameter's running sum must fit the accumulation dtype (F64 for
     /// F64 gradients, F32 otherwise). Clipping takes place after accumulation.
     ///
+    /// # Assumptions
+    ///
+    /// The dtype requirement of [`step`](Self::step) applies to the device selected for each update.
+    ///
     /// # Panics
     ///
     /// Panics if `GlobalNorm` receives a quantized gradient contribution.
@@ -219,6 +237,8 @@ impl ModuleOptimizer {
     }
 
     /// Decompose the optimizer state into a serializable [`OptimizerRecord`].
+    ///
+    /// Includes state loaded from a checkpoint for parameters that have yet to receive an update.
     pub fn to_record(&self) -> OptimizerRecord {
         let mut tensors = Vec::new();
         let mut scalars = BTreeMap::new();
@@ -226,17 +246,18 @@ impl ModuleOptimizer {
 
         for (id, param_state) in self.param_context.iter() {
             let prefix = id.val().to_string();
-            let mut sink = StateSink::default();
-            self.optimizers[param_state.group_index]
-                .optim
-                .state_flatten(&prefix, &param_state.state, &mut sink);
+            let (rank, sink) = match &param_state.state {
+                ParameterState::Live(state) => (
+                    state.rank(),
+                    self.flatten_live_state(param_state.group_index, &prefix, state),
+                ),
+                ParameterState::Recorded { rank, source } => (*rank, source.to_sink()),
+            };
 
             // Persist the parameter rank explicitly so the state can be reconstructed even when it
             // carries no tensors, and without inferring the rank from tensor shapes.
-            scalars.insert(
-                join_path(&prefix, RANK_KEY),
-                burn_pack::Scalar::from(param_state.state.rank()),
-            );
+            scalars.extend(sink.scalars);
+            scalars.insert(join_path(&prefix, RANK_KEY), burn_pack::Scalar::from(rank));
             // Save parameter path to be able to match to the right group when loading.
             if let Some(path) = &param_state.path {
                 paths.insert(prefix, path.clone());
@@ -249,9 +270,6 @@ impl ModuleOptimizer {
                     data,
                 });
             }
-            for (name, value) in sink.scalars {
-                scalars.insert(name, value);
-            }
         }
 
         OptimizerRecord {
@@ -263,66 +281,75 @@ impl ModuleOptimizer {
 
     /// Load the optimizer state from an [`OptimizerRecord`].
     ///
-    /// State tensors are materialized on the default device, which must support their recorded
-    /// numeric dtypes. The next [`step`](ModuleOptimizer::step) moves each parameter's state to
-    /// its gradient's device, which must also support the saved dtypes.
+    /// # Assumptions
+    ///
+    /// Each tensor in the record carries its originating parameter ID.
+    ///
+    /// # Guarantees
+    ///
+    /// This method acquires no device. The first update for each parameter in [`step`](Self::step)
+    /// or [`step_multi`](Self::step_multi) restores its state on the selected device. If the
+    /// optimizer cannot reconstruct that state, the update starts with fresh state.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a tensor in the record has no parameter ID.
     pub fn load_record(mut self, record: OptimizerRecord) -> Self {
-        let device = Device::default();
-        let mut ranks: BTreeMap<u64, usize> = BTreeMap::new();
-        let mut paths: BTreeMap<u64, String> = BTreeMap::new();
-
-        // Recover each parameter's rank from its persisted `__rank` scalar (authoritative). Keys
-        // are `"{param_id}.__rank"`, so strip the dotted suffix to recover the id.
-        let suffix = alloc::format!(".{RANK_KEY}");
-        for (name, value) in record.scalars.iter() {
-            if let Some(id_str) = name.strip_suffix(&suffix)
-                && let (Ok(id), Ok(rank)) = (id_str.parse::<u64>(), usize::try_from(*value))
-            {
-                ranks.insert(id, rank);
-            }
-        }
-
-        for (name, path) in record.paths.iter() {
-            if let Ok(id) = name.parse::<u64>() {
-                paths.insert(id, path.to_string());
-            }
-        }
-
-        let mut source = StateSource::new(record.scalars);
-
-        for tensor in record.tensors {
-            let RecordTensor {
-                name,
-                param_id,
-                data,
-            } = tensor;
+        let mut sources: HashMap<u64, (Option<usize>, StateSource)> = HashMap::new();
+        for RecordTensor {
+            name,
+            param_id,
+            data,
+        } in record.tensors
+        {
             let id = param_id.expect("Optimizer record tensors should carry a parameter id.");
-            // Fall back to inferring rank from a tensor shape if no `__rank` scalar was present.
-            ranks.entry(id).or_insert(data.rank());
+            let (rank, source) = sources.entry(id).or_default();
+            // Legacy records can recover the rank from a state tensor.
+            rank.get_or_insert(data.rank());
             source.insert_tensor(name, data);
         }
 
-        let mut states = HashMap::new();
-        for (id, rank) in ranks {
-            let prefix = id.to_string();
-            let path = paths.get(&id);
-            let group_index = matching_group(&self.optimizers, id.into(), path.map(String::as_str));
-            let optim = &self.optimizers[group_index].optim;
-            // Skip parameters whose state can't be reconstructed (truncated/foreign record); they
-            // are re-initialized lazily on the next step rather than aborting the load.
-            if let Some(state) = optim.state_unflatten(rank, &prefix, &mut source, &device) {
-                states.insert(
-                    ParamId::from(id),
-                    OptimizationContext {
-                        group_index,
-                        path: path.cloned(),
-                        state,
-                    },
-                );
+        for (name, value) in record.scalars {
+            let Some((id, field)) = name.split_once('.') else {
+                continue;
+            };
+            let Ok(id) = id.parse::<u64>() else {
+                continue;
+            };
+            let (rank, source) = sources.entry(id).or_default();
+            if field == RANK_KEY
+                && let Ok(recorded_rank) = usize::try_from(value)
+            {
+                *rank = Some(recorded_rank);
             }
+            source.insert_scalar(name, value);
         }
 
-        self.param_context = states;
+        let mut paths: HashMap<_, _> = record
+            .paths
+            .into_iter()
+            .filter_map(|(id, path)| Some((id.parse::<u64>().ok()?, path)))
+            .collect();
+        self.param_context = sources
+            .into_iter()
+            .filter_map(|(id, (rank, source))| {
+                let rank = rank?;
+                let path = paths.remove(&id);
+                let id = ParamId::from(id);
+                let group_index = matching_group(&self.optimizers, id, path.as_deref());
+                Some((
+                    id,
+                    OptimizationContext {
+                        group_index,
+                        path,
+                        state: ParameterState::Recorded {
+                            rank,
+                            source: Arc::new(source),
+                        },
+                    },
+                ))
+            })
+            .collect();
         self
     }
 
@@ -346,6 +373,16 @@ impl ModuleOptimizer {
     #[cfg(feature = "std")]
     pub fn load<P: AsRef<std::path::Path>>(self, path: P) -> Result<Self, RecordError> {
         Ok(self.load_record(OptimizerRecord::load(path)?))
+    }
+}
+
+impl ModuleOptimizer {
+    fn flatten_live_state(&self, group_index: usize, prefix: &str, state: &DynState) -> StateSink {
+        let mut sink = StateSink::default();
+        self.optimizers[group_index]
+            .optim
+            .state_flatten(prefix, state, &mut sink);
+        sink
     }
 }
 
@@ -395,6 +432,25 @@ struct ModuleOptimizerMapper<'a> {
     lr_module: ModuleLearningRate,
 }
 
+impl ModuleOptimizerMapper<'_> {
+    fn prepare_state(&mut self, id: ParamId, device: &Device) -> Option<(usize, DynState)> {
+        let context = self.states.remove(&id)?;
+        let group_index = context.group_index;
+        let optim = self.optimizer_groups[group_index].optim.as_ref();
+        let state = match context.state {
+            ParameterState::Live(state) => state,
+            ParameterState::Recorded { rank, source } => optim.state_unflatten(
+                rank,
+                &id.val().to_string(),
+                &mut Arc::unwrap_or_clone(source),
+                // The placement device may carry a different autodiff context than the gradient.
+                &device.clone().without_autodiff(),
+            )?,
+        };
+        Some((group_index, optim.to_device_dyn(state, device)))
+    }
+}
+
 impl ModuleMapper for ModuleOptimizerMapper<'_> {
     fn enter_module(&mut self, name: &str, _container_type: &str) {
         self.path.push(name.to_string());
@@ -418,8 +474,9 @@ impl ModuleMapper for ModuleOptimizerMapper<'_> {
             };
 
             let path = self.path.join(".");
-            let (group_index, existing_dyn_state) = match self.states.remove(&id) {
-                Some(context) => (context.group_index, Some(context.state)),
+            let (group_index, state) = match self.prepare_state(id, &device) {
+                Some((group_index, state)) => (group_index, Some(state)),
+                // An incomplete record follows the same group selection as a new parameter.
                 None => (matching_group(self.optimizer_groups, id, Some(&path)), None),
             };
             let group = &self.optimizer_groups[group_index];
@@ -448,7 +505,7 @@ impl ModuleMapper for ModuleOptimizerMapper<'_> {
                 lr,
                 tensor.inner().into_bridge(),
                 clipped_grad.into_bridge(),
-                existing_dyn_state.map(|s| optim.to_device_dyn(s, &device)),
+                state,
             );
 
             if let Some(state) = state {
@@ -457,7 +514,7 @@ impl ModuleMapper for ModuleOptimizerMapper<'_> {
                     OptimizationContext {
                         group_index,
                         path: Some(path),
-                        state,
+                        state: ParameterState::Live(state),
                     },
                 );
             }
@@ -564,6 +621,129 @@ mod tests {
             );
     }
 
+    #[test]
+    fn checkpoint_resume_keeps_state_outside_autodiff() {
+        let device = Device::default();
+        let id = ParamId::new();
+        let grad_device = device.clone().autodiff();
+        let param = Param::initialized(id, Tensor::<1>::from_floats([1.], &grad_device));
+        let mut uninterrupted = AdamConfig::new().init();
+        let mut grads = GradientsParams::new();
+        grads.register(id, Tensor::<1>::from_floats([2.], &device));
+        let param = uninterrupted.step(lr(), param, grads);
+        let mut resumed = AdamConfig::new()
+            .init()
+            .load_record(uninterrupted.to_record());
+
+        let update_device = grad_device.clone().gradient_checkpointing();
+        let multi_grads = || {
+            let mut grads = GradientsParams::new();
+            grads.register(id, Tensor::<1>::from_floats([-1.], &grad_device));
+            MultiGradientsParams {
+                grads: vec![(grads, update_device.clone())],
+            }
+        };
+        let expected = uninterrupted.step_multi(lr(), param.clone(), multi_grads());
+        let actual = resumed.step_multi(lr(), param, multi_grads());
+        actual
+            .val()
+            .into_data()
+            .assert_approx_eq::<f32>(&expected.val().into_data(), Tolerance::absolute(1e-6));
+    }
+
+    #[test]
+    fn checkpoint_resume_places_custom_state_before_update() {
+        #[derive(Clone)]
+        struct StagingOptimizer;
+
+        #[derive(Clone, crate::RecordState)]
+        struct StagedState {
+            pub placed: bool,
+        }
+
+        impl Optimizer for StagingOptimizer {
+            type State<const D: usize> = StagedState;
+
+            fn step<const D: usize>(
+                &self,
+                lr: crate::LearningRate,
+                tensor: Tensor<D>,
+                grad: Tensor<D>,
+                state: Option<StagedState>,
+            ) -> (Tensor<D>, Option<StagedState>) {
+                let tensor = if state.is_some_and(|state| state.placed) {
+                    tensor - grad.mul_scalar(lr)
+                } else {
+                    tensor
+                };
+                (tensor, Some(StagedState { placed: false }))
+            }
+
+            fn to_device<const D: usize>(mut state: StagedState, _: &Device) -> StagedState {
+                state.placed = true;
+                state
+            }
+        }
+
+        let device = Device::default();
+        let id = ParamId::new();
+        let param = Param::initialized(
+            id,
+            Tensor::<1>::from_floats([4.], &device.clone().autodiff()),
+        );
+        let gradients = || {
+            let mut grads = GradientsParams::new();
+            grads.register(id, Tensor::<1>::from_floats([2.], &device));
+            grads
+        };
+        let mut optimizer = ModuleOptimizer::from(StagingOptimizer);
+        let param = optimizer.step(0.5, param, gradients());
+        let mut resumed =
+            ModuleOptimizer::from(StagingOptimizer).load_record(optimizer.to_record());
+
+        let updated = resumed.step(0.5, param, gradients());
+        updated.val().into_data().assert_eq(&[3.0_f32].into(), true);
+    }
+
+    #[test]
+    fn checkpoint_after_partial_update_preserves_pending_state() {
+        let model = scalar_params(DType::F32);
+        let mut uninterrupted = AdamConfig::new().init();
+        let grads = scalar_grads(&model, [1., 2.]);
+        let model = uninterrupted.step(lr(), model, grads);
+        let mut resumed = AdamConfig::new()
+            .init()
+            .load_record(uninterrupted.to_record());
+
+        let partial_grads = || {
+            let mut grads = GradientsParams::new();
+            let grad = Tensor::<1>::from_floats([3.], &model[0].val().device().inner());
+            grads.register(model[0].id, grad);
+            grads
+        };
+        let expected = uninterrupted.step(lr(), model.clone(), partial_grads());
+        let actual = resumed.step(lr(), model.clone(), partial_grads());
+
+        let mut resumed = AdamConfig::new()
+            .init()
+            .from_bytes(resumed.into_bytes().unwrap())
+            .unwrap();
+        let grads = scalar_grads(&expected, [-2., -1.]);
+        let expected = uninterrupted.step(lr(), expected, grads);
+        let grads = scalar_grads(&actual, [-2., -1.]);
+        let grads = MultiGradientsParams {
+            grads: vec![(grads, actual[0].val().device().inner())],
+        };
+        let actual = resumed.step_multi(lr(), actual, grads);
+
+        for (actual, expected) in actual.iter().zip(expected.iter()) {
+            actual
+                .val()
+                .into_data()
+                .assert_approx_eq::<f32>(&expected.val().into_data(), Tolerance::absolute(1e-6));
+        }
+    }
+
     /// The paths saved in OptimizerRecord enable load_record to route each parameter to the
     /// correct group optimizer. A step on the restored optimizer must be numerically identical
     /// to one on the original — for both the group (Adam) and the default (SGD) optimizer.
@@ -628,23 +808,23 @@ mod tests {
             model = optim.step(lr(), model.clone(), make_grads(&model, x));
         }
 
-        // Switch layer_a to SGD. Its Adam state must be cleared.
-        optim = optim.with_group(
-            ParamGroup::from_predicate("layer_a"),
-            SgdConfig::new().build(),
-            None,
-        );
-
         let x = Tensor::<2>::random([2, 4], Distribution::Default, &device);
-        _ = optim.step(lr(), model.clone(), make_grads(&model, x));
+        let restored = AdamConfig::new().init().load_record(optim.to_record());
+        for optim in [optim, restored] {
+            let mut optim = optim.with_group(
+                ParamGroup::from_predicate("layer_a"),
+                SgdConfig::new().build(),
+                None,
+            );
+            _ = optim.step(lr(), model.clone(), make_grads(&model, x.clone()));
 
-        let record = optim.to_record();
-
-        let time_key_count = record.scalars.keys().filter(|k| k.contains("time")).count();
-        assert_eq!(
-            time_key_count, 2,
-            "only layer_b params should carry Adam's time scalar after group switch"
-        );
+            let record = optim.to_record();
+            let time_key_count = record.scalars.keys().filter(|k| k.contains("time")).count();
+            assert_eq!(
+                time_key_count, 2,
+                "only layer_b params should carry Adam's time scalar after group switch"
+            );
+        }
     }
 
     #[test]

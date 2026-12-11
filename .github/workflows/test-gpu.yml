@@ -1,6 +1,9 @@
 name: CI GPU
 
 on:
+  schedule:
+    - cron: "37 23 * * *"
+      timezone: "America/Toronto"
   workflow_dispatch:
     inputs:
       pr_number:
@@ -60,10 +63,11 @@ env:
 
   # Test in release mode (make it an empty string to test in debug mode)
   TEST_RELEASE_FLAG: "--release"
+  TEST_KEEP_GOING_FLAG: ${{ github.event_name == 'schedule' && '--keep-going' || '' }}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 
 jobs:
   prepare-checks:
@@ -117,7 +121,7 @@ jobs:
           enable-cache: false
       # --------------------------------------------------------------------------------
       - name: Tests (burn-cuda)
-        run: cargo xtask test ${{ env.TEST_RELEASE_FLAG }} --ci gcp-cuda-runner
+        run: cargo xtask test ${{ env.TEST_RELEASE_FLAG }} --ci gcp-cuda-runner ${{ env.TEST_KEEP_GOING_FLAG }}
 
   linux-std-vulkan-tests:
     needs: [prepare-checks]
@@ -153,7 +157,7 @@ jobs:
           enable-cache: false
       # --------------------------------------------------------------------------------
       - name: Tests (burn-vulkan)
-        run: cargo xtask test ${{ env.TEST_RELEASE_FLAG }} --ci gcp-vulkan-runner
+        run: cargo xtask test ${{ env.TEST_RELEASE_FLAG }} --ci gcp-vulkan-runner ${{ env.TEST_KEEP_GOING_FLAG }}
 
   linux-std-wgpu-tests:
     needs: [prepare-checks]
@@ -189,4 +193,4 @@ jobs:
           enable-cache: false
       # --------------------------------------------------------------------------------
       - name: Tests (burn-wgpu)
-        run: cargo xtask test ${{ env.TEST_RELEASE_FLAG }} --ci gcp-wgpu-runner
+        run: cargo xtask test ${{ env.TEST_RELEASE_FLAG }} --ci gcp-wgpu-runner ${{ env.TEST_KEEP_GOING_FLAG }}

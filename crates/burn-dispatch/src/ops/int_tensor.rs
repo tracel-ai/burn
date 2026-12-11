@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use burn_backend::RandomKey;
 use burn_backend::{
-    BoolDType, FloatDType, IntDType, Scalar, Shape, Slice, TensorData,
+    BoolDType, FloatDType, IntDType, IntRange, Scalar, Shape, Slice, TensorData,
     ops::{IntTensorOps, PadMode},
     tensor::{BoolTensor, FloatTensor, IndexingUpdateOp, IntTensor},
 };
@@ -521,12 +521,11 @@ impl IntTensorOps<Self> for Dispatch {
     }
 
     fn int_arange_step(
-        range: core::ops::Range<i64>,
-        step: usize,
+        range: IntRange,
         device: &DispatchDevice,
         dtype: IntDType,
     ) -> IntTensor<Self> {
-        B::int_arange_step(range, step, device, dtype)
+        B::int_arange_step(range, device, dtype)
     }
 
     fn int_arange(

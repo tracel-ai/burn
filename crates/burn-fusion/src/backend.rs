@@ -358,7 +358,20 @@ impl<B: FusionBackend> Backend for Fusion<B> {
     }
 
     fn memory_cleanup(device: &Self::Device) {
-        B::memory_cleanup(device)
+        let client = GlobalFusionClient::<B::FusionRuntime>::load(device);
+        let device = device.clone();
+
+        // Drain streams first. Tensors still held in a queued operation keep their memory
+        // otherwise.
+        client.drain_streams_then(move || B::memory_cleanup(&device))
+    }
+
+    fn release_device(device: &Self::Device) -> Result<(), ExecutionError> {
+        // Release the fusion server first, which holds the inner backend's tensors.
+        GlobalFusionClient::<B::FusionRuntime>::release(device).map_err(|err| {
+            ExecutionError::with_context(format!("releasing the fusion server failed: {err:?}"))
+        })?;
+        B::release_device(device)
     }
 
     fn device_description(device: &Self::Device) -> Option<DeviceDescription> {

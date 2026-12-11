@@ -159,6 +159,7 @@ mod tests {
                 read,
                 write: burn::instrument::tensor_bytes(&output.unwrap()),
                 flops: 0,
+                fp4_flops: 0,
             })
         );
     }

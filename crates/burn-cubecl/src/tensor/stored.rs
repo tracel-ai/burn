@@ -6,6 +6,7 @@ use burn_backend::DType;
 use burn_backend::cubecl::dtype_to_storage_type;
 use cubecl::tile::{Dimension, launch::Decline};
 use cubek::matmul::kernels::tensor::{PlainTensor, StoredTensor};
+use cubek::std::Hardware;
 
 impl CubeTensor {
     /// This tensor bound as its values, at the element they are stored in.
@@ -32,6 +33,7 @@ impl CubeTensor {
         let client = self.client.clone();
         StoredTensor::of_quantized(
             &client,
+            &Hardware::from_client(&client),
             self.stored_binding(),
             scheme,
             block_scales,

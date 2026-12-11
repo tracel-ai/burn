@@ -30,23 +30,42 @@ impl WorkerLimits {
         Self::of_target(&hw.properties.identity.fingerprint)
     }
 
-    /// The limits for the compile target `fingerprint` names (`hip-kernel_gfx1151`, `ptx_sm90`).
+    /// The limits for the compile target `fingerprint` names (`hip-kernel_gfx1151`, `ptx_sm90`,
+    /// `ptx_sm121a`).
     fn of_target(fingerprint: &str) -> Option<Self> {
         if let Some(arch) = fingerprint.strip_prefix("hip-kernel_gfx11") {
             return Some(Self::rdna3(arch));
         }
-        let sm: u32 = fingerprint.strip_prefix("ptx_sm")?.parse().ok()?;
+        if fingerprint.starts_with("hip-kernel_gfx120") {
+            return Some(Self::rdna4());
+        }
+        let sm: u32 = fingerprint
+            .strip_prefix("ptx_sm")?
+            .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+            .parse()
+            .ok()?;
         Self::nvidia(sm)
     }
 
-    /// An RDNA3 or RDNA3.5 work-group processor: the worker HIP counts, two compute units of
-    /// two wave32 SIMDs each, sixteen waves a SIMD, 64 KB of LDS a compute unit. The register
-    /// file is 1536 registers a lane on Navi 31 and 32 (`gfx1100`, `gfx1101`), 1024 on the rest.
+    /// An RDNA3 or RDNA3.5 work-group processor, the worker HIP counts. The register file is 1536
+    /// registers a lane on Navi 31 and 32 (`gfx1100`, `gfx1101`), 1024 on the rest.
     fn rdna3(arch: &str) -> Self {
         let registers_per_lane = match arch.starts_with("00") || arch.starts_with("01") {
             true => 1536,
             false => 1024,
         };
+        Self::work_group_processor(registers_per_lane)
+    }
+
+    /// An RDNA4 work-group processor (`gfx1200`, `gfx1201`), laid out as Navi 31's: 768 KiB of
+    /// registers and 128 KiB of LDS a work-group processor, as AMD's GPU specifications list them.
+    fn rdna4() -> Self {
+        Self::work_group_processor(1536)
+    }
+
+    /// A work-group processor of two compute units of two wave32 SIMDs each, sixteen waves a
+    /// SIMD, 64 KB of LDS a compute unit, and `registers_per_lane` registers a lane of a SIMD.
+    fn work_group_processor(registers_per_lane: u32) -> Self {
         const SIMDS: u32 = 4;
         const WAVE: u32 = 32;
         Self {
@@ -65,7 +84,8 @@ impl WorkerLimits {
             80 => (2048, 32, 164, 64),
             86 | 87 => (1536, 16, 100, 128),
             89 => (1536, 24, 100, 128),
-            90 => (2048, 32, 228, 128),
+            90 | 100 => (2048, 32, 228, 128),
+            120 | 121 => (1536, 24, 100, 128),
             _ => return None,
         };
         Some(Self {
@@ -91,6 +111,13 @@ mod tests {
     }
 
     #[test]
+    fn rdna4_is_read_off_the_hip_target() {
+        let navi31 = WorkerLimits::of_target("hip-kernel_gfx1100");
+        assert_eq!(WorkerLimits::of_target("hip-kernel_gfx1200"), navi31);
+        assert_eq!(WorkerLimits::of_target("hip-kernel_gfx1201"), navi31);
+    }
+
+    #[test]
     fn nvidia_is_read_off_the_ptx_target() {
         assert_eq!(
             WorkerLimits::of_target("ptx_sm90").map(|limits| limits.units_count),
@@ -99,6 +126,18 @@ mod tests {
         assert_eq!(
             WorkerLimits::of_target("ptx_sm86").map(|limits| limits.cubes_count),
             Some(16)
+        );
+        assert_eq!(
+            WorkerLimits::of_target("ptx_sm90a").map(|limits| limits.units_count),
+            Some(2048)
+        );
+        assert_eq!(
+            WorkerLimits::of_target("ptx_sm100a").map(|limits| limits.shared_memory_bytes),
+            Some(228 * 1024)
+        );
+        assert_eq!(
+            WorkerLimits::of_target("ptx_sm121a").map(|limits| limits.cubes_count),
+            Some(24)
         );
     }
 

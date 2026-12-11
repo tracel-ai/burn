@@ -29,7 +29,10 @@ use burn_dispatch::devices::WgpuBackend;
 use burn_dispatch::{Dispatch, DispatchDevice};
 use burn_std::{BoolDType, FloatDType, IntDType, TensorData};
 
-use crate::{ExecutionMode, ExecutionModeGuard};
+use crate::{ExecutionMode, ExecutionModeGuard, ProfileWindow};
+
+#[cfg(feature = "external")]
+pub use burn_dispatch::backends::external::{ExternalDeviceError, IrBackend};
 
 #[cfg(feature = "capture")]
 pub use burn_dispatch::backends::capture::{
@@ -95,7 +98,7 @@ use alloc::vec::Vec;
 /// `Device::cpu`, `Device::cuda` / `Device::rocm`
 /// (take an integer index or a [`DeviceIndex`]), `Device::metal`, `Device::wgpu` /
 /// `Device::vulkan` / `Device::wgpu_msl` / `Device::webgpu` (take a
-/// [`DeviceKind`]), `Device::flex`, `Device::capture`.
+/// [`DeviceKind`]), `Device::flex`, `Device::capture`, and `Device::external`.
 ///
 /// # Autodiff
 ///
@@ -143,9 +146,7 @@ impl core::fmt::Debug for Device {
 // Manually implement both `eq` and `ne` to add documentation on equality.
 #[allow(clippy::partialeq_ne_impl)]
 impl PartialEq for Device {
-    /// Compares devices based on hardware identity.
-    ///
-    /// Returns `true` if both devices represent the same compute resource.
+    /// Compares external devices by interpreter identity and other devices by hardware identity.
     /// Note that this comparison ignores autodiff and checkpointing settings. Inspect
     /// [`Device::is_autodiff`] and `Device::gradient_checkpointing_strategy()` when execution
     /// context also matters.
@@ -153,10 +154,7 @@ impl PartialEq for Device {
         self.as_dispatch() == other.as_dispatch()
     }
 
-    /// Compares devices based on hardware identity.
-    ///
-    /// Returns `false` if both devices represent the same compute resource,
-    /// even if one has autodiff enabled and the other does not.
+    /// The inverse of device equality, including for autodiff devices.
     fn ne(&self, other: &Self) -> bool {
         !self.eq(other)
     }
@@ -384,6 +382,17 @@ impl Device {
     #[cfg(feature = "flex")]
     pub fn flex() -> Self {
         Self::new(burn_dispatch::devices::FlexDevice)
+    }
+
+    /// Create a process-local device that executes operations on the supplied backend.
+    /// Clone the returned device to share its interpreter and tensors.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if no more external device IDs are available.
+    #[cfg(feature = "external")]
+    pub fn external<B: IrBackend>(device: B::Device) -> Result<Self, ExternalDeviceError> {
+        burn_dispatch::devices::ExternalDevice::new::<B>(device).map(Self::new)
     }
 
     /// WGPU device, selected via [`DeviceKind`].
@@ -670,6 +679,25 @@ impl Device {
         Dispatch::profile(self.as_dispatch(), options, func)
     }
 
+    /// Open a profiling window at the calling stream's current position, to be closed with
+    /// [`ProfileWindow::close`], or `None` from a device that opens no windows (one without a
+    /// device clock, which measures only with [`profile`](Self::profile)).
+    ///
+    /// The split form of [`profile`](Self::profile), for work that cannot run inside its `Send`
+    /// closure, such as the replay of a captured graph held by a value that is not `Send`. The
+    /// window measures the work the calling stream queues between the open and the close;
+    /// work other threads queue on their own streams is neither kept out nor counted apart.
+    /// Windows opened on several devices time each device's share of work queued on all of
+    /// them. The close may come from another thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ExecutionError`] when the device refuses a window, as one does on a stream
+    /// that is recording a graph.
+    pub fn open_profile_window(&self) -> Result<Option<ProfileWindow>, ExecutionError> {
+        ProfileWindow::open(self.clone())
+    }
+
     /// Open `mode` on this device until the returned guard closes.
     ///
     /// - A [`ProcessMode`](crate::ProcessMode) applies to all the device's work: `CompileOnly`
@@ -800,6 +828,27 @@ impl Device {
     /// Calling this method does not guarantee that any memory will be freed.
     pub fn memory_cleanup(&self) {
         Dispatch::memory_cleanup(self.as_dispatch());
+    }
+
+    /// Release what the process holds on this device, its memory, compiled kernels and driver
+    /// context included.
+    ///
+    /// # Assumptions
+    ///
+    /// No tensor of the device is alive, and no thread holds back the drop of one it dropped
+    /// while panicking.
+    ///
+    /// # Guarantees
+    ///
+    /// On success, the next use of the device starts it again. Every other device keeps
+    /// serving, another backend's device of the same index included.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ExecutionError`] when the device does not reach the release in time. It may
+    /// still hold what it held.
+    pub fn release(&self) -> Result<(), ExecutionError> {
+        Dispatch::release_device(self.as_dispatch())
     }
 
     /// What this device is, as its driver states it, without opening it: its name, the sort of

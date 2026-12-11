@@ -8,6 +8,12 @@ Changes for the next release. For published releases, see
 <!-- Keep subject groups stable and feature subsections alphabetical within each group.
 See CONTRIBUTING.md#changelog for entry guidance. -->
 
+### Build and compatibility
+
+#### Rust toolchain
+
+- The minimum supported Rust version is now 1.96. Upgrade to Rust 1.96 or later to build Burn.
+
 ### Runtime and backends
 
 #### Autodiff
@@ -267,6 +273,16 @@ with `measure_memory`, and may implement `device_description`, `measure_telemetr
   ([#6560](https://github.com/tracel-ai/burn/pull/6560))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
+#### Device release
+
+- `Device::release()` releases everything the process holds on a device: its memory, compiled
+  kernels, etc. The next use of the device starts it again. On fusion, the fusion server for the
+  device is released first, then the inner backend's device. Other runtimes' services on the
+  same device id keep serving. `Backend::release_device` carries the call, returns an error when
+  the device does not reach the release in time, and does nothing by default.
+  ([#6750](https://github.com/tracel-ai/burn/pull/6750))
+  [@Charles23R](https://github.com/Charles23R)
+
 #### Device transfers
 
 - Fix concurrent CUDA transfers between devices returning another transfer's data or deadlocking.
@@ -313,6 +329,13 @@ Reports also include the measured cost of a kernel launch.
   by `share`, which returns a `FusedShare`. ([#6222](https://github.com/tracel-ai/burn/pull/6222))
   [@nathanielsimard](https://github.com/nathanielsimard)
 
+- A sharded report no longer scores a component at the lead when any of its entries declines a
+  lead floor, rather than holding all of its time to the floor of the entries that declared one,
+  nor a component stating no arithmetic whose part with arithmetic declines one.
+  `Component::lead_entries` counts the entries that declared one.
+  **Breaking:** Add `lead_entries` to existing `Component` struct literals. Rerun measurements saved
+  with version 9 or earlier to read them with the version 10 reader.
+
 - `Report::components` and `Report::unclaimed` return each component as the report's table reads
   it — its path, its time, its share of the work (a `WorkShare`) and of the host, how much of it
   fused elsewhere, its score and floor — and each kernel under the name the table prints, so a
@@ -351,23 +374,46 @@ Reports also include the measured cost of a kernel launch.
 - A sharded compute device is measured at its lead, its first member, on the assumption that its
   members are one hardware: `Peaks::new` probes the lead, and `Kernel::members` and
   `Kernel::member_launches` keep each member's part of a kernel's time and launches.
-  `#[compute(bounds = ...)]` is priced for the lead's share too, where `tensor_dims` and
-  `tensor_bytes` read the lead's shards (`pricing_lead` says which share is priced), and
+  `#[compute(bounds = ...)]` is evaluated for the lead's share too, where `tensor_dims` and
+  `tensor_bytes` read the lead's shards (`bounds_scope` says which share is in scope), and
   `Tensor::shard_dims` reads every member's. A report times each component on the lead and holds it
   to its lead's floor; one whose bounds read no shape through `tensor_dims` and never call
-  `pricing_lead` is left unscored there.
+  `bounds_scope` is left unscored there.
   `tensor_bytes` counts a quantized tensor as its layout stores it, padded words and every scale
   included.
-  ([#6651](https://github.com/tracel-ai/burn/pull/6651))
+  **Breaking (since 0.23.0-pre.3):** `pricing_lead()` is `bounds_scope()`, which returns
+  `BoundsScope::Whole` or `BoundsScope::Lead` rather than a `bool`, and `price_at_lead` is
+  `bounds_at_lead`. A `ComponentObserver` implements `bounds_scope` in place of `prices_lead`, and
+  `Observing::prices_lead` is `Observing::bounds_scope`.
+  ([#6651](https://github.com/tracel-ai/burn/pull/6651),
+  [#6797](https://github.com/tracel-ai/burn/pull/6797))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
 - `Breakdown::reshardings` names the ops behind a run's collectives on a sharded compute device:
   each op that asked for an input in another sharding, with the two shardings, how many times and
   the bytes.
   **Breaking:** Add `reshardings: Vec::new()` to existing `Breakdown` struct literals. Rerun
-  measurements saved with version 8 or earlier to read them with the version 9 reader.
+  measurements saved with an earlier version to read them with this release's reader.
   ([#6612](https://github.com/tracel-ai/burn/pull/6612))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+
+- `CollectiveTime::origin` (a `CollectiveOrigin`) says which component issued a collective, so a
+  breakdown counts the same collective apart per component, as it does kernels. Each
+  `MemberTime::members` lists the members timed on its lane, and `Report::reads_at_lead` says
+  whether a report reads its components at the lead; it is false when two members share a device.
+  The measurement file is version 12.
+  **Breaking:** `PerMember::member_count` is removed, `MemberTime` is no longer `Copy`, and
+  `CollectiveTime` and `MemberTime` gain a field. Add `origin: CollectiveOrigin::Untagged` and
+  `members: vec![member]` (the member indices on that lane) to existing struct literals, replace
+  `member_count` with the sum of the lanes' `members.len()`, and clone a `MemberTime` where it was
+  copied. Rerun measurements saved with version 11 or earlier to read them with the version 12
+  reader.
+
+#### External backends
+
+Enable `external` to run a backend from an ordinary Cargo dependency. Construct a device with
+`Device::external::<B>(device)?`. Each registration has its own dtype settings, including when two
+registrations use the same native device. ([#6718](https://github.com/tracel-ai/burn/pull/6718))
 
 #### Flex SIMD operations
 
@@ -403,6 +449,13 @@ Reports also include the measured cost of a kernel launch.
   ([#6384](https://github.com/tracel-ai/burn/pull/6384))
 
 #### Fusion
+
+- CubeCL generates `arange` and `arange_step` by index and can fuse them with elementwise
+  operations. Both reject emitted values outside the output dtype before dispatch.
+  Remote replay supports 64-bit steps on 32-bit hosts. Upgrade clients and servers together to
+  protocol 20.
+  **Backend migration.** Pass `burn_std::IntRange::new(range, step)` to
+  `IntTensorOps::int_arange_step`.
 
 - `Fusion::float_from_backend`, `int_from_backend` and `bool_from_backend` wrap a tensor of the
   backend fusion runs on as a fusion tensor, for storage a backend extension builds outside its
@@ -445,6 +498,12 @@ Reports also include the measured cost of a kernel launch.
 
 - Fusion autotune copies only the handles of the tensors its queue maps, not every live tensor's, so
   a launch that is not yet tuned no longer costs a pass over every live handle.
+
+- Fix `memory_cleanup` on fusion keeping the memory of tensors dropped while their stream still
+  had work queued: fusion now drains every stream, those of other threads included, before the
+  backend cleans up.
+  ([#6750](https://github.com/tracel-ai/burn/pull/6750))
+  [@Charles23R](https://github.com/Charles23R)
 
 #### Graph capture
 
@@ -520,6 +579,14 @@ See [runtime configuration](./advanced/runtime-configuration.md#cubek-matmul-pre
 `Tch` and their feature flags with a supported backend, such as `Flex` for CPU execution.
 ([#5999](https://github.com/tracel-ai/burn/pull/5999),
 [#6009](https://github.com/tracel-ai/burn/pull/6009))
+
+#### Profiling windows
+
+- `Device::open_profile_window` opens a device-time window that `ProfileWindow::close` ends, for
+  work that cannot run inside the `Send` closure `Device::profile` takes, such as the replay of a
+  captured graph held by a value that is not `Send`. One window per device times each device's
+  share of work queued on several. A device without a device clock opens none, and a window
+  dropped unclosed is abandoned.
 
 #### WGPU device handling
 
@@ -764,6 +831,13 @@ whose tensors are split over `devices` (crate `burn-shard`).
   boolean dtype, which made later boolean ops on the result panic.
   ([#6456](https://github.com/tracel-ai/burn/pull/6456))
 
+#### Exponential minus one
+
+- Add `Tensor::expm1` to compute `exp(x) - 1` element-wise.
+  **Breaking for third-party backends:** Implement the new required `FloatTensorOps::float_expm1`
+  method, and handle `FloatOperationIr::Expm1` in exhaustive matches on `burn-ir`.
+  ([#6338](https://github.com/tracel-ai/burn/issues/6338))
+
 #### Flex32 tensor data
 
 - Preserve the Flex32 dtype during tensor uploads, `TensorData` conversions, and filled-data
@@ -792,10 +866,23 @@ whose tensors are split over `devices` (crate `burn-shard`).
   accepts only signed integer types; and `cumsum` and `cumprod` for every integer type.
   ([#6455](https://github.com/tracel-ai/burn/pull/6455), [#6481](https://github.com/tracel-ai/burn/pull/6481))
 
+#### Integer ranges
+
+- `Tensor::arange` and `Tensor::arange_step` accept exclusive and inclusive ranges with integer
+  endpoints, including `usize` tensor dimensions. Both accept the copyable `core::range::Range`
+  and `core::range::RangeInclusive` types. `Tensor::arange` also accepts an `IntRange` with a
+  configured step.
+  **Migration.** Use a suffix such as `3_000_000_000i64` for literals outside the `i32` range.
+  If an endpoint expression relies on `i64` arithmetic, type an operand explicitly, as in
+  `let start = 1i64 << 31`.
+  For endpoints using `try_into()`, pass the integer directly or specify the target type.
+
 #### Mask filling
 
 - Fix `mask_fill` gradients not being reduced to the input shape when the input is broadcast to a
   larger mask.
+- `mask_fill` and `mask_where` now report the conflicting dimension when their operands cannot
+  broadcast to a common shape.
 
 #### Pairwise extrema
 
@@ -871,6 +958,11 @@ Capture preserves explicit backend keys. Implicit random operations (`Tensor::ra
 `random_like`) during capture are unsupported and panic; capture does not allocate seeds or
 own a random generator.
 
+#### Slicing
+
+- Tensor slicing and the `s!` macro accept copyable `core::range` types directly, including
+  `Range`, `RangeFrom`, `RangeInclusive`, and `RangeToInclusive`.
+
 #### Sorting
 
 - Integer `argsort` and `sort_with_indices` return indices in the device's configured integer dtype,
@@ -886,10 +978,20 @@ own a random generator.
   fewer chunks, as documented; for example, 6 elements in 4 chunks give 3 chunks of 2.
   ([#6263](https://github.com/tracel-ai/burn/pull/6263), [@b84330808](https://github.com/b84330808))
 
+#### Tensor data comparisons
+
+- Report the largest absolute difference among mismatched elements and its flat index in
+  `TensorData::assert_approx_eq` and `TensorData::check_approx_eq` when the difference is defined.
+
 #### Tensor data constructors
 
 - Add dtype-aware `TensorData::random_dtype`, `zeros_dtype`, and `ones_dtype` constructors.
   ([#6088](https://github.com/tracel-ai/burn/pull/6088))
+
+#### Tensor data conversion
+
+- Add `TensorData::try_into_scalar` to extract a single value in the requested dtype from tensor
+  data, including results read with `Transaction`.
 
 #### Tensor expansion
 
@@ -904,6 +1006,10 @@ own a random generator.
   positions. CubeCL also fuses these gathers with compatible element-wise operations.
   Larger indices are still rejected. Third-party backends must accept these shapes in
   `*_gather` and `*_scatter`. ([#6381](https://github.com/tracel-ai/burn/pull/6381))
+
+#### Tensor length
+
+- Use `tensor.len()` as shorthand for `tensor.dims()[0]` on rank-1 tensors.
 
 #### Tensor one-hot encoding
 
@@ -948,6 +1054,11 @@ own a random generator.
   return NaN only for all-NaN inputs, like NumPy's `nanmax` and `nanmin`.
   ([#6278](https://github.com/tracel-ai/burn/pull/6278)) [@HarpeLm](https://github.com/HarpeLm)
 
+- Return NaN from `median` and `median_with_indices` when the reduced slice contains NaN, as
+  PyTorch does, with the index of the first NaN. They could return a finite value, such as 3 for
+  `[3, NaN, 1]`. ([#6307](https://github.com/tracel-ai/burn/pull/6307))
+  [@b84330808](https://github.com/b84330808)
+
 #### Tensor remainder
 
 - Correct floating-point remainder results for special values.
@@ -980,6 +1091,10 @@ own a random generator.
 
 - Add `Tensor::round_to(decimals)` for rounding to a specified number of decimal places.
   ([#5842](https://github.com/tracel-ai/burn/pull/5842))
+
+#### Tensor sign
+
+- CubeCL backends preserve the sign of subnormal `f32` inputs to `Tensor::sign`, including on WebGPU.
 
 #### Tensor slicing
 
@@ -1077,6 +1192,8 @@ version 14).
 - Add opt-in `#[config(into)]` fields to accept convertible values in generated constructors and
   setters. Unannotated fields retain their exact argument types; stored types and serialization
   are unchanged.
+- A derived `Config`'s `new` initializes each field it takes as is with field shorthand, so
+  clippy's `redundant_field_names` no longer warns on every config a crate derives.
 
 #### Convolution
 
@@ -1326,6 +1443,27 @@ For example, update custom progress logger implementations:
 - Add `ImageFolderDataset::class_name` to look up the class name of a label.
   ([#6310](https://github.com/tracel-ai/burn/pull/6310))
 
+#### Experiment log file
+
+- Training no longer warns "Failed to install the experiment logger" in an application that has
+  installed a global tracing subscriber of its own. The file logger now installs nothing there, and
+  the application's subscriber keeps receiving every log.
+- If opening the experiment log fails, training reports the error through the application's `log`
+  logger if it has one, or on stderr otherwise. A later run can retry with another path. Runs keep
+  writing to the first log file opened successfully. When a run asks for a different file after that,
+  the warning names both paths.
+- The file logger uses native filesystem paths, including paths with non-UTF-8 filenames.
+- In an application that logs through a `log` logger of its own, the experiment log file now gets
+  the tracing events without a warning, and the application's logger keeps the `log` records.
+
+#### File downloads
+
+- Retry interrupted file downloads up to five times. With a strong ETag, first request the remaining
+  bytes from the URL that served the file. If that URL rejects the range or repeatedly fails, try
+  resuming through the original URL before restarting the download. Honor `Retry-After` delays on
+  HTTP 429 and 503 and stop if the server asks for more than 30 seconds.
+  ([#6604](https://github.com/tracel-ai/burn/pull/6604))
+
 #### LBFGS optimizer
 
 - Keep LBFGS parameter updates aligned when some parameters have no gradients, including when
@@ -1356,6 +1494,10 @@ See [optimizer-step metrics](./building-blocks/metric.md#optimizer-step-metrics)
 
 - Optimizer checkpoints restore each state tensor in its saved numeric dtype, so training can
   resume when an optimizer's accumulator precision differs from the device default.
+
+- `ModuleOptimizer` checkpoints restore each parameter's state directly on its first update device.
+  This avoids temporary allocations on the default device in multi-GPU training and supports
+  external-only builds. Saving again preserves state still waiting for an update.
 
 - Add `GradientClipping::GlobalNorm(max_norm)` to limit the joint L2 norm of accumulated
   floating-point gradients across all parameter groups before optimizer updates. When using
@@ -1410,6 +1552,11 @@ See [optimizer-step metrics](./building-blocks/metric.md#optimizer-step-metrics)
 
 ### Checkpoints
 
+#### Burnpack file loading
+
+- Lazy tensor reads stay tied to the opened checkpoint after its path is removed or atomically
+  replaced. Pending optimizer state can still be restored after checkpoint pruning.
+
 #### Burnpack reader limits
 
 - Add configurable `burn_pack::ReaderLimits` through `Reader::with_limits`.
@@ -1439,6 +1586,11 @@ let pack_tensor = tensor.into_pack();
   ([#5755](https://github.com/tracel-ai/burn/pull/5755))
 
 - Fix loading ZIP64 checkpoints affected by ZIP archive offset detection.
+
+- Read a file holding a single tensor (`torch.save(tensor, path)`), or a top-level key holding
+  one, as that tensor under the empty name `""` instead of rejecting it. A list or tuple of
+  tensors is read with its tensors named by index (`0`, `1`, ...).
+  ([#6761](https://github.com/tracel-ai/burn/pull/6761))
 
 #### SafeTensors loading
 

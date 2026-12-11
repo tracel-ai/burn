@@ -1,7 +1,7 @@
 use alloc::string::{String, ToString};
-use alloc::sync::Arc;
 use burn_backend::backend::BackendTypes;
 use burn_ir::{CustomOpIr, HandleContainer, IrBackend};
+use burn_std::sync::Arc;
 use core::any::TypeId;
 use hashbrown::HashMap;
 
@@ -149,7 +149,14 @@ impl<B: IrBackend> CustomOpRegistry<B> {
     {
         let registered = RegisteredHandler {
             source,
+            #[cfg(target_has_atomic = "ptr")]
             handler: Arc::new(handler),
+            #[cfg(not(target_has_atomic = "ptr"))]
+            handler: {
+                // Portable Arc needs the closure to be type-erased before conversion.
+                use alloc::boxed::Box;
+                CustomOpHandler::<B>::from(Box::new(handler) as Box<_>)
+            },
         };
         self.handlers.insert(id.to_string(), registered);
     }

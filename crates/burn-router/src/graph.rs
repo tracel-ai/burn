@@ -6,8 +6,8 @@
 //! client's cached optimization — it turns a recurring computation (e.g. a model block per step)
 //! into one registration plus cheap replays.
 
-use alloc::sync::Arc;
 use alloc::vec::Vec;
+use burn_std::sync::Arc;
 
 use burn_backend::Slice;
 use burn_ir::{
@@ -101,7 +101,7 @@ impl Graph {
     /// operations directly into their interpreter without first allocating a second operation
     /// vector. Non-executing consumers use [`bind`](Self::bind) to collect
     /// the same traversal.
-    fn for_each_bound_operation(
+    pub(crate) fn for_each_bound_operation(
         &self,
         bindings: GraphBindings,
         mut visit: impl FnMut(OperationIr),

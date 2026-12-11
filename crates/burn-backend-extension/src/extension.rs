@@ -11,6 +11,7 @@ use syn::{
 
 use crate::{
     BACKENDS,
+    catalog::ExtensionSupport,
     ir::{Backend, InputKind, Invocation, Operation, OperationInput, OperationOutput, TensorKind},
     parse::strip_argument_attributes,
     routing::{self, OutputRoute},
@@ -25,7 +26,10 @@ pub fn expand(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStream
 
 fn validate_backend(ident: &Ident) -> syn::Result<()> {
     let name = ident.to_string();
-    if BACKENDS.iter().any(|backend| backend.name == name) {
+    if BACKENDS
+        .iter()
+        .any(|backend| backend.name == name && backend.extension != ExtensionSupport::Unsupported)
+    {
         Ok(())
     } else {
         Err(syn::Error::new_spanned(
@@ -328,9 +332,9 @@ fn router_gate(
     let mut routers: Vec<&mut Backend> = backends
         .iter_mut()
         .filter(|backend| {
-            BACKENDS
-                .iter()
-                .any(|spec| spec.router && backend.ident == spec.name)
+            BACKENDS.iter().any(|spec| {
+                spec.extension == ExtensionSupport::Router && backend.ident == spec.name
+            })
         })
         .collect();
     if routers.is_empty() {

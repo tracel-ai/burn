@@ -16,6 +16,7 @@ use cubek::matmul::kernels::{
     MatmulTuneKey, OperandKey, PlaneShuffleMatmulRoutine,
 };
 use cubek::std::matmul_dimensions::{K, N};
+use cubek::std::tune_key::LineAlignment;
 use cubek::std::{Hardware, devices};
 
 const F16: ElemType = ElemType::Float(FloatKind::F16);
@@ -46,6 +47,7 @@ fn key(batch: usize, m: usize, n: usize, k: usize) -> MatmulTuneKey {
         batch,
         OperandKey::float(Some(K), MatmulBatching::new(&[batch])),
         OperandKey::float(Some(N), MatmulBatching::new(&[batch])),
+        LineAlignment::MAX,
     )
 }
 
@@ -104,6 +106,7 @@ mod few_rows_candidates {
             batch,
             OperandKey::float(Some(K), MatmulBatching::new(&[batch])),
             OperandKey::float(rhs, MatmulBatching::Shared),
+            LineAlignment::MAX,
         )
     }
 
@@ -124,6 +127,7 @@ mod few_rows_candidates {
                 kind: OperandKind::Quantized(scheme),
                 ..OperandKey::float(Some(K), MatmulBatching::Shared)
             },
+            LineAlignment::MAX,
         )
     }
 
@@ -189,6 +193,7 @@ fn packed_key(rows: usize, rhs: OperandKind) -> MatmulTuneKey {
             kind: rhs,
             ..OperandKey::float(Some(K), MatmulBatching::Shared)
         },
+        LineAlignment::MAX,
     )
 }
 
@@ -368,4 +373,53 @@ fn a_race_runs_on_the_calls_buffers() {
         raced_destination.handle.overlap(&destination.handle),
         cubecl::server::Overlap::Same
     ));
+}
+
+/// Both matmul rooflines count the call's actual logical extents rather than the bucketed key's
+/// representative extents, so rounding `m`, `n`, `k`, or `batches` in the key does not inflate
+/// the roofline floor.
+#[test]
+#[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
+fn roofline_work_uses_actual_call_extents() {
+    use super::roofline;
+    use crate::CubeDevice;
+    use cubecl::CubeTuneId;
+    use cubek::matmul::kernels::plan::{MatmulCall, MatmulCallInput};
+    use cubek::matmul::kernels::tensor::PlainTensor;
+
+    let device = CubeDevice::default();
+    let client = device.client();
+    let (batches, m, k, n) = (3usize, 5usize, 7usize, 9usize);
+    let lhs = MatmulCallInput::plain(PlainTensor::zeros(
+        &client,
+        &[batches, m, k],
+        [m * k, k, 1],
+        F32,
+    ));
+    let rhs = MatmulCallInput::plain(PlainTensor::zeros(
+        &client,
+        &[batches, k, n],
+        [k * n, n, 1],
+        F32,
+    ));
+    let call = MatmulCall {
+        hw: Hardware::from_client(&client),
+        client: client.clone(),
+        tune_id: CubeTuneId::new(&client, &device),
+        lhs,
+        rhs,
+        out: F32,
+        destination: None,
+    };
+    let key = call.key();
+    let expected_ops = batches * m * n * (2 * k - 1);
+    let expected_bytes = batches * (m * k + k * n + m * n) * F32.size();
+
+    for line in [
+        roofline::few_rows(&key, &call),
+        roofline::many_rows(&key, &call),
+    ] {
+        assert_eq!(line.work.compute_ops, expected_ops);
+        assert_eq!(line.work.bytes, expected_bytes);
+    }
 }

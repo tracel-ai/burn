@@ -384,6 +384,12 @@ impl Backend for CubeBackend {
         let _ = client.memory_cleanup();
     }
 
+    fn release_device(device: &Self::Device) -> Result<(), ExecutionError> {
+        device.release().map_err(|err| {
+            ExecutionError::with_context(format!("releasing {device:?} failed: {err:?}"))
+        })
+    }
+
     /// Asks the driver alone and opens no client, so describing every device
     /// a machine has costs no context on any of them. A wgpu default device
     /// describes nothing: its adapter is chosen only when its client is

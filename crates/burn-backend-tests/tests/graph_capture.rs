@@ -200,4 +200,37 @@ mod cube {
         drop(graph);
         assert_eq!(output, vec![runs as f32; 1024 * runs]);
     }
+
+    /// Calling `Transaction::execute_async` submits the readback before returning its future, so
+    /// later replays overwriting the graph's output buffer do not alter earlier unpolled reads.
+    #[test]
+    #[serial]
+    fn a_transaction_async_read_submits_before_the_next_replay() {
+        let device = Device::default();
+        let input = std::cell::RefCell::new(TestTensor::<1>::zeros([4], &device));
+        let mut graph = burn_tensor::capture(&device, || input.borrow().clone().mul_scalar(2.0));
+
+        let mut reads = Vec::new();
+        for value in [1.0f32, 2.0, 3.0, 4.0] {
+            input
+                .borrow_mut()
+                .inplace(|tensor| tensor.mul_scalar(0.0).add_scalar(value));
+            // Safety: `input` outlives `graph`, and all refreshes, replays, and read submissions
+            // run sequentially on this thread.
+            let out = unsafe { graph.replay() }.clone();
+            let tx_read = burn_tensor::Transaction::default()
+                .register(out)
+                .execute_async();
+            reads.push((value * 2.0, tx_read));
+        }
+
+        for (expected, tx_read) in reads {
+            let [tx_data] = burn_tensor::read_sync(tx_read)
+                .unwrap()
+                .try_into()
+                .expect("one registered tensor");
+            let expected = TestTensor::<1>::full([4], expected, &device).into_data();
+            tx_data.assert_approx_eq::<FloatElem>(&expected, Tolerance::default());
+        }
+    }
 }

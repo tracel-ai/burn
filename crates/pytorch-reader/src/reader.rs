@@ -164,7 +164,8 @@ impl PytorchReader {
     /// Load a PyTorch checkpoint with a specific top-level key
     ///
     /// Many PyTorch checkpoints store the model weights under a specific key
-    /// like "state_dict", "model", or "model_state_dict".
+    /// like "state_dict", "model", or "model_state_dict". Tensor names are relative to the
+    /// selected value, so a key holding a single tensor gives it under the empty name `""`.
     ///
     /// # Arguments
     /// * `path` - Path to the PyTorch file
@@ -871,16 +872,20 @@ fn extract_tensors_at(
     top_level_key: Option<&str>,
 ) -> Result<HashMap<String, Tensor>> {
     match select_top_level(root, top_level_key)? {
-        Object::Dict(dict) => Ok(extract_tensors(dict)),
+        obj @ (Object::Dict(_) | Object::List(_) | Object::Tuple(_) | Object::Tensor(_)) => {
+            Ok(extract_tensors(obj))
+        }
         other => {
             let found = other.python_type_name();
             Err(PytorchError::InvalidFormat(match top_level_key {
                 Some(key) => {
-                    format!("Top-level key '{key}' does not hold a dictionary, found {found}")
+                    format!(
+                        "Top-level key '{key}' does not hold a dictionary, list, tuple or tensor, found {found}"
+                    )
                 }
-                None => {
-                    format!("Expected a dictionary at the root of the PyTorch file, found {found}")
-                }
+                None => format!(
+                    "Expected a dictionary, list, tuple or tensor at the root of the PyTorch file, found {found}"
+                ),
             }))
         }
     }

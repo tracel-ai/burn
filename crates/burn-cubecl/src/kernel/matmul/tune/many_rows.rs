@@ -83,7 +83,7 @@ pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> 
         // The same, against a packed activation decoded first.
         .identified(
             &microkernel,
-            MatmulPackedTuneCandidate::of(
+            MatmulPackedTuneCandidate::of_activation_decoded(
                 CubeStagedMatmulRoutine,
                 CubeStagedMatmulRoutine.packed_settings(&hw),
                 &predictor,
@@ -93,7 +93,7 @@ pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> 
         )
         .identified(
             &microkernel,
-            MatmulPackedTuneCandidate::of(
+            MatmulPackedTuneCandidate::of_activation_decoded(
                 CubeStagedFillerMatmulRoutine,
                 CubeStagedFillerMatmulRoutine.packed_settings(&hw),
                 &predictor,

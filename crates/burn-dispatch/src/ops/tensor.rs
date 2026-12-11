@@ -358,6 +358,10 @@ impl FloatTensorOps<Self> for Dispatch {
         B::float_log1p(tensor)
     }
 
+    fn float_expm1(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
+        B::float_expm1(tensor)
+    }
+
     fn float_powf(lhs: FloatTensor<Self>, rhs: FloatTensor<Self>) -> FloatTensor<Self> {
         B::float_powf(lhs, rhs)
     }

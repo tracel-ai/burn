@@ -21,6 +21,11 @@ pub trait RouterChannel: Clone + Send + Sync + 'static + Sized {
     /// Name of the channel.
     fn name(device: &Self::Device) -> String;
 
+    /// The client serving this device. A device that owns its client can return it directly.
+    fn client(device: &Self::Device) -> Self::Client {
+        crate::client::CLIENTS.client::<Self>(device)
+    }
+
     /// Initialize a new unscoped client for the given device.
     ///
     /// [`get_client`] calls this on a cache miss and retains the result in the global client

@@ -11,14 +11,15 @@ use crate::tune::Predictor;
 /// the block-scaled settings.
 ///
 /// Bounded by the few-rows roofline, the bytes the product reads: at a few rows the block-scaled
-/// kernel is bound by those bytes as the shuffles are, so a few-rows candidate that reaches them
-/// ends the round before a block-scaled setting compiles, and one that falls short leaves the round
-/// to them.
+/// kernel is bound by those bytes as the shuffles are, and both come close to them, so a candidate
+/// of one body reaching the bound says nothing of the other. Each group's bound therefore ends that
+/// group alone ([`group_ending_alone`](crate::tune::Autotune::group_ending_alone)): both bodies are
+/// measured to their own stop on every key, and the faster candidate under the bound wins it.
 pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> MatmulTunables {
     let hw = predictor.hardware().clone();
     let mut autotune = candidate_list();
-    let microkernel = autotune.group("microkernel", groups.few_rows);
-    let block_scaled_group = autotune.group("block-scaled", groups.few_rows);
+    let microkernel = autotune.group_ending_alone("microkernel", groups.few_rows);
+    let block_scaled_group = autotune.group_ending_alone("block-scaled", groups.few_rows);
     let autotune = few_rows::listed(
         autotune.bounded(roofline::few_rows),
         &microkernel,

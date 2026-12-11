@@ -157,83 +157,11 @@ impl<O: NumOperations> Block<O> {
     ///
     /// `fresh_builders` are the builders as a new search starts them: they tell, after an
     /// unfusable head, which operations no builder would even start on.
-    pub fn optimize(
-        mut self,
-        fresh_builders: &[Box<dyn OperationFuser<O>>],
-    ) -> BlockOptimization<O> {
-        match find_best_optimization_index(&mut self.builders) {
-            BestOptimization::Found { index, score } => {
-                let opt = self.builders[index].finish();
-                let opt_len = opt.len();
-                if opt_len < self.operations.len() {
-                    self.ordering.drain(opt_len..);
-                }
-
-                let strategy = ExecutionStrategy::Optimization {
-                    ordering: Arc::new(self.ordering.clone()),
-                    opt,
-                    score,
-                };
-                BlockOptimization::new(strategy, self.ordering)
-            }
-            BestOptimization::NotFound => {
-                // Nothing fuses from the head of this block. Every builder saw the operations
-                // past the point where the last of them closed only as continuations of that
-                // head; none has tried them from a clean start. Settle the head unfused, along
-                // with whatever follows it that no builder would start on, and leave the rest
-                // to the next search — as a hole or as the next segment — where a fresh
-                // builder gets to fuse it.
-                let settled = self.operations_settled_once_every_builder_closed();
-                let settled =
-                    self.operations_settled_while_no_builder_would_start(settled, fresh_builders);
-                if settled < self.operations.len() {
-                    self.ordering.drain(settled..);
-                }
-
-                let strategy = ExecutionStrategy::Operations {
-                    ordering: Arc::new(self.ordering.clone()),
-                };
-                BlockOptimization::new(strategy, self.ordering)
-            }
+    pub fn optimize(self, fresh_builders: &[Box<dyn OperationFuser<O>>]) -> BlockOptimization<O> {
+        match find_best_optimization_index(&self.builders) {
+            BestOptimization::Found { index, score } => self.finish_optimization(index, score),
+            BestOptimization::NotFound => self.settle_unfused_head(fresh_builders),
         }
-    }
-
-    /// Extends `settled` over the operations a fresh builder would neither keep open nor
-    /// be ready on, stopping at the first one some builder wants: that is where the next
-    /// search should begin, and everything before it would only make one-op segments.
-    fn operations_settled_while_no_builder_would_start(
-        &self,
-        mut settled: usize,
-        fresh_builders: &[Box<dyn OperationFuser<O>>],
-    ) -> usize {
-        while let Some(operation) = self.operations.get(settled) {
-            let wanted = fresh_builders.iter().any(|builder| {
-                let mut probe = builder.clone_dyn();
-                probe.fuse(operation);
-                matches!(probe.status(), FuserStatus::Open) || probe.properties().ready
-            });
-            if wanted {
-                break;
-            }
-            settled += 1;
-        }
-        settled
-    }
-
-    /// How many operations, from the head, it takes to close every builder. The operation
-    /// that closed the last builder is settled with the head: every builder was still waiting
-    /// on it, and a block that closes on its second operation keeps executing as one segment,
-    /// as it always has. A builder still open at the end counts the whole block: there is no
-    /// point after which it stopped wanting more.
-    fn operations_settled_once_every_builder_closed(&self) -> usize {
-        self.closed_at
-            .iter()
-            .map(|closed_at| match closed_at {
-                Some(index) => index + 1,
-                None => self.operations.len(),
-            })
-            .max()
-            .unwrap_or(self.operations.len())
     }
 
     /// Returns if the block contains any of the provided [tensors](TensorIr).
@@ -401,6 +329,70 @@ impl<O: NumOperations> Block<O> {
     }
 }
 
+impl<O: NumOperations> Block<O> {
+    fn finish_optimization(mut self, index: usize, score: u64) -> BlockOptimization<O> {
+        let opt = self.builders[index].finish();
+        self.ordering.truncate(opt.len());
+        let strategy = ExecutionStrategy::Optimization {
+            ordering: Arc::new(self.ordering.clone()),
+            opt,
+            score,
+        };
+        BlockOptimization::new(strategy, self.ordering)
+    }
+
+    /// Settle the unfusable head of the block along with any trailing operations that no fresh
+    /// builder would start on, leaving the rest — including the operation that closed the last
+    /// open builder whenever a fresh builder starts on it — to the next search.
+    fn settle_unfused_head(
+        mut self,
+        fresh_builders: &[Box<dyn OperationFuser<O>>],
+    ) -> BlockOptimization<O> {
+        let settled = self.unfused_head_prefix_len();
+        let settled = self.operations_settled_while_no_builder_would_start(settled, fresh_builders);
+        self.ordering.truncate(settled);
+        let strategy = ExecutionStrategy::Operations {
+            ordering: Arc::new(self.ordering.clone()),
+        };
+        BlockOptimization::new(strategy, self.ordering)
+    }
+
+    /// Extends `settled` over the operations a fresh builder would neither keep open nor
+    /// make selectable, stopping at the first one some builder wants: that is where the next
+    /// search should begin, and everything before it would only make one-op segments.
+    fn operations_settled_while_no_builder_would_start(
+        &self,
+        settled: usize,
+        fresh_builders: &[Box<dyn OperationFuser<O>>],
+    ) -> usize {
+        match self.operations[settled..]
+            .iter()
+            .position(|operation| any_builder_starts_on(fresh_builders, operation))
+        {
+            Some(offset) => settled + offset,
+            None => self.operations.len(),
+        }
+    }
+
+    /// How many operations, from the head, settle before probing `fresh_builders`: every
+    /// operation accepted before the last builder closed, at least one so a non-empty block
+    /// always makes forward progress. The closing operation itself is left to the probe so a
+    /// fresh builder can anchor on it, while still settling with the head when no builder wants
+    /// it. A builder still open at the end counts the whole block: there is no point after which
+    /// it stopped wanting more.
+    fn unfused_head_prefix_len(&self) -> usize {
+        self.closed_at
+            .iter()
+            .map(|closed_at| match closed_at {
+                Some(index) => (*index).max(1),
+                None => self.operations.len(),
+            })
+            .max()
+            .unwrap_or(self.operations.len())
+            .min(self.operations.len())
+    }
+}
+
 impl<O> BlockOptimization<O> {
     /// Maps the ordering of the current block optimization using the given mapping.
     pub fn map_ordering(&mut self, mapping: &[usize]) {
@@ -520,8 +512,27 @@ enum BestOptimization {
     Found { index: usize, score: u64 },
 }
 
+fn is_selectable(properties: crate::FuserProperties) -> bool {
+    properties.ready && properties.score > 0
+}
+
+fn builder_starts_on<O>(builder: &dyn OperationFuser<O>, operation: &OperationIr) -> bool {
+    let mut probe = builder.clone_dyn();
+    probe.fuse(operation);
+    matches!(probe.status(), FuserStatus::Open) || is_selectable(probe.properties())
+}
+
+fn any_builder_starts_on<O>(
+    fresh_builders: &[Box<dyn OperationFuser<O>>],
+    operation: &OperationIr,
+) -> bool {
+    fresh_builders
+        .iter()
+        .any(|builder| builder_starts_on(builder.as_ref(), operation))
+}
+
 fn find_best_optimization_index<O>(
-    optimizations: &mut [Box<dyn OperationFuser<O>>],
+    optimizations: &[Box<dyn OperationFuser<O>>],
 ) -> BestOptimization {
     let mut best_index = BestOptimization::NotFound;
     let mut best_score = 0;
@@ -530,7 +541,7 @@ fn find_best_optimization_index<O>(
         let properties = optimization.properties();
 
         // A score of zero is worse than fusing.
-        if properties.ready && properties.score > best_score {
+        if is_selectable(properties) && properties.score > best_score {
             best_index = BestOptimization::Found {
                 index: i,
                 score: properties.score,
@@ -726,5 +737,102 @@ mod tests {
         let other = block_with_pattern(&pattern, &[(reader, 0)]);
 
         assert!(!base.merge(&other));
+    }
+
+    /// A builder that closes immediately with `ready: true, score: 0` on a single target op.
+    #[derive(Clone)]
+    struct ZeroScoreReadyBuilder {
+        target: OperationIr,
+        matched: bool,
+    }
+
+    impl OperationFuser<TestOptimization> for ZeroScoreReadyBuilder {
+        fn fuse(&mut self, operation: &OperationIr) {
+            self.matched = *operation == self.target;
+        }
+
+        fn finish(&mut self) -> TestOptimization {
+            TestOptimization::new(0, 1)
+        }
+
+        fn reset(&mut self) {
+            self.matched = false;
+        }
+
+        fn status(&self) -> FuserStatus {
+            FuserStatus::Closed
+        }
+
+        fn properties(&self) -> crate::FuserProperties {
+            crate::FuserProperties {
+                score: 0,
+                ready: self.matched,
+            }
+        }
+
+        fn len(&self) -> usize {
+            usize::from(self.matched)
+        }
+
+        fn clone_dyn(&self) -> Box<dyn OperationFuser<TestOptimization>> {
+            Box::new(self.clone())
+        }
+    }
+
+    #[test]
+    fn optimize_ignores_closed_zero_score_ready_probe_and_advances() {
+        let op0 = add(100, 101, 102);
+        let op1 = add(102, 103, 104);
+        let builders: Vec<Box<dyn OperationFuser<TestOptimization>>> = vec![
+            Box::new(ZeroScoreReadyBuilder {
+                target: op0.clone(),
+                matched: false,
+            }),
+            Box::new(ZeroScoreReadyBuilder {
+                target: op1.clone(),
+                matched: false,
+            }),
+        ];
+        let mut blk = Block::new(&builders);
+        blk.register(&op0, 0, true);
+        blk.register(&op1, 1, true);
+
+        let opt = blk.optimize(&builders);
+        assert_eq!(opt.ordering, vec![0, 1]);
+    }
+
+    #[test]
+    fn optimize_settles_whole_block_while_any_builder_remains_open() {
+        use crate::stream::execution::tests::TestOptimizationBuilder;
+
+        let op0 = add(100, 101, 102);
+        let op1 = add(102, 103, 104);
+        let never = add(300, 301, 302);
+        let builders: Vec<Box<dyn OperationFuser<TestOptimization>>> = vec![
+            Box::new(TestOptimizationBuilder::new(
+                0,
+                vec![op0.clone(), op1.clone(), never],
+            )),
+            Box::new(TestOptimizationBuilder::new(
+                1,
+                vec![op1.clone(), op1.clone()],
+            )),
+        ];
+        let mut blk = Block::new(&builders);
+        blk.register(&op0, 0, true);
+        blk.register(&op1, 1, true);
+
+        let opt = blk.optimize(&builders);
+        assert_eq!(opt.ordering, vec![0, 1]);
+    }
+
+    #[test]
+    fn optimize_settles_whole_block_when_no_builders() {
+        let op0 = add(100, 101, 102);
+        let op1 = add(102, 103, 104);
+        let blk = block(&[(op0, 0), (op1, 1)]);
+
+        let opt = blk.optimize(&[]);
+        assert_eq!(opt.ordering, vec![0, 1]);
     }
 }
