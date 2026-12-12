@@ -12,8 +12,9 @@
 //!
 //! Every floor is a floor for the component **in isolation**. A composite's therefore sits below
 //! the sum of its children's, and the difference is fusion headroom rather than an error: see
-//! [`Ladder`]. `flops` is logical arithmetic, so a quantized component's dequantization is absent
-//! from it.
+//! [`Ladder`]. `flops` and `fp4_flops` are logical arithmetic (scored against the float and
+//! block-scaled FP4 ceilings respectively), so a quantized component's dequantization is absent
+//! from them.
 
 mod base;
 mod run;

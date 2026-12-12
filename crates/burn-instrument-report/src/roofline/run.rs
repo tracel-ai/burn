@@ -168,8 +168,8 @@ impl<'a> Roofline<'a> {
         }
     }
 
-    /// What `component` is held to: its declared bounds, with at least the
-    /// arithmetic of its parts.
+    /// What `component` is held to: its declared bounds, inheriting the arithmetic
+    /// of its parts when its own declared arithmetic is zero.
     ///
     /// Fusion removes traffic, never arithmetic, so a composite that prices
     /// only the traffic it must move — the whole model does, rather than
@@ -178,9 +178,13 @@ impl<'a> Roofline<'a> {
     /// floor and its percentage cannot be of two different bounds.
     fn held(&self, component: &Component) -> Option<Bounds> {
         let own = self.held_bounds.bounds(component)?;
-        let parts = self.held_bounds.parts_bounds(component);
-        let flops = parts.map_or(own.flops, |parts| own.flops.max(parts.flops));
-        let fp4_flops = parts.map_or(own.fp4_flops, |parts| own.fp4_flops.max(parts.fp4_flops));
+        let (flops, fp4_flops) = match (
+            own.total_flops() == 0,
+            self.held_bounds.parts_bounds(component),
+        ) {
+            (true, Some(parts)) => (parts.flops, parts.fp4_flops),
+            _ => (own.flops, own.fp4_flops),
+        };
         Some(Bounds {
             flops,
             fp4_flops,
@@ -219,5 +223,127 @@ impl<'a> Roofline<'a> {
             })
             .map(|kernel| self.reading.kernel_time(kernel))
             .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use burn_instrument::{Bounds, Breakdown, Component, ComputePeak, Peaks, Unplaced};
+    use burn_tensor::FloatDType;
+
+    use super::*;
+    use crate::roofline::Bound;
+
+    fn test_component(label: &str, bounds: Bounds, children: Vec<Component>) -> Component {
+        Component {
+            label: label.into(),
+            variants: Vec::new(),
+            sites: Vec::new(),
+            bounds: Some(bounds),
+            lead_bounds: None,
+            lead_entries: 0,
+            entries: 1,
+            children,
+            kernels: Vec::new(),
+            own_wait: Duration::ZERO,
+        }
+    }
+
+    fn test_breakdown(tree: Vec<Component>) -> Breakdown {
+        Breakdown {
+            tree,
+            untagged: Vec::new(),
+            end_of_run: Vec::new(),
+            outside_wait: Duration::ZERO,
+            host_timed: false,
+            timed_alone: false,
+            unplaced: Unplaced::default(),
+            unfused: false,
+            per_member: None,
+            reshardings: Vec::new(),
+        }
+    }
+
+    fn test_peaks() -> Peaks {
+        Peaks {
+            copy_bytes_per_s: Some(1000.0e9),
+            flops: Some(ComputePeak {
+                per_s: 200.0e12,
+                dtype: FloatDType::BF16,
+            }),
+            block_scaled_fp4_flops_per_s: Some(1600.0e12),
+            ..Peaks::default()
+        }
+    }
+
+    #[test]
+    fn a_composite_without_own_arithmetic_inherits_its_parts_fp4_flops() {
+        let child = test_component(
+            "fp4 linear",
+            Bounds {
+                read: 1_000,
+                write: 1_000,
+                flops: 0,
+                fp4_flops: 1_600_000_000_000,
+            },
+            Vec::new(),
+        );
+        let parent = test_component(
+            "model",
+            Bounds {
+                read: 1_000,
+                write: 1_000,
+                flops: 0,
+                fp4_flops: 0,
+            },
+            vec![child],
+        );
+        let breakdown = test_breakdown(vec![parent]);
+        let roofline = Roofline::new(&breakdown, test_peaks(), TimeReading::InPlace);
+        let floor = roofline
+            .floor_of(&breakdown.tree[0])
+            .expect("the composite declared bounds");
+        assert_eq!(floor.bound, Bound::Flops);
+        assert!(
+            (floor.time.as_secs_f64() - 0.001).abs() < 1e-9,
+            "{:?}",
+            floor.time
+        );
+    }
+
+    #[test]
+    fn a_composite_declaring_its_own_arithmetic_does_not_double_count_child_fp4_flops() {
+        let child = test_component(
+            "fp4 linear",
+            Bounds {
+                read: 1_000,
+                write: 1_000,
+                flops: 0,
+                fp4_flops: 1_600_000_000_000,
+            },
+            Vec::new(),
+        );
+        let parent = test_component(
+            "block",
+            Bounds {
+                read: 1_000,
+                write: 1_000,
+                flops: 200_000_000_000,
+                fp4_flops: 0,
+            },
+            vec![child],
+        );
+        let breakdown = test_breakdown(vec![parent]);
+        let roofline = Roofline::new(&breakdown, test_peaks(), TimeReading::InPlace);
+        let floor = roofline
+            .floor_of(&breakdown.tree[0])
+            .expect("the composite declared bounds");
+        // Own 200 GFLOP at 200 TFLOP/s = 1 ms, NOT 1 ms + 1 ms from child's fp4_flops.
+        assert_eq!(floor.bound, Bound::Flops);
+        assert!(
+            (floor.time.as_secs_f64() - 0.001).abs() < 1e-9,
+            "{:?}",
+            floor.time
+        );
     }
 }

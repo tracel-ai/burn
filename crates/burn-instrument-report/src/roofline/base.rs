@@ -84,6 +84,16 @@ pub struct Floor {
 impl Floor {
     /// The floor of `bounds` against `peaks`, or `None` when the device could
     /// not be probed for either wall.
+    ///
+    /// # Guarantees
+    ///
+    /// - Float `bounds.flops` are scored against `peaks.flops` and block-scaled FP4
+    ///   `bounds.fp4_flops` are scored against `peaks.block_scaled_fp4_flops_per_s`, summing both
+    ///   compute times when both are non-zero and probed.
+    /// - When `peaks.block_scaled_fp4_flops_per_s` is absent or non-positive/non-finite, FP4
+    ///   arithmetic never falls back to `peaks.flops`.
+    /// - Returns the longer of the bytes wall and compute wall, or `None` when neither wall has a
+    ///   usable peak.
     pub fn new(bounds: Bounds, peaks: &Peaks) -> Option<Self> {
         // Each wall's floor, where the device reported a peak for it.
         //
@@ -103,22 +113,12 @@ impl Floor {
                 .filter(|peak| *peak > 0.0)
                 .map(|peak| bounds.bytes() as f64 / peak),
         };
-        let float_peak = peaks
-            .flops
-            .map(|peak| peak.per_s)
-            .filter(|peak| *peak > 0.0);
-        let fp4_peak = peaks
-            .block_scaled_fp4_flops
-            .filter(|peak| *peak > 0.0)
-            .or(float_peak);
-        let float_time = match (bounds.flops > 0, float_peak) {
-            (true, Some(peak)) => Some(bounds.flops as f64 / peak),
-            _ => None,
+        let wall_time = |ops: u64, peak: Option<f64>| {
+            let peak = peak.filter(|peak| peak.is_finite() && *peak > 0.0)?;
+            (ops > 0).then(|| ops as f64 / peak)
         };
-        let fp4_time = match (bounds.fp4_flops > 0, fp4_peak) {
-            (true, Some(peak)) => Some(bounds.fp4_flops as f64 / peak),
-            _ => None,
-        };
+        let float_time = wall_time(bounds.flops, peaks.flops.map(|peak| peak.per_s));
+        let fp4_time = wall_time(bounds.fp4_flops, peaks.block_scaled_fp4_flops_per_s);
         let flops = match (float_time, fp4_time) {
             (Some(float), Some(fp4)) => Some(float + fp4),
             (Some(time), None) | (None, Some(time)) => Some(time),
@@ -239,7 +239,7 @@ mod tests {
                 per_s: 50.0e12,
                 dtype: FloatDType::F16,
             }),
-            block_scaled_fp4_flops: None,
+            block_scaled_fp4_flops_per_s: None,
         };
         // 230 MB read, 11.5 MB written: 1 ms of reading and 0.1 ms of writing.
         let bounds = Bounds {
@@ -447,7 +447,7 @@ mod tests {
                 per_s: 200.0e12,
                 dtype: FloatDType::BF16,
             }),
-            block_scaled_fp4_flops: Some(1600.0e12),
+            block_scaled_fp4_flops_per_s: Some(1600.0e12),
             ..Peaks::default()
         };
         // 200 GFLOP float (1 ms at 200 TFLOP/s) + 1600 GFLOP fp4 (1 ms at 1600 TFLOP/s) = 2 ms.
@@ -464,27 +464,91 @@ mod tests {
             "{:?}",
             floor.time
         );
+    }
 
-        // Without an FP4 ceiling, FP4 FLOPs fall back to the float ceiling.
+    #[test]
+    fn fp4_arithmetic_without_an_fp4_ceiling_falls_back_to_the_bytes_wall() {
+        // Without a trusted FP4 ceiling, FP4 FLOPs must not be divided by the slower float
+        // ceiling (which would invent an inflated floor above actual runtime).
         let no_fp4 = Peaks {
-            block_scaled_fp4_flops: None,
-            ..peaks
+            copy_bytes_per_s: Some(1000.0e9),
+            flops: Some(ComputePeak {
+                per_s: 200.0e12,
+                dtype: FloatDType::BF16,
+            }),
+            block_scaled_fp4_flops_per_s: None,
+            ..Peaks::default()
         };
-        let fallback = Floor::new(
+        let floor = Floor::new(
             Bounds {
-                read: 1_000,
-                write: 1_000,
+                read: 1_000_000_000,
+                write: 0,
                 flops: 0,
                 fp4_flops: 200_000_000_000,
             },
             &no_fp4,
         )
-        .expect("fallback compute ceiling");
-        assert_eq!(fallback.bound, Bound::Flops);
+        .expect("bytes wall still scores the component");
+        assert_eq!(floor.bound, Bound::Bytes);
         assert!(
-            (fallback.time.as_secs_f64() - 0.001).abs() < 1e-9,
+            (floor.time.as_secs_f64() - 0.001).abs() < 1e-9,
             "{:?}",
-            fallback.time
+            floor.time
+        );
+    }
+
+    #[test]
+    fn fp4_only_arithmetic_scores_against_fp4_ceiling_without_float_peak() {
+        let fp4_only = Peaks {
+            copy_bytes_per_s: Some(1000.0e9),
+            flops: None,
+            block_scaled_fp4_flops_per_s: Some(1600.0e12),
+            ..Peaks::default()
+        };
+        let floor = Floor::new(
+            Bounds {
+                read: 1_000,
+                write: 1_000,
+                flops: 0,
+                fp4_flops: 1_600_000_000_000,
+            },
+            &fp4_only,
+        )
+        .expect("fp4 ceiling scores fp4 arithmetic");
+        assert_eq!(floor.bound, Bound::Flops);
+        assert!(
+            (floor.time.as_secs_f64() - 0.001).abs() < 1e-9,
+            "{:?}",
+            floor.time
+        );
+    }
+
+    #[test]
+    fn non_finite_or_non_positive_compute_peaks_are_ignored() {
+        let bad = Peaks {
+            copy_bytes_per_s: Some(1000.0e9),
+            flops: Some(ComputePeak {
+                per_s: f64::NAN,
+                dtype: FloatDType::BF16,
+            }),
+            block_scaled_fp4_flops_per_s: Some(0.0),
+            ..Peaks::default()
+        };
+        let floor = Floor::new(
+            Bounds {
+                read: 1_000_000_000,
+                write: 0,
+                flops: 1_000_000_000_000,
+                fp4_flops: 1_000_000_000_000,
+            },
+            &bad,
+        )
+        .expect("bytes wall still scores the component");
+        assert_eq!(floor.bound, Bound::Bytes);
+        assert!(
+            (floor.time.as_secs_f64() - 0.001).abs() < 1e-9,
+            "{:?}",
+            floor.time
         );
     }
 }
