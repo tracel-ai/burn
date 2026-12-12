@@ -27,7 +27,9 @@ use cubecl::{
     tile::{Geometry, launch::Decline},
 };
 use cubek::microkernel::reduce::ReduceOperation;
-use cubek::reduce::kernels::{ReduceElements, ReduceKey, ReduceTensors, ReduceWorkspace};
+use cubek::reduce::{
+    ReduceElements, ReduceError, ReduceKey, ReduceOutputMode, ReduceTensors, ReduceWorkspace,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -179,6 +181,8 @@ pub enum FusedReduceError {
     NoRoutineElected,
     /// The elected routine declined the reduce, as its read block states it.
     Routine(Decline),
+    /// cubek refused the reduce's operands as its read block states them.
+    Operands(ReduceError),
 }
 
 impl ReduceOptimizationTuneArg {
@@ -412,6 +416,7 @@ impl TraceRunner for FusedReduceLaunch<'_> {
             operation,
             elements,
         )
+        .map_err(FusedReduceError::Operands)?
         .with_workspace(workspace);
         let candidate = elected_reduce(client, self.device, &ReduceKey::from(&tensors))
             .ok_or(FusedReduceError::NoRoutineElected)?;
@@ -439,7 +444,14 @@ fn reduce_workspace(
     operation: ReduceOperation,
     elements: ReduceElements,
 ) -> ReduceWorkspace {
-    let bytes = ReduceWorkspace::bytes_for(client, shape, axis, operation, elements, false);
+    let bytes = ReduceWorkspace::bytes_for(
+        client,
+        shape,
+        axis,
+        operation,
+        elements,
+        ReduceOutputMode::Single,
+    );
     // A runtime may refuse an empty allocation: every buffer holds at least one counter.
     let at_least_one = |bytes: u64| (bytes as usize).max(size_of::<u32>());
     let counters = at_least_one(bytes.arrivals_bytes) / size_of::<u32>();
