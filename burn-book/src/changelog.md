@@ -1017,6 +1017,12 @@ own a random generator.
   Larger indices are still rejected. Third-party backends must accept these shapes in
   `*_gather` and `*_scatter`. ([#6381](https://github.com/tracel-ai/burn/pull/6381))
 
+#### Tensor hypotenuse
+
+- Return infinity from `hypot` when either input is infinite, including `hypot(inf, NaN)`, on
+  backends that use the default decomposition instead of a native implementation. Finite results are
+  unchanged, and NaN still propagates when neither input is infinite.
+
 #### Tensor length
 
 - Use `tensor.len()` as shorthand for `tensor.dims()[0]` on rank-1 tensors.

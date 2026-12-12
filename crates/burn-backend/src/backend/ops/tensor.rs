@@ -1218,10 +1218,19 @@ pub trait FloatTensorOps<B: Backend> {
         //
         // Edge cases:
         //   - If max == 0, both inputs are 0, result is 0 (division guarded by clamp)
-        //   - If max is inf, result is inf (propagates naturally through sqrt)
-        //   - NaN propagates naturally
+        //   - If either input is inf, result is inf, even when the other input is NaN, as
+        //     required by IEEE 754 and C99. The decomposition cannot represent those lanes:
+        //     an infinite `|rhs|` makes `min` inf - inf, and a NaN operand poisons `max`, so
+        //     both operands are checked and those lanes are latched at the end.
+        //   - NaN propagates when neither input is inf
         let abs_lhs = B::float_abs(lhs);
         let abs_rhs = B::float_abs(rhs);
+
+        let bool_dtype = get_or_init_device_settings::<B>(&abs_lhs.device()).bool_dtype;
+        let is_inf = B::bool_or(
+            B::float_is_inf(abs_lhs.clone(), bool_dtype),
+            B::float_is_inf(abs_rhs.clone(), bool_dtype),
+        );
 
         let diff = B::float_clamp_min(B::float_sub(abs_rhs.clone(), abs_lhs.clone()), 0.0.into());
         let max = B::float_add(abs_lhs.clone(), diff.clone());
@@ -1239,7 +1248,9 @@ pub trait FloatTensorOps<B: Backend> {
 
         let inner = B::float_add_scalar(ratio_sq, 1.0.into());
 
-        B::float_mul(max, B::float_sqrt(inner))
+        let hypot = B::float_mul(max, B::float_sqrt(inner));
+
+        B::float_mask_fill(hypot, is_inf, f64::INFINITY.into())
     }
 
     /// Returns a new tensor with absolute values.
