@@ -84,6 +84,19 @@ cargo run -p text-classification --example ag-news-train --release --features cu
 cargo run -p text-classification --example ag-news-infer --release --features cuda   # Run inference on the ag news dataset
 ```
 
+### BF16 training on AG News
+
+On a CUDA device with BF16 support, run:
+
+```bash
+cargo run -p text-classification --example ag-news-train --release --features cuda,bf16
+```
+
+The transformer trains in BF16. Adam updates an F32 master copy of each weight so small updates
+accumulate at the same learning rate as the F32 run. It stores both moments in BF16 between steps
+and converts them to F32 for the update. The stored moments use half the memory of F32 moments.
+Peak training memory and throughput depend on the backend and how it executes the casts.
+
 ## Metal backend
 
 ```bash

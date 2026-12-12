@@ -52,19 +52,15 @@ impl L2Norm {
     }
 
     /// Combine nonempty partial reductions at a common magnitude before adding their squares.
-    pub(crate) fn combine(mut norms: Vec<Self>) -> Self {
+    pub(crate) fn combine(norms: Vec<Self>, dtype: DType) -> Self {
+        let mut norms = norms.into_iter().map(|norm| Self {
+            peak: norm.peak.cast(dtype),
+            squares: norm.squares.cast(dtype),
+        });
         if norms.len() == 1 {
-            return norms.pop().unwrap();
+            return norms.next().unwrap();
         }
-        let dtype = if norms.iter().any(|norm| norm.dtype() == DType::F64) {
-            DType::F64
-        } else {
-            DType::F32
-        };
-        let (peaks, squares) = norms
-            .into_iter()
-            .map(|norm| (norm.peak.cast(dtype), norm.squares.cast(dtype)))
-            .unzip();
+        let (peaks, squares) = norms.map(|norm| (norm.peak, norm.squares)).unzip();
         let peaks = Tensor::cat(peaks, 0);
         let peak = peaks.clone().max();
         let relative = (peaks.clone() / peak.clone()).mask_fill(peaks.equal(peak.clone()), 1.);

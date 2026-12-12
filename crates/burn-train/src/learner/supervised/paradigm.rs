@@ -374,7 +374,7 @@ impl<M: LearnerModel> SupervisedTraining<M> {
 
 impl<M: LearnerModel> SupervisedTraining<M> {
     /// Launch this training with the given [Learner](Learner).
-    pub fn launch(mut self, learner: Learner<M>) -> LearningResult<M> {
+    pub fn launch(mut self, mut learner: Learner<M>) -> LearningResult<M> {
         if self.learning_rate_metric {
             for group in 0..learner.lr_num_groups() {
                 self = self.metrics(OnOptimizerStep::with(LearningRateGroupMetric::new(group)));
@@ -389,6 +389,28 @@ impl<M: LearnerModel> SupervisedTraining<M> {
             .renderer
             .unwrap_or_else(|| default_renderer(self.interrupter.clone(), self.checkpoint));
 
+        let checkpointer = self.checkpointers.map(|(model, optim, scheduler)| {
+            LearningCheckpointer::new(
+                model.with_interrupter(self.interrupter.clone()),
+                optim.with_interrupter(self.interrupter.clone()),
+                scheduler.with_interrupter(self.interrupter.clone()),
+                self.checkpointer_strategy,
+            )
+        });
+
+        if let Some(epoch) = self.checkpoint
+            && let Some(checkpointer) = &checkpointer
+            && let Err(error) = checkpointer.restore(&mut learner, epoch)
+        {
+            self.interrupter.fail(error);
+            return LearningResult {
+                model: learner.model.valid(),
+                renderer,
+                interrupted: None,
+                error: self.interrupter.error(),
+            };
+        }
+
         if !self.event_store.has_loggers() {
             self.event_store
                 .register_logger(FileMetricLogger::new(self.directory.clone()));
@@ -402,15 +424,6 @@ impl<M: LearnerModel> SupervisedTraining<M> {
             None => full_processor,
         };
         let event_processor = AsyncProcessorTraining::new(full_processor);
-
-        let checkpointer = self.checkpointers.map(|(model, optim, scheduler)| {
-            LearningCheckpointer::new(
-                model.with_interrupter(self.interrupter.clone()),
-                optim.with_interrupter(self.interrupter.clone()),
-                scheduler.with_interrupter(self.interrupter.clone()),
-                self.checkpointer_strategy,
-            )
-        });
 
         let summary = if self.summary {
             Some(LearnerSummaryConfig {
@@ -441,13 +454,6 @@ impl<M: LearnerModel> SupervisedTraining<M> {
                 self.grad_checkpointing,
             )),
         ));
-
-        let mut learner = learner;
-        if let Some(checkpoint) = components.checkpoint
-            && let Some(checkpointer) = &components.checkpointer
-        {
-            learner = checkpointer.load_checkpoint(learner, checkpoint);
-        }
 
         match training_strategy {
             TrainingStrategy::Custom(learning_paradigm) => learning_paradigm.train(

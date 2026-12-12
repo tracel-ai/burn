@@ -1485,6 +1485,15 @@ For example, update custom progress logger implementations:
   correct the AlexNet checkpoint. Use `try_init_pretrained` or `try_load_pretrained_weights` to
   handle loading failures without panicking. ([#6067](https://github.com/tracel-ai/burn/pull/6067))
 
+#### Optimizer precision
+
+- Use `ModuleOptimizer::with_precision(optimizer, policy)` to choose the update dtype, keep
+  master weights, and store optimizer statistics in lower precision per parameter group. See [Optimizer precision](./building-blocks/optimizer.md#optimizer-precision) and the [BF16 AG News example](https://github.com/tracel-ai/burn/tree/main/examples/text-classification#bf16-training-on-ag-news).
+- **Breaking:** Adafactor now uses the input dtype. For F16 or BF16 models, use
+  `ModuleOptimizer::with_precision(config.build(), OptimizerPrecision::new(FloatDType::F32))`
+  for F32 update and moment precision, including when resuming an older checkpoint.
+- Optimizer checkpoints preserve saved tensor dtypes and check record structure on resume. Use `load_record` for partial imports.
+
 #### Optimizer-step metrics
 
 **Breaking:** Replace `metric_train_numeric(LearningRateMetric::new())` with

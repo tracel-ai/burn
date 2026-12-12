@@ -54,6 +54,10 @@ let optimizer = AdafactorConfig::new()
     .init();
 ```
 
+For F16 or BF16 models, use an [F32 optimizer precision policy](#optimizer-precision)
+to keep Adafactor’s squared gradients and moments in F32. In native F16, a small gradient
+can square to zero, and the default `epsilon_1` also rounds to zero.
+
 ## Custom Training Loop
 
 In a custom loop, first run backpropagation and associate the tensor gradients with the module's
@@ -144,7 +148,7 @@ let optimizer = optimizer.with_grad_clipping(GradientClipping::GlobalNorm(1.0));
 
 Both `step` and `step_multi` compute one scale from the accumulated gradients across all groups.
 If the joint norm exceeds the limit, every gradient is multiplied once by `limit / joint_norm`
-before the optimizer update. Pass `None` for clipping in each `with_group` call when using `GlobalNorm`.
+before the optimizer update. Leave clipping unset in each `with_group` call when using `GlobalNorm`.
 Combining it with explicit group clipping panics during configuration in either builder order.
 
 For per-parameter clipping, `Norm` limits each gradient tensor's norm independently and `Value`
@@ -205,6 +209,36 @@ impl TrainingConfig {
 A missing or `null` top-level value disables clipping. The optimizer config ignores the old
 nested key, so move it before resuming training. Optimizer state checkpoints require no conversion.
 
+## Optimizer Precision
+
+For an F16 or BF16 model, use `ModuleOptimizer::with_precision` to run optimizer updates in
+F32. The [AG News example](https://github.com/tracel-ai/burn/tree/main/examples/text-classification#bf16-training-on-ag-news)
+uses this policy with Adam:
+
+```rust
+use burn::optim::{AdamConfig, ModuleOptimizer, OptimizerPrecision};
+use burn::tensor::FloatDType;
+
+let precision = OptimizerPrecision::new(FloatDType::F32)
+    .with_master_weights()
+    .with_state_storage(FloatDType::BF16);
+let optimizer = ModuleOptimizer::with_precision(AdamConfig::new().build(), precision);
+```
+
+The F32 master weight accumulates updates too small to change the model weight in a single
+step. Storing Adam’s two moments in BF16 halves their memory between updates compared with
+F32. Both settings are optional. By default, each step reads the model weight and the
+optimizer manages its own statistics.
+
+`with_state_storage` also accepts a device-supported `QuantScheme`. Use `AdamMomentStorage`
+to choose a representation for each moment separately. The portable update restores stored
+statistics to the compute dtype and encodes them again after the step. Unless the backend
+fuses these operations, they can allocate full-size temporary tensors.
+
+For a single parameter group, pass `OptimizerGroupSettings::with_precision(precision)` to
+`with_group`. The policy applies at the optimizer step. If gradients need F32 range across
+microbatches, cast them before accumulation.
+
 ## Optimizer State and Records
 
 State belongs to the optimizer and is stored per parameter. Adam, for example, records first- and
@@ -219,13 +253,17 @@ let optimizer = AdamConfig::new().init().load("optimizer")?;
 ```
 
 An optimizer record is keyed by `ParamId`. It contains named tensor leaves, typed scalar leaves, the
-tensor rank, and the parameter path used to restore parameter-group routing. Each parameter's
+tensor rank, and the parameter path used to restore parameter-group routing. Each parameter’s
 optimizer state is restored directly on the device that applies its first update. With
-`step_multi`, this is the device selected to accumulate that parameter's gradients. This avoids
-allocations and transfers through the default device when training on a non-default GPU or across
-multiple GPUs. The update device must support the saved numeric dtypes. A new checkpoint includes
-any state still waiting for an update. The `Learner` handles optimizer checkpoints automatically
-when checkpointers are enabled.
+`step_multi`, this is the device selected to accumulate that parameter’s gradients. The update
+device must support the recorded representation. A new checkpoint includes any state still
+waiting for an update. The `Learner` handles checkpoints when checkpointers are enabled.
+
+Resume from model and optimizer checkpoints saved at the same step, using the same parameter
+groups, optimizer, and precision policies. Master weights are saved in the optimizer checkpoint.
+`try_load_record`, `load`, and `from_bytes` check the record structure and preserve saved dtypes.
+Use `load_record` for partial imports of compatible state. Changing storage policies requires
+a separate conversion.
 
 See [Record](./record.md) for the common save, load, and in-memory byte APIs.
 
@@ -275,5 +313,8 @@ pub struct MomentumState<const D: usize> {
 }
 ```
 
-The `step` method receives the previous state, if any, and returns the updated tensor and optional
-new state. `to_device` moves every tensor held by the state to the requested device.
+The `step` method receives the previous state, if any, and returns the updated tensor and
+optional new state. `to_device` moves every tensor in that state to the requested device.
+A custom optimizer can keep encoded statistics in its own state and operate on them directly.
+To use Burn’s float or quantized storage policies, derive `StateMappable` on the state and
+implement `MappableOptimizer` for the optimizer.

@@ -86,6 +86,9 @@ impl DynState {
 /// Dispatch a runtime `rank` to a body parameterized by a `const D: usize`.
 macro_rules! dispatch_rank {
     ($rank:expr, $d:ident => $body:block) => {
+        dispatch_rank!($rank, $d => $body, other => panic!("Unsupported tensor rank for optimizer state: {other}"))
+    };
+    ($rank:expr, $d:ident => $body:block, $other:pat => $fallback:expr) => {
         match $rank {
             0 => {
                 const $d: usize = 0;
@@ -123,7 +126,7 @@ macro_rules! dispatch_rank {
                 const $d: usize = 8;
                 $body
             }
-            other => panic!("Unsupported tensor rank for optimizer state: {other}"),
+            $other => $fallback,
         }
     };
 }
@@ -150,8 +153,7 @@ pub trait DynOptimizer: Send + Sync {
     /// Rebuild a state of the given `rank` from named tensors and scalars under `prefix`.
     ///
     /// Returns `None` when the record does not contain a reconstructable state for this parameter
-    /// (e.g. a truncated or foreign file); the caller leaves that parameter without state, so it is
-    /// re-initialized on the next step.
+    /// (e.g. a truncated or foreign file). Checked resume reports the incompatible parameter.
     fn state_unflatten(
         &self,
         rank: usize,
@@ -159,6 +161,13 @@ pub trait DynOptimizer: Send + Sync {
         src: &mut StateSource,
         device: &Device,
     ) -> Option<DynState>;
+
+    /// Validate a parameter's saved state without acquiring a device.
+    #[doc(hidden)]
+    fn state_validate(&self, _rank: usize, prefix: &str, src: &mut StateSource) -> Option<()> {
+        src.defer_validation(prefix);
+        Some(())
+    }
 }
 
 impl<O: Optimizer> DynOptimizer for O {
@@ -205,6 +214,12 @@ impl<O: Optimizer> DynOptimizer for O {
         dispatch_rank!(rank, D => {
             let state = <O::State<D> as RecordState>::state_unflatten(prefix, src, device)?;
             Some(DynState::create(state, D))
-        })
+        }, _ => None)
+    }
+
+    fn state_validate(&self, rank: usize, prefix: &str, src: &mut StateSource) -> Option<()> {
+        dispatch_rank!(rank, D => {
+            <O::State<D> as RecordState>::state_validate(prefix, src)
+        }, _ => None)
     }
 }

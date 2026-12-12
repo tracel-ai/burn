@@ -2,10 +2,10 @@ use burn_core as burn;
 
 use burn::{
     config::Config,
-    tensor::{DType, Device, FloatDType, Tensor},
+    tensor::{Device, Tensor},
 };
 
-use crate::{LearningRate, RecordState};
+use crate::{LearningRate, RecordState, StateSink, StateSource, join_path};
 
 use super::{ModuleOptimizer, Optimizer};
 
@@ -50,7 +50,9 @@ pub struct AdafactorConfig {
 ///
 /// Matrices store only row and column second moments. Higher-rank tensors factor their
 /// last two dimensions independently for each leading index; vectors store a full second
-/// moment. No first moment is stored. Half-precision parameters use `f32` updates and state.
+/// moment. Updates use the input dtype. For half-precision parameters, select F32 compute
+/// with [`ModuleOptimizer::with_precision`] to keep small squared gradients and the default
+/// `epsilon_1` representable.
 ///
 /// See [Adafactor: Adaptive Learning Rates with Sublinear Memory Cost](https://arxiv.org/abs/1804.04235).
 /// Configured by [`AdafactorConfig`].
@@ -66,7 +68,7 @@ pub struct Adafactor {
 }
 
 /// Adafactor state for a single parameter tensor.
-#[derive(RecordState, Clone)]
+#[derive(Clone, crate::StateMappable)]
 pub struct AdafactorState<const D: usize> {
     /// Number of updates applied to this parameter.
     pub time: usize,
@@ -76,6 +78,57 @@ pub struct AdafactorState<const D: usize> {
     /// Column second moment for matrices and higher-rank tensors (shape `[..., 1, columns]`).
     /// Absent for vectors.
     pub column_second_moment: Option<Tensor<D>>,
+}
+
+impl<const D: usize> RecordState for AdafactorState<D> {
+    fn state_flatten(&self, prefix: &str, out: &mut StateSink) {
+        out.push_scalar(prefix, "time", self.time.into());
+        out.push_tensor(prefix, "second_moment", self.second_moment.to_data());
+        if let Some(column) = &self.column_second_moment {
+            out.push_tensor(prefix, "column_second_moment", column.to_data());
+        }
+    }
+
+    fn state_unflatten(prefix: &str, src: &mut StateSource, device: &Device) -> Option<Self> {
+        let (time, second_moment, column_second_moment) =
+            read_adafactor_state::<D, _>(prefix, src, |src, leaf| {
+                src.restore_tensor(prefix, leaf, device)
+            })?;
+        Some(Self {
+            time,
+            second_moment,
+            column_second_moment,
+        })
+    }
+
+    fn state_validate(prefix: &str, src: &mut StateSource) -> Option<()> {
+        read_adafactor_state::<D, _>(prefix, src, |src, leaf| {
+            Tensor::<D>::state_validate(&join_path(prefix, leaf), src)
+        })
+        .map(|_| ())
+    }
+}
+
+fn read_adafactor_state<const D: usize, T>(
+    prefix: &str,
+    src: &mut StateSource,
+    read_moment: impl Fn(&mut StateSource, &str) -> Option<T>,
+) -> Option<(usize, T, Option<T>)> {
+    let time = src.restore_required(prefix, "time", |src| {
+        usize::try_from(src.take_scalar(prefix, "time")?).ok()
+    })?;
+    let second_moment = src.restore_required(prefix, "second_moment", |src| {
+        read_moment(src, "second_moment")
+    })?;
+    // A matrix or higher-rank parameter always has both factored moments.
+    let column_second_moment = if D >= 2 {
+        Some(src.restore_required(prefix, "column_second_moment", |src| {
+            read_moment(src, "column_second_moment")
+        })?)
+    } else {
+        None
+    };
+    Some((time, second_moment, column_second_moment))
 }
 
 impl AdafactorConfig {
@@ -137,14 +190,6 @@ impl Optimizer for Adafactor {
         grad: Tensor<D>,
         state: Option<Self::State<D>>,
     ) -> (Tensor<D>, Option<Self::State<D>>) {
-        let dtype = tensor.dtype();
-        // Squaring and adding epsilon in half precision can underflow, even for ordinary
-        // gradients. Keep the accumulated statistics and the whole update in f32.
-        let (tensor, grad) = match dtype {
-            DType::F16 | DType::BF16 => (tensor.cast(FloatDType::F32), grad.cast(FloatDType::F32)),
-            _ => (tensor, grad),
-        };
-
         let squared_grad = grad.clone().square().add_scalar(self.epsilon_1);
         let (second_moment, column_second_moment) = if D >= 2 {
             (
@@ -213,21 +258,11 @@ impl Optimizer for Adafactor {
         } else {
             tensor.mul_scalar(1.0 - lr * self.weight_decay as f64)
         };
-        let tensor = tensor - update;
-        let tensor = match dtype {
-            DType::F16 | DType::BF16 => tensor.cast(FloatDType::from(dtype)),
-            _ => tensor,
-        };
-
-        (tensor, Some(state))
+        (tensor - update, Some(state))
     }
 
-    fn to_device<const D: usize>(mut state: Self::State<D>, device: &Device) -> Self::State<D> {
-        state.second_moment = state.second_moment.to_device(device);
-        state.column_second_moment = state
-            .column_second_moment
-            .map(|column| column.to_device(device));
-        state
+    fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> {
+        super::precision::move_state(state, device)
     }
 }
 

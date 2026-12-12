@@ -2,7 +2,7 @@ use super::*;
 use crate::{GradientsParams, grad_clipping::GradientClipping};
 use burn::{
     module::Param,
-    tensor::{DType, FloatDType, TensorData, Tolerance},
+    tensor::{FloatDType, TensorData, Tolerance},
 };
 use burn_nn::Linear;
 
@@ -277,7 +277,7 @@ fn zero_gradients_remain_finite_in_both_state_representations() {
 }
 
 #[test]
-fn reduced_precision_parameters_keep_dtype_and_f32_state() {
+fn native_half_precision_keeps_factored_moments_in_the_parameter_dtype() {
     let device = Device::default();
     let optimizer = AdafactorConfig::new().with_scale_parameter(false).build();
 
@@ -285,21 +285,20 @@ fn reduced_precision_parameters_keep_dtype_and_f32_state() {
         if !device.supports_dtype(dtype) {
             continue;
         }
-        let tensor = Tensor::<2>::from_floats([[1.0, -2.0], [3.0, -4.0]], &device).cast(dtype);
-        let original_dtype = tensor.dtype();
-        // With default epsilon, computing the state in f16 would underflow to zero.
-        let grad = Tensor::<2>::zeros([2, 2], &device).cast(dtype);
-        let (tensor, state) = optimizer.step(0.1, tensor, grad.clone(), None);
-        let (tensor, state) = optimizer.step(0.1, tensor, grad, state);
+        let weight = 1.0 / 128.0;
+        let tensor = Tensor::<2>::full([2, 2], weight, &device).cast(dtype);
+        let grad = Tensor::<2>::ones([2, 2], &device).cast(dtype);
+        // The learning rate rounds to the weight in both half dtypes. An F32 update
+        // would leave a representable residual of 2^-20 after subtraction.
+        let (tensor, state) = optimizer.step(weight - 2f64.powi(-20), tensor, grad, None);
 
-        assert_eq!(tensor.dtype(), original_dtype);
-        tensor.to_data().assert_approx_eq::<f32>(
-            &TensorData::from([[1.0, -2.0], [3.0, -4.0]]),
-            Tolerance::absolute(1e-6),
-        );
+        assert_eq!(tensor.dtype(), dtype.into());
+        tensor
+            .to_data()
+            .assert_eq(&TensorData::from([[0.0f32; 2]; 2]), false);
         let state = state.unwrap();
-        assert_eq!(state.second_moment.dtype(), DType::F32);
-        assert_eq!(state.column_second_moment.unwrap().dtype(), DType::F32);
+        assert_eq!(state.second_moment.dtype(), dtype.into());
+        assert_eq!(state.column_second_moment.unwrap().dtype(), dtype.into());
     }
 }
 
