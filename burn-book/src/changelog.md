@@ -1191,6 +1191,13 @@ backends do). Autodiff composes it from tensor operations.
 `lengths` and `pages`, so remote clients and servers must be upgraded together (protocol
 version 14).
 
+#### Batch normalization training
+
+- Accelerate `batch_norm_train_backward` on CubeCL backends with a vectorized three-launch kernel
+  over channels-last views, passed whole through `Fusion`, and use multi-axis reductions with
+  `f32` accumulation for `f16` in the default tensor-op composition.
+  ([#6714](https://github.com/tracel-ai/burn/pull/6714))
+
 #### Batch normalization without `std`
 
 - Training a `BatchNorm` no longer panics on no_std targets ("Current thread id is not

@@ -1,6 +1,8 @@
 /// Module with convolution operations.
 pub mod conv;
 
+mod batch_norm;
+
 /// Module with linear operations.
 pub mod linear;
 

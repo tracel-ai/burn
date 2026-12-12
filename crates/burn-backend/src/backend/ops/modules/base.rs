@@ -1,5 +1,5 @@
 pub use super::attention::AttentionCache;
-use super::{attention, conv, ctc, linear, pool};
+use super::{attention, batch_norm, conv, ctc, linear, pool};
 use crate::ops::unfold::{create_unfolding_weight, unfold4d_using_conv2d};
 use crate::tensor::{BoolTensor, FloatTensor, IntTensor};
 use crate::{Backend, Scalar, TensorMetadata};
@@ -123,6 +123,44 @@ pub struct BatchNormTrainBackward<B: Backend> {
     pub beta_grad: FloatTensor<B>,
 }
 
+impl<B: Backend> BatchNormTrainBackward<B> {
+    /// Composes the gradients of [batch_norm_train](ModuleOps::batch_norm_train) out of
+    /// primitive tensor operations, for backends delegating unsupported cases from their own
+    /// override.
+    ///
+    /// # Assumptions
+    ///
+    /// - `x` and `output_grad` have the same shape `[batch, channels, ...]` with rank at least 2.
+    /// - `gamma`, `mean`, and `variance` have shape `[channels]`.
+    /// - All five tensors live on the same device and share one float dtype.
+    /// - `mean` and `variance` are the batch statistics returned by
+    ///   [batch_norm_train](ModuleOps::batch_norm_train), with `variance + epsilon > 0` where
+    ///   `x` is non-empty.
+    ///
+    /// # Guarantees
+    ///
+    /// - Returns `x_grad` with `x`'s shape and `gamma_grad`/`beta_grad` with shape `[channels]`,
+    ///   on the same device and float dtype as `x`.
+    /// - Empty inputs (`channels == 0` or zero samples per channel) yield an empty `x_grad` and
+    ///   zero `gamma_grad`/`beta_grad` without dividing by zero.
+    /// - `DType::F16` reductions accumulate in `f32` so large reductions neither overflow sums
+    ///   nor underflow small variances.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `x` has rank less than 2.
+    pub fn composed(
+        x: FloatTensor<B>,
+        gamma: FloatTensor<B>,
+        mean: FloatTensor<B>,
+        variance: FloatTensor<B>,
+        epsilon: f64,
+        output_grad: FloatTensor<B>,
+    ) -> Self {
+        batch_norm::batch_norm_train_backward::<B>(x, gamma, mean, variance, epsilon, output_grad)
+    }
+}
+
 /// Results from [max_pool2d](ModuleOps::max_pool2d_with_indices).
 #[derive(new)]
 pub struct MaxPool2dWithIndices<B: Backend> {
@@ -192,51 +230,64 @@ pub trait ModuleOps<B: Backend> {
     /// Applies batch normalization with the statistics of the batch itself,
     /// and returns them.
     ///
-    /// The input has shape `[batch, channels, ...]`; `gamma` and `beta` have
-    /// shape `[channels]`, as do the returned mean and biased variance — what
-    /// a training path feeds its running statistics.
-    ///
     /// An autodiff backend differentiates this as one operation, through
     /// [batch_norm_train_backward](ModuleOps::batch_norm_train_backward),
     /// rather than through the reductions and broadcasts that computing the
     /// statistics out of tensor operations would record.
+    ///
+    /// # Assumptions
+    ///
+    /// - `x` has shape `[batch, channels, ...]` with rank at least 2.
+    /// - `gamma` and `beta` have shape `[channels]`.
+    /// - All three tensors live on the same device and share one float dtype.
+    /// - `variance + epsilon > 0` for non-empty batches.
+    ///
+    /// # Guarantees
+    ///
+    /// - `output` has `x`'s shape and `mean`/`variance` have shape `[channels]`, on the same
+    ///   device and float dtype as `x`.
+    /// - `mean` and `variance` are the per-channel batch mean and biased variance (excluding
+    ///   `epsilon`) with `output = (x - mean) / sqrt(variance + epsilon) * gamma + beta`.
+    /// - `DType::F16` reductions avoid overflowing intermediate sums or underflowing small
+    ///   variances.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `x` has rank less than 2.
     fn batch_norm_train(
         x: FloatTensor<B>,
         gamma: FloatTensor<B>,
         beta: FloatTensor<B>,
         epsilon: f64,
     ) -> BatchNormTrain<B> {
-        let shape = x.shape();
-        let channels = shape[1];
-        let samples_per_channel = shape.num_elements() / channels;
-        let flattened = Shape::new([channels, samples_per_channel]);
-        let mut per_channel = alloc::vec![1; shape.num_dims()];
-        per_channel[1] = channels;
-
-        // Use mean directly to avoid overflowing intermediate sums in f16.
-        let mean = B::float_mean_dim(
-            B::float_reshape(B::float_swap_dims(x.clone(), 0, 1), flattened.clone()),
-            1,
-        );
-        let mean = B::float_reshape(mean, Shape::from(per_channel));
-        let centered = B::float_sub(x.clone(), mean.clone());
-        let variance = B::float_mean_dim(
-            B::float_reshape(
-                B::float_swap_dims(B::float_mul(centered.clone(), centered), 0, 1),
-                flattened,
-            ),
-            1,
-        );
-        let mean = B::float_reshape(mean, Shape::new([channels]));
-        let variance = B::float_reshape(variance, Shape::new([channels]));
-        let output = B::batch_norm(x, gamma, beta, mean.clone(), variance.clone(), epsilon);
-
-        BatchNormTrain::new(output, mean, variance)
+        batch_norm::batch_norm_train::<B>(x, gamma, beta, epsilon)
     }
 
     /// Gradients of [batch_norm_train](ModuleOps::batch_norm_train) with
     /// respect to its input, `gamma` and `beta`, given the gradient of its
-    /// output. `mean` and `variance` are the statistics it returned.
+    /// output.
+    ///
+    /// # Assumptions
+    ///
+    /// - `x` and `output_grad` have the same shape `[batch, channels, ...]` with rank at least 2.
+    /// - `gamma`, `mean`, and `variance` have shape `[channels]`.
+    /// - All five tensors live on the same device and share one float dtype.
+    /// - `mean` and `variance` are the statistics returned by
+    ///   [batch_norm_train](ModuleOps::batch_norm_train), with `variance + epsilon > 0` where
+    ///   `x` is non-empty.
+    /// - Not called on an autodiff backend (higher-order differentiation is not supported).
+    ///
+    /// # Guarantees
+    ///
+    /// - Returns `x_grad` with `x`'s shape and `gamma_grad`/`beta_grad` with shape `[channels]`,
+    ///   on the same device and float dtype as `x`.
+    /// - Empty inputs (`channels == 0` or zero samples per channel) yield an empty `x_grad` and
+    ///   zero `gamma_grad`/`beta_grad`.
+    /// - `DType::F16` reductions avoid overflowing intermediate sums on large batches.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `x` has rank less than 2, or if called on an autodiff backend.
     fn batch_norm_train_backward(
         x: FloatTensor<B>,
         gamma: FloatTensor<B>,
@@ -245,54 +296,7 @@ pub trait ModuleOps<B: Backend> {
         epsilon: f64,
         output_grad: FloatTensor<B>,
     ) -> BatchNormTrainBackward<B> {
-        let shape = x.shape();
-        let rank = shape.num_dims();
-        let channels = shape[1];
-        let flattened = Shape::new([channels, shape.num_elements() / channels]);
-        let mut per_channel = alloc::vec![1; rank];
-        per_channel[1] = channels;
-        let per_channel = Shape::from(per_channel);
-
-        let inv_std = B::float_reshape(
-            B::float_recip(B::float_sqrt(B::float_add_scalar(
-                variance,
-                Scalar::Float(epsilon),
-            ))),
-            per_channel.clone(),
-        );
-        let normalized = B::float_mul(
-            B::float_sub(x, B::float_reshape(mean, per_channel.clone())),
-            inv_std.clone(),
-        );
-
-        let output_grad_flat = B::float_reshape(
-            B::float_swap_dims(output_grad.clone(), 0, 1),
-            flattened.clone(),
-        );
-        let normalized_grad_flat = B::float_reshape(
-            B::float_swap_dims(B::float_mul(output_grad.clone(), normalized.clone()), 0, 1),
-            flattened,
-        );
-        let beta_grad = B::float_sum_dim(output_grad_flat.clone(), 1);
-        let gamma_grad = B::float_sum_dim(normalized_grad_flat.clone(), 1);
-
-        // Compute means independently: parameter-gradient sums can overflow in f16.
-        let mean_grad =
-            B::float_reshape(B::float_mean_dim(output_grad_flat, 1), per_channel.clone());
-        let mean_normalized_grad = B::float_reshape(
-            B::float_mean_dim(normalized_grad_flat, 1),
-            per_channel.clone(),
-        );
-        let centred_grad = B::float_sub(output_grad, mean_grad);
-        let projected = B::float_mul(normalized, mean_normalized_grad);
-        let scale = B::float_mul(B::float_reshape(gamma, per_channel), inv_std);
-        let x_grad = B::float_mul(scale, B::float_sub(centred_grad, projected));
-
-        BatchNormTrainBackward::new(
-            x_grad,
-            B::float_reshape(gamma_grad, Shape::new([channels])),
-            B::float_reshape(beta_grad, Shape::new([channels])),
-        )
+        batch_norm::batch_norm_train_backward::<B>(x, gamma, mean, variance, epsilon, output_grad)
     }
 
     /// Embedding operation.
