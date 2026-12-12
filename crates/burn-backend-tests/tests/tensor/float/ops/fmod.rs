@@ -311,6 +311,36 @@ fn should_handle_special_scalar_cases() {
 }
 
 #[test]
+fn should_return_zero_when_exactly_divisible() {
+    // An integer quotient must be a zero remainder, including when the raw `%` equals the divisor.
+    let dividend = TensorData::from([7.0, -7.0, 7.0, -7.0, 30.0, -30.0, 14.0]);
+    let divisor = TensorData::from([7.0, 7.0, -7.0, -7.0, 7.5, 7.5, 7.0]);
+
+    let dividend_tensor = TestTensor::<1>::from_data(dividend, &Default::default());
+    let divisor_tensor = TestTensor::<1>::from_data(divisor, &Default::default());
+
+    let output = dividend_tensor.fmod(divisor_tensor);
+    let expected = TensorData::from([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+
+    output
+        .into_data()
+        .assert_approx_eq::<FloatElem>(&expected, Tolerance::default());
+}
+
+#[test]
+fn should_return_zero_when_exactly_divisible_scalar() {
+    let data = TensorData::from([30.0, -30.0, 15.0, -15.0, 7.5]);
+    let tensor = TestTensor::<1>::from_data(data, &Default::default());
+
+    let output = tensor.fmod_scalar(7.5);
+    let expected = TensorData::from([0.0, 0.0, 0.0, 0.0, 0.0]);
+
+    output
+        .into_data()
+        .assert_approx_eq::<FloatElem>(&expected, Tolerance::default());
+}
+
+#[test]
 fn should_return_nan_for_infinite_dividend_and_scalar() {
     for scalar in [f32::INFINITY, f32::NEG_INFINITY] {
         let data = TensorData::from([f32::INFINITY, f32::NEG_INFINITY, 5.0]);
