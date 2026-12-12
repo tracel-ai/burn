@@ -111,6 +111,13 @@ impl RouterClient for ShardClient {
         self.interpreter.lock().read(tensor)
     }
 
+    fn read_tensors_async(
+        &self,
+        tensors: Vec<TensorIr>,
+    ) -> DynFut<Result<Vec<TensorData>, ExecutionError>> {
+        self.interpreter.lock().read_tensors(tensors)
+    }
+
     fn sync(&self) -> Result<(), ExecutionError> {
         self.interpreter.lock().sync()
     }

@@ -114,7 +114,12 @@ impl<B: IrBackend> ShardedTensor<B> {
     }
 
     /// The whole value as one tensor on `device`.
-    fn whole_on(self, device: &B::Device, sharding: Sharding) -> HandleKind<B> {
+    ///
+    /// # Panics
+    ///
+    /// When `self` is empty, is a split quantized tensor, is a bool or quantized partial sum, or
+    /// `sharding` is a [`Sharding::ReplicatedSplit`] whose groups do not divide `self`.
+    pub fn whole_on(self, device: &B::Device, sharding: Sharding) -> HandleKind<B> {
         // Every member of a group holds the same chunk, so only the group's first one moves.
         let (shards, sharding) = match sharding {
             Sharding::Replicated => (self.one_per_chunk(1), sharding),
@@ -125,7 +130,9 @@ impl<B: IrBackend> ShardedTensor<B> {
         };
         shards.moved_to(device).assembled(sharding)
     }
+}
 
+impl<B: IrBackend> ShardedTensor<B> {
     fn one_per_chunk(self, chunks: usize) -> Self {
         match self {
             Self::Float(shards) => Self::Float(one_per_chunk(shards, chunks)),

@@ -1,3 +1,4 @@
+mod batch_reader;
 mod channel;
 mod classify;
 mod client;
