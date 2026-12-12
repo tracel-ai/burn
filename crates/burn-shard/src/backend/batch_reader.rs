@@ -5,14 +5,22 @@ use burn_std::future::DynFut;
 use super::tensor::ShardedTensor;
 use crate::Sharding;
 
+/// A quantized tensor deferred until [`BatchReader::read`], with its position in the batch's
+/// output.
+struct QuantizedRead<B: IrBackend> {
+    pub position: usize,
+    pub shards: ShardedTensor<B>,
+    pub sharding: Sharding,
+}
+
 /// Reads a batch of sharded tensors assembled on one member, routing non-quantized tensors through
 /// a single backend transaction so the read is submitted eagerly on the caller's stream.
 pub struct BatchReader<'a, B: IrBackend> {
     device: &'a B::Device,
     transaction: TransactionPrimitive<B>,
-    /// Arrival Usage: quantized reads submitted outside the transaction, in push order, paired
-    /// with their position in the batch's output.
-    quantized: Vec<(usize, DynFut<Result<TensorData, ExecutionError>>)>,
+    /// Arrival Usage: quantized tensors queued outside the transaction, in push order, paired with
+    /// their position in the batch's output.
+    quantized: Vec<QuantizedRead<B>>,
     len: usize,
 }
 
@@ -27,10 +35,18 @@ impl<'a, B: IrBackend> BatchReader<'a, B> {
     }
 
     /// Assemble `shards` as `sharding` says on this reader's member device and add it to the batch.
+    ///
+    /// # Assumptions
+    ///
+    /// - `shards` is non-empty, `sharding` is valid for `shards`'s tensor kind, and any
+    ///   [`Sharding::ReplicatedSplit`] groups divide `shards`.
     pub fn push(&mut self, shards: ShardedTensor<B>, sharding: Sharding) {
         if matches!(shards, ShardedTensor::Quantized(_)) {
-            self.quantized
-                .push((self.len, shards.into_data(sharding, self.device)));
+            self.quantized.push(QuantizedRead {
+                position: self.len,
+                shards,
+                sharding,
+            });
         } else {
             self.register_whole(shards.whole_on(self.device, sharding));
         }
@@ -39,13 +55,23 @@ impl<'a, B: IrBackend> BatchReader<'a, B> {
 
     /// # Guarantees
     ///
-    /// - Submits the backend transaction for all non-quantized tensors before returning the future.
+    /// - Submits the backend transaction for all non-quantized tensors and initiates quantized
+    ///   reads outside the transaction before returning the future.
     /// - Yields each tensor's [`TensorData`] in the order it was pushed.
     pub fn read(self) -> DynFut<Result<Vec<TensorData>, ExecutionError>> {
         // Some backends' transactions cannot run without a tensor to find their device from.
         let transaction =
             (self.quantized.len() < self.len).then(|| self.transaction.execute_async());
-        let quantized = self.quantized;
+        let quantized: Vec<_> = self
+            .quantized
+            .into_iter()
+            .map(|read| {
+                (
+                    read.position,
+                    read.shards.into_data(read.sharding, self.device),
+                )
+            })
+            .collect();
         let len = self.len;
         Box::pin(async move {
             let mut data = match transaction {
@@ -159,5 +185,25 @@ mod tests {
         results[2].assert_eq(&int_data, true);
         assert_eq!(results[3], q1_data);
         results[4].assert_eq(&bool_data, true);
+    }
+
+    #[test]
+    fn quantized_join_error_propagates() {
+        let scheme = QuantScheme::default()
+            .with_value(QuantValue::Q8S)
+            .with_store(QuantStore::Native);
+        let shard0 = TensorData::quantized(vec![1i8, 2], [1, 2], scheme, &[1.0], None);
+        let shard1 = TensorData::quantized(vec![3i8, 4], [1, 2], scheme, &[2.0], None);
+        let mismatched = ShardedTensor::Quantized(vec![
+            Flex::q_from_data(shard0, &FlexDevice),
+            Flex::q_from_data(shard1, &FlexDevice),
+        ]);
+        let (float_shards, _) = replicated_float(vec![1.0, 2.0], [2]);
+
+        let mut reader = BatchReader::<Flex>::new(&FlexDevice);
+        reader.push(float_shards, Sharding::Replicated);
+        reader.push(mismatched, Sharding::Split { dim: 0 });
+
+        assert!(block_on(reader.read()).is_err());
     }
 }

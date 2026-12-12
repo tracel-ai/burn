@@ -120,6 +120,7 @@ impl<B: IrBackend> ShardedTensor<B> {
     /// When `self` is empty, is a split quantized tensor, is a bool or quantized partial sum, or
     /// `sharding` is a [`Sharding::ReplicatedSplit`] whose groups do not divide `self`.
     pub fn whole_on(self, device: &B::Device, sharding: Sharding) -> HandleKind<B> {
+        assert!(self.len() > 0, "A sharded compute device has a member");
         // Every member of a group holds the same chunk, so only the group's first one moves.
         let (shards, sharding) = match sharding {
             Sharding::Replicated => (self.one_per_chunk(1), sharding),
@@ -454,6 +455,10 @@ fn whole(shape: &Shape) -> Vec<Slice> {
 /// The first member's shard of each of `chunks` contiguous groups.
 fn one_per_chunk<T>(shards: Vec<T>, chunks: usize) -> Vec<T> {
     let num_members = shards.len();
+    assert!(
+        chunks > 0 && num_members > 0 && num_members.is_multiple_of(chunks),
+        "replicated split groups ({chunks}) must divide non-empty member count ({num_members})"
+    );
     shards
         .into_iter()
         .enumerate()
@@ -545,5 +550,17 @@ mod tests {
         for shard in shards {
             assert_eq!(shard.data_arc().len(), 2 * 6 * size_of::<f32>());
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "must divide non-empty member count")]
+    fn whole_on_rejects_replicated_split_groups_not_dividing_members() {
+        let data = TensorData::new(vec![1.0f32, 2.0], [2]);
+        let shards = ShardedTensor::<Flex>::Float(vec![
+            Flex::float_from_data(data.clone(), &FlexDevice),
+            Flex::float_from_data(data.clone(), &FlexDevice),
+            Flex::float_from_data(data, &FlexDevice),
+        ]);
+        let _ = shards.whole_on(&FlexDevice, Sharding::ReplicatedSplit { dim: 0, groups: 2 });
     }
 }

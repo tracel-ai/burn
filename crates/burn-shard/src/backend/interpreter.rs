@@ -83,8 +83,9 @@ pub trait DynShardInterpreter: Send {
     ///
     /// # Guarantees
     ///
-    /// - Submits all non-quantized reads in one backend transaction and all quantized reads before
-    ///   returning the future, yielding each tensor's [`TensorData`] in input order.
+    /// - Submits all non-quantized reads in one backend transaction and initiates quantized reads
+    ///   outside the transaction before returning the future, yielding each tensor's
+    ///   [`TensorData`] in input order.
     /// - When any tensor carries a member failure, submits no reads, releases every `ReadWrite`
     ///   tensor in `tensors` while keeping `ReadOnly` tensors intact, and yields the first failure.
     fn read_tensors(
@@ -144,6 +145,10 @@ pub struct JoinedTensor {
 
 /// The interpreter of a sharded compute device whose members run `B`: one [`TensorInterpreter`] per member, and
 /// where each tensor's shards sit.
+///
+/// # Assumptions
+///
+/// - `devices` is non-empty.
 pub struct ShardInterpreter<B: IrBackend> {
     interpreters: Vec<TensorInterpreter<B>>,
     devices: Vec<B::Device>,
@@ -154,9 +159,6 @@ pub struct ShardInterpreter<B: IrBackend> {
     graphs: MemberGraphs<B>,
     split_gathers: SplitGathers,
     reshardings: ReshardingRecorder,
-    /// Scratch Usage: holds taken `(shards, sharding)` entries while validating a batch read so
-    /// every tensor is checked before any shard transfer or backend read is submitted.
-    read_scratch: Vec<(ShardedTensor<B>, Sharding)>,
 }
 
 impl<B: IrBackend> ShardInterpreter<B> {
@@ -185,7 +187,6 @@ impl<B: IrBackend> ShardInterpreter<B> {
             graphs: MemberGraphs::default(),
             split_gathers: SplitGathers::Allowed,
             reshardings: ReshardingRecorder::default(),
-            read_scratch: Vec::new(),
         })
     }
 
@@ -305,7 +306,7 @@ impl<B: IrBackend> DynShardInterpreter for ShardInterpreter<B> {
     }
 
     fn read(&mut self, tensor: TensorIr) -> DynFut<Result<TensorData, ExecutionError>> {
-        if let Some(error) = self.take_member_error(&tensor) {
+        if let Some(error) = self.first_member_error(&tensor.id) {
             self.drop_if_consumed(&tensor);
             let error = ExecutionError::from(error);
             return Box::pin(async move { Err(error) });
@@ -319,14 +320,18 @@ impl<B: IrBackend> DynShardInterpreter for ShardInterpreter<B> {
         &mut self,
         tensors: Vec<TensorIr>,
     ) -> DynFut<Result<Vec<TensorData>, ExecutionError>> {
-        if let Some(error) = self.take_batch_for_read(tensors) {
-            self.read_scratch.clear();
+        if let Some(error) = self.first_batch_error(&tensors) {
+            for tensor in tensors {
+                self.drop_if_consumed(&tensor);
+            }
             let error = ExecutionError::from(error);
             return Box::pin(async move { Err(error) });
         }
-        let mut reader = BatchReader::new(&self.devices[0]);
-        for (shards, sharding) in self.read_scratch.drain(..) {
-            reader.push(shards, sharding);
+        let device = self.devices[0].clone();
+        let mut reader = BatchReader::new(&device);
+        for tensor in tensors {
+            let sharding = self.shardings.get(&tensor.id);
+            reader.push(self.sharded_tensor(&tensor, sharding), sharding);
         }
         reader.read()
     }
@@ -668,43 +673,33 @@ impl<B: IrBackend> ShardInterpreter<B> {
         }
     }
 
-    fn take_member_error(&mut self, tensor: &TensorIr) -> Option<TensorError> {
-        self.interpreters
+    fn first_member_error(&mut self, id: &TensorId) -> Option<TensorError> {
+        self.interpreters.iter_mut().find_map(|interpreter| {
+            let handles = interpreter.handles_mut();
+            handles
+                .has_errors()
+                .then(|| handles.error(id).cloned())
+                .flatten()
+        })
+    }
+
+    fn first_batch_error(&mut self, tensors: &[TensorIr]) -> Option<TensorError> {
+        if !self
+            .interpreters
             .iter_mut()
-            .find_map(|interpreter| interpreter.take_error(tensor))
+            .any(|interpreter| interpreter.handles_mut().has_errors())
+        {
+            return None;
+        }
+        tensors
+            .iter()
+            .find_map(|tensor| self.first_member_error(&tensor.id))
     }
 
     fn drop_if_consumed(&mut self, tensor: &TensorIr) {
         if tensor.status == TensorStatus::ReadWrite {
             self.drop_tensor(tensor.id);
         }
-    }
-
-    /// Takes every tensor of `tensors` into `self.read_scratch`, returning the first member
-    /// failure when any tensor failed while still releasing every consumed tensor.
-    fn take_batch_for_read(&mut self, tensors: Vec<TensorIr>) -> Option<TensorError> {
-        self.read_scratch.clear();
-        self.read_scratch.reserve(tensors.len());
-        let mut first_error = None;
-        for tensor in tensors {
-            self.take_entry_for_read(tensor, &mut first_error);
-        }
-        first_error
-    }
-
-    fn take_entry_for_read(&mut self, tensor: TensorIr, first_error: &mut Option<TensorError>) {
-        if first_error.is_some() {
-            self.drop_if_consumed(&tensor);
-            return;
-        }
-        if let Some(error) = self.take_member_error(&tensor) {
-            *first_error = Some(error);
-            self.drop_if_consumed(&tensor);
-            return;
-        }
-        let sharding = self.shardings.get(&tensor.id);
-        let shards = self.sharded_tensor(&tensor, sharding);
-        self.read_scratch.push((shards, sharding));
     }
 
     fn drop_tensor(&mut self, id: TensorId) {
