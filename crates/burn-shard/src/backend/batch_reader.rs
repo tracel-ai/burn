@@ -34,7 +34,8 @@ impl<'a, B: IrBackend> BatchReader<'a, B> {
         }
     }
 
-    /// Assemble `shards` as `sharding` says on this reader's member device and add it to the batch.
+    /// Adds `shards` (laid out as `sharding`) to the batch, assembling non-quantized tensors on
+    /// this reader's member device and queuing quantized tensors for [`Self::read`].
     ///
     /// # Assumptions
     ///

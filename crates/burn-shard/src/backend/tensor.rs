@@ -457,7 +457,7 @@ fn one_per_chunk<T>(shards: Vec<T>, chunks: usize) -> Vec<T> {
     let num_members = shards.len();
     assert!(
         chunks > 0 && num_members > 0 && num_members.is_multiple_of(chunks),
-        "replicated split groups ({chunks}) must divide non-empty member count ({num_members})"
+        "chunk count ({chunks}) must divide non-empty member count ({num_members})"
     );
     shards
         .into_iter()
