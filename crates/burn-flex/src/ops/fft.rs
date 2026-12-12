@@ -171,6 +171,16 @@ fn get_twiddles(n: usize) -> TwiddleRef {
 }
 
 fn precompute_twiddles_runtime(n: usize) -> (Vec<f32>, Vec<f32>, Vec<usize>) {
+    let (re, im, offsets) = precompute_twiddles_f64(n);
+    let re = re.into_iter().map(|v| v as f32).collect();
+    let im = im.into_iter().map(|v| v as f32).collect();
+    (re, im, offsets)
+}
+
+/// Full-precision twiddles for the f64 kernels, laid out like [`TwiddleTable`].
+///
+/// The table for size `n / 2` is a prefix of the table for size `n`.
+fn precompute_twiddles_f64(n: usize) -> (Vec<f64>, Vec<f64>, Vec<usize>) {
     let num_stages = n.trailing_zeros() as usize;
     let total = n - 1;
     let mut re = Vec::with_capacity(total);
@@ -183,8 +193,8 @@ fn precompute_twiddles_runtime(n: usize) -> (Vec<f32>, Vec<f32>, Vec<usize>) {
         let angle_step = -2.0 * core::f64::consts::PI / len as f64;
         for k in 0..half {
             let angle = angle_step * k as f64;
-            re.push(const_cos(angle) as f32);
-            im.push(const_sin(angle) as f32);
+            re.push(const_cos(angle));
+            im.push(const_sin(angle));
         }
         len <<= 1;
     }
@@ -954,11 +964,11 @@ fn rfft_fiber_f64(
     half: usize,
     out_re: &mut [f64],
     out_im: &mut [f64],
-    tw_re: &[f32],
-    tw_im: &[f32],
+    tw_re: &[f64],
+    tw_im: &[f64],
     tw_offsets: &[usize],
-    unpack_re: &[f32],
-    unpack_im: &[f32],
+    unpack_re: &[f64],
+    unpack_im: &[f64],
     z_re: &mut [f64],
     z_im: &mut [f64],
 ) {
@@ -1007,8 +1017,8 @@ fn rfft_fiber_f64(
         let xo_re = (zk_im + zj_im) * 0.5;
         let xo_im = (zj_re - zk_re) * 0.5;
 
-        let wr = unpack_re[k] as f64;
-        let wi = unpack_im[k] as f64;
+        let wr = unpack_re[k];
+        let wi = unpack_im[k];
 
         out_re[k] = xe_re + wr * xo_re - wi * xo_im;
         out_im[k] = xe_im + wr * xo_im + wi * xo_re;
@@ -1049,25 +1059,21 @@ pub fn rfft_f64(tensor: FlexTensor, dim: usize, n: Option<usize>) -> (FlexTensor
     let out_strides = contiguous_strides_usize(&out_shape);
     let half = n / 2;
 
-    let tw_half = get_twiddles(half);
-    let tw_full = get_twiddles(n);
-    let full_offsets = tw_full.offsets();
-    let last_stage_off = if full_offsets.len() >= 2 {
-        full_offsets[full_offsets.len() - 2]
+    let (tw_re, tw_im, offsets) = precompute_twiddles_f64(n);
+    let last_stage_off = if offsets.len() >= 2 {
+        offsets[offsets.len() - 2]
     } else {
         0
     };
-    let unpack_re = &tw_full.re()[last_stage_off..];
-    let unpack_im = &tw_full.im()[last_stage_off..];
+    let unpack_re = &tw_re[last_stage_off..];
+    let unpack_im = &tw_im[last_stage_off..];
+    // The N/2-point FFT uses every stage but the last.
+    let tw_half_offsets = &offsets[..offsets.len().saturating_sub(1)];
 
     let mut re_out = vec![0.0f64; total_out];
     let mut im_out = vec![0.0f64; total_out];
     let in_stride = in_strides[dim];
     let out_stride = out_strides[dim];
-
-    let tw_half_re = tw_half.re();
-    let tw_half_im = tw_half.im();
-    let tw_half_offsets = tw_half.offsets();
 
     #[cfg(feature = "rayon")]
     if num_fibers >= 4 && n >= 64 {
@@ -1090,8 +1096,8 @@ pub fn rfft_f64(tensor: FlexTensor, dim: usize, n: Option<usize>) -> (FlexTensor
                     half,
                     &mut fiber_re,
                     &mut fiber_im,
-                    tw_half_re,
-                    tw_half_im,
+                    &tw_re,
+                    &tw_im,
                     tw_half_offsets,
                     unpack_re,
                     unpack_im,
@@ -1131,8 +1137,8 @@ pub fn rfft_f64(tensor: FlexTensor, dim: usize, n: Option<usize>) -> (FlexTensor
             half,
             &mut fiber_re,
             &mut fiber_im,
-            tw_half_re,
-            tw_half_im,
+            &tw_re,
+            &tw_im,
             tw_half_offsets,
             unpack_re,
             unpack_im,
@@ -1150,15 +1156,13 @@ pub fn rfft_f64(tensor: FlexTensor, dim: usize, n: Option<usize>) -> (FlexTensor
     (re, im)
 }
 
-/// f64 complex FFT using f32 twiddle table (widened in inner loop).
-/// Twiddle precision is limited to ~7 digits (f32), so output accuracy
-/// is below full f64 precision for large N.
+/// f64 complex FFT (scalar radix-2).
 fn fft_f64_inplace(
     re: &mut [f64],
     im: &mut [f64],
     n: usize,
-    tw_re: &[f32],
-    tw_im: &[f32],
+    tw_re: &[f64],
+    tw_im: &[f64],
     offsets: &[usize],
 ) {
     if n <= 1 {
@@ -1188,8 +1192,8 @@ fn fft_f64_inplace(
         let mut start = 0;
         while start < n {
             for k in 0..half {
-                let wr = tw_re[tw_off + k] as f64;
-                let wi = tw_im[tw_off + k] as f64;
+                let wr = tw_re[tw_off + k];
+                let wi = tw_im[tw_off + k];
                 let even = start + k;
                 let odd = even + half;
                 let t_re = wr * re[odd] - wi * im[odd];
@@ -1552,15 +1556,133 @@ pub fn irfft_f64(
     dim: usize,
     n: Option<usize>,
 ) -> FlexTensor {
-    use burn_backend::DType;
-    match spectrum_re.dtype() {
-        DType::F64 => {
-            let re_f32 = super::module::cast_to_f32::<f64>(spectrum_re, |v| v as f32);
-            let im_f32 = super::module::cast_to_f32::<f64>(spectrum_im, |v| v as f32);
-            let result = irfft_f32(re_f32, im_f32, dim, n);
-            super::module::cast_from_f32::<f64>(result, |v| v as f64)
+    let spectrum_re = spectrum_re.to_contiguous();
+    let spectrum_im = spectrum_im.to_contiguous();
+    let shape = spectrum_re.layout().shape().clone();
+    assert!(
+        *spectrum_im.layout().shape() == shape,
+        "irfft: spectrum_re and spectrum_im shapes must match"
+    );
+    assert!(
+        dim < shape.num_dims(),
+        "irfft: dim {dim} out of bounds for {}-D tensor",
+        shape.num_dims()
+    );
+    let spec_bins = shape[dim];
+    assert!(spec_bins >= 1, "irfft: spectrum dimension cannot be empty");
+
+    let requested_n = n.unwrap_or_else(|| {
+        let sig_len = (spec_bins - 1) * 2;
+        assert!(
+            sig_len.is_power_of_two(),
+            "irfft: reconstructed signal length must be a power of 2, got {sig_len}"
+        );
+        sig_len
+    });
+    let fft_size = requested_n.next_power_of_two();
+
+    // N=1: the output is the DC bin.
+    if fft_size <= 1 {
+        return if spec_bins != 1 {
+            spectrum_re.narrow(dim, 0, 1)
+        } else {
+            spectrum_re
+        };
+    }
+
+    let half = fft_size / 2;
+    let mut out_dims: Vec<usize> = shape.as_slice().to_vec();
+    out_dims[dim] = fft_size;
+    let out_shape = Shape::from(out_dims);
+    let num_fibers = shape.num_elements() / spec_bins;
+
+    let re_data: &[f64] = spectrum_re.storage();
+    let im_data: &[f64] = spectrum_im.storage();
+    let in_strides = contiguous_strides_usize(&shape);
+    let out_strides = contiguous_strides_usize(&out_shape);
+    let in_stride = in_strides[dim];
+    let out_stride = out_strides[dim];
+
+    let (tw_re, tw_im, offsets) = precompute_twiddles_f64(fft_size);
+    let last_stage_off = offsets[offsets.len() - 2];
+    let unpack_re = &tw_re[last_stage_off..];
+    let unpack_im = &tw_im[last_stage_off..];
+    let tw_half_offsets = &offsets[..offsets.len() - 1];
+
+    // Returns the N/2 complex values whose parts are the even and odd samples.
+    let fiber = |fiber_idx: usize| -> (Vec<f64>, Vec<f64>) {
+        let base = slice_base_offset(fiber_idx, &shape, &in_strides, dim);
+        let bin = |data: &[f64], k: usize| {
+            if k < spec_bins {
+                data[base + k * in_stride]
+            } else {
+                0.0
+            }
+        };
+        let mut z_re = vec![0.0f64; half];
+        let mut z_im = vec![0.0f64; half];
+
+        // Reverse the rfft unpack step (see `repack_irfft`).
+        z_re[0] = (bin(re_data, 0) + bin(re_data, half)) * 0.5;
+        z_im[0] = (bin(re_data, 0) - bin(re_data, half)) * 0.5;
+        for k in 1..half {
+            let j = half - k;
+            let (xk_re, xk_im) = (bin(re_data, k), bin(im_data, k));
+            let (xj_re, xj_im) = (bin(re_data, j), bin(im_data, j));
+
+            let a_re = (xk_re + xj_re) * 0.5;
+            let a_im = (xk_im - xj_im) * 0.5;
+            let d_re = (xk_re - xj_re) * 0.5;
+            let d_im = (xk_im + xj_im) * 0.5;
+            let (wr, wi) = (unpack_re[k], unpack_im[k]);
+
+            z_re[k] = a_re - wr * d_im + wi * d_re;
+            z_im[k] = a_im + wr * d_re + wi * d_im;
         }
-        _ => irfft_f32(spectrum_re, spectrum_im, dim, n),
+
+        // Inverse FFT: conj(FFT(conj(z))) / (N/2)
+        for v in z_im.iter_mut() {
+            *v = -*v;
+        }
+        fft_f64_inplace(&mut z_re, &mut z_im, half, &tw_re, &tw_im, tw_half_offsets);
+        let scale = 1.0 / half as f64;
+        for v in z_re.iter_mut() {
+            *v *= scale;
+        }
+        for v in z_im.iter_mut() {
+            *v *= -scale;
+        }
+        (z_re, z_im)
+    };
+
+    #[cfg(feature = "rayon")]
+    let fibers: Vec<_> = if num_fibers >= 4 && fft_size >= 64 {
+        use rayon::prelude::*;
+        (0..num_fibers).into_par_iter().map(fiber).collect()
+    } else {
+        (0..num_fibers).map(fiber).collect()
+    };
+    #[cfg(not(feature = "rayon"))]
+    let fibers: Vec<_> = (0..num_fibers).map(fiber).collect();
+
+    let mut signal_out = vec![0.0f64; out_shape.num_elements()];
+    for (fiber_idx, (z_re, z_im)) in fibers.into_iter().enumerate() {
+        let out_base = slice_base_offset(fiber_idx, &out_shape, &out_strides, dim);
+        for k in 0..half {
+            signal_out[out_base + (2 * k) * out_stride] = z_re[k];
+            signal_out[out_base + (2 * k + 1) * out_stride] = z_im[k];
+        }
+    }
+
+    let result = FlexTensor::new(
+        Bytes::from_elems(signal_out),
+        Layout::contiguous(out_shape),
+        burn_backend::DType::F64,
+    );
+    if fft_size > requested_n {
+        result.narrow(dim, 0, requested_n)
+    } else {
+        result
     }
 }
 
@@ -1889,14 +2011,42 @@ mod tests {
         assert_approx(signal, &[1.0, 1.0, 1.0, 1.0], 1e-5);
     }
 
+    /// f64 input must stay accurate to f64 precision, not f32 (#6810).
     #[test]
-    fn irfft_f64_roundtrip() {
-        // irfft_f64 truncates to f32 internally, so tolerance is f32-level
-        let data: Vec<f64> = (0..8).map(|i| (i as f64 * 0.3).sin()).collect();
-        let signal = make_f64(data.clone(), vec![8]);
+    fn rfft_irfft_f64_keep_f64_precision() {
+        for n in [8usize, 64, 1024] {
+            let data: Vec<f64> = (0..n).map(|i| (i as f64 * 0.37).sin()).collect();
+            let (re, im) = rfft_f64(make_f64(data.clone(), vec![n]), 0, None);
+
+            let (mut exp_re, mut exp_im) = (Vec::new(), Vec::new());
+            for k in 0..=n / 2 {
+                let (mut sum_re, mut sum_im) = (0.0, 0.0);
+                for (t, &x) in data.iter().enumerate() {
+                    let angle = -2.0 * std::f64::consts::PI * (k * t % n) as f64 / n as f64;
+                    sum_re += x * angle.cos();
+                    sum_im += x * angle.sin();
+                }
+                exp_re.push(sum_re);
+                exp_im.push(sum_im);
+            }
+            assert_approx_f64(re.clone(), &exp_re, 1e-10);
+            assert_approx_f64(im.clone(), &exp_im, 1e-10);
+
+            assert_approx_f64(irfft_f64(re, im, 0, None), &data, 1e-12);
+        }
+    }
+
+    /// Several fibers along a non-last dim, large enough for the rayon path.
+    #[test]
+    fn irfft_f64_batched_along_dim_0() {
+        let data: Vec<f64> = (0..64 * 5).map(|i| (i as f64 * 0.37).sin()).collect();
+        let signal = make_f64(data.clone(), vec![64, 5]);
         let (re, im) = rfft_f64(signal, 0, None);
-        let reconstructed = irfft_f64(re, im, 0, None);
-        assert_approx_f64(reconstructed, &data, 1e-5);
+        let out = irfft_f64(re, im, 0, None).into_data();
+        out.assert_approx_eq::<f64>(
+            &TensorData::new(data, vec![64, 5]),
+            Tolerance::absolute(1e-12),
+        );
     }
 
     // Coverage for the n=Some(pow2) path on flex.

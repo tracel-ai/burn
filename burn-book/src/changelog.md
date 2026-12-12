@@ -1646,6 +1646,11 @@ Complex inverse FFT (`ifft`) is also available.
 ([#5840](https://github.com/tracel-ai/burn/pull/5840),
 [#5757](https://github.com/tracel-ai/burn/pull/5757))
 
+##### Flex `f64` FFT precision
+
+- On Flex, `rfft` and `irfft` of `f64` tensors are now accurate to `f64` precision instead of about
+  `f32` precision.
+
 ##### Inverse STFT length
 
 - Fix `istft` with `center = true` filling the end of the signal with zeros when `length` reaches
