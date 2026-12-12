@@ -27,7 +27,8 @@
 //! component observer, the cubecl runtime's launch observer and the fusion server's observer,
 //! runs the model, and returns its [`Breakdown`]: the component tree, each component's kernels,
 //! and what the device spent on them. Nothing is drained at a component boundary, so an
-//! instrumented run launches the kernels a clean run launches. Each launch is
+//! instrumented run launches the kernels a clean run launches, save that the work a thread that
+//! joined the run queued is flushed as it leaves. Each launch is
 //! recorded under the component that registered its work, on whichever thread issues it; on a
 //! fused device, a kernel that carried out several components' work is recorded on the closest
 //! component containing all of them and names the ones it fused.
@@ -36,10 +37,11 @@
 //! the tuner launches are recorded as untagged kernels, and the stall while it measures them as
 //! the wait of the component that ran next.
 //!
-//! A run is one thread's work. On a fused device, the operations every thread registers go
-//! through one fusion server, which follows the instrumented thread's components, so another
-//! thread's work on the device during the run is recorded under whichever component the
-//! instrumented thread had open.
+//! A run is one thread's work, and the work of the threads that join it: a thread handed the run's
+//! [`SharedObservation`] by [`Observing::share`] enters its components under the one open where it
+//! joined, while the threads it joined wait for it. On a fused device, the operations every thread
+//! registers go through one fusion server, which follows the run's components, so the work of a
+//! thread that did not join is recorded under whichever component the run had open.
 //!
 //! ```rust,ignore
 //! let measurement = Instrument::new(&device).measure(|| model.forward(input.clone()));
@@ -75,6 +77,8 @@
 #![cfg_attr(not(all(feature = "cubecl", feature = "instrument")), doc = concat!("[`Instrument`]: ", concat!("https://docs.rs/burn-instrument/", env!("CARGO_PKG_VERSION"), "/burn_instrument/struct.Instrument.html")))]
 #![cfg_attr(not(all(feature = "cubecl", feature = "instrument")), doc = concat!("[`Instrument::measure`]: ", concat!("https://docs.rs/burn-instrument/", env!("CARGO_PKG_VERSION"), "/burn_instrument/struct.Instrument.html#method.measure")))]
 #![cfg_attr(not(all(feature = "cubecl", feature = "instrument")), doc = concat!("[`Instrument::breakdown`]: ", concat!("https://docs.rs/burn-instrument/", env!("CARGO_PKG_VERSION"), "/burn_instrument/struct.Instrument.html#method.breakdown")))]
+#![cfg_attr(not(feature = "instrument"), doc = concat!("[`SharedObservation`]: ", concat!("https://docs.rs/burn-instrument/", env!("CARGO_PKG_VERSION"), "/burn_instrument/struct.SharedObservation.html")))]
+#![cfg_attr(not(feature = "instrument"), doc = concat!("[`Observing::share`]: ", concat!("https://docs.rs/burn-instrument/", env!("CARGO_PKG_VERSION"), "/burn_instrument/struct.Observing.html#method.share")))]
 #![cfg_attr(not(feature = "std"), doc = concat!("[`Breakdown`]: ", concat!("https://docs.rs/burn-instrument/", env!("CARGO_PKG_VERSION"), "/burn_instrument/struct.Breakdown.html")))]
 #![cfg_attr(not(feature = "std"), doc = concat!("[`Measurement`]: ", concat!("https://docs.rs/burn-instrument/", env!("CARGO_PKG_VERSION"), "/burn_instrument/struct.Measurement.html")))]
 #![cfg_attr(not(feature = "std"), doc = concat!("[`Measurement::write`]: ", concat!("https://docs.rs/burn-instrument/", env!("CARGO_PKG_VERSION"), "/burn_instrument/struct.Measurement.html#method.write")))]

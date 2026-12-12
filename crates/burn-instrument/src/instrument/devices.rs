@@ -79,6 +79,21 @@ impl DeviceList {
             device.sync().expect(expectation);
         }
     }
+
+    /// Hand what this thread queued on each device to it, without waiting for it to run, unless
+    /// the thread is unwinding: a poisoned device would panic again and abort the process.
+    ///
+    /// # Panics
+    ///
+    /// With `expectation` if a device stops answering.
+    pub fn flush(&self, expectation: &str) {
+        if std::thread::panicking() {
+            return;
+        }
+        for device in &self.devices {
+            device.flush().expect(expectation);
+        }
+    }
 }
 
 /// One device as it prints itself, several as their list.
