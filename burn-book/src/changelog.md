@@ -1522,6 +1522,12 @@ See [optimizer-step metrics](./building-blocks/metric.md#optimizer-step-metrics)
   standard-library-only learning-rate scheduler module, so fixed learning rates work in `no_std`.
   ([#6475](https://github.com/tracel-ai/burn/issues/6475))
 
+#### Pinball loss
+
+- Add `PinballLoss` and `PinballLossConfig` to `burn::nn::loss` for single- and multi-quantile
+  regression, supporting `Mean`, `Auto`, and `Sum` reductions with `f32` working precision for
+  half-precision inputs. ([#4656](https://github.com/tracel-ai/burn/issues/4656))
+
 #### Regression metrics
 
 - Add regression evaluation metrics (`MseMetric`, `MaeMetric`, `R2ScoreMetric`) to
