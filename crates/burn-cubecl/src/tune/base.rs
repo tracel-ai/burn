@@ -149,20 +149,6 @@ impl<K: AutotuneKey, I: TuneInputs, O: 'static, Id: Identity> Autotune<K, I, O, 
         Self::with_set(TunableSet::new(key_gen, input_gen), Some(inputs))
     }
 
-    fn with_set(set: TunableSet<K, I, O, Id>, measured: Option<&'static str>) -> Self {
-        let layout = GroupLayout {
-            groups: Vec::new(),
-            ending_alone: Vec::new(),
-            measured,
-            patience: Patience::for_level(&CubeClRuntimeConfig::get().autotune.level),
-        };
-        Self {
-            set,
-            floor: layout.priority_group("floor", GroupPriority::FALLBACK),
-            layout,
-        }
-    }
-
     /// Register the group `name` at the priority the configuration gave it, and
     /// take the handle its candidates join.
     pub fn group(&mut self, name: &'static str, priority: GroupPriority) -> TuneGroup<K> {
@@ -254,51 +240,6 @@ impl<K: AutotuneKey, I: TuneInputs, O: 'static, Id: Identity> Autotune<K, I, O, 
         self.listed(group, candidates, run, |candidate, launch| {
             Tunable::identified(identify(candidate), launch)
         })
-    }
-
-    /// Every candidate of the list in `group`, run by `run`, placed per key by [`super::priority_of`],
-    /// and made a tunable by `tunable` around its launch.
-    fn listed<C, Run>(
-        self,
-        group: &TuneGroup<K>,
-        candidates: Vec<C>,
-        run: Run,
-        tunable: impl Fn(&C, Box<Launch<I, O>>) -> Tunable<K, I, O, Id>,
-    ) -> Self
-    where
-        C: TuneCandidate<Key = K> + Send + Sync + 'static,
-        Run: for<'a> Fn(&C, <I as TuneInputs>::At<'a>) -> Result<O, String> + Send + Sync + 'static,
-    {
-        let candidates: Arc<[C]> = candidates.into();
-        let resolver = Arc::new(PriorityResolver::new(candidates.clone()));
-        let run = Arc::new(run);
-        let mut autotune = self;
-        for position in 0..candidates.len() {
-            let (resolver, running, run) = (resolver.clone(), candidates.clone(), run.clone());
-            let launch: Box<Launch<I, O>> = Box::new(move |inputs| run(&running[position], inputs));
-            autotune = autotune.at(group, tunable(&candidates[position], launch), move |key| {
-                resolver.resolve(position, key)
-            });
-        }
-        autotune
-    }
-
-    /// Add a candidate to `group` at the priority `priority` gives it per key,
-    /// or out of the round where it gives none — the one place a within-group
-    /// priority is set, so [`candidate`](Self::candidate) and
-    /// [`prioritized`](Self::prioritized) cannot disagree about what one means.
-    fn at(
-        self,
-        group: &TuneGroup<K>,
-        tunable: Tunable<K, I, O, Id>,
-        priority: impl Fn(&K) -> Option<CandidatePriority> + Send + Sync + 'static,
-    ) -> Self {
-        Self {
-            set: self.set.with(tunable.group(group, move |key| {
-                priority(key).map_or(GroupPriority::OUT_OF_THE_ROUND, CandidatePriority::get)
-            })),
-            ..self
-        }
     }
 
     /// Say what a problem costs, so a round can stop at the first candidate
@@ -395,6 +336,67 @@ impl<K: AutotuneKey, I: TuneInputs, O: 'static, Id: Identity> Autotune<K, I, O, 
             })
             .group(&unplanned, GroupLayout::within_group),
         )
+    }
+}
+
+impl<K: AutotuneKey, I: TuneInputs, O: 'static, Id: Identity> Autotune<K, I, O, Id> {
+    fn with_set(set: TunableSet<K, I, O, Id>, measured: Option<&'static str>) -> Self {
+        let layout = GroupLayout {
+            groups: Vec::new(),
+            ending_alone: Vec::new(),
+            measured,
+            patience: Patience::for_level(&CubeClRuntimeConfig::get().autotune.level),
+        };
+        Self {
+            set,
+            floor: layout.priority_group("floor", GroupPriority::FALLBACK),
+            layout,
+        }
+    }
+
+    /// Every candidate of the list in `group`, run by `run`, placed per key by [`super::priority_of`],
+    /// and made a tunable by `tunable` around its launch.
+    fn listed<C, Run>(
+        self,
+        group: &TuneGroup<K>,
+        candidates: Vec<C>,
+        run: Run,
+        tunable: impl Fn(&C, Box<Launch<I, O>>) -> Tunable<K, I, O, Id>,
+    ) -> Self
+    where
+        C: TuneCandidate<Key = K> + Send + Sync + 'static,
+        Run: for<'a> Fn(&C, <I as TuneInputs>::At<'a>) -> Result<O, String> + Send + Sync + 'static,
+    {
+        let candidates: Arc<[C]> = candidates.into();
+        let resolver = Arc::new(PriorityResolver::new(candidates.clone()));
+        let run = Arc::new(run);
+        let mut autotune = self;
+        for position in 0..candidates.len() {
+            let (resolver, running, run) = (resolver.clone(), candidates.clone(), run.clone());
+            let launch: Box<Launch<I, O>> = Box::new(move |inputs| run(&running[position], inputs));
+            autotune = autotune.at(group, tunable(&candidates[position], launch), move |key| {
+                resolver.resolve(position, key)
+            });
+        }
+        autotune
+    }
+
+    /// Add a candidate to `group` at the priority `priority` gives it per key,
+    /// or out of the round where it gives none — the one place a within-group
+    /// priority is set, so [`candidate`](Self::candidate) and
+    /// [`prioritized`](Self::prioritized) cannot disagree about what one means.
+    fn at(
+        self,
+        group: &TuneGroup<K>,
+        tunable: Tunable<K, I, O, Id>,
+        priority: impl Fn(&K) -> Option<CandidatePriority> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            set: self.set.with(tunable.group(group, move |key| {
+                priority(key).map_or(GroupPriority::OUT_OF_THE_ROUND, CandidatePriority::get)
+            })),
+            ..self
+        }
     }
 }
 
