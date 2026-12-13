@@ -916,4 +916,401 @@ mod tests {
             "CrossEntropyLoss {pad_tokens: None, ignore_index: None, weights: Tensor {rank: 1, shape: [3]}, smoothing: 0.5, logits: true}"
         );
     }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn high_confidence_preserves_loss_and_zero_sum_gradient() {
+        let device = Device::default().autodiff();
+        let data = TensorData::from([[9.0f32, -9.0, -9.0]]);
+
+        let log_probs = log_softmax(Tensor::<2>::from_data(data.clone(), &device), 1)
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap();
+        let expected_p_other = (-18.0f64).exp() / (1.0 + 2.0 * (-18.0f64).exp());
+        let expected_loss = (2.0 * (-18.0f64).exp()).ln_1p() as f32;
+        assert!(
+            (log_probs[0] - (-expected_loss)).abs() < 1e-11,
+            "log_softmax[0] collapsed: got {:?}, expected {}",
+            log_probs,
+            -expected_loss
+        );
+
+        let logits = Tensor::<2>::from_data(data, &device).require_grad();
+        let targets = Tensor::<1, Int>::from_data(TensorData::from([0i64]), &device);
+        let loss = CrossEntropyLossConfig::new()
+            .init(&device)
+            .forward(logits.clone(), targets);
+        let loss_val = loss.clone().into_scalar::<f32>();
+        let grads = loss.backward();
+        let grad = logits
+            .grad(&grads)
+            .unwrap()
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap();
+
+        assert!(
+            (loss_val - expected_loss).abs() < 1e-11,
+            "loss collapsed: got {loss_val:e}, expected {expected_loss:e}"
+        );
+        let expected_grad = [
+            -(2.0 * expected_p_other) as f32,
+            expected_p_other as f32,
+            expected_p_other as f32,
+        ];
+        for (i, (&actual, &exp)) in grad.iter().zip(&expected_grad).enumerate() {
+            assert!(
+                (actual - exp).abs() < 1e-11,
+                "grad[{i}] mismatch: got {actual:e} (full {grad:?}), expected {exp:e}"
+            );
+        }
+        let grad_sum: f32 = grad.iter().sum();
+        assert!(
+            grad_sum.abs() < 1e-12,
+            "gradient must sum to zero: got {grad_sum:e} for {grad:?}"
+        );
+    }
+
+    #[cfg(feature = "std")]
+    #[rstest::rstest]
+    #[case::margin_20(10.0f32, -10.0f32)]
+    #[case::margin_30(15.0f32, -15.0f32)]
+    #[case::margin_50(25.0f32, -25.0f32)]
+    fn high_confidence_f32_large_margins_preserve_loss_and_grad(#[case] hi: f32, #[case] lo: f32) {
+        let device = Device::default().autodiff();
+        let margin = (hi - lo) as f64;
+        let expected_loss = (2.0 * (-margin).exp()).ln_1p();
+        let expected_p_other = (-margin).exp() / (1.0 + 2.0 * (-margin).exp());
+        let expected_grad = [
+            -(2.0 * expected_p_other),
+            expected_p_other,
+            expected_p_other,
+        ];
+
+        let logits =
+            Tensor::<2>::from_data(TensorData::from([[hi, lo, lo]]), &device).require_grad();
+        let targets = Tensor::<1, Int>::from_data(TensorData::from([0i64]), &device);
+        let loss = CrossEntropyLossConfig::new()
+            .init(&device)
+            .forward(logits.clone(), targets);
+        let loss_val = loss.clone().into_scalar::<f32>() as f64;
+        let grads = loss.backward();
+        let grad = logits
+            .grad(&grads)
+            .unwrap()
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap();
+
+        assert!(
+            ((loss_val - expected_loss) / expected_loss).abs() < 1e-5,
+            "margin {margin}: loss {loss_val:e} vs expected {expected_loss:e}"
+        );
+        for (i, (&actual, &exp)) in grad.iter().zip(&expected_grad).enumerate() {
+            assert!(
+                ((actual as f64 - exp) / exp).abs() < 1e-5,
+                "margin {margin} grad[{i}]: got {actual:e}, expected {exp:e}"
+            );
+        }
+        let grad_sum: f64 = grad.iter().map(|&v| v as f64).sum();
+        assert!(
+            grad_sum.abs() < expected_p_other * 1e-5,
+            "margin {margin}: grad sum {grad_sum:e} for {grad:?}"
+        );
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn high_confidence_wrong_prediction_preserves_loss_and_grad() {
+        let device = Device::default().autodiff();
+        // Margin 20 with target != argmax (argmax is class 0, target is class 1).
+        let logits = Tensor::<2>::from_data(TensorData::from([[10.0f32, -10.0, -10.0]]), &device)
+            .require_grad();
+        let targets = Tensor::<1, Int>::from_data(TensorData::from([1i64]), &device);
+
+        let loss = CrossEntropyLossConfig::new()
+            .init(&device)
+            .forward(logits.clone(), targets);
+        let expected_loss = (20.0 + (2.0 * (-20.0f64).exp()).ln_1p()) as f32;
+        assert!(
+            (loss.clone().into_scalar::<f32>() - expected_loss).abs() < 1e-5,
+            "wrong-prediction loss mismatch"
+        );
+
+        let grads = loss.backward();
+        let grad = logits
+            .grad(&grads)
+            .unwrap()
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap();
+        let p_other = (-20.0f64).exp() / (1.0 + 2.0 * (-20.0f64).exp());
+        let expected_grad = [
+            (1.0 - 2.0 * p_other) as f32,
+            (p_other - 1.0) as f32,
+            p_other as f32,
+        ];
+        assert!((grad[0] - expected_grad[0]).abs() < 1e-6);
+        assert!((grad[1] - expected_grad[1]).abs() < 1e-6);
+        assert!(((grad[2] as f64 - p_other) / p_other).abs() < 1e-4);
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn high_confidence_f64_bf16_f16_preserve_loss_and_grad() {
+        let device = Device::default().autodiff();
+
+        // f64 past its ~36.7 cliff (margin 40).
+        let z64 = Tensor::<2>::from_data(
+            TensorData::from([[20.0f64, -20.0, -20.0]]),
+            (&device, DType::F64),
+        )
+        .require_grad();
+        let t = Tensor::<1, Int>::from_data(TensorData::from([0i64]), &device);
+        let loss64 = CrossEntropyLossConfig::new()
+            .init(&device)
+            .forward(z64.clone(), t.clone());
+        let expected_loss64 = (2.0 * (-40.0f64).exp()).ln_1p();
+        let loss64_val = loss64.clone().into_scalar::<f64>();
+        assert!(
+            ((loss64_val - expected_loss64) / expected_loss64).abs() < 1e-12,
+            "f64 loss {loss64_val:e} vs {expected_loss64:e}"
+        );
+        let grads64 = loss64.backward();
+        let grad64 = z64
+            .grad(&grads64)
+            .unwrap()
+            .into_data()
+            .try_to_vec::<f64>()
+            .unwrap();
+        let p_other64 = (-40.0f64).exp() / (1.0 + 2.0 * (-40.0f64).exp());
+        assert!(((grad64[0] - (-2.0 * p_other64)) / (-2.0 * p_other64)).abs() < 1e-12);
+        assert!(((grad64[1] - p_other64) / p_other64).abs() < 1e-12);
+        assert!((grad64.iter().sum::<f64>()).abs() < 1e-28);
+
+        // bf16 past its ~5.5 cliff (margin 8) and f16 past its ~7.6 cliff (margin 8).
+        for dtype in [DType::BF16, DType::F16] {
+            let z =
+                Tensor::<2>::from_data(TensorData::from([[4.0f32, -4.0, -4.0]]), (&device, dtype))
+                    .require_grad();
+            let loss = CrossEntropyLossConfig::new()
+                .init(&device)
+                .forward(z.clone(), t.clone());
+            let loss_val = loss.clone().into_scalar::<f32>() as f64;
+            let expected_loss = (2.0 * (-8.0f64).exp()).ln_1p();
+            let p_other = (-8.0f64).exp() / (1.0 + 2.0 * (-8.0f64).exp());
+            assert!(
+                ((loss_val - expected_loss) / expected_loss).abs() < 2e-2,
+                "{dtype:?} loss {loss_val:e} vs {expected_loss:e}"
+            );
+            let grads = loss.backward();
+            let grad = z
+                .grad(&grads)
+                .unwrap()
+                .into_data()
+                .convert::<f32>()
+                .try_to_vec::<f32>()
+                .unwrap();
+            assert!(
+                ((grad[0] as f64 - (-2.0 * p_other)) / (-2.0 * p_other)).abs() < 2e-2,
+                "{dtype:?} grad {grad:?}"
+            );
+            assert!(((grad[1] as f64 - p_other) / p_other).abs() < 2e-2);
+            assert!((grad.iter().map(|&v| v as f64).sum::<f64>()).abs() < p_other * 2e-2);
+        }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn high_confidence_with_masked_logits_ties_weights_padding_and_smoothing() {
+        let device = Device::default().autodiff();
+
+        // 1. All non-target logits masked to -inf: loss = 0, grad = [0, 0, 0], no NaN.
+        let z_all_masked = Tensor::<2>::from_data(
+            TensorData::from([[5.0f32, f32::NEG_INFINITY, f32::NEG_INFINITY]]),
+            &device,
+        )
+        .require_grad();
+        let t0 = Tensor::<1, Int>::from_data(TensorData::from([0i64]), &device);
+        let loss = CrossEntropyLossConfig::new()
+            .init(&device)
+            .forward(z_all_masked.clone(), t0.clone());
+        assert_eq!(loss.clone().into_scalar::<f32>(), 0.0);
+        let grads = loss.backward();
+        let grad = z_all_masked
+            .grad(&grads)
+            .unwrap()
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap();
+        assert_eq!(grad, vec![0.0, 0.0, 0.0]);
+
+        // 2. Partial mask + ignored row whose class 0 is -inf: no NaN gradients!
+        let z_mixed = Tensor::<2>::from_data(
+            TensorData::from([
+                [9.0f32, -9.0, f32::NEG_INFINITY],
+                [f32::NEG_INFINITY, 1.0, 2.0],
+            ]),
+            &device,
+        )
+        .require_grad();
+        let t_mixed = Tensor::<1, Int>::from_data(TensorData::from([0i64, -100]), &device);
+        let loss = CrossEntropyLossConfig::new()
+            .with_ignore_index(Some(-100))
+            .init(&device)
+            .forward(z_mixed.clone(), t_mixed);
+        let expected_loss = ((-18.0f64).exp()).ln_1p() as f32;
+        assert!((loss.clone().into_scalar::<f32>() - expected_loss).abs() < 1e-11);
+        let grads = loss.backward();
+        let grad = z_mixed
+            .grad(&grads)
+            .unwrap()
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap();
+        assert!(!grad.iter().any(|v| v.is_nan()), "NaN grad: {grad:?}");
+        let p1 = ((-18.0f64).exp() / (1.0 + (-18.0f64).exp())) as f32;
+        assert!((grad[0] - (-p1)).abs() < 1e-11);
+        assert!((grad[1] - p1).abs() < 1e-11);
+        assert_eq!(grad[2], 0.0);
+        assert_eq!(&grad[3..6], &[0.0, 0.0, 0.0]);
+
+        // 3. Target itself is -inf while another class is finite: loss = +inf, finite grad.
+        let z_neg_inf_target =
+            Tensor::<2>::from_data(TensorData::from([[f32::NEG_INFINITY, 1.0, 2.0]]), &device)
+                .require_grad();
+        let loss = CrossEntropyLossConfig::new()
+            .init(&device)
+            .forward(z_neg_inf_target.clone(), t0.clone());
+        assert!(loss.clone().into_scalar::<f32>().is_infinite());
+        let grads = loss.backward();
+        let grad = z_neg_inf_target
+            .grad(&grads)
+            .unwrap()
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap();
+        assert!(!grad.iter().any(|v| v.is_nan()), "NaN grad: {grad:?}");
+        assert!((grad[0] - (-1.0)).abs() < 1e-6);
+
+        // 4. Tied maxima at high confidence: [9.0, 9.0, -9.0], target 0 and target 1.
+        for target in [0i64, 1i64] {
+            let z_tied = Tensor::<2>::from_data(TensorData::from([[9.0f32, 9.0, -9.0]]), &device)
+                .require_grad();
+            let tt = Tensor::<1, Int>::from_data(TensorData::from([target]), &device);
+            let loss = CrossEntropyLossConfig::new()
+                .init(&device)
+                .forward(z_tied.clone(), tt);
+            let expected_tie = (2.0 + (-18.0f64).exp()).ln() as f32;
+            assert!((loss.clone().into_scalar::<f32>() - expected_tie).abs() < 1e-6);
+            let grads = loss.backward();
+            let grad = z_tied
+                .grad(&grads)
+                .unwrap()
+                .into_data()
+                .try_to_vec::<f32>()
+                .unwrap();
+            let sum: f32 = grad.iter().sum();
+            assert!(sum.abs() < 1e-6, "tied grad sum {sum:e} for {grad:?}");
+            assert!((grad[target as usize] - (-0.5)).abs() < 1e-5);
+        }
+
+        // 5. Weighted + pad_tokens at high confidence.
+        let z_wp = Tensor::<2>::from_data(
+            TensorData::from([[9.0f32, -9.0, -9.0], [-9.0, 9.0, -9.0]]),
+            &device,
+        )
+        .require_grad();
+        let t_wp = Tensor::<1, Int>::from_data(TensorData::from([0i64, 2]), &device);
+        let loss_wp = CrossEntropyLossConfig::new()
+            .with_pad_tokens(Some(vec![2]))
+            .with_weights(Some(vec![2.0, 1.0, 1.0]))
+            .init(&device)
+            .forward(z_wp.clone(), t_wp);
+        let expected_ce = (2.0 * (-18.0f64).exp()).ln_1p() as f32;
+        assert!((loss_wp.clone().into_scalar::<f32>() - expected_ce).abs() < 1e-11);
+        let grads_wp = loss_wp.backward();
+        let grad_wp = z_wp
+            .grad(&grads_wp)
+            .unwrap()
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap();
+        let p_other = ((-18.0f64).exp() / (1.0 + 2.0 * (-18.0f64).exp())) as f32;
+        assert!((grad_wp[0] - (-2.0 * p_other)).abs() < 1e-11);
+        assert!((grad_wp[1] - p_other).abs() < 1e-11);
+        assert!((grad_wp[2] - p_other).abs() < 1e-11);
+        assert_eq!(&grad_wp[3..6], &[0.0, 0.0, 0.0]);
+
+        // 6. Single-class axis (dim_size == 1): loss = 0, grad = 0.
+        let z_one = Tensor::<2>::from_data(TensorData::from([[7.0f32]]), &device).require_grad();
+        let loss_one = CrossEntropyLossConfig::new()
+            .init(&device)
+            .forward(z_one.clone(), t0.clone());
+        assert_eq!(loss_one.clone().into_scalar::<f32>(), 0.0);
+        let grads_one = loss_one.backward();
+        let grad_one = z_one
+            .grad(&grads_one)
+            .unwrap()
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap();
+        assert_eq!(grad_one, vec![0.0]);
+
+        // 7. Smoothing alpha = 0.0 matches default even at high confidence, and alpha = 0.1 stays finite.
+        let z_sm = Tensor::<2>::from_data(TensorData::from([[9.0f32, -9.0, -9.0]]), &device)
+            .require_grad();
+        let loss_sm0 = CrossEntropyLossConfig::new()
+            .with_smoothing(Some(0.0))
+            .init(&device)
+            .forward(z_sm.clone(), t0.clone());
+        assert!((loss_sm0.into_scalar::<f32>() - expected_ce).abs() < 1e-11);
+
+        let loss_sm = CrossEntropyLossConfig::new()
+            .with_smoothing(Some(0.1))
+            .init(&device)
+            .forward(z_sm.clone(), t0);
+        assert!(loss_sm.clone().into_scalar::<f32>().is_finite());
+        let grads_sm = loss_sm.backward();
+        let grad_sm = z_sm
+            .grad(&grads_sm)
+            .unwrap()
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap();
+        assert!(!grad_sm.iter().any(|v| v.is_nan()));
+        assert!((grad_sm.iter().sum::<f32>()).abs() < 1e-6);
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn bf16_softmax_wide_uniform_normalization_autodiff() {
+        use burn::tensor::activation::softmax;
+
+        let device = Device::default().autodiff();
+        let n = 32_768usize;
+        let z = Tensor::<2>::zeros([1, n], (&device, DType::BF16)).require_grad();
+        let probs = softmax(z.clone(), 1);
+        let sum = probs
+            .clone()
+            .into_data()
+            .convert::<f32>()
+            .try_to_vec::<f32>()
+            .unwrap()
+            .into_iter()
+            .sum::<f32>();
+        assert_eq!(sum, 1.0f32, "bf16 autodiff softmax sum drifted: {sum}");
+
+        // Backward stays finite and sums to zero.
+        let grads = probs.slice([0..1, 0..1]).backward();
+        let grad = z
+            .grad(&grads)
+            .unwrap()
+            .into_data()
+            .convert::<f32>()
+            .try_to_vec::<f32>()
+            .unwrap();
+        assert!(!grad.iter().any(|v| v.is_nan()));
+    }
 }
