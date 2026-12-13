@@ -467,7 +467,7 @@ mod tests {
         };
         assert_eq!(
             compute,
-            ThroughputKey::compute(None, BF16, PRODUCT_ACCUMULATOR)
+            ThroughputKey::compute(None, BF16, ElemType::Float(FloatKind::F32))
         );
         assert_eq!(memory, MemoryAccess::Read);
     }

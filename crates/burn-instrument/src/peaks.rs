@@ -564,6 +564,36 @@ mod tests {
         assert_eq!(broken.trusted().block_scaled_fp4_flops_per_s, None);
     }
 
+    /// Each compute peak is judged against the copy bandwidth on its own, so dropping one keeps
+    /// the other.
+    #[test]
+    fn each_compute_peak_is_dropped_on_its_own() {
+        let low_flops = Peaks {
+            copy_bytes_per_s: Some(166.1e9),
+            flops: Some(ComputePeak {
+                per_s: 4.5e9,
+                dtype: FloatDType::F16,
+            }),
+            block_scaled_fp4_flops_per_s: Some(1600.0e12),
+            ..Peaks::default()
+        };
+        let trusted = low_flops.trusted();
+        assert_eq!(trusted.flops, None);
+        assert_eq!(trusted.block_scaled_fp4_flops_per_s, Some(1600.0e12));
+
+        let low_fp4 = Peaks {
+            flops: Some(ComputePeak {
+                per_s: 49.3e12,
+                dtype: FloatDType::F16,
+            }),
+            block_scaled_fp4_flops_per_s: Some(4.5e9),
+            ..low_flops
+        };
+        let trusted = low_fp4.trusted();
+        assert_eq!(trusted.flops.map(|flops| flops.per_s), Some(49.3e12));
+        assert_eq!(trusted.block_scaled_fp4_flops_per_s, None);
+    }
+
     #[test]
     fn a_valid_fp4_peak_is_kept_by_trusted_and_unreported() {
         let valid = Peaks {
