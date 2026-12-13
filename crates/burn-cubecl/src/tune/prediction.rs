@@ -23,18 +23,18 @@
 //! direction's plateau, re-reads at the cache level that serves them, a matrix instruction at
 //! the tile its type is measured at.
 
-use super::{CandidatePriority, WorkerLimits};
+use super::{CandidatePriority, MatrixLists, PRODUCT_ACCUMULATOR, WorkerLimits};
 use core::time::Duration;
 use cubecl::client::Client;
-use cubecl::ir::{ElemType, FloatKind};
+use cubecl::ir::ElemType;
 use cubecl::std::throughput::{
     compute_bound, measure_cache_read, measure_launch_overhead, measure_shared_read, memory_bound,
 };
-use cubecl::throughput::{CmmaDims, MemoryAccess, ResourceBound, ThroughputKey};
+use cubecl::throughput::{MemoryAccess, ResourceBound, ThroughputKey};
 use cubecl::tile::stage::Pipelining;
 use cubecl::tune::Work;
+use cubek::std::Hardware;
 use cubek::std::microkernel::{ArithmeticInstruction, GlobalStream, KernelEstimate, UnitWork};
-use cubek::std::{Hardware, Instructions, manual_mma};
 
 /// The instructions a family's kernels compute on: what their arithmetic is measured against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,31 +56,22 @@ impl Arithmetic {
 
     /// The arithmetic of a product of `element`s accumulated in `f32` on `hw`: plain arithmetic
     /// in `f32`, and the largest matrix instruction the device offers for it, where it offers
-    /// one — a cooperative one or one a plane issues by hand ([`manual_mma`]), both of which a
-    /// routine states as matrix work.
+    /// one — a cooperative one or one a plane issues by hand
+    /// ([`manual_mma`](cubek::std::manual_mma)), both of which a routine states as matrix work.
     ///
     /// The instruction says whether the family has a matrix rate; cubecl reads that rate at the
     /// instruction it measures the element's matrix unit at, whatever tile this one names.
     pub fn product(hw: &Hardware, element: ElemType) -> Self {
-        let accumulate = ElemType::Float(FloatKind::F32);
-        let matrix = hw
-            .properties
-            .features
-            .matmul
-            .cmma
-            .iter()
-            .copied()
-            .chain(manual_mma(hw))
-            .for_triple(element, element, accumulate)
-            .largest()
-            .map(|instruction| CmmaDims {
-                m: instruction.m as usize,
-                n: instruction.n as usize,
-                k: instruction.k as usize,
-            });
+        let matrix = MatrixLists::CooperativeAndManual.largest_instruction(
+            hw,
+            element,
+            element,
+            PRODUCT_ACCUMULATOR,
+        );
         Self {
-            vector: ThroughputKey::compute(None, element, accumulate),
-            matrix: matrix.map(|dims| ThroughputKey::compute(Some(dims), element, accumulate)),
+            vector: ThroughputKey::compute(None, element, PRODUCT_ACCUMULATOR),
+            matrix: matrix
+                .map(|dims| ThroughputKey::compute(Some(dims), element, PRODUCT_ACCUMULATOR)),
         }
     }
 }

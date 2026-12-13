@@ -2,17 +2,14 @@
 //! costs, against the ceiling each autotune's routines are bound by.
 
 use super::base::MatmulTuneCall;
-use crate::tune::{Ceiling, Roofline};
-use cubecl::ir::{ElemType, FloatKind};
+use crate::tune::{Ceiling, MatrixLists, PRODUCT_ACCUMULATOR, Roofline};
+use cubecl::ir::ElemType;
 use cubecl::throughput::{CmmaDims, MemoryAccess, ThroughputKey};
 use cubecl::tune::Work;
 use cubek::matmul::definition::{MatmulCost, MatmulGlobalElems, MatmulInputBytes};
 use cubek::matmul::kernels::{MatmulKey, MatmulRoutineProblem};
+use cubek::std::Hardware;
 use cubek::std::matmul_dimensions::{K, M, N};
-use cubek::std::{Hardware, Instructions};
-
-/// The accumulation element every matrix throughput ceiling and probe accumulates in.
-const ACCUMULATION_ELEM: ElemType = ElemType::Float(FloatKind::F32);
 
 /// What a product costs, for the roofline a round stops at: the contraction's operations and the
 /// bytes of the three operands, read from the call's actual logical extents rather than the
@@ -115,7 +112,11 @@ pub fn problem_pricing_element(hw: &Hardware, problem: &MatmulRoutineProblem) ->
 /// `hw` advertises none.
 pub fn matmul_ceiling(hw: &Hardware, elem: ElemType) -> Ceiling {
     Ceiling::Either {
-        compute: ThroughputKey::compute(cmma_instruction(hw, elem, elem), elem, ACCUMULATION_ELEM),
+        compute: ThroughputKey::compute(
+            cmma_instruction(hw, elem, elem),
+            elem,
+            PRODUCT_ACCUMULATOR,
+        ),
         memory: MemoryAccess::Read,
     }
 }
@@ -153,25 +154,14 @@ fn contraction_elements(problem: &MatmulRoutineProblem) -> (ElemType, ElemType) 
 /// The largest cooperative matrix tile `hw` advertises for `(lhs, rhs, f32)`, or `None` when none
 /// matches.
 fn cmma_instruction(hw: &Hardware, lhs: ElemType, rhs: ElemType) -> Option<CmmaDims> {
-    hw.properties
-        .features
-        .matmul
-        .cmma
-        .iter()
-        .copied()
-        .for_triple(lhs, rhs, ACCUMULATION_ELEM)
-        .largest()
-        .map(|instruction| CmmaDims {
-            m: instruction.m as usize,
-            n: instruction.n as usize,
-            k: instruction.k as usize,
-        })
+    MatrixLists::Cooperative.largest_instruction(hw, lhs, rhs, PRODUCT_ACCUMULATOR)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use cubecl::features::MmaConfig;
+    use cubecl::ir::FloatKind;
     use cubecl::quant::scheme::{
         BlockExtent, BlockScale, BlockSize, QuantScheme, QuantStore, QuantValue, ScaleDtype,
     };
@@ -202,11 +192,11 @@ mod tests {
         devices::offering_cmma(
             devices::strix_halo(),
             [
-                mma_config(BF16, BF16, ACCUMULATION_ELEM, 16),
-                mma_config(E4M3, E4M3, ACCUMULATION_ELEM, 16),
-                mma_config(E4M3, E4M3, ACCUMULATION_ELEM, 32),
-                mma_config(E5M2, E5M2, ACCUMULATION_ELEM, 32),
-                mma_config(E4M3, E5M2, ACCUMULATION_ELEM, 32),
+                mma_config(BF16, BF16, PRODUCT_ACCUMULATOR, 16),
+                mma_config(E4M3, E4M3, PRODUCT_ACCUMULATOR, 16),
+                mma_config(E4M3, E4M3, PRODUCT_ACCUMULATOR, 32),
+                mma_config(E5M2, E5M2, PRODUCT_ACCUMULATOR, 32),
+                mma_config(E4M3, E5M2, PRODUCT_ACCUMULATOR, 32),
             ],
         )
     }
@@ -214,14 +204,14 @@ mod tests {
     fn mma_only_fp8() -> Hardware {
         let with_bf16 = devices::offering_cmma(
             devices::h100(),
-            [mma_config(BF16, BF16, ACCUMULATION_ELEM, 16)],
+            [mma_config(BF16, BF16, PRODUCT_ACCUMULATOR, 16)],
         );
         devices::offering_mma(
             with_bf16,
             [MmaConfig {
                 a_type: E4M3,
                 b_type: E4M3,
-                cd_type: ACCUMULATION_ELEM,
+                cd_type: PRODUCT_ACCUMULATOR,
                 m: 16,
                 n: 8,
                 k: 32,
@@ -329,7 +319,7 @@ mod tests {
                     k: 32
                 }),
                 E4M3,
-                ACCUMULATION_ELEM
+                PRODUCT_ACCUMULATOR
             )
         );
         assert_eq!(memory, MemoryAccess::Read);
@@ -376,7 +366,7 @@ mod tests {
     fn mixed_e4m3_and_e5m2_falls_back_without_probeable_cmma() {
         let hw = devices::offering_cmma(
             devices::strix_halo(),
-            [mma_config(E4M3, E5M2, ACCUMULATION_ELEM, 32)],
+            [mma_config(E4M3, E5M2, PRODUCT_ACCUMULATOR, 32)],
         );
         let key = matmul_key(
             quantized_operand(QuantScheme::fp8_per_row()),
@@ -415,7 +405,7 @@ mod tests {
                     k: 16
                 }),
                 BF16,
-                ACCUMULATION_ELEM
+                PRODUCT_ACCUMULATOR
             )
         );
     }
@@ -469,7 +459,7 @@ mod tests {
         };
         assert_eq!(
             compute,
-            ThroughputKey::compute(None, BF16, ACCUMULATION_ELEM)
+            ThroughputKey::compute(None, BF16, PRODUCT_ACCUMULATOR)
         );
         assert_eq!(memory, MemoryAccess::Read);
     }
