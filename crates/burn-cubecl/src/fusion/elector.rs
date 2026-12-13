@@ -7,7 +7,7 @@ use cubecl::{Device, client::Client};
 use cubek::matmul::kernels::MatmulRoutineSettings;
 use cubek::matmul::kernels::plan::MatmulCall;
 use cubek::matmul::kernels::select::MatmulAutotune;
-use cubek::reduce::kernels::{ReduceCandidate, ReduceKey};
+use cubek::reduce::{ReduceCandidate, ReduceKey};
 
 /// Reads the winners of this backend's autotunes for the fusion crate, which cannot reach the
 /// tuners itself: they are this crate's, and this crate depends on it.

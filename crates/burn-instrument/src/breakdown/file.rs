@@ -225,7 +225,7 @@ mod tests {
       "per_s": 49300000000000.0,
       "dtype": "F16"
     },
-    "block_scaled_fp4_flops": 1600000000000000.0,
+    "block_scaled_fp4_flops_per_s": 1600000000000000.0,
     "launch_seconds": 2.5e-6
   },
   "clean_wall": 2000,
@@ -446,7 +446,7 @@ mod tests {
                     per_s: 49.3e12,
                     dtype: FloatDType::F16,
                 }),
-                block_scaled_fp4_flops: Some(1600.0e12),
+                block_scaled_fp4_flops_per_s: Some(1600.0e12),
             }),
             clean_wall: Some(Duration::from_nanos(2_000)),
             breakdown: Breakdown {

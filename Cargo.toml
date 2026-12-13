@@ -219,7 +219,7 @@ cubecl = { git = "https://github.com/EthanAlmloff/cubecl", default-features = fa
 cubecl-common = { git = "https://github.com/EthanAlmloff/cubecl", default-features = false, rev = "404886bdb143e7529cbc288e00ccc5d369fc370c" }
 cubecl-environment = { git = "https://github.com/EthanAlmloff/cubecl", default-features = false, rev = "404886bdb143e7529cbc288e00ccc5d369fc370c" }
 cubecl-zspace = { git = "https://github.com/EthanAlmloff/cubecl", default-features = false, rev = "404886bdb143e7529cbc288e00ccc5d369fc370c" }
-cubek = { git = "https://github.com/EthanAlmloff/cubek", default-features = false, rev = "49cb5115490c8d30a21fe4639893d11a821f62af" }
+cubek = { git = "https://github.com/EthanAlmloff/cubek", default-features = false, rev = "85792112290faaf92bc4c448058a9d73a8e553b1" }
 ### For local development. ###
 # cubecl = { path = "../cubecl/crates/cubecl", default-features = false }
 # cubecl-common = { path = "../cubecl/crates/cubecl-common", default-features = false }

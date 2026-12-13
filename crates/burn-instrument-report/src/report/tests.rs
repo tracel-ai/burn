@@ -1521,7 +1521,7 @@ fn an_impossible_write_ceiling_is_reported_not_divided_by() {
             per_s: 49.3e12,
             dtype: FloatDType::F16,
         }),
-        block_scaled_fp4_flops: None,
+        block_scaled_fp4_flops_per_s: None,
     };
     let measurement = Measurement {
         peaks: Some(broken),
@@ -1560,7 +1560,7 @@ fn ceilings_that_do_not_predict_each_other_are_a_caveat_not_a_fallback() {
             per_s: 49.3e12,
             dtype: FloatDType::F16,
         }),
-        block_scaled_fp4_flops: None,
+        block_scaled_fp4_flops_per_s: None,
     };
     let measurement = Measurement {
         peaks: Some(odd),
@@ -2166,7 +2166,7 @@ fn the_device_header_prints_the_fp4_ceiling_when_measured() {
     assert!(!Report::new(&measurement).to_string().contains("at FP4"));
 
     measurement.peaks = Some(Peaks {
-        block_scaled_fp4_flops: Some(1600.0e12),
+        block_scaled_fp4_flops_per_s: Some(1600.0e12),
         ..peaks()
     });
     let table = Report::new(&measurement).to_string();
@@ -2177,43 +2177,19 @@ fn the_device_header_prints_the_fp4_ceiling_when_measured() {
 }
 
 #[test]
-fn a_composite_is_held_to_the_fp4_arithmetic_of_its_parts() {
+fn the_device_header_reports_a_rejected_fp4_peak() {
     let mut measurement = measurement();
-    let peaks = Peaks {
-        block_scaled_fp4_flops: Some(1600.0e12),
+    measurement.peaks = Some(Peaks {
+        block_scaled_fp4_flops_per_s: Some(4.5e9),
         ..peaks()
-    };
-    let child = Component {
-        label: "fp4 linear".into(),
-        bounds: Some(Bounds {
-            read: 1_000,
-            write: 1_000,
-            flops: 0,
-            fp4_flops: 1_600_000_000_000,
-        }),
-        ..component()
-    };
-    let parent = Component {
-        label: "model".into(),
-        bounds: Some(Bounds {
-            read: 1_000,
-            write: 1_000,
-            flops: 0,
-            fp4_flops: 0,
-        }),
-        children: vec![child],
-        ..component()
-    };
-    measurement.breakdown.tree = vec![parent];
-
-    let roofline = Roofline::new(&measurement.breakdown, peaks, TimeReading::InPlace);
-    let floor = roofline
-        .floor_of(&measurement.breakdown.tree[0])
-        .expect("the composite declared bounds");
-    assert_eq!(floor.bound, Bound::Flops);
+    });
+    let table = Report::new(&measurement).to_string();
     assert!(
-        (floor.time.as_secs_f64() - 0.001).abs() < 1e-9,
-        "{:?}",
-        floor.time
+        table.contains("REJECTED the block-scaled FP4 compute peak"),
+        "expected rejection note in device header:\n{table}"
+    );
+    assert!(
+        !table.contains("at FP4"),
+        "rejected FP4 peak must not be printed as a trusted ceiling:\n{table}"
     );
 }

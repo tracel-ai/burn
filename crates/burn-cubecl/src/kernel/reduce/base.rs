@@ -14,11 +14,8 @@ use cubecl::bytes::Bytes;
 use cubecl::client::Client;
 use cubecl::prelude::InputScalar;
 use cubek::reduce::{
-    ReduceError, ReduceOperation,
-    kernels::{
-        Reduce, ReduceElements, ReduceKernel, ReduceKernelHeuristic, ReduceOpStrategy,
-        ReduceTensors, ReduceWorkspace,
-    },
+    Reduce, ReduceElements, ReduceError, ReduceKernel, ReduceOperation, ReduceOutputMode,
+    ReduceStrategy, ReduceTensors, ReduceWorkspace,
 };
 
 /// The value a reduction over zero elements must produce, or `None` if there is none.
@@ -469,8 +466,15 @@ pub fn reduce_dim(
     if config.carrier().carries_indices() {
         check_indexed_axis_len(axis_length);
     }
-    let workspace = reduce_workspace(&client, &input, dim, config, elements, false);
-    let tensors = ReduceTensors::checked(
+    let workspace = reduce_workspace(
+        &client,
+        &input,
+        dim,
+        config,
+        elements,
+        ReduceOutputMode::Single,
+    );
+    let tensors = ReduceTensors::new(
         &client,
         input.binding(),
         output.clone().binding(),
@@ -555,8 +559,15 @@ pub fn reduce_dim_with_indices(
 
     let device = input.device.clone();
     check_indexed_axis_len(input.meta.shape[dim]);
-    let workspace = reduce_workspace(&client, &input, dim, config, elements, true);
-    let tensors = ReduceTensors::checked_with_indices(
+    let workspace = reduce_workspace(
+        &client,
+        &input,
+        dim,
+        config,
+        elements,
+        ReduceOutputMode::WithIndices,
+    );
+    let tensors = ReduceTensors::with_indices(
         &client,
         input.binding(),
         values.clone().binding(),
@@ -570,7 +581,7 @@ pub fn reduce_dim_with_indices(
 }
 
 /// The scratch cubek's reductions that split a row across cubes take for reducing `dim` of
-/// `input` by `config` in `elements`, `with_indices` where the indices go beside the values: cubek
+/// `input` by `config` in `elements`, written as `output_mode` says: cubek
 /// allocates none, so its caller does, sized for whichever kernel the strategy picks, its arrival
 /// counters zero.
 fn reduce_workspace(
@@ -579,7 +590,7 @@ fn reduce_workspace(
     dim: usize,
     config: ReduceOperation,
     elements: ReduceElements,
-    with_indices: bool,
+    output_mode: ReduceOutputMode,
 ) -> ReduceWorkspace {
     let bytes = ReduceWorkspace::bytes_for(
         client,
@@ -587,7 +598,7 @@ fn reduce_workspace(
         dim,
         config,
         elements,
-        with_indices,
+        output_mode,
     );
     // A runtime may refuse an empty allocation: every buffer holds at least one counter.
     let at_least_one = |bytes: u64| (bytes as usize).max(size_of::<u32>());
@@ -656,11 +667,9 @@ fn launch_reduce(
     tensors: ReduceTensors,
 ) -> Result<(), ReduceError> {
     match strategy {
-        KernelReduceStrategy::Unspecified => {
-            Reduce::new(ReduceOpStrategy::Heuristic(ReduceKernelHeuristic::Tile)).launch(tensors)
-        }
+        KernelReduceStrategy::Unspecified => Reduce::new(ReduceStrategy::Heuristic).launch(tensors),
         KernelReduceStrategy::Specific(kernel) => {
-            Reduce::new(ReduceOpStrategy::Specific(kernel)).launch(tensors)
+            Reduce::new(ReduceStrategy::Specific(kernel)).launch(tensors)
         }
         #[cfg(feature = "autotune")]
         KernelReduceStrategy::Autotune => {
