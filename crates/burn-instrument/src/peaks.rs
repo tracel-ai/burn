@@ -159,19 +159,14 @@ impl Peaks {
     /// - When `write_bytes_per_s > read_bytes_per_s`, both directional ceilings are cleared.
     pub fn trusted(self) -> Self {
         let cleaned = self.cleaned();
-        let trusted = match cleaned.rejected_compute().is_some() {
-            true => Self {
-                flops: None,
-                ..cleaned
-            },
-            false => cleaned,
-        };
-        let trusted = match trusted.rejected_fp4_compute().is_some() {
-            true => Self {
-                block_scaled_fp4_flops_per_s: None,
-                ..trusted
-            },
-            false => trusted,
+        let trusted = Self {
+            flops: cleaned
+                .flops
+                .filter(|_| cleaned.rejected_compute().is_none()),
+            block_scaled_fp4_flops_per_s: cleaned
+                .block_scaled_fp4_flops_per_s
+                .filter(|_| cleaned.rejected_fp4_compute().is_none()),
+            ..cleaned
         };
         // Both directions go together: they are scored as a pair, so keeping the believable
         // half of an impossible pair would divide one direction by a reading and the other
@@ -231,18 +226,14 @@ impl Peaks {
     }
     /// The arithmetic peak, when it is too low to believe.
     fn rejected_compute(self) -> Option<PeakFinding> {
-        let compute = self.flops?.per_s;
-        let memory = self.copy_bytes_per_s?;
-        (compute < memory).then_some(PeakFinding::ImpossibleCompute {
-            flops_per_s: compute,
-        })
+        rejected_ceiling(self.flops.map(|peak| peak.per_s), self.copy_bytes_per_s)
+            .map(|flops_per_s| PeakFinding::ImpossibleCompute { flops_per_s })
     }
 
     /// The block-scaled FP4 matrix peak, when it is too low to believe.
     fn rejected_fp4_compute(self) -> Option<PeakFinding> {
-        let fp4 = self.block_scaled_fp4_flops_per_s?;
-        let memory = self.copy_bytes_per_s?;
-        (fp4 < memory).then_some(PeakFinding::ImpossibleFp4Compute { flops_per_s: fp4 })
+        rejected_ceiling(self.block_scaled_fp4_flops_per_s, self.copy_bytes_per_s)
+            .map(|flops_per_s| PeakFinding::ImpossibleFp4Compute { flops_per_s })
     }
 
     /// The read and write ceilings, when they cannot both be true.
@@ -304,6 +295,14 @@ fn block_scaled_fp4_key() -> PeakKey {
         value: QuantValue::E2M1,
         accumulator: FloatDType::F32.into(),
     }
+}
+
+/// `rate`, a compute ceiling in FLOP/s, when it falls below `copy`, the copy bandwidth in bytes/s;
+/// `None` when either reading is missing.
+fn rejected_ceiling(rate: Option<f64>, copy: Option<f64>) -> Option<f64> {
+    let rate = rate?;
+    let copy = copy?;
+    (rate < copy).then_some(rate)
 }
 
 /// Return `rate` when it is finite and strictly positive.
