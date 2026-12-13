@@ -62,16 +62,19 @@ impl Arithmetic {
     /// The instruction says whether the family has a matrix rate; cubecl reads that rate at the
     /// instruction it measures the element's matrix unit at, whatever tile this one names.
     pub fn product(hw: &Hardware, element: ElemType) -> Self {
-        let matrix = MatrixLists::CooperativeAndManual.largest_instruction(
-            hw,
-            element,
-            element,
-            PRODUCT_ACCUMULATOR,
-        );
+        Self::contraction(hw, element, element, PRODUCT_ACCUMULATOR)
+    }
+}
+
+impl Arithmetic {
+    /// The arithmetic of a contraction of `lhs` by `rhs` accumulated in `acc` on `hw`: plain
+    /// arithmetic on `lhs` in `acc`, and the largest matrix instruction, cooperative or manual,
+    /// the device offers for the three, where it offers one.
+    pub(crate) fn contraction(hw: &Hardware, lhs: ElemType, rhs: ElemType, acc: ElemType) -> Self {
+        let matrix = MatrixLists::CooperativeAndManual.largest_instruction(hw, lhs, rhs, acc);
         Self {
-            vector: ThroughputKey::compute(None, element, PRODUCT_ACCUMULATOR),
-            matrix: matrix
-                .map(|dims| ThroughputKey::compute(Some(dims), element, PRODUCT_ACCUMULATOR)),
+            vector: ThroughputKey::compute(None, lhs, acc),
+            matrix: matrix.map(|dims| ThroughputKey::compute(Some(dims), lhs, acc)),
         }
     }
 }

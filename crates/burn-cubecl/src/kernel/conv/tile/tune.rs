@@ -141,11 +141,7 @@ impl TuneCandidate for TileConvTuneCandidate {
     /// launch before compiling anything.
     fn priority(&self, key: &CubeStagedConvTuneKey) -> CandidatePriority {
         let hw = self.predictor.hardware();
-        let arithmetic = Arithmetic {
-            vector: ThroughputKey::compute(None, key.lhs, key.sum),
-            matrix: instruction(key, hw)
-                .map(|dims| ThroughputKey::compute(Some(dims), key.lhs, key.sum)),
-        };
+        let arithmetic = Arithmetic::contraction(hw, key.lhs, key.rhs, key.sum);
         self.predictor
             .priority_of(self.candidate.estimate(key), arithmetic)
     }
