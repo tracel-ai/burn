@@ -1,5 +1,6 @@
-//! What every cubecl-backed autotune table shares, decided in one place: the roofline bounds a
-//! level settles for, and how far down its candidates a round goes ([`Patience::for_level`]).
+//! What every cubecl-backed autotune table shares, decided in one place: how its groups are built
+//! ([`ordered_group`]), the roofline bounds a level settles for, and how far down its candidates a
+//! round goes ([`Patience::for_level`]).
 
 use alloc::{sync::Arc, vec::Vec};
 use core::time::Duration;
@@ -20,12 +21,38 @@ pub const RACED_PRIORITY: i8 = 0;
 /// configured level gives every table ([`Patience::for_level`]), read when the group is built.
 /// A member joins it at [`RACED_PRIORITY`].
 pub fn raced_group<K: AutotuneKey>(name: &str) -> TuneGroup<K> {
+    ordered_group(
+        name,
+        RACED_PRIORITY,
+        Patience::for_level(&CubeClRuntimeConfig::get().autotune.level),
+        BoundReach::Batch,
+    )
+}
+
+/// The group `name` whose candidates one round measures in the order of their priorities, best
+/// first, stopping where `patience` says (`None` measures every candidate), a candidate confirmed
+/// under the bound ending what `reach` names.
+///
+/// # Guarantees
+///
+/// - The group sits at `priority` for every key: its place among a table's groups never moves
+///   with the problem.
+/// - Its candidates are ordered, not cut off ([`TuneGroup::ordered`]): every one at a
+///   non-negative priority is in the group's one round.
+/// - Its patience and the reach of its bound are `patience` and `reach`, whatever the
+///   configuration says.
+pub fn ordered_group<K: AutotuneKey>(
+    name: &str,
+    priority: i8,
+    patience: Option<Patience>,
+    reach: BoundReach,
+) -> TuneGroup<K> {
     TuneGroup::ordered(
         name,
-        |_key| RACED_PRIORITY,
+        move |_key| priority,
         OrderedSettings {
-            patience: Patience::for_level(&CubeClRuntimeConfig::get().autotune.level),
-            bound_reach: BoundReach::Batch,
+            patience,
+            bound_reach: reach,
         },
     )
 }
