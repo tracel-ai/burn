@@ -97,9 +97,10 @@ pub fn many_rows(key: &MatmulKey, call: &MatmulTuneCall) -> Roofline {
 /// both that operand pair and the homogeneous probe instruction for its lhs accumulating in `f32`,
 /// otherwise `problem.elements.out`.
 ///
-/// Only `features.matmul.cmma` is consulted, matching the matrix throughput probe's own gate so a
-/// device advertising an 8-bit matrix instruction only under manual `mma` keeps
-/// `problem.elements.out` rather than probing an unsupported cooperative matrix key.
+/// Only `features.matmul.cmma` is consulted. The matrix throughput probe resolves an instruction
+/// from the cooperative matrix list, then manual `mma`, then block-scaled `mma`, so a device
+/// advertising an 8-bit matrix instruction only under manual `mma` (CUDA from sm_89) is priced at
+/// `problem.elements.out` although its probe would measure that `mma`.
 pub fn problem_pricing_element(hw: &Hardware, problem: &MatmulRoutineProblem) -> ElemType {
     let (lhs, rhs) = contraction_elements(problem);
     let supported = cmma_instruction(hw, lhs, rhs).is_some()
