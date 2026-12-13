@@ -361,8 +361,11 @@ impl<K: AutotuneKey, I: TuneInputs, O: 'static, Id: Identity> Autotune<K, I, O, 
         reach: BoundReach,
     ) -> TuneGroup<K> {
         self.layout.groups.push((name, priority));
-        if reach == BoundReach::Group {
-            self.layout.ending_alone.push(name);
+        match reach {
+            BoundReach::Group => self.layout.ending_alone.push(name),
+            BoundReach::Batch => {
+                // The layout names a group ending the whole batch by its priority alone.
+            }
         }
         self.layout.group(name, priority, reach)
     }
