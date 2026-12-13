@@ -61,6 +61,13 @@ impl Arithmetic {
     ///
     /// The instruction says whether the family has a matrix rate; cubecl reads that rate at the
     /// instruction it measures the element's matrix unit at, whatever tile this one names.
+    ///
+    /// # Guarantees
+    ///
+    /// - `vector` names plain arithmetic, with no matrix instruction, on `element` accumulated
+    ///   in `f32`.
+    /// - `matrix` names the largest matrix instruction, cooperative or manual, that `hw` offers
+    ///   for `element` by `element` into `f32`, and is `None` where it offers none.
     pub fn product(hw: &Hardware, element: ElemType) -> Self {
         Self::contraction(hw, element, element, PRODUCT_ACCUMULATOR)
     }

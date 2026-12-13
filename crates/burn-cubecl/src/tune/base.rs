@@ -28,11 +28,11 @@
 //!
 //! # What the type holds that the plumbing could not
 //!
-//! * **[`Autotune::group`] registers a group and names it in the same call**, and
-//!   there is no other way to get one. A group's priority reaches a *warm*
-//!   tuning cache only through the layout tunable, whose name carries the
-//!   priorities — so a group an autotune used but forgot to name would be one the
-//!   file could demote with no visible effect.
+//! * **[`Autotune::group`] and [`Autotune::group_ending_alone`] register a group
+//!   and name it in the same call**, and there is no other way to get one. A
+//!   group's priority reaches a *warm* tuning cache only through the layout
+//!   tunable, whose name carries the priorities — so a group an autotune used but
+//!   forgot to name would be one the file could demote with no visible effect.
 //! * **[`Autotune::new`] fixes what every family benchmarks on**: clones of the
 //!   real call inputs, unless the autotune measures on inputs of its own
 //!   ([`Autotune::measured_on`]), as a cache write does.
@@ -71,8 +71,9 @@ use std::sync::Arc;
 /// appends, whose name carries the priorities — so a group registered as a
 /// candidate's home but missing from that name is a group a configuration can
 /// demote with no effect anyone can see. Registering a group and naming it are
-/// therefore the same act: [`group`](Self::group) does both, and nothing else
-/// can do either.
+/// therefore the same act: [`group`](Self::group) and
+/// [`group_ending_alone`](Self::group_ending_alone) each do both, and nothing
+/// else can do either.
 ///
 /// `Id` is what its candidates are identified by ([`Identity`]): `()` for an autotune whose winner is
 /// only ever run again.

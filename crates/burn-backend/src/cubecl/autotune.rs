@@ -20,6 +20,12 @@ pub const RACED_PRIORITY: i8 = 0;
 /// one priority, its members measured in the order they are added, with the patience the
 /// configured level gives every table ([`Patience::for_level`]), read when the group is built.
 /// A member joins it at [`RACED_PRIORITY`].
+///
+/// # Guarantees
+///
+/// - The group's priority is [`RACED_PRIORITY`] for every key.
+/// - Its patience is the one [`Patience::for_level`] gives the autotune level configured when the
+///   group is built: a level set later leaves it unchanged.
 pub fn raced_group<K: AutotuneKey>(name: &str) -> TuneGroup<K> {
     ordered_group(
         name,
@@ -29,18 +35,20 @@ pub fn raced_group<K: AutotuneKey>(name: &str) -> TuneGroup<K> {
     )
 }
 
-/// The group `name` whose candidates one round measures in the order of their priorities, best
-/// first, stopping where `patience` says (`None` measures every candidate), a candidate confirmed
-/// under the bound ending what `reach` names.
+/// The group `name`, whose candidates one round measures in the order of their priorities, best
+/// first.
+///
+/// `patience` says when cubecl stops measuring them, and `reach` what a candidate confirmed under
+/// the bounds' time limit ends, each in the passes its own doc names ([`Patience`],
+/// [`BoundReach`]): the fixed-count pass, for one, ignores the patience.
 ///
 /// # Guarantees
 ///
-/// - The group sits at `priority` for every key: its place among a table's groups never moves
-///   with the problem.
+/// - The group's priority is `priority` for every key.
 /// - Its candidates are ordered, not cut off ([`TuneGroup::ordered`]): every one at a
 ///   non-negative priority is in the group's one round.
-/// - Its patience and the reach of its bound are `patience` and `reach`, whatever the
-///   configuration says.
+/// - It reads no configuration: the group carries `patience` and `reach` as given, where
+///   [`raced_group`] reads the configured level.
 pub fn ordered_group<K: AutotuneKey>(
     name: &str,
     priority: i8,
@@ -65,6 +73,13 @@ pub fn ordered_group<K: AutotuneKey>(
 /// set of them: logs and records then say bounds were off. The level is read again on every tune,
 /// so a level changed through [`RuntimeConfig::set`] after the tuner was built still applies,
 /// except that a tuner built at `Full` holds no generator to apply it to.
+///
+/// # Guarantees
+///
+/// - Configured for `Full` when called, it returns `set` with no bounds generator added.
+/// - Configured for any other level, it adds one generator to `set`, which reads the
+///   configuration again on every tune: it states `bounds` at the [`Thresholds`] configured then,
+///   and an empty set of bounds once the level is `Full`.
 pub fn with_roofline_bounds<K, I, Out, F>(
     set: TunableSet<K, I, Out>,
     bounds: F,

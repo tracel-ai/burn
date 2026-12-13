@@ -124,6 +124,12 @@ impl Peaks {
     ///
     /// The members of a sharded compute device are one hardware, so the lead's peaks are each
     /// member's. An uneven split hands the lead its largest shard, so no member has more to do.
+    ///
+    /// # Guarantees
+    ///
+    /// - The arithmetic peak is measured by the probes for `dtype`, and carries `dtype`.
+    /// - A sharded compute device of several members is probed on its first member only.
+    /// - A device with no probes reports `None` for every peak.
     pub fn new(device: &burn_tensor::Device, dtype: FloatDType) -> Self {
         let lead = device
             .shard_members()
