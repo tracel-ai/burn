@@ -453,6 +453,10 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
   with integer exponents other than 0, ±1 and ±2 with SIMD, matching the scalar results bit for
   bit. ([#6351](https://github.com/tracel-ai/burn/pull/6351)) [@antimora](https://github.com/antimora)
 
+- Parallelize Flex CPU F32 transcendental SIMD operations (`exp`, `tanh`, `gelu`, `erf`, trig, and
+  related lane ops) above 64K elements instead of 4M, keeping cheap rounding and arithmetic ops at
+  4M. ([#6586](https://github.com/tracel-ai/burn/issues/6586))
+
 #### Flex tensor allocation
 
 - Halve peak memory and speed up Flex CPU `zeros` and `repeat_dim` by allocating the output once.

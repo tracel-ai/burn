@@ -19,6 +19,10 @@ use rayon::prelude::*;
 #[cfg(feature = "rayon")]
 const PARALLEL_THRESHOLD: usize = 4 * 1024 * 1024;
 
+/// Threshold for compute-bound transcendental [`LaneOp`] / [`LaneOp2`] kernels.
+#[cfg(feature = "rayon")]
+const TRANSCENDENTAL_PARALLEL_THRESHOLD: usize = 64 * 1024;
+
 #[cfg(feature = "rayon")]
 const CHUNK_SIZE: usize = 4096;
 
@@ -219,6 +223,9 @@ const MAX_LANES: usize = 64;
 /// since the drivers also apply it to the zeroed lanes of a partial tail
 /// vector.
 pub trait LaneOp<F: Scalar>: Copy + Send + Sync {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = self::PARALLEL_THRESHOLD;
+
     fn apply<S: Simd>(self, v: Vector<S, F>) -> Vector<S, F>;
 }
 
@@ -226,7 +233,7 @@ pub trait LaneOp<F: Scalar>: Copy + Send + Sync {
 #[inline]
 pub fn map_inplace<F: Scalar + Send, O: LaneOp<F>>(a: &mut [F], op: O) {
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= O::PARALLEL_THRESHOLD {
         a.par_chunks_mut(CHUNK_SIZE)
             .for_each(|chunk| map_inplace_seq(chunk, op));
         return;
@@ -243,7 +250,7 @@ pub fn map_to_vec<F: Scalar + Send + Sync, O: LaneOp<F>>(src: &[F], op: O) -> Ve
     let dst = &mut out.spare_capacity_mut()[..src.len()];
 
     #[cfg(feature = "rayon")]
-    if src.len() >= PARALLEL_THRESHOLD {
+    if src.len() >= O::PARALLEL_THRESHOLD {
         dst.par_chunks_mut(CHUNK_SIZE)
             .zip(src.par_chunks(CHUNK_SIZE))
             .for_each(|(d, s)| map_into_seq(s, d, op));
@@ -327,6 +334,9 @@ unsafe fn map_raw<S: Simd, F: Scalar, O: LaneOp<F>>(src: *const F, dst: *mut F, 
 /// [`zip_map_inplace`] and [`zip_map_to_vec`]. Like [`LaneOp`], each output
 /// lane must depend only on the same lane of each input.
 pub trait LaneOp2<F: Scalar>: Copy + Send + Sync {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = self::PARALLEL_THRESHOLD;
+
     fn apply<S: Simd>(self, a: Vector<S, F>, b: Vector<S, F>) -> Vector<S, F>;
 }
 
@@ -335,6 +345,9 @@ pub trait LaneOp2<F: Scalar>: Copy + Send + Sync {
 pub struct Swap<O>(pub O);
 
 impl<F: Scalar, O: LaneOp2<F>> LaneOp2<F> for Swap<O> {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = O::PARALLEL_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, a: Vector<S, F>, b: Vector<S, F>) -> Vector<S, F> {
         self.0.apply(b, a)
@@ -346,7 +359,7 @@ impl<F: Scalar, O: LaneOp2<F>> LaneOp2<F> for Swap<O> {
 pub fn zip_map_inplace<F: Scalar + Send + Sync, O: LaneOp2<F>>(a: &mut [F], b: &[F], op: O) {
     assert_eq!(a.len(), b.len());
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= O::PARALLEL_THRESHOLD {
         a.par_chunks_mut(CHUNK_SIZE)
             .zip(b.par_chunks(CHUNK_SIZE))
             .for_each(|(a, b)| zip_inplace_seq(a, b, op));
@@ -365,7 +378,7 @@ pub fn zip_map_to_vec<F: Scalar + Send + Sync, O: LaneOp2<F>>(a: &[F], b: &[F], 
     let dst = &mut out.spare_capacity_mut()[..a.len()];
 
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= O::PARALLEL_THRESHOLD {
         dst.par_chunks_mut(CHUNK_SIZE)
             .zip(a.par_chunks(CHUNK_SIZE).zip(b.par_chunks(CHUNK_SIZE)))
             .for_each(|(d, (a, b))| zip_into_seq(a, b, d, op));
@@ -612,6 +625,9 @@ pub fn exp_f32<S: Simd>(x: Vector<S, f32>) -> Vector<S, f32> {
 pub struct Exp;
 
 impl LaneOp<f32> for Exp {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, v: Vector<S, f32>) -> Vector<S, f32> {
         exp_f32::<S>(v)
@@ -624,6 +640,9 @@ impl LaneOp<f32> for Exp {
 pub struct Sigmoid;
 
 impl LaneOp<f32> for Sigmoid {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let e = exp_f32::<S>(0.0f32.splat::<S>() - x.abs());
@@ -638,6 +657,9 @@ impl LaneOp<f32> for Sigmoid {
 pub struct LogSigmoid;
 
 impl LaneOp<f32> for LogSigmoid {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let zero = 0.0f32.splat::<S>();
@@ -652,6 +674,9 @@ impl LaneOp<f32> for LogSigmoid {
 pub struct LogSigmoidGrad;
 
 impl LaneOp<f32> for LogSigmoidGrad {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         Sigmoid.apply(0.0f32.splat::<S>() - x)
@@ -695,6 +720,9 @@ fn with_sign_of<S: Simd>(mag: Vector<S, f32>, sign: Vector<S, f32>) -> Vector<S,
 pub struct Ln;
 
 impl LaneOp<f32> for Ln {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[allow(clippy::excessive_precision)]
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
@@ -735,6 +763,9 @@ impl LaneOp<f32> for Ln {
 pub struct Ln1p;
 
 impl LaneOp<f32> for Ln1p {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[allow(clippy::excessive_precision)]
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
@@ -788,6 +819,9 @@ impl LaneOp<f32> for Ln1p {
 pub struct Atanh;
 
 impl LaneOp<f32> for Atanh {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let a = x.abs();
@@ -813,6 +847,9 @@ impl LaneOp<f32> for Atanh {
 pub struct Tanh;
 
 impl LaneOp<f32> for Tanh {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[allow(clippy::excessive_precision)]
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
@@ -1056,6 +1093,9 @@ fn erf_f32_fdlibm<S: Simd>(x: Vector<S, f32>) -> Vector<S, f32> {
 pub struct Erf;
 
 impl LaneOp<f32> for Erf {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, v: Vector<S, f32>) -> Vector<S, f32> {
         erf_f32::<S>(v)
@@ -1067,6 +1107,9 @@ impl LaneOp<f32> for Erf {
 pub struct Gelu;
 
 impl LaneOp<f32> for Gelu {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         x * std_normal_cdf(x)
@@ -1086,6 +1129,9 @@ fn std_normal_cdf<S: Simd>(x: Vector<S, f32>) -> Vector<S, f32> {
 pub struct GeluGrad;
 
 impl LaneOp<f32> for GeluGrad {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         // 1 / sqrt(2 pi)
@@ -1190,6 +1236,9 @@ fn per_lane2<S: Simd>(
 pub struct Sin;
 
 impl LaneOp<f32> for Sin {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let a = x.abs();
@@ -1210,6 +1259,9 @@ impl LaneOp<f32> for Sin {
 pub struct Cos;
 
 impl LaneOp<f32> for Cos {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let a = x.abs();
@@ -1231,6 +1283,9 @@ impl LaneOp<f32> for Cos {
 pub struct Tan;
 
 impl LaneOp<f32> for Tan {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let a = x.abs();
@@ -1268,6 +1323,9 @@ fn asin_poly<S: Simd>(w: Vector<S, f32>, z: Vector<S, f32>) -> Vector<S, f32> {
 pub struct Atan;
 
 impl LaneOp<f32> for Atan {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[allow(clippy::excessive_precision)]
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
@@ -1305,6 +1363,9 @@ impl LaneOp<f32> for Atan {
 pub struct Asin;
 
 impl LaneOp<f32> for Asin {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let a = x.abs();
@@ -1327,6 +1388,9 @@ impl LaneOp<f32> for Asin {
 pub struct Acos;
 
 impl LaneOp<f32> for Acos {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let one = 1.0f32.splat::<S>();
@@ -1354,6 +1418,9 @@ impl LaneOp<f32> for Acos {
 pub struct Atan2;
 
 impl LaneOp2<f32> for Atan2 {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[allow(clippy::excessive_precision)]
     #[inline(always)]
     fn apply<S: Simd>(self, y: Vector<S, f32>, x: Vector<S, f32>) -> Vector<S, f32> {
@@ -1399,6 +1466,9 @@ fn select_by_int_mask<S: Simd>(
 pub struct Hypot;
 
 impl LaneOp2<f32> for Hypot {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>, y: Vector<S, f32>) -> Vector<S, f32> {
         let a = x.abs();
@@ -1428,6 +1498,9 @@ impl LaneOp2<f32> for Hypot {
 pub struct GeluBackward;
 
 impl LaneOp2<f32> for GeluBackward {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>, grad: Vector<S, f32>) -> Vector<S, f32> {
         GeluGrad.apply(x) * grad
@@ -1440,6 +1513,9 @@ impl LaneOp2<f32> for GeluBackward {
 pub struct LogSigmoidBackward;
 
 impl LaneOp2<f32> for LogSigmoidBackward {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>, grad: Vector<S, f32>) -> Vector<S, f32> {
         LogSigmoidGrad.apply(x) * grad
@@ -1458,6 +1534,9 @@ const HYPERBOLIC_MAX: u32 = 0x42b1_7217;
 pub struct Sinh;
 
 impl LaneOp<f32> for Sinh {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let a = x.abs();
@@ -1491,6 +1570,9 @@ impl LaneOp<f32> for Sinh {
 pub struct Cosh;
 
 impl LaneOp<f32> for Cosh {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = TRANSCENDENTAL_PARALLEL_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let a = x.abs();
@@ -3107,6 +3189,53 @@ mod tests {
         assert_eq!(out.len(), input.len());
         for (i, (&x, &y)) in input.iter().zip(&out).enumerate() {
             assert_eq!(y.to_bits(), x.floor().to_bits(), "index {i}");
+        }
+    }
+
+    /// Transcendental ops lower their Rayon cutoff (while cheap ops keep the
+    /// 4M default) and `Swap` forwards the inner op's threshold.
+    #[cfg(feature = "rayon")]
+    #[test]
+    fn transcendental_ops_parallelize_at_lower_threshold() {
+        assert_eq!(
+            <Floor as LaneOp<f32>>::PARALLEL_THRESHOLD,
+            PARALLEL_THRESHOLD
+        );
+        assert_eq!(Exp::PARALLEL_THRESHOLD, TRANSCENDENTAL_PARALLEL_THRESHOLD);
+        assert_eq!(Atan2::PARALLEL_THRESHOLD, TRANSCENDENTAL_PARALLEL_THRESHOLD);
+        assert_eq!(
+            Swap::<Atan2>::PARALLEL_THRESHOLD,
+            TRANSCENDENTAL_PARALLEL_THRESHOLD
+        );
+
+        let n = TRANSCENDENTAL_PARALLEL_THRESHOLD + 3;
+        let a: Vec<f32> = (0..n).map(|i| (i % 97) as f32 * 0.05 - 2.0).collect();
+        let b: Vec<f32> = (0..n).map(|i| (i % 31) as f32 * 0.1 + 0.25).collect();
+
+        let exp_out = map_to_vec(&a, Exp);
+        let mut exp_inplace = a.clone();
+        map_inplace(&mut exp_inplace, Exp);
+        for i in 0..n {
+            let expected = libm::expf(a[i]);
+            assert!(signed_ulps(exp_out[i], expected) <= 2, "exp index {i}");
+            assert_eq!(
+                exp_inplace[i].to_bits(),
+                exp_out[i].to_bits(),
+                "exp inplace {i}"
+            );
+        }
+
+        let atan2_out = zip_map_to_vec(&a, &b, Swap(Atan2));
+        let mut atan2_inplace = a.clone();
+        zip_map_inplace(&mut atan2_inplace, &b, Swap(Atan2));
+        for i in 0..n {
+            let expected = libm::atan2f(b[i], a[i]);
+            assert!(signed_ulps(atan2_out[i], expected) <= 3, "atan2 index {i}");
+            assert_eq!(
+                atan2_inplace[i].to_bits(),
+                atan2_out[i].to_bits(),
+                "atan2 inplace {i}"
+            );
         }
     }
 
