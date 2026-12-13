@@ -43,8 +43,7 @@ pub struct Peaks {
     pub launch_seconds: Option<f64>,
 }
 
-/// An arithmetic peak and the dtype the run computes in: measured on the tensor-core kernel for
-/// 16-bit floats and on plain arithmetic otherwise, a `Flex32` peak at `f32`.
+/// An arithmetic peak and the dtype it was measured for.
 ///
 /// One value, because the rate means nothing without the dtype and the dtype nothing without a
 /// rate.
@@ -53,7 +52,7 @@ pub struct Peaks {
 pub struct ComputePeak {
     /// FLOP/s, at 2 per multiply-add.
     pub per_s: f64,
-    /// The dtype the run computes in; a `Flex32` peak is measured at `f32`.
+    /// The dtype the peak was measured for, which should be the one the run computes in.
     pub dtype: FloatDType,
 }
 

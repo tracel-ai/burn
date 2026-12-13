@@ -1,6 +1,7 @@
-//! What every cubecl-backed autotune table shares, decided in one place: how its groups are built
-//! ([`ordered_group`]), the roofline bounds a level settles for, and how far down its candidates a
-//! round goes ([`Patience::for_level`]).
+//! Pieces cubecl-backed autotune tables share: [`ordered_group`], which builds a group at a fixed
+//! priority, and, for a table built on a [`TunableSet`] directly, the group it races its candidates
+//! in ([`raced_group`]) and roofline bounds that follow the configured autotune level
+//! ([`with_roofline_bounds`]).
 
 use alloc::{sync::Arc, vec::Vec};
 use core::time::Duration;
