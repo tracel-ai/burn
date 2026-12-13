@@ -13,6 +13,7 @@ mod avgpool2d;
 mod avgpool3d;
 mod backward;
 mod batch_norm;
+mod bilinear_interpolate;
 mod bridge;
 mod broadcast;
 mod cast;

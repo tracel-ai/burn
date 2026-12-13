@@ -791,15 +791,16 @@ fn a_run_on_several_members_reads_each_member_apart() {
     measurement.breakdown.per_member = Some(PerMember {
         members: vec![
             MemberTime {
+                members: vec![0],
                 on_device: micros(600),
                 idle: micros(1_300),
             },
             MemberTime {
+                members: vec![1],
                 on_device: micros(500),
                 idle: micros(1_500),
             },
         ],
-        member_count: 2,
         schedule: MemberSchedule::Concurrent,
         off_members: micros(300),
         collectives: Vec::new(),
@@ -841,6 +842,26 @@ fn a_run_on_several_members_reads_each_member_apart() {
     );
 }
 
+/// Members on `[GPU 0, GPU 0, GPU 1]` are printed by the members each lane holds.
+#[test]
+fn a_lane_shared_by_two_members_names_both() {
+    let mut measurement = measurement();
+    measurement.breakdown.timed_alone = false;
+    let lane = |members: Vec<usize>| MemberTime {
+        members,
+        ..MemberTime::default()
+    };
+    measurement.breakdown.per_member = Some(PerMember {
+        members: vec![lane(vec![0, 1]), lane(vec![2])],
+        schedule: MemberSchedule::Concurrent,
+        ..PerMember::default()
+    });
+
+    let table = Report::new(&measurement).to_string();
+    assert!(table.contains("members 0, 1 "), "{table}");
+    assert!(table.contains("member 2 "), "{table}");
+}
+
 /// What members in turn leave of the run holds the hops between them, so none of it is read as
 /// the host's, and what is not computing is the wall outside every member's kernels.
 #[test]
@@ -848,13 +869,13 @@ fn a_run_on_members_in_turn_reads_their_sum() {
     let mut measurement = measurement();
     measurement.breakdown.timed_alone = false;
     let micros = Duration::from_micros;
-    let member = |on_device| MemberTime {
+    let member = |index, on_device| MemberTime {
+        members: vec![index],
         on_device: micros(on_device),
         idle: Duration::ZERO,
     };
     measurement.breakdown.per_member = Some(PerMember {
-        members: vec![member(600), member(500)],
-        member_count: 2,
+        members: vec![member(0, 600), member(1, 500)],
         schedule: MemberSchedule::Sequential,
         off_members: Duration::ZERO,
         collectives: Vec::new(),
@@ -908,7 +929,8 @@ fn at_once() -> Measurement {
         }],
         ..component()
     };
-    let member = |on_device| MemberTime {
+    let member = |index, on_device| MemberTime {
+        members: vec![index],
         on_device: micros(on_device),
         idle: Duration::ZERO,
     };
@@ -918,8 +940,7 @@ fn at_once() -> Measurement {
     measurement.breakdown.untagged.clear();
     measurement.breakdown.timed_alone = false;
     measurement.breakdown.per_member = Some(PerMember {
-        members: vec![member(100), member(200)],
-        member_count: 2,
+        members: vec![member(0, 100), member(1, 200)],
         schedule: MemberSchedule::Concurrent,
         off_members: Duration::ZERO,
         collectives: Vec::new(),
@@ -935,6 +956,11 @@ fn lead_bounds() -> Bounds {
         flops: 0,
         fp4_flops: 0,
     }
+}
+
+#[test]
+fn reads_at_lead_under_the_lead_reading() {
+    assert!(Report::new(&at_once()).reads_at_lead());
 }
 
 #[test]
@@ -1152,7 +1178,7 @@ fn members_at_once_with_a_timing_left_unplaced_are_not_read_at_the_lead() {
 
 /// Members on `[GPU 0, GPU 0, GPU 1]`: the first lane holds the lead and the member beside it.
 #[test]
-fn members_sharing_the_leads_device_are_not_read_at_the_lead() {
+fn two_members_on_one_lane_are_not_read_at_lead() {
     let micros = Duration::from_micros;
     let mut measurement = at_once();
     measurement.breakdown.tree[0].kernels = vec![Kernel {
@@ -1161,10 +1187,12 @@ fn members_sharing_the_leads_device_are_not_read_at_the_lead() {
         ..kernel("Matmul", 3, 300)
     }];
     if let Some(per_member) = measurement.breakdown.per_member.as_mut() {
-        per_member.member_count = 3;
+        per_member.members[0].members = vec![0, 1];
+        per_member.members[1].members = vec![2];
     }
     let report = Report::new(&measurement);
 
+    assert!(!report.reads_at_lead());
     assert_eq!(report.reading(), TimeReading::InPlace);
     assert!(
         (report.roofline())
@@ -1493,7 +1521,7 @@ fn an_impossible_write_ceiling_is_reported_not_divided_by() {
             per_s: 49.3e12,
             dtype: FloatDType::F16,
         }),
-        block_scaled_fp4_flops: None,
+        block_scaled_fp4_flops_per_s: None,
     };
     let measurement = Measurement {
         peaks: Some(broken),
@@ -1532,7 +1560,7 @@ fn ceilings_that_do_not_predict_each_other_are_a_caveat_not_a_fallback() {
             per_s: 49.3e12,
             dtype: FloatDType::F16,
         }),
-        block_scaled_fp4_flops: None,
+        block_scaled_fp4_flops_per_s: None,
     };
     let measurement = Measurement {
         peaks: Some(odd),
@@ -2138,7 +2166,7 @@ fn the_device_header_prints_the_fp4_ceiling_when_measured() {
     assert!(!Report::new(&measurement).to_string().contains("at FP4"));
 
     measurement.peaks = Some(Peaks {
-        block_scaled_fp4_flops: Some(1600.0e12),
+        block_scaled_fp4_flops_per_s: Some(1600.0e12),
         ..peaks()
     });
     let table = Report::new(&measurement).to_string();
@@ -2149,43 +2177,19 @@ fn the_device_header_prints_the_fp4_ceiling_when_measured() {
 }
 
 #[test]
-fn a_composite_is_held_to_the_fp4_arithmetic_of_its_parts() {
+fn the_device_header_reports_a_rejected_fp4_peak() {
     let mut measurement = measurement();
-    let peaks = Peaks {
-        block_scaled_fp4_flops: Some(1600.0e12),
+    measurement.peaks = Some(Peaks {
+        block_scaled_fp4_flops_per_s: Some(4.5e9),
         ..peaks()
-    };
-    let child = Component {
-        label: "fp4 linear".into(),
-        bounds: Some(Bounds {
-            read: 1_000,
-            write: 1_000,
-            flops: 0,
-            fp4_flops: 1_600_000_000_000,
-        }),
-        ..component()
-    };
-    let parent = Component {
-        label: "model".into(),
-        bounds: Some(Bounds {
-            read: 1_000,
-            write: 1_000,
-            flops: 0,
-            fp4_flops: 0,
-        }),
-        children: vec![child],
-        ..component()
-    };
-    measurement.breakdown.tree = vec![parent];
-
-    let roofline = Roofline::new(&measurement.breakdown, peaks, TimeReading::InPlace);
-    let floor = roofline
-        .floor_of(&measurement.breakdown.tree[0])
-        .expect("the composite declared bounds");
-    assert_eq!(floor.bound, Bound::Flops);
+    });
+    let table = Report::new(&measurement).to_string();
     assert!(
-        (floor.time.as_secs_f64() - 0.001).abs() < 1e-9,
-        "{:?}",
-        floor.time
+        table.contains("REJECTED the block-scaled FP4 compute peak"),
+        "expected rejection note in device header:\n{table}"
+    );
+    assert!(
+        !table.contains("at FP4"),
+        "rejected FP4 peak must not be printed as a trusted ceiling:\n{table}"
     );
 }

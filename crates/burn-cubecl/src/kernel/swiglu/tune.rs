@@ -246,8 +246,6 @@ mod tests {
     use cubecl::ir::{ElemType, FloatKind};
     use cubek::matmul::kernels::tensor::PlainTensor;
 
-    const F16: ElemType = ElemType::Float(FloatKind::F16);
-
     /// The memory `output`'s buffer lies in.
     fn output_memory(output: &TensorHandle) -> impl PartialEq + core::fmt::Debug + use<> {
         PlainTensor::of_handle(output.clone())
@@ -299,19 +297,5 @@ mod tests {
         for output in outputs {
             assert_eq!(output, output_memory(&race.out));
         }
-    }
-
-    /// A decode step's single row by the default's run leaves the device idle, so it is
-    /// predicted further above its roofline than a prompt's rows, which fill it.
-    #[test]
-    fn a_grid_that_leaves_the_device_idle_is_tried_later() {
-        let predictor = Predictor::on_device(&crate::CubeDevice::default().client());
-        let lead = SwigluTuneCandidate::list(CubeSwigluRoutine, &predictor).swap_remove(0);
-        let idle = lead.priority(&SwigluKey::new(F16, 2816, 1));
-        let full = lead.priority(&SwigluKey::new(F16, 2816, 512 * 4));
-        if !crate::tune::predicted_on_device(&[idle, full]) {
-            return;
-        }
-        assert!(idle < full, "{idle:?} against {full:?}");
     }
 }

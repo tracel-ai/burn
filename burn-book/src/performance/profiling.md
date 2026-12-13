@@ -113,6 +113,7 @@ impl Projection {
             read: tensor_bytes(x) + tensor_bytes(&self.weight),
             write: (rows * output) as u64 * element,
             flops: 2 * (rows * input * output) as u64,
+            fp4_flops: 0,
         })
     }
 }

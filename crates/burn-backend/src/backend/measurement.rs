@@ -1,7 +1,7 @@
 //! What a device is doing, or can do: the answers that have to run something —
 //! read its counters, look through its allocator, launch probes.
 
-use burn_std::{DType, QuantValue, ScaleDtype};
+use burn_std::{DType, QuantValue};
 
 /// One reading of the counters the card behind a device keeps: how busy it and
 /// its memory are, how hot it runs and what it draws. A figure is `None` where
@@ -44,24 +44,148 @@ pub enum PeakKey {
         /// The shape the hardware multiplies at once.
         tile: MatmulTile,
     },
+    /// Kernel launches, in launches per second.
+    Launch,
     /// A block-scaled matrix product on the device's scaled matrix hardware,
-    /// operands of `value` under `scales` block scales (`scales_factor` per tile
-    /// along `k`) summed in `accumulator`, one `tile` at a time, in operations
-    /// per second.
+    /// operands of `value` summed in `accumulator`, in operations per second.
     ScaledMatmul {
         /// The quantized element type of the operands.
         value: QuantValue,
         /// The running sum's type.
         accumulator: DType,
-        /// The element type of the block scales.
-        scales: ScaleDtype,
-        /// The shape the hardware multiplies at once.
-        tile: MatmulTile,
-        /// Number of scales per tile row or column along `k`.
-        scales_factor: u32,
     },
-    /// Kernel launches, in launches per second.
-    Launch,
+}
+
+#[cfg(feature = "cubecl")]
+impl PeakKey {
+    /// Convert this peak key into a CubeCL [`ThroughputKey`](cubecl::throughput::ThroughputKey)
+    /// against `features`.
+    ///
+    /// # Guarantees
+    ///
+    /// - Never panics on quantized [`DType`] or unsupported [`QuantValue`] inputs; returns
+    ///   [`PeakError::Unsupported`] instead.
+    /// - For [`PeakKey::ScaledMatmul`], matches only `features.matmul.scaled_mma` (selecting the
+    ///   device's largest symmetric scaled MMA tile for `(value, accumulator)`) and never falls
+    ///   back to unscaled CMMA or MMA instructions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PeakError::Unsupported`] when:
+    /// - `dtype` or `accumulator` is a quantized [`DType::QFloat`] without a plain element type,
+    /// - `value` in [`PeakKey::ScaledMatmul`] has no scaled MMA element representation, or
+    /// - `features.matmul.scaled_mma` reports no symmetric tile matching `(value, accumulator)`.
+    pub fn to_throughput(
+        self,
+        features: &cubecl::features::Features,
+    ) -> Result<cubecl::throughput::ThroughputKey, PeakError> {
+        let mode = match self {
+            Self::Memory(access) => cubecl::throughput::ThroughputMode::memory(access.into()),
+            Self::Compute { dtype } => cubecl::throughput::ThroughputMode::ComputeDirect {
+                dtype: try_dtype_to_elem_type(dtype).ok_or(PeakError::Unsupported)?,
+            },
+            Self::Matmul {
+                dtype,
+                accumulator,
+                tile,
+            } => cubecl::throughput::ThroughputMode::ComputeCmma {
+                dtype: try_dtype_to_elem_type(dtype).ok_or(PeakError::Unsupported)?,
+                config: cubecl::throughput::ComputeCmmaConfig {
+                    accumulator_type: try_dtype_to_elem_type(accumulator)
+                        .ok_or(PeakError::Unsupported)?,
+                    cmma_dims: cubecl::throughput::CmmaDims {
+                        m: tile.m as usize,
+                        n: tile.n as usize,
+                        k: tile.k as usize,
+                    },
+                },
+            },
+            Self::ScaledMatmul { value, accumulator } => {
+                scaled_matmul_mode(value, accumulator, features)?
+            }
+            Self::Launch => cubecl::throughput::ThroughputMode::Launch,
+        };
+        Ok(cubecl::throughput::ThroughputKey { mode })
+    }
+}
+
+#[cfg(feature = "cubecl")]
+fn is_shadowed_by_unscaled_mma(
+    scaled: &cubecl::features::ScaledMmaConfig,
+    features: &cubecl::features::Features,
+) -> bool {
+    let matches_tile = |cfg: &cubecl::features::MmaConfig| {
+        cfg.a_type == scaled.a_type
+            && cfg.b_type == scaled.b_type
+            && cfg.cd_type == scaled.cd_type
+            && cfg.m == scaled.m
+            && cfg.n == scaled.n
+            && cfg.k == scaled.k
+    };
+    features.matmul.cmma.iter().any(matches_tile) || features.matmul.mma.iter().any(matches_tile)
+}
+
+#[cfg(feature = "cubecl")]
+fn scaled_matmul_mode(
+    value: QuantValue,
+    accumulator: DType,
+    features: &cubecl::features::Features,
+) -> Result<cubecl::throughput::ThroughputMode, PeakError> {
+    let dtype = scaled_mma_value_to_elem_type(value).ok_or(PeakError::Unsupported)?;
+    let accumulator_type = try_dtype_to_elem_type(accumulator).ok_or(PeakError::Unsupported)?;
+    let matched = features
+        .matmul
+        .scaled_mma
+        .iter()
+        .filter(|cfg| {
+            cfg.a_type == dtype
+                && cfg.b_type == dtype
+                && cfg.cd_type == accumulator_type
+                && !is_shadowed_by_unscaled_mma(cfg, features)
+        })
+        .max_by_key(|cfg| u64::from(cfg.m) * u64::from(cfg.n) * u64::from(cfg.k))
+        .ok_or(PeakError::Unsupported)?;
+    Ok(cubecl::throughput::ThroughputMode::ComputeCmma {
+        dtype,
+        config: cubecl::throughput::ComputeCmmaConfig {
+            accumulator_type,
+            cmma_dims: cubecl::throughput::CmmaDims {
+                m: matched.m as usize,
+                n: matched.n as usize,
+                k: matched.k as usize,
+            },
+        },
+    })
+}
+
+#[cfg(feature = "cubecl")]
+fn try_dtype_to_elem_type(dtype: DType) -> Option<cubecl::ir::ElemType> {
+    match dtype {
+        DType::QFloat(_) => None,
+        other => Some(crate::cubecl::dtype_to_elem_type(other)),
+    }
+}
+
+#[cfg(feature = "cubecl")]
+fn scaled_mma_value_to_elem_type(value: QuantValue) -> Option<cubecl::ir::ElemType> {
+    use cubecl::ir::{ElemType, FloatKind, IntKind};
+
+    Some(match value {
+        QuantValue::E2M1 => ElemType::Float(FloatKind::E2M1x2),
+        QuantValue::E4M3 => ElemType::Float(FloatKind::E4M3),
+        QuantValue::E5M2 => ElemType::Float(FloatKind::E5M2),
+        QuantValue::F16 => ElemType::Float(FloatKind::F16),
+        QuantValue::BF16 => ElemType::Float(FloatKind::BF16),
+        QuantValue::F32 => ElemType::Float(FloatKind::F32),
+        QuantValue::Q8F | QuantValue::Q8S => ElemType::Int(IntKind::I8),
+        QuantValue::Q4F
+        | QuantValue::Q4S
+        | QuantValue::Q2F
+        | QuantValue::Q2S
+        | QuantValue::Index8
+        | QuantValue::Index4
+        | QuantValue::Index2 => return None,
+    })
 }
 
 /// Which directions of traffic a [`PeakKey::Memory`] probe issues.

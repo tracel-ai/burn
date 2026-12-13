@@ -201,12 +201,12 @@ mod tests {
         let mut candidates = match activation_decoded {
             true => MatmulPackedTuneCandidate::of_activation_decoded(
                 PlaneShuffleMatmulRoutine,
-                PlaneShuffleMatmulRoutine::packed_settings(),
+                PlaneShuffleMatmulRoutine::packed_settings(predictor.hardware()),
                 &predictor,
             ),
             false => MatmulPackedTuneCandidate::of(
                 PlaneShuffleMatmulRoutine,
-                PlaneShuffleMatmulRoutine::packed_settings(),
+                PlaneShuffleMatmulRoutine::packed_settings(predictor.hardware()),
                 &predictor,
             ),
         };

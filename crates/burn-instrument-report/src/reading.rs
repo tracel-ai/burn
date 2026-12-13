@@ -370,15 +370,19 @@ fn breakdown_schedule(breakdown: &Breakdown) -> Option<MemberSchedule> {
     (breakdown.per_member.as_ref()).map(|per_member| per_member.schedule)
 }
 
-/// Whether members that ran at once can be read at the lead: the lead has a lane of its own,
-/// every timing was placed and measured some time, and every kernel's time is on the members'
-/// lanes, so the lead's lane holds all of its work and none of another member's.
+/// Whether members that ran at once can be read at the lead: every lane holds exactly one
+/// member, so the lead has a lane of its own, every timing was placed and measured some time, and
+/// every kernel's time is on the members' lanes, so the lead's lane holds all of its work and none
+/// of another member's.
 fn lead_readable(breakdown: &Breakdown) -> bool {
     let Some(per_member) = &breakdown.per_member else {
         return false;
     };
     per_member.schedule == MemberSchedule::Concurrent
-        && per_member.member_count == per_member.members.len()
+        && per_member
+            .members
+            .iter()
+            .all(|lane| lane.members.len() == 1)
         && breakdown.unplaced.timings == 0
         && breakdown.untimed().next().is_none()
         && breakdown.kernels().all(|kernel| {

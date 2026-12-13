@@ -67,7 +67,7 @@ pub(super) fn listed(
             group,
             MatmulPackedTuneCandidate::of(
                 PlaneShuffleMatmulRoutine,
-                PlaneShuffleMatmulRoutine::packed_settings(),
+                PlaneShuffleMatmulRoutine::packed_settings(hw),
                 predictor,
             ),
             RoutineIdentity::new,
@@ -101,7 +101,7 @@ pub(super) fn listed(
             group,
             MatmulPackedTuneCandidate::of_activation_decoded(
                 PlaneShuffleMatmulRoutine,
-                PlaneShuffleMatmulRoutine::packed_settings(),
+                PlaneShuffleMatmulRoutine::packed_settings(hw),
                 predictor,
             ),
             MatmulPackedTuneCandidate::activation_decoded_identity,

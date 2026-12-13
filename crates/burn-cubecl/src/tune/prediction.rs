@@ -659,6 +659,29 @@ mod tests {
         kernel
     }
 
+    #[test]
+    fn spreading_the_same_work_over_more_lanes_improves_priority() {
+        let mut hw = devices::strix_halo();
+        std::sync::Arc::make_mut(&mut hw.properties)
+            .identity
+            .fingerprint = "hip-kernel_gfx1151".into();
+        let operations = 4096;
+        let cubes = 64;
+        let demand = Work {
+            compute_ops: cubes * operations,
+            bytes: 0,
+        };
+        let idle = computing(1, demand.compute_ops as f64);
+        let spread = computing(cubes as u64, operations as f64);
+
+        let idle_priority = PEAKS.priority_of(&idle, demand, &hw);
+        let spread_priority = PEAKS.priority_of(&spread, demand, &hw);
+        assert!(
+            idle_priority < spread_priority,
+            "{idle_priority:?} against {spread_priority:?}"
+        );
+    }
+
     /// Arithmetic one cube past a whole wave of resident cubes takes a second wave.
     #[test]
     fn arithmetic_past_a_wave_takes_the_next_one() {
