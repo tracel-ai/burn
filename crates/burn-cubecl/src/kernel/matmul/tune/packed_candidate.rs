@@ -1,31 +1,34 @@
 //! The candidate the autotunes race a routine as at the settings it lists for a packed input
 //! ([`MatmulPackedTuneCandidate`]).
 
-use super::base::{MatmulProduct, RoutineIdentity};
+use super::base::{MatmulProduct, MatmulTuneCall, RoutineIdentity};
 use super::roofline;
 use crate::tune::{Arithmetic, CandidateIdentity, CandidatePriority, Predictor, TuneCandidate};
-use cubek::matmul::kernels::plan::MatmulCall;
 use cubek::matmul::kernels::{
-    MatmulBlueprint, MatmulPackedCandidate, MatmulRoutine, MatmulRoutinePrepared,
-    MatmulRoutineProblem, MatmulTuneKey,
+    CandidateGroup, MatmulCandidate, MatmulKey, MatmulPrepared, MatmulRoutine,
+    MatmulRoutineProblem, MatmulRoutineSettings,
 };
 use cubek::microkernel::matmul::MatmulMicrokernel;
-use cubek::std::routine::Routine;
+use cubek::std::routine::{EstimatedProblem, Routine};
 
 /// One routine at one of the settings it lists for a packed input, reading the packed inputs as
 /// stored.
 ///
 /// Its priority is the estimate of the launch it prepares for the packed problem a key describes,
-/// timed at the device's peaks ([`Predictor::predict_priority`]); last on a float key, which the
+/// timed at the device's peaks ([`Predictor::priority_of`]); last on a float key, which the
 /// routine declines before compiling anything.
 #[derive(Debug, Clone)]
 pub struct MatmulPackedTuneCandidate<R: Routine> {
-    candidate: MatmulPackedCandidate<R>,
+    settings: R::Settings,
+    candidate: MatmulCandidate,
     predictor: Predictor,
     activation_decoded: bool,
 }
 
-impl<R: Routine + Copy> MatmulPackedTuneCandidate<R> {
+impl<R: Routine + Copy> MatmulPackedTuneCandidate<R>
+where
+    R::Settings: Copy + Into<MatmulRoutineSettings>,
+{
     /// `routine` at each of `settings` on `predictor`'s device, in their order.
     pub fn of(
         routine: R,
@@ -48,33 +51,41 @@ impl<R: Routine + Copy> MatmulPackedTuneCandidate<R> {
     }
 
     /// `call`'s product by the routine at its setting, the packed inputs read as stored
-    /// ([`MatmulPackedCandidate::launch`]).
+    /// ([`MatmulCandidate::launch`]).
     pub fn launch<M: MatmulMicrokernel, SM>(
         &self,
-        call: MatmulCall,
+        call: MatmulTuneCall,
     ) -> Result<MatmulProduct, String>
     where
         R: MatmulRoutine<M, SM>,
     {
-        let client = call.client.clone();
+        let tensors = call.tensors(R::ROWS_KIND).map_err(|why| why.to_string())?;
         self.candidate
-            .launch(call)
-            .map(|handle| MatmulProduct { client, handle })
+            .launch(&tensors)
+            .map_err(|why| why.to_string())?;
+        Ok(MatmulProduct {
+            client: call.client,
+            handle: call.destination,
+        })
     }
 
     /// [`launch`](Self::launch) with a packed lhs decoded first
-    /// ([`MatmulPackedCandidate::launch_activation_decoded`]).
+    /// ([`MatmulCandidate::launch_activation_decoded`]).
     pub fn launch_activation_decoded<M: MatmulMicrokernel, SM>(
         &self,
-        call: MatmulCall,
+        call: MatmulTuneCall,
     ) -> Result<MatmulProduct, String>
     where
         R: MatmulRoutine<M, SM>,
     {
-        let client = call.client.clone();
+        let tensors = call.tensors(R::ROWS_KIND).map_err(|why| why.to_string())?;
         self.candidate
-            .launch_activation_decoded(call)
-            .map(|handle| MatmulProduct { client, handle })
+            .launch_activation_decoded(&tensors, call.dequantizer.as_ref())
+            .map_err(|why| why.to_string())?;
+        Ok(MatmulProduct {
+            client: call.client,
+            handle: call.destination,
+        })
     }
 
     /// What a [`launch_activation_decoded`](Self::launch_activation_decoded) candidate is
@@ -85,21 +96,30 @@ impl<R: Routine + Copy> MatmulPackedTuneCandidate<R> {
     where
         R::Settings: core::fmt::Display,
     {
-        CandidateIdentity::Named(format!("{} activation decoded", self.candidate.settings()))
+        CandidateIdentity::Named(format!("{} activation decoded", self.settings))
     }
 }
 
-impl<R: Routine + Copy> MatmulPackedTuneCandidate<R> {
+impl<R: Routine + Copy> MatmulPackedTuneCandidate<R>
+where
+    R::Settings: Copy + Into<MatmulRoutineSettings>,
+{
     fn build(
-        routine: R,
+        _routine: R,
         settings: impl IntoIterator<Item = R::Settings>,
         predictor: &Predictor,
         activation_decoded: bool,
     ) -> Vec<Self> {
-        MatmulPackedCandidate::of(routine, settings, predictor.hardware())
+        let hw = predictor.hardware();
+        settings
             .into_iter()
-            .map(|candidate| Self {
-                candidate,
+            .map(|settings| Self {
+                settings,
+                candidate: MatmulCandidate::from_settings(
+                    hw.clone(),
+                    settings.into(),
+                    CandidateGroup::Packed,
+                ),
                 predictor: predictor.clone(),
                 activation_decoded,
             })
@@ -114,17 +134,17 @@ impl<R: Routine> MatmulPackedTuneCandidate<R> {
     }
 }
 
-impl<R, M: MatmulMicrokernel, SM: PartialEq> TuneCandidate for MatmulPackedTuneCandidate<R>
+impl<R> TuneCandidate for MatmulPackedTuneCandidate<R>
 where
-    R: Routine<Problem = MatmulRoutineProblem, Microkernel = M, Blueprint = MatmulBlueprint<M, SM>>,
+    R: Routine<Problem = MatmulRoutineProblem>,
     R::Settings: core::fmt::Display,
 {
     type Strategy = R::Settings;
-    type Key = MatmulTuneKey;
-    type Blueprint = MatmulRoutinePrepared<M, SM>;
+    type Key = MatmulKey;
+    type Blueprint = MatmulPrepared;
 
     fn strategy(&self) -> &R::Settings {
-        self.candidate.settings()
+        &self.settings
     }
 
     /// Its estimate on the packed problem the key describes, timed at the device's peaks, on the
@@ -132,23 +152,27 @@ where
     /// the routine declines that problem, which it then does at launch before compiling anything;
     /// first where the key states no packed problem a read takes, nothing about the launch being
     /// known before it runs.
-    fn priority(&self, key: &MatmulTuneKey) -> CandidatePriority {
+    fn priority(&self, key: &MatmulKey) -> CandidatePriority {
         if !key.is_packed() {
             return CandidatePriority::LAST;
         }
-        let Some(problem) = key.packed_problem(self.predictor.hardware()) else {
+        let Some(problem) = key.to_problem(self.predictor.hardware()) else {
             return CandidatePriority::FIRST;
         };
+        let Some(prepared) = self.candidate.prepare(key) else {
+            return CandidatePriority::LAST;
+        };
+        let mut estimate = prepared.estimate(&problem);
+        estimate.demand = Some(problem.demand());
         let arithmetic = self.arithmetic(&problem);
-        self.predictor
-            .predict_priority::<R>(&problem, self.candidate.settings(), arithmetic)
+        self.predictor.priority_of(Some(estimate), arithmetic)
     }
 
-    fn blueprint(&self, key: &MatmulTuneKey) -> Option<MatmulRoutinePrepared<M, SM>> {
+    fn blueprint(&self, key: &MatmulKey) -> Option<MatmulPrepared> {
         if self.activation_decoded {
             return None;
         }
-        self.candidate.prepared(key)
+        self.candidate.prepare(key)
     }
 }
 
@@ -159,10 +183,10 @@ mod tests {
     use cubecl::features::MmaConfig;
     use cubecl::ir::{ElemType, FloatKind};
     use cubecl::quant::scheme::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype};
-    use cubek::matmul::kernels::select::problem::OperandKind;
-    use cubek::matmul::kernels::{MatmulBatching, OperandKey, PlaneShuffleMatmulRoutine};
+    use cubek::matmul::kernels::{
+        MatmulBatching, OperandKey, OperandKind, PlaneShuffleMatmulRoutine,
+    };
     use cubek::std::matmul_dimensions::{K, N};
-    use cubek::std::tune_key::LineAlignment;
     use cubek::std::{Hardware, devices};
 
     const BF16: ElemType = ElemType::Float(FloatKind::BF16);
@@ -213,7 +237,7 @@ mod tests {
         candidates.swap_remove(0)
     }
 
-    fn packed_key() -> MatmulTuneKey {
+    fn packed_key() -> MatmulKey {
         let scheme = QuantScheme::default()
             .with_value(QuantValue::E2M1)
             .with_store(QuantStore::PackedU32(1))
@@ -221,22 +245,21 @@ mod tests {
                 BlockScale::per_block([16, 1], ScaleDtype::UE4M3),
                 BlockScale::per_tensor(ScaleDtype::F32),
             ]);
-        MatmulTuneKey::new(
+        MatmulKey::dense(
             ElemType::Float(FloatKind::F16),
-            4096,
-            4096,
             1,
+            4096,
+            4096,
             1,
             OperandKey::float(Some(K), MatmulBatching::Shared),
             OperandKey {
                 kind: OperandKind::Quantized(scheme),
                 ..OperandKey::float(Some(K), MatmulBatching::Shared)
             },
-            LineAlignment::MAX,
         )
     }
 
-    fn fp8_packed_key() -> MatmulTuneKey {
+    fn fp8_packed_key() -> MatmulKey {
         let scheme = QuantScheme::default()
             .with_value(QuantValue::E2M1)
             .with_store(QuantStore::PackedU32(1))
@@ -244,11 +267,11 @@ mod tests {
                 BlockScale::per_block([32, 1], ScaleDtype::UE8M0),
                 BlockScale::per_tensor(ScaleDtype::F32),
             ]);
-        MatmulTuneKey::new(
+        MatmulKey::dense(
             BF16,
-            5120,
-            34816,
             2048,
+            34816,
+            5120,
             1,
             OperandKey {
                 kind: OperandKind::Quantized(QuantScheme::fp8_per_row()),
@@ -258,7 +281,6 @@ mod tests {
                 kind: OperandKind::Quantized(scheme),
                 ..OperandKey::float(Some(K), MatmulBatching::Shared)
             },
-            LineAlignment::MAX,
         )
     }
 
@@ -280,7 +302,7 @@ mod tests {
         let stored = plane_shuffle_candidate(hw.clone(), false);
         let decoded = plane_shuffle_candidate(hw.clone(), true);
         let key = fp8_packed_key();
-        let problem = key.packed_problem(&hw).expect("packed fp8 problem");
+        let problem = key.to_problem(&hw).expect("packed fp8 problem");
         let expected = Arithmetic::product(&hw, E4M3);
         assert_eq!(stored.arithmetic(&problem), expected);
         assert_eq!(decoded.arithmetic(&problem), expected);
@@ -289,15 +311,14 @@ mod tests {
     #[test]
     fn priority_returns_last_for_float_key() {
         let candidate = plane_shuffle_candidate(devices::strix_halo(), false);
-        let float_key = MatmulTuneKey::new(
+        let float_key = MatmulKey::dense(
             BF16,
-            5120,
-            34816,
             2048,
+            34816,
+            5120,
             1,
             OperandKey::float(Some(K), MatmulBatching::Shared),
             OperandKey::float(Some(N), MatmulBatching::Shared),
-            LineAlignment::MAX,
         );
         assert_eq!(candidate.priority(&float_key), CandidatePriority::LAST);
     }
@@ -306,21 +327,20 @@ mod tests {
     fn priority_returns_first_for_unreadable_packed_key() {
         let hw = devices::strix_halo();
         let candidate = plane_shuffle_candidate(hw.clone(), false);
-        let unreadable = MatmulTuneKey::new(
+        let unreadable = MatmulKey::dense(
             BF16,
-            5120,
-            34816,
             2048,
+            34816,
+            5120,
             1,
             OperandKey::float(Some(K), MatmulBatching::Shared),
             OperandKey {
                 kind: OperandKind::Quantized(QuantScheme::default().with_value(QuantValue::Q8S)),
                 ..OperandKey::float(Some(K), MatmulBatching::Shared)
             },
-            LineAlignment::MAX,
         );
         assert!(unreadable.is_packed());
-        assert!(unreadable.packed_problem(&hw).is_none());
+        assert!(unreadable.to_problem(&hw).is_none());
         assert_eq!(candidate.priority(&unreadable), CandidatePriority::FIRST);
     }
 
@@ -329,7 +349,7 @@ mod tests {
         let hw = devices::wgpu_no_subgroups();
         let candidate = plane_shuffle_candidate(hw.clone(), false);
         let key = packed_key();
-        assert!(key.packed_problem(&hw).is_some());
+        assert!(key.to_problem(&hw).is_some());
         assert_eq!(candidate.priority(&key), CandidatePriority::LAST);
     }
 
@@ -338,7 +358,7 @@ mod tests {
         let hw = devices::strix_halo();
         let candidate = plane_shuffle_candidate(hw.clone(), false);
         let key = packed_key();
-        assert!(key.packed_problem(&hw).is_some());
+        assert!(key.to_problem(&hw).is_some());
         assert_eq!(candidate.priority(&key), CandidatePriority::FIRST);
     }
 }

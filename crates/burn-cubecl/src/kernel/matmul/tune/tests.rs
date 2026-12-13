@@ -10,13 +10,11 @@ use cubecl::features::MmaConfig;
 use cubecl::ir::{ElemType, FloatKind};
 use cubecl::quant::scheme::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype};
 use cubecl::tile::Dimension;
-use cubek::matmul::kernels::select::problem::OperandKind;
 use cubek::matmul::kernels::{
-    CubeShuffleMatmulRoutine, CubeStagedMatmulRoutine, MatmulBatching, MatmulPackedCandidate,
-    MatmulTuneKey, OperandKey, PlaneShuffleMatmulRoutine,
+    CandidateGroup, CubeShuffleMatmulRoutine, CubeStagedMatmulRoutine, MatmulBatching,
+    MatmulCandidate, MatmulKey, OperandKey, OperandKind, PlaneShuffleMatmulRoutine,
 };
 use cubek::std::matmul_dimensions::{K, N};
-use cubek::std::tune_key::LineAlignment;
 use cubek::std::{Hardware, devices};
 
 const F16: ElemType = ElemType::Float(FloatKind::F16);
@@ -38,16 +36,15 @@ fn offering(hw: Hardware) -> Hardware {
 }
 
 /// A key over an `f16` `m × k @ k × n` product of `batch` batches, row-major.
-fn key(batch: usize, m: usize, n: usize, k: usize) -> MatmulTuneKey {
-    MatmulTuneKey::new(
+fn key(batch: usize, m: usize, n: usize, k: usize) -> MatmulKey {
+    MatmulKey::dense(
         F16,
-        k,
-        n,
         m,
+        n,
+        k,
         batch,
         OperandKey::float(Some(K), MatmulBatching::new(&[batch])),
         OperandKey::float(Some(N), MatmulBatching::new(&[batch])),
-        LineAlignment::MAX,
     )
 }
 
@@ -81,37 +78,35 @@ mod few_rows_candidates {
 
     /// A key over an `f16` product of `batch` batches of `m` rows against a `k × n` rhs whose
     /// buffer runs along `rhs`, or along neither dimension for `None`.
-    fn key(batch: usize, m: usize, n: usize, k: usize, rhs: Option<Dimension>) -> MatmulTuneKey {
-        MatmulTuneKey::new(
+    fn key(batch: usize, m: usize, n: usize, k: usize, rhs: Option<Dimension>) -> MatmulKey {
+        MatmulKey::dense(
             F16,
-            k,
-            n,
             m,
+            n,
+            k,
             batch,
             OperandKey::float(Some(K), MatmulBatching::new(&[batch])),
             OperandKey::float(rhs, MatmulBatching::Shared),
-            LineAlignment::MAX,
         )
     }
 
     /// A key over `m` rows of `f16` against a `k × n` q4 rhs packed along `K`.
-    fn quantized_key(m: usize, n: usize, k: usize) -> MatmulTuneKey {
+    fn quantized_key(m: usize, n: usize, k: usize) -> MatmulKey {
         let scheme = QuantScheme::default()
             .with_value(QuantValue::Q4S)
             .with_levels([BlockScale::per_block([32, 1], ScaleDtype::F16)])
             .with_store(QuantStore::PackedU32(1));
-        MatmulTuneKey::new(
+        MatmulKey::dense(
             F16,
-            k,
-            n,
             m,
+            n,
+            k,
             1,
             OperandKey::float(Some(K), MatmulBatching::Shared),
             OperandKey {
                 kind: OperandKind::Quantized(scheme),
                 ..OperandKey::float(Some(K), MatmulBatching::Shared)
             },
-            LineAlignment::MAX,
         )
     }
 
@@ -165,19 +160,18 @@ mod few_rows_candidates {
 }
 
 /// A packed key of `rows` rows of f16 against a `5120 × 5120` rhs stored as `rhs` says.
-fn packed_key(rows: usize, rhs: OperandKind) -> MatmulTuneKey {
-    MatmulTuneKey::new(
+fn packed_key(rows: usize, rhs: OperandKind) -> MatmulKey {
+    MatmulKey::dense(
         F16,
-        5120,
-        5120,
         rows,
+        5120,
+        5120,
         1,
         OperandKey::float(Some(K), MatmulBatching::Shared),
         OperandKey {
             kind: rhs,
             ..OperandKey::float(Some(K), MatmulBatching::Shared)
         },
-        LineAlignment::MAX,
     )
 }
 
@@ -198,7 +192,11 @@ fn q4() -> OperandKind {
 fn a_packed_setting_is_last_on_a_float_key_and_first_without_a_device() {
     let hw = devices::h100();
     let settings = CubeShuffleMatmulRoutine::packed_settings(&hw);
-    let estimated = MatmulPackedCandidate::of(CubeShuffleMatmulRoutine, settings.clone(), &hw);
+    let estimated: Vec<MatmulCandidate> = settings
+        .iter()
+        .copied()
+        .map(|s| MatmulCandidate::from_settings(hw.clone(), s.into(), CandidateGroup::Packed))
+        .collect();
     let predictor = Predictor::described(hw);
     let packed = packed_key(8, q4());
     let candidates = MatmulPackedTuneCandidate::of(CubeShuffleMatmulRoutine, settings, &predictor);
@@ -318,27 +316,42 @@ fn devices_listed() -> [(&'static str, Hardware); 4] {
 #[test]
 #[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
 fn a_race_runs_on_the_calls_buffers() {
+    use super::MatmulTuneCall;
     use crate::CubeDevice;
     use cubecl::CubeTuneId;
-    use cubek::matmul::kernels::plan::{MatmulCall, MatmulCallInput};
-    use cubek::matmul::kernels::tensor::{PlainTensor, StoredRead};
+    use cubek::matmul::kernels::tensor::{PlainTensor, StoredRead, StoredTensor};
+    use cubek::matmul::kernels::{NO_FRAMEWORK_DEQUANTIZE, TensorDequantizer};
+    use cubek::microkernel::matmul::MatmulOperand;
+    use std::sync::Arc;
+
+    struct NoDequantizer;
+    impl TensorDequantizer for NoDequantizer {
+        fn dequantize(
+            &self,
+            _: MatmulOperand,
+            _: ElemType,
+        ) -> Result<PlainTensor, cubecl::tile::launch::Decline> {
+            Err(NO_FRAMEWORK_DEQUANTIZE)
+        }
+    }
 
     let device = CubeDevice::default();
     let client = device.client();
     let input = |shape: [usize; 2]| {
-        MatmulCallInput::plain(PlainTensor::zeros(&client, &shape, [shape[1], 1], F32))
+        StoredTensor::plain(PlainTensor::zeros(&client, &shape, [shape[1], 1], F32))
     };
-    let call = MatmulCall {
+    let (destination, _) = PlainTensor::empty_contiguous(&client, [3, 4].into(), F32);
+    let call = MatmulTuneCall {
         hw: Hardware::from_client(&client),
         client: client.clone(),
         tune_id: CubeTuneId::new(&client, &device),
         lhs: input([3, 5]),
         rhs: input([5, 4]),
         out: F32,
-        destination: None,
-    }
-    .with_destination();
-    let destination = call.destination.clone().expect("a destination allocated");
+        destination: destination.clone(),
+        dequantizer: Arc::new(NoDequantizer),
+        workspace: None,
+    };
     assert_eq!(destination.shape().as_slice(), [3, 4]);
 
     let tunables = few_rows::candidates(
@@ -346,15 +359,14 @@ fn a_race_runs_on_the_calls_buffers() {
         MatmulAutotuneGroups::default(),
     );
     let raced = tunables.generate_inputs(&call.key(), &call);
-    let memory = |input: &MatmulCallInput| match input.tensor.read() {
-        StoredRead::Float => input.tensor.values().binding.handle.memory.id(),
+    let memory = |input: &StoredTensor| match input.read() {
+        StoredRead::Float => input.values().binding().handle.memory.id(),
         StoredRead::ScalesAlong(_) | StoredRead::Blocks(_) => unreachable!("a float call"),
     };
     assert_eq!(memory(&raced.lhs), memory(&call.lhs));
     assert_eq!(memory(&raced.rhs), memory(&call.rhs));
-    let raced_destination = raced.destination.expect("the call's destination");
     assert!(matches!(
-        raced_destination.handle.overlap(&destination.handle),
+        raced.destination.handle.overlap(&destination.handle),
         cubecl::server::Overlap::Same
     ));
 }
@@ -365,35 +377,51 @@ fn a_race_runs_on_the_calls_buffers() {
 #[test]
 #[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
 fn roofline_work_uses_actual_call_extents() {
-    use super::roofline;
+    use super::{MatmulTuneCall, roofline};
     use crate::CubeDevice;
     use cubecl::CubeTuneId;
-    use cubek::matmul::kernels::plan::{MatmulCall, MatmulCallInput};
-    use cubek::matmul::kernels::tensor::PlainTensor;
+    use cubek::matmul::kernels::tensor::{PlainTensor, StoredTensor};
+    use cubek::matmul::kernels::{NO_FRAMEWORK_DEQUANTIZE, TensorDequantizer};
+    use cubek::microkernel::matmul::MatmulOperand;
+    use std::sync::Arc;
+
+    struct NoDequantizer;
+    impl TensorDequantizer for NoDequantizer {
+        fn dequantize(
+            &self,
+            _: MatmulOperand,
+            _: ElemType,
+        ) -> Result<PlainTensor, cubecl::tile::launch::Decline> {
+            Err(NO_FRAMEWORK_DEQUANTIZE)
+        }
+    }
 
     let device = CubeDevice::default();
     let client = device.client();
     let (batches, m, k, n) = (3usize, 5usize, 7usize, 9usize);
-    let lhs = MatmulCallInput::plain(PlainTensor::zeros(
+    let lhs = StoredTensor::plain(PlainTensor::zeros(
         &client,
         &[batches, m, k],
         [m * k, k, 1],
         F32,
     ));
-    let rhs = MatmulCallInput::plain(PlainTensor::zeros(
+    let rhs = StoredTensor::plain(PlainTensor::zeros(
         &client,
         &[batches, k, n],
         [k * n, n, 1],
         F32,
     ));
-    let call = MatmulCall {
+    let (destination, _) = PlainTensor::empty_contiguous(&client, [batches, m, n].into(), F32);
+    let call = MatmulTuneCall {
         hw: Hardware::from_client(&client),
         client: client.clone(),
         tune_id: CubeTuneId::new(&client, &device),
         lhs,
         rhs,
         out: F32,
-        destination: None,
+        destination,
+        dequantizer: Arc::new(NoDequantizer),
+        workspace: None,
     };
     let key = call.key();
     let expected_ops = batches * m * n * (2 * k - 1);

@@ -1,14 +1,14 @@
 //! The rooflines a round of the few-rows and many-rows autotunes stops at: what a product
 //! costs, against the ceiling each autotune's routines are bound by.
 
+use super::base::MatmulTuneCall;
 use crate::tune::{Ceiling, Roofline};
 use cubecl::ir::{ElemType, FloatKind};
 use cubecl::throughput::{CmmaDims, MemoryAccess, ThroughputKey};
 use cubecl::tune::Work;
 use cubek::matmul::definition::{MatmulCost, MatmulGlobalElems, MatmulInputBytes};
-use cubek::matmul::kernels::plan::{MatmulCall, MatmulCallInput};
-use cubek::matmul::kernels::select::problem::MatmulProblem;
-use cubek::matmul::kernels::{MatmulRoutineProblem, MatmulTuneKey};
+use cubek::matmul::kernels::{MatmulKey, MatmulRoutineProblem};
+use cubek::std::matmul_dimensions::{K, M, N};
 use cubek::std::{Hardware, Instructions};
 
 /// The accumulation element every matrix throughput ceiling and probe accumulates in.
@@ -18,20 +18,32 @@ const ACCUMULATION_ELEM: ElemType = ElemType::Float(FloatKind::F32);
 /// bytes of the three operands, read from the call's actual logical extents rather than the
 /// bucketed tuning key. A packed input counts its packed bytes, what a kernel streaming it at its
 /// stored width reads, so the floor every candidate is measured against is the same.
-fn work(call: &MatmulCall) -> Work {
-    let logical = |input: &MatmulCallInput| {
-        input
-            .meta
-            .logical_shape()
-            .expect("a tensor's tiling describes its own rank")
-    };
-    let (lhs_shape, rhs_shape) = (logical(&call.lhs), logical(&call.rhs));
-    let MatmulProblem {
-        m, k, n, batches, ..
-    } = MatmulProblem::new(
-        (&lhs_shape, call.lhs.tensor.kind()),
-        (&rhs_shape, call.rhs.tensor.kind()),
-    );
+fn work(call: &MatmulTuneCall) -> Work {
+    let lhs_shape = call
+        .lhs
+        .logical_meta([M, K])
+        .logical_shape()
+        .expect("a tensor's tiling describes its own rank");
+    let rhs_shape = call
+        .rhs
+        .logical_meta([K, N])
+        .logical_shape()
+        .expect("a tensor's tiling describes its own rank");
+    let lhs_rank = lhs_shape.rank();
+    let rhs_rank = rhs_shape.rank();
+    let m = lhs_shape[lhs_rank - 2];
+    let k = lhs_shape[lhs_rank - 1];
+    let n = rhs_shape[rhs_rank - 1];
+    let batch_rank = lhs_rank.max(rhs_rank) - 2;
+    let batches: usize = (0..batch_rank)
+        .map(|i| {
+            let l_idx = i.checked_sub(batch_rank - (lhs_rank - 2));
+            let r_idx = i.checked_sub(batch_rank - (rhs_rank - 2));
+            let l = l_idx.map_or(1, |idx| lhs_shape[idx]);
+            let r = r_idx.map_or(1, |idx| rhs_shape[idx]);
+            if l == 0 || r == 0 { 0 } else { l.max(r) }
+        })
+        .product();
     MatmulCost {
         batches,
         m,
@@ -43,8 +55,8 @@ fn work(call: &MatmulCall) -> Work {
             out: call.out,
         },
         inputs: MatmulInputBytes::Stored {
-            lhs: call.lhs.tensor.bytes(),
-            rhs: call.rhs.tensor.bytes(),
+            lhs_bytes: call.lhs.bytes(),
+            rhs_bytes: call.rhs.bytes(),
         },
     }
     .work()
@@ -53,7 +65,7 @@ fn work(call: &MatmulCall) -> Work {
 /// The few-rows autotune's roofline: the bus, read. A routine that does not stage streams its rhs
 /// past a handful of lhs rows and writes a fraction of what it reads, so its ceiling is the read
 /// bandwidth at the product's footprint.
-pub fn few_rows(_key: &MatmulTuneKey, call: &MatmulCall) -> Roofline {
+pub fn few_rows(_key: &MatmulKey, call: &MatmulTuneCall) -> Roofline {
     Roofline {
         client: call.client.clone(),
         ceiling: Ceiling::Memory(MemoryAccess::Read),
@@ -68,7 +80,7 @@ pub fn few_rows(_key: &MatmulTuneKey, call: &MatmulCall) -> Roofline {
 /// at the key's contraction element accumulating in `f32`, plain arithmetic where it offers none,
 /// and the read bus, and argues the stop from whichever is higher for the key
 /// ([`Ceiling::Either`]).
-pub fn many_rows(key: &MatmulTuneKey, call: &MatmulCall) -> Roofline {
+pub fn many_rows(key: &MatmulKey, call: &MatmulTuneCall) -> Roofline {
     Roofline {
         client: call.client.clone(),
         ceiling: many_rows_ceiling(&call.hw, key),
@@ -110,16 +122,19 @@ pub fn matmul_ceiling(hw: &Hardware, elem: ElemType) -> Ceiling {
 
 /// The ceiling of `key` in the many-rows autotune on `hw`: [`matmul_ceiling`] at the contraction
 /// element [`pricing_element`] chooses for `key`.
-fn many_rows_ceiling(hw: &Hardware, key: &MatmulTuneKey) -> Ceiling {
+fn many_rows_ceiling(hw: &Hardware, key: &MatmulKey) -> Ceiling {
     matmul_ceiling(hw, pricing_element(hw, key))
 }
 
-/// The element `key` is priced at on `hw`: [`problem_pricing_element`] on `key.packed_problem(hw)`
-/// where `key` states one, else `key.shape().elem`.
-fn pricing_element(hw: &Hardware, key: &MatmulTuneKey) -> ElemType {
-    match key.packed_problem(hw) {
+/// The element `key` is priced at on `hw`: [`problem_pricing_element`] on `key.to_problem(hw)`
+/// where `key` is packed and states one, else `key.elements.out`.
+fn pricing_element(hw: &Hardware, key: &MatmulKey) -> ElemType {
+    if !key.is_packed() {
+        return key.elements.out;
+    }
+    match key.to_problem(hw) {
         Some(problem) => problem_pricing_element(hw, &problem),
-        None => key.shape().elem,
+        None => key.elements.out,
     }
 }
 
@@ -160,12 +175,12 @@ mod tests {
     use cubecl::quant::scheme::{
         BlockExtent, BlockScale, BlockSize, QuantScheme, QuantStore, QuantValue, ScaleDtype,
     };
-    use cubek::matmul::kernels::select::problem::OperandKind;
-    use cubek::matmul::kernels::{MatmulBatching, OperandKey, OperandLayout, TileStrips};
+    use cubek::matmul::kernels::{
+        MatmulBatching, OperandKey, OperandKind, OperandLayout, TileStrips,
+    };
     use cubek::std::devices;
     use cubek::std::layout::tile_order::TileWords;
     use cubek::std::matmul_dimensions::{K, N};
-    use cubek::std::tune_key::LineAlignment;
 
     const BF16: ElemType = ElemType::Float(FloatKind::BF16);
     const F16: ElemType = ElemType::Float(FloatKind::F16);
@@ -275,11 +290,11 @@ mod tests {
         }
     }
 
-    fn matmul_key(lhs: OperandKey, rhs: OperandKey) -> MatmulTuneKey {
-        MatmulTuneKey::new(BF16, 5120, 34816, 2048, 1, lhs, rhs, LineAlignment::MAX)
+    fn matmul_key(lhs: OperandKey, rhs: OperandKey) -> MatmulKey {
+        MatmulKey::dense(BF16, 2048, 34816, 5120, 1, lhs, rhs)
     }
 
-    fn fp8_lhs_packed_rhs_key(lhs_scheme: QuantScheme) -> MatmulTuneKey {
+    fn fp8_lhs_packed_rhs_key(lhs_scheme: QuantScheme) -> MatmulKey {
         matmul_key(
             OperandKey {
                 layout: OperandLayout::Tiles(
@@ -298,7 +313,7 @@ mod tests {
     fn fp8_lhs_against_packed_rhs_selects_largest_e4m3_cmma_ceiling() {
         let hw = rdna4_like();
         let key = fp8_lhs_packed_rhs_key(QuantScheme::fp8_per_row());
-        let problem = key.packed_problem(&hw).expect("valid packed problem");
+        let problem = key.to_problem(&hw).expect("valid packed problem");
         assert!(problem.inputs.lhs.packing().is_none());
         assert!(problem.inputs.rhs.packing().is_some());
         assert_eq!(pricing_element(&hw, &key), E4M3);
@@ -327,7 +342,7 @@ mod tests {
             quantized_operand(mxfp4_lhs_scheme()),
             quantized_operand(fp8_per_col(QuantValue::E5M2)),
         );
-        let problem = key.packed_problem(&hw).expect("valid packed lhs problem");
+        let problem = key.to_problem(&hw).expect("valid packed lhs problem");
         assert!(problem.inputs.lhs.packing().is_some());
         assert!(problem.inputs.rhs.packing().is_none());
         assert_eq!(pricing_element(&hw, &key), E5M2);
@@ -340,7 +355,7 @@ mod tests {
             quantized_operand(QuantScheme::fp8_per_row()),
             quantized_operand(fp8_per_col(QuantValue::E4M3)),
         );
-        let problem = key.packed_problem(&hw).expect("valid fp8x8 problem");
+        let problem = key.to_problem(&hw).expect("valid fp8x8 problem");
         assert!(problem.inputs.lhs.packing().is_none());
         assert!(problem.inputs.rhs.packing().is_none());
         assert_eq!(pricing_element(&hw, &key), E4M3);
@@ -353,7 +368,7 @@ mod tests {
             quantized_operand(QuantScheme::fp8_per_row()),
             quantized_operand(fp8_per_col(QuantValue::E5M2)),
         );
-        assert!(key.packed_problem(&hw).is_some());
+        assert!(key.to_problem(&hw).is_some());
         assert_eq!(pricing_element(&hw, &key), E4M3);
     }
 
@@ -367,7 +382,7 @@ mod tests {
             quantized_operand(QuantScheme::fp8_per_row()),
             quantized_operand(fp8_per_col(QuantValue::E5M2)),
         );
-        assert!(key.packed_problem(&hw).is_some());
+        assert!(key.to_problem(&hw).is_some());
         assert_eq!(pricing_element(&hw, &key), BF16);
     }
 
@@ -378,7 +393,7 @@ mod tests {
             quantized_operand(QuantScheme::fp8_per_row()),
             OperandKey::float(Some(N), MatmulBatching::Shared),
         );
-        assert!(key.packed_problem(&hw).is_some());
+        assert!(key.to_problem(&hw).is_some());
         assert_eq!(pricing_element(&hw, &key), BF16);
     }
 
@@ -386,7 +401,7 @@ mod tests {
     fn fp8_lhs_falls_back_to_key_elem_when_fp8_is_mma_only() {
         let hw = mma_only_fp8();
         let key = fp8_lhs_packed_rhs_key(QuantScheme::fp8_per_row());
-        assert!(key.packed_problem(&hw).is_some());
+        assert!(key.to_problem(&hw).is_some());
         assert_eq!(pricing_element(&hw, &key), BF16);
         let Ceiling::Either { compute, .. } = many_rows_ceiling(&hw, &key) else {
             panic!("many-rows ceiling should pair compute and memory");
@@ -409,7 +424,7 @@ mod tests {
     fn fp8_cmma_accumulating_outside_f32_is_ignored() {
         let hw = devices::offering_cmma(devices::strix_halo(), [mma_config(E4M3, E4M3, F16, 32)]);
         let key = fp8_lhs_packed_rhs_key(QuantScheme::fp8_per_row());
-        assert!(key.packed_problem(&hw).is_some());
+        assert!(key.to_problem(&hw).is_some());
         assert_eq!(pricing_element(&hw, &key), BF16);
     }
 
@@ -417,7 +432,7 @@ mod tests {
     fn fp8_lhs_falls_back_to_key_elem_without_cmma() {
         let hw = devices::wgpu_no_subgroups();
         let key = fp8_lhs_packed_rhs_key(QuantScheme::fp8_per_row());
-        assert!(key.packed_problem(&hw).is_some());
+        assert!(key.to_problem(&hw).is_some());
         assert_eq!(pricing_element(&hw, &key), BF16);
     }
 
@@ -428,7 +443,7 @@ mod tests {
             OperandKey::float(Some(K), MatmulBatching::Shared),
             OperandKey::float(Some(N), MatmulBatching::Shared),
         );
-        assert!(key.packed_problem(&hw).is_none());
+        assert!(!key.is_packed());
         assert_eq!(pricing_element(&hw, &key), BF16);
     }
 
@@ -439,7 +454,7 @@ mod tests {
             quantized_operand(mxfp4_lhs_scheme()),
             packed_rhs_operand(mxfp4_rhs_scheme()),
         );
-        let problem = key.packed_problem(&hw).expect("valid both-packed problem");
+        let problem = key.to_problem(&hw).expect("valid both-packed problem");
         assert!(problem.inputs.lhs.packing().is_some());
         assert!(problem.inputs.rhs.packing().is_some());
         assert_eq!(contraction_elements(&problem), (BF16, BF16));

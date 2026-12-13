@@ -1,20 +1,22 @@
 //! The floor under every matmul autotune: the candidate that serves any product.
 
-use super::base::{MatmulProduct, RoutineIdentity};
+use super::base::{MatmulProduct, MatmulTuneCall, RoutineIdentity};
 use crate::tune::CandidateIdentity;
 use cubecl::tune::Tunable;
-use cubek::matmul::kernels::plan::{Decoded, MatmulCall};
+use cubek::matmul::kernels::tensor::{PlainTensor, StoredRead, StoredTensor};
 use cubek::matmul::kernels::{
-    MatmulRoutineCandidate, MatmulTuneKey, UnitRegistersMatmulRoutine,
-    UnitRegistersMatmulRoutineSettings,
+    CandidateGroup, MatmulCandidate, MatmulKey, MatmulRoutine, MatmulTensors,
+    PlaneDequantizeMatmulRoutine, UnitRegistersMatmulRoutine, UnitRegistersMatmulRoutineSettings,
 };
+use cubek::microkernel::matmul::MatmulOperand;
 use cubek::microkernel::matmul::cube::MatmulPlaneLayout;
 use cubek::std::Hardware;
-use cubek::std::plan::Step;
+use cubek::std::matmul_dimensions::{K, M, N};
+use cubek::std::routine::Routine;
 
 /// Every matmul autotune's floor: [`UnitRegistersMatmulRoutine`], using as many planes as fit the
 /// device's `cube_dim.y` budget on single-unit-plane hardware and its default setting elsewhere,
-/// with every packed input decoded first ([`Decoded`]). It asks nothing of the device, so it serves
+/// with every packed input decoded first. It asks nothing of the device, so it serves
 /// what no other candidate binds: an input laid out no body can describe, or two packed inputs
 /// whose scales group `k` apart, which every routine reading packed inputs as stored declines. A
 /// float input passes through as it is.
@@ -25,23 +27,72 @@ use cubek::std::plan::Step;
 /// own, since the floor decodes first.
 pub(super) fn decoded(
     hw: &Hardware,
-) -> Tunable<MatmulTuneKey, MatmulCall, MatmulProduct, RoutineIdentity> {
-    let lead = floor_candidate(hw);
-    let identity = CandidateIdentity::Named(format!("{} decoded floor", lead.settings()));
-    Tunable::identified(identity, move |call: MatmulCall| {
-        let decoded = Decoded.apply(&call).map_err(|why| why.to_string())?;
-        let client = decoded.client.clone();
-        lead.launch(decoded)
-            .map(|handle| MatmulProduct { client, handle })
+) -> Tunable<MatmulKey, MatmulTuneCall, MatmulProduct, RoutineIdentity> {
+    let lead = floor_settings(hw);
+    let candidate = MatmulCandidate::from_settings(hw.clone(), lead.into(), CandidateGroup::Float);
+    let identity = CandidateIdentity::Named(format!("{lead} decoded floor"));
+    Tunable::identified(identity, move |call: MatmulTuneCall| {
+        let lhs = decode_input(&call, &call.lhs, MatmulOperand::Lhs).map_err(|w| w.to_string())?;
+        let rhs = decode_input(&call, &call.rhs, MatmulOperand::Rhs).map_err(|w| w.to_string())?;
+        let tensors = MatmulTensors::writing_into(
+            &call.client,
+            lhs,
+            rhs,
+            PlainTensor::from_handle(call.destination.clone()),
+            UnitRegistersMatmulRoutine::ROWS_KIND,
+        )
+        .map_err(|why| why.to_string())?;
+        candidate.launch(&tensors).map_err(|why| why.to_string())?;
+        Ok::<_, String>(MatmulProduct {
+            client: call.client,
+            handle: call.destination,
+        })
     })
 }
 
-/// The `UnitRegistersMatmulRoutine` candidate that backs [`decoded`]: the default setting with the
+fn decode_input(
+    call: &MatmulTuneCall,
+    input: &StoredTensor,
+    operand: MatmulOperand,
+) -> Result<StoredTensor, cubecl::tile::launch::Decline> {
+    if input.read() == StoredRead::Float {
+        return Ok(input.clone());
+    }
+    let matrix = match operand {
+        MatmulOperand::Lhs => input.clone().renamed(M, N),
+        MatmulOperand::Rhs | MatmulOperand::Out => input.clone(),
+    };
+    let laid_along_k = matrix.packing().is_some_and(|p| p.operand.lined() == K);
+    match PlaneDequantizeMatmulRoutine::launch_on(
+        &call.hw,
+        &call.client,
+        matrix,
+        call.out,
+        &PlaneDequantizeMatmulRoutine::for_hardware(&call.hw),
+    ) {
+        Ok(handle) => {
+            let decoded = PlainTensor::from_handle(handle);
+            let oriented = match operand {
+                MatmulOperand::Lhs => decoded.transposed(),
+                MatmulOperand::Rhs | MatmulOperand::Out => decoded,
+            };
+            let _ = laid_along_k;
+            Ok(StoredTensor::plain(oriented))
+        }
+        Err(why) if why.is_broken() => Err(why),
+        Err(_) => call
+            .dequantizer
+            .dequantize(operand, call.out)
+            .map(StoredTensor::plain),
+    }
+}
+
+/// The `UnitRegistersMatmulRoutine` settings that back [`decoded`]: the default setting with the
 /// largest listed `along_m × 1` plane layout fitting the device's `cube_dim.y` budget on
 /// single-unit-plane hardware so every unit in a cube participates when packed matmuls fall through
 /// to the decoded floor, and the default setting elsewhere.
-fn floor_candidate(hw: &Hardware) -> MatmulRoutineCandidate<UnitRegistersMatmulRoutine> {
-    let mut list = MatmulRoutineCandidate::list(UnitRegistersMatmulRoutine, hw);
+fn floor_settings(hw: &Hardware) -> UnitRegistersMatmulRoutineSettings {
+    let mut list = UnitRegistersMatmulRoutine::settings(hw);
     let index = if hw.plane_size() == Ok(1) {
         single_unit_plane_index(&list, hw)
     } else {
@@ -50,18 +101,14 @@ fn floor_candidate(hw: &Hardware) -> MatmulRoutineCandidate<UnitRegistersMatmulR
     list.swap_remove(index)
 }
 
-/// Index in `list` of the candidate matching [`UnitRegistersMatmulRoutineSettings::DEFAULT`] except
+/// Index in `list` of the setting matching [`UnitRegistersMatmulRoutineSettings::DEFAULT`] except
 /// for an `along_m × 1` plane layout with the largest `along_m` fitting `hw.strip_budget(1)`, or
 /// `0` if none fits.
-fn single_unit_plane_index(
-    list: &[MatmulRoutineCandidate<UnitRegistersMatmulRoutine>],
-    hw: &Hardware,
-) -> usize {
+fn single_unit_plane_index(list: &[UnitRegistersMatmulRoutineSettings], hw: &Hardware) -> usize {
     let budget = hw.strip_budget(1);
     list.iter()
         .enumerate()
-        .filter_map(|(index, candidate)| {
-            let settings = candidate.settings();
+        .filter_map(|(index, settings)| {
             let along_m = settings.planes.along_m.get();
             let expected = UnitRegistersMatmulRoutineSettings {
                 planes: MatmulPlaneLayout::new(along_m, 1),
@@ -85,7 +132,7 @@ mod tests {
             planes: MatmulPlaneLayout::new(hw.full_cube_planes(), 1),
             ..UnitRegistersMatmulRoutineSettings::DEFAULT
         };
-        assert_eq!(*floor_candidate(&hw).settings(), expected);
+        assert_eq!(floor_settings(&hw), expected);
     }
 
     #[test]
@@ -96,14 +143,14 @@ mod tests {
             planes: MatmulPlaneLayout::new(2, 1),
             ..UnitRegistersMatmulRoutineSettings::DEFAULT
         };
-        assert_eq!(*floor_candidate(&hw).settings(), expected);
+        assert_eq!(floor_settings(&hw), expected);
     }
 
     #[test]
     fn decoded_floor_keeps_default_planes_on_wide_planes() {
         let hw = devices::strix_halo();
         assert_eq!(
-            *floor_candidate(&hw).settings(),
+            floor_settings(&hw),
             UnitRegistersMatmulRoutineSettings::DEFAULT
         );
     }

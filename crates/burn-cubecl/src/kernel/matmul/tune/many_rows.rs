@@ -64,7 +64,7 @@ pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> 
             &microkernel,
             MatmulPackedTuneCandidate::of(
                 CubeStagedMatmulRoutine,
-                CubeStagedMatmulRoutine.packed_settings(&hw),
+                CubeStagedMatmulRoutine::packed_settings(&hw),
                 &predictor,
             ),
             RoutineIdentity::new,
@@ -74,7 +74,7 @@ pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> 
             &microkernel,
             MatmulPackedTuneCandidate::of(
                 CubeStagedFillerMatmulRoutine,
-                CubeStagedFillerMatmulRoutine.packed_settings(&hw),
+                CubeStagedFillerMatmulRoutine::packed_settings(&hw),
                 &predictor,
             ),
             RoutineIdentity::new,
@@ -85,7 +85,7 @@ pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> 
             &microkernel,
             MatmulPackedTuneCandidate::of_activation_decoded(
                 CubeStagedMatmulRoutine,
-                CubeStagedMatmulRoutine.packed_settings(&hw),
+                CubeStagedMatmulRoutine::packed_settings(&hw),
                 &predictor,
             ),
             MatmulPackedTuneCandidate::activation_decoded_identity,
@@ -95,7 +95,7 @@ pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> 
             &microkernel,
             MatmulPackedTuneCandidate::of_activation_decoded(
                 CubeStagedFillerMatmulRoutine,
-                CubeStagedFillerMatmulRoutine.packed_settings(&hw),
+                CubeStagedFillerMatmulRoutine::packed_settings(&hw),
                 &predictor,
             ),
             MatmulPackedTuneCandidate::activation_decoded_identity,
@@ -107,7 +107,7 @@ pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> 
             &microkernel,
             MatmulPackedTuneCandidate::of(
                 HypercubeLastArrivalMatmulRoutine,
-                HypercubeLastArrivalMatmulRoutine.packed_settings(&hw),
+                HypercubeLastArrivalMatmulRoutine::packed_settings(&hw),
                 &predictor,
             ),
             RoutineIdentity::new,
