@@ -14,8 +14,10 @@ use cubek::std::matmul_dimensions::{K, M, N};
 /// What a product costs, for the roofline a round stops at: the contraction's operations and the
 /// bytes of the three operands, read from the call's actual logical extents rather than the
 /// bucketed tuning key. A packed input counts its packed bytes, what a kernel streaming it at its
-/// stored width reads, so the floor every candidate is measured against is the same.
-fn work(call: &MatmulTuneCall) -> Work {
+/// stored width reads, so the floor every candidate is measured against is the same. The inputs'
+/// elements are the ones the product contracts in ([`contraction_elements`]) on the problem `key`
+/// states on the call's device, and the key's own where it states none.
+fn work(key: &MatmulKey, call: &MatmulTuneCall) -> Work {
     let lhs_shape = call
         .lhs
         .logical_meta([M, K])
@@ -41,14 +43,19 @@ fn work(call: &MatmulTuneCall) -> Work {
             if l == 0 || r == 0 { 0 } else { l.max(r) }
         })
         .product();
+    let (lhs, rhs) = key
+        .to_problem(&call.hw)
+        .map_or((key.elements.lhs, key.elements.rhs), |problem| {
+            contraction_elements(&problem)
+        });
     MatmulCost {
         batches,
         m,
         n,
         k,
         elems: MatmulGlobalElems {
-            lhs: call.out,
-            rhs: call.out,
+            lhs,
+            rhs,
             out: call.out,
         },
         inputs: MatmulInputBytes::Stored {
@@ -62,11 +69,11 @@ fn work(call: &MatmulTuneCall) -> Work {
 /// The few-rows autotune's roofline: the bus, read. A routine that does not stage streams its rhs
 /// past a handful of lhs rows and writes a fraction of what it reads, so its ceiling is the read
 /// bandwidth at the product's footprint.
-pub fn few_rows(_key: &MatmulKey, call: &MatmulTuneCall) -> Roofline {
+pub fn few_rows(key: &MatmulKey, call: &MatmulTuneCall) -> Roofline {
     Roofline {
         client: call.client.clone(),
         ceiling: Ceiling::Memory(MemoryAccess::Read),
-        work: work(call),
+        work: work(key, call),
     }
 }
 
@@ -81,7 +88,7 @@ pub fn many_rows(key: &MatmulKey, call: &MatmulTuneCall) -> Roofline {
     Roofline {
         client: call.client.clone(),
         ceiling: many_rows_ceiling(&call.hw, key),
-        work: work(call),
+        work: work(key, call),
     }
 }
 
