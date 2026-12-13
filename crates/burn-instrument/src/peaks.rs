@@ -160,12 +160,11 @@ impl Peaks {
     pub fn trusted(self) -> Self {
         let cleaned = self.cleaned();
         let trusted = Self {
-            flops: cleaned
-                .flops
-                .filter(|_| cleaned.rejected_compute().is_none()),
-            block_scaled_fp4_flops_per_s: cleaned
-                .block_scaled_fp4_flops_per_s
-                .filter(|_| cleaned.rejected_fp4_compute().is_none()),
+            flops: unless_rejected(cleaned.flops, cleaned.rejected_compute()),
+            block_scaled_fp4_flops_per_s: unless_rejected(
+                cleaned.block_scaled_fp4_flops_per_s,
+                cleaned.rejected_fp4_compute(),
+            ),
             ..cleaned
         };
         // Both directions go together: they are scored as a pair, so keeping the believable
@@ -303,6 +302,11 @@ fn rejected_ceiling(rate: Option<f64>, copy: Option<f64>) -> Option<f64> {
     let rate = rate?;
     let copy = copy?;
     (rate < copy).then_some(rate)
+}
+
+/// `reading`, or `None` where `rejection` found it impossible.
+fn unless_rejected<T>(reading: Option<T>, rejection: Option<PeakFinding>) -> Option<T> {
+    reading.filter(|_| rejection.is_none())
 }
 
 /// Return `rate` when it is finite and strictly positive.
