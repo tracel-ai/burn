@@ -1,4 +1,4 @@
-//! The rooflines a round of the few-rows and many-rows autotunes stops at: what a product
+//! The rooflines a round of the few-rows and many-rows autotunes may stop at: what a product
 //! costs, against the ceiling each autotune's routines are bound by.
 
 use super::base::MatmulTuneCall;
@@ -11,7 +11,7 @@ use cubek::matmul::kernels::{MatmulKey, MatmulRoutineProblem};
 use cubek::std::Hardware;
 use cubek::std::matmul_dimensions::{K, M, N};
 
-/// What a product costs, for the roofline a round stops at: the contraction's operations and the
+/// What a product costs, for the roofline a round may stop at: the contraction's operations and the
 /// bytes of the three operands, read from the call's actual logical extents rather than the
 /// bucketed tuning key. A packed input counts its packed bytes, what a kernel streaming it at its
 /// stored width reads, so the floor every candidate is measured against is the same. The inputs'

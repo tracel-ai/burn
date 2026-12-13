@@ -54,20 +54,19 @@ impl Arithmetic {
         }
     }
 
-    /// The arithmetic of a product of `element`s accumulated in `f32` on `hw`: plain arithmetic
-    /// in `f32`, and the largest matrix instruction the device offers for it, where it offers
-    /// one — a cooperative one or one a plane issues by hand
-    /// ([`manual_mma`](cubek::std::manual_mma)), both of which a routine states as matrix work.
+    /// The arithmetic of a product of `element`s on `hw`. A manual instruction
+    /// ([`manual_mma`](cubek::std::manual_mma)) counts as a cooperative one does: a routine states
+    /// both as matrix work.
     ///
     /// The instruction says whether the family has a matrix rate; cubecl reads that rate at the
     /// instruction it measures the element's matrix unit at, whatever tile this one names.
     ///
     /// # Guarantees
     ///
-    /// - `vector` names plain arithmetic, with no matrix instruction, on `element` accumulated
-    ///   in `f32`.
-    /// - `matrix` names the largest matrix instruction, cooperative or manual, that `hw` offers
-    ///   for `element` by `element` into `f32`, and is `None` where it offers none.
+    /// - `vector` is plain arithmetic in `f32`, whatever `element` is.
+    /// - `matrix` names the largest matrix instruction for `element` by `element` into `f32` among
+    ///   `hw`'s cooperative ones and the manual ones [`manual_mma`](cubek::std::manual_mma) lists,
+    ///   and is `None` where there is none.
     pub fn product(hw: &Hardware, element: ElemType) -> Self {
         Self::contraction(hw, element, element, PRODUCT_ACCUMULATOR)
     }
@@ -75,8 +74,9 @@ impl Arithmetic {
 
 impl Arithmetic {
     /// The arithmetic of a contraction of `lhs` by `rhs` accumulated in `acc` on `hw`: plain
-    /// arithmetic on `lhs` in `acc`, and the largest matrix instruction, cooperative or manual,
-    /// the device offers for the three, where it offers one.
+    /// arithmetic in `acc`, and the largest matrix instruction for the three among `hw`'s
+    /// cooperative ones and the manual ones [`manual_mma`](cubek::std::manual_mma) lists, where
+    /// there is one.
     pub(crate) fn contraction(hw: &Hardware, lhs: ElemType, rhs: ElemType, acc: ElemType) -> Self {
         let matrix = MatrixLists::CooperativeAndManual.largest_instruction(hw, lhs, rhs, acc);
         Self {

@@ -167,8 +167,9 @@ fn ceiling(key: &CubeStagedConvTuneKey, hw: &Hardware) -> Ceiling {
     }
 }
 
-/// The autotune over `list` on `predictor`'s device: every listed setting, a round stopping at the first within
-/// reach of the bound the convolution has, and [`launch_floor`] where none serves.
+/// The autotune over `list` on `predictor`'s device: every listed setting, in a round its bound may
+/// end early at a candidate close enough to the convolution's roofline, and [`launch_floor`] where
+/// none serves.
 fn candidates(list: Arc<[CubeStagedConvCandidate]>, predictor: Predictor) -> TileConvTunables {
     let hw = predictor.hardware().clone();
     let keyed = hw.clone();
