@@ -332,9 +332,12 @@ impl<K: AutotuneKey, I: TuneInputs, O: 'static, Id: Identity> Autotune<K, I, O, 
     /// The candidate sits in a group cubecl never plans (the `GroupPriority`
     /// below every planned one), so it costs a string and no measurement.
     pub fn finish(self) -> TunableSet<K, I, O, Id> {
-        let unplanned =
-            self.layout
-                .group("group-layout", GroupPriority::UNPLANNED, BoundReach::Batch);
+        let unplanned = ordered_group(
+            "group-layout",
+            GroupPriority::UNPLANNED.get(),
+            self.layout.patience,
+            BoundReach::Batch,
+        );
         self.set.with(
             Id::named(&self.layout.to_string(), |_| {
                 Err::<O, String>("the group layout is a name, not a kernel".to_string())
@@ -354,7 +357,12 @@ impl<K: AutotuneKey, I: TuneInputs, O: 'static, Id: Identity> Autotune<K, I, O, 
         };
         Self {
             set,
-            floor: layout.group("floor", GroupPriority::FALLBACK, BoundReach::Batch),
+            floor: ordered_group(
+                "floor",
+                GroupPriority::FALLBACK.get(),
+                layout.patience,
+                BoundReach::Batch,
+            ),
             layout,
         }
     }
@@ -374,7 +382,7 @@ impl<K: AutotuneKey, I: TuneInputs, O: 'static, Id: Identity> Autotune<K, I, O, 
                 // A group whose bound ends the whole batch is named by its name and priority alone.
             }
         }
-        self.layout.group(name, priority, reach)
+        ordered_group(name, priority.get(), self.layout.patience, reach)
     }
 
     /// Every candidate of the list in `group`, run by `run`, placed per key by [`super::priority_of`],
@@ -427,32 +435,20 @@ impl<K: AutotuneKey, I: TuneInputs, O: 'static, Id: Identity> Autotune<K, I, O, 
 /// candidate naming the layout is named by ([`Autotune::finish`]), as one name.
 struct GroupLayout {
     /// Every group a file can name, in the order the family registered them.
-    groups: Vec<(&'static str, GroupPriority)>,
+    pub groups: Vec<(&'static str, GroupPriority)>,
     /// The groups whose bound ends them alone, in the order the family registered them
     /// (Arrival Usage).
-    ending_alone: Vec<&'static str>,
+    pub ending_alone: Vec<&'static str>,
     /// What the candidates are measured on, where it is not a clone of the call
     /// — named in the layout tunable for the reason
     /// [`measured_on`](Autotune::measured_on) gives.
-    measured: Option<&'static str>,
+    pub measured: Option<&'static str>,
     /// When a round stops measuring each group, read from the configured level when the
     /// autotune is built ([`Patience::for_level`]); `None` races every candidate.
-    patience: Option<Patience>,
+    pub patience: Option<Patience>,
 }
 
 impl GroupLayout {
-    /// A group at a fixed priority, whatever the key ([`ordered_group`]), a candidate under its
-    /// bound ending what `reach` names. Ordered: its candidates' priorities say what to try first,
-    /// and the layout's patience how far down that order the round goes.
-    fn group<K: AutotuneKey>(
-        &self,
-        name: &str,
-        priority: GroupPriority,
-        reach: BoundReach,
-    ) -> TuneGroup<K> {
-        ordered_group(name, priority.get(), self.patience, reach)
-    }
-
     /// The priority a candidate of a one-candidate group sits at — the floor's,
     /// the layout tunable's. Its group is the whole of its placement, so any
     /// priority does.
