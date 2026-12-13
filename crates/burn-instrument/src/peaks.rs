@@ -43,8 +43,8 @@ pub struct Peaks {
     pub launch_seconds: Option<f64>,
 }
 
-/// An arithmetic peak and the dtype it was measured at: the tensor-core kernel for 16-bit floats,
-/// plain arithmetic otherwise.
+/// An arithmetic peak and the dtype the run computes in: measured on the tensor-core kernel for
+/// 16-bit floats and on plain arithmetic otherwise, a `Flex32` peak at `f32`.
 ///
 /// One value, because the rate means nothing without the dtype and the dtype nothing without a
 /// rate.
@@ -53,7 +53,7 @@ pub struct Peaks {
 pub struct ComputePeak {
     /// FLOP/s, at 2 per multiply-add.
     pub per_s: f64,
-    /// The dtype it was measured at, which should be the one the run computes in.
+    /// The dtype the run computes in; a `Flex32` peak is measured at `f32`.
     pub dtype: FloatDType,
 }
 
@@ -110,26 +110,25 @@ pub enum PeakFinding {
 const CEILING_TOLERANCE: f64 = 0.25;
 
 impl Peaks {
-    /// Measure `device`'s peaks, the arithmetic one at `dtype`.
+    /// Measure `device`'s peaks.
     ///
     /// The probes are saturating kernels that move clocks and thermals for whatever runs after
     /// them, so measure before the run, not between its parts. The runtime keeps each value for
-    /// the process, so a second call is free. A device with no probes (one whose backend runs
-    /// none, or a runtime without timing) reports `None` for each.
-    ///
-    /// A sharded compute device of several members is probed on its lead, its first member, which
-    /// stands for every member.
+    /// the process, so a second call is free.
     ///
     /// # Assumptions
     ///
-    /// The members of a sharded compute device are one hardware, so the lead's peaks are each
-    /// member's. An uneven split hands the lead its largest shard, so no member has more to do.
+    /// The members of a sharded compute device are one hardware, so its first member's peaks are
+    /// each member's. An uneven split hands the first member its largest shard, so no member has
+    /// more to do.
     ///
     /// # Guarantees
     ///
-    /// - The arithmetic peak is measured by the probes for `dtype`, and carries `dtype`.
+    /// - The arithmetic peak carries `dtype`, measured on tensor cores accumulating in `f32` for
+    ///   `F16` and `BF16`, and on plain arithmetic otherwise, a `Flex32` one at `f32`.
     /// - A sharded compute device of several members is probed on its first member only.
-    /// - A device with no probes reports `None` for every peak.
+    /// - A device with no probes (one whose backend runs none, or a runtime without timing)
+    ///   reports `None` for every peak.
     pub fn new(device: &burn_tensor::Device, dtype: FloatDType) -> Self {
         let lead = device
             .shard_members()

@@ -16,10 +16,8 @@ use cubecl::{
 /// their order of registration.
 pub const RACED_PRIORITY: i8 = 0;
 
-/// The group a table built on a [`TunableSet`] directly races its candidates in: one group at
-/// one priority, its members measured in the order they are added, with the patience the
-/// configured level gives every table ([`Patience::for_level`]), read when the group is built.
-/// A member joins it at [`RACED_PRIORITY`].
+/// The group a table built on a [`TunableSet`] directly races its candidates in. A member joins it
+/// at [`RACED_PRIORITY`], so cubecl measures the members in the order they are added.
 ///
 /// # Guarantees
 ///
@@ -47,8 +45,7 @@ pub fn raced_group<K: AutotuneKey>(name: &str) -> TuneGroup<K> {
 /// - The group's priority is `priority` for every key.
 /// - Its candidates are ordered, not cut off ([`TuneGroup::ordered`]): every one at a
 ///   non-negative priority is in the group's one round.
-/// - It reads no configuration: the group carries `patience` and `reach` as given, where
-///   [`raced_group`] reads the configured level.
+/// - It reads no configuration: the group carries `patience` and `reach` as given.
 pub fn ordered_group<K: AutotuneKey>(
     name: &str,
     priority: i8,
@@ -65,21 +62,20 @@ pub fn ordered_group<K: AutotuneKey>(
     )
 }
 
-/// Registers `bounds`, which states a problem's roofline, on `set`, so a round ends at the first
-/// candidate that runs close enough to peak, unless autotune is configured for
+/// Registers `bounds`, which states a problem's roofline, on `set`, so a bound may end a round
+/// early at a candidate that runs close enough to peak, unless autotune is configured for
 /// [`AutotuneLevel::Full`].
 ///
-/// At `Full` no generator is registered at all, so the tuner reports no bounds instead of an empty
-/// set of them: logs and records then say bounds were off. The level is read again on every tune,
-/// so a level changed through [`RuntimeConfig::set`] after the tuner was built still applies,
-/// except that a tuner built at `Full` holds no generator to apply it to.
+/// Registering none at `Full` makes the tuner report no bounds rather than an empty set of them,
+/// so logs and records say bounds were off.
 ///
 /// # Guarantees
 ///
-/// - Configured for `Full` when called, it returns `set` with no bounds generator added.
-/// - Configured for any other level, it adds one generator to `set`, which reads the
-///   configuration again on every tune: it states `bounds` at the [`Thresholds`] configured then,
-///   and an empty set of bounds once the level is `Full`.
+/// - Configured for `Full` when called, it returns `set` with no bounds generator added, and a
+///   level set later through [`RuntimeConfig::set`] adds none.
+/// - Configured for any other level, it gives `set` one bounds generator, replacing any it held,
+///   which reads the configuration again on every tune: it states `bounds` at the [`Thresholds`]
+///   configured then, and an empty set of bounds once the level is `Full`.
 pub fn with_roofline_bounds<K, I, Out, F>(
     set: TunableSet<K, I, Out>,
     bounds: F,
