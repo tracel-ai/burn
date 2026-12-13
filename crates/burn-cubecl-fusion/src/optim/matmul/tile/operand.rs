@@ -8,8 +8,7 @@ use burn_ir::TensorIr;
 use burn_std::{DType, quantization::QParamTensor};
 use cubecl::{ir::ElemType, prelude::TensorBinding, tile::Dimension, zspace::metadata::Metadata};
 use cubek::matmul::kernels::{
-    plan::MatmulCallInput,
-    select::problem::OperandKind,
+    OperandKind,
     tensor::{PlainTensor, StoredTensor},
 };
 use cubek::std::Hardware;
@@ -49,17 +48,16 @@ impl<'a> TraceOperand<'a> {
 
     /// It as one matrix over `dimensions`, bound as it is stored where its handle lies: plain, or,
     /// quantized, under its scales ([`StoredTensor::of_quantized`]).
-    pub(super) fn call_input(
+    pub(super) fn stored(
         &self,
         hw: &Hardware,
         dimensions: [Dimension; 2],
-    ) -> Result<MatmulCallInput, TileFusedMatmulError> {
+    ) -> Result<StoredTensor, TileFusedMatmulError> {
         let (tensor, handle) = (self.tensor, self.handle);
-        let meta = handle.metadata(tensor.shape.clone());
         let values = handle.clone().binding(tensor.shape.clone());
         let DType::QFloat(scheme) = tensor.dtype else {
             let elem = dtype_to_storage_type(tensor.dtype);
-            return Ok(MatmulCallInput::plain(PlainTensor::new(values, elem)));
+            return Ok(StoredTensor::plain(PlainTensor::new(values, elem)));
         };
         let qparams = handle
             .qparams
@@ -67,7 +65,7 @@ impl<'a> TraceOperand<'a> {
             .expect("a quantized operand holds its scales");
         let block_scales = self.param(&qparams.scales);
         let coarser_scales = qparams.coarser.as_ref().map(|scale| self.param(scale));
-        let stored = StoredTensor::of_quantized(
+        StoredTensor::of_quantized(
             &handle.client,
             hw,
             values,
@@ -76,12 +74,7 @@ impl<'a> TraceOperand<'a> {
             coarser_scales,
             dimensions,
         )
-        .map_err(TileFusedMatmulError::Operand)?;
-        Ok(MatmulCallInput {
-            tensor: stored,
-            meta,
-            framework_dequantize: None,
-        })
+        .map_err(TileFusedMatmulError::Operand)
     }
 
     /// The quantization parameter `param` of this quantized operand, bound where it lies in the

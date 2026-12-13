@@ -7,7 +7,7 @@ use super::{floor, roofline};
 use crate::tune::Predictor;
 use cubecl::tune::TuneGroup;
 use cubek::matmul::kernels::{
-    CubeShuffleMatmulRoutine, CubeStagedMatmulRoutine, MatmulTuneKey, PlaneShuffleMatmulRoutine,
+    CubeShuffleMatmulRoutine, CubeStagedMatmulRoutine, MatmulKey, PlaneShuffleMatmulRoutine,
     UnitWholeKMatmulRoutine,
 };
 
@@ -38,7 +38,7 @@ pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> 
 /// autotune races beside the block-scaled kernel's settings.
 pub(super) fn listed(
     autotune: CandidateList,
-    group: &TuneGroup<MatmulTuneKey>,
+    group: &TuneGroup<MatmulKey>,
     predictor: &Predictor,
 ) -> CandidateList {
     let hw = predictor.hardware();
@@ -90,7 +90,7 @@ pub(super) fn listed(
             group,
             MatmulPackedTuneCandidate::of(
                 CubeStagedMatmulRoutine,
-                CubeStagedMatmulRoutine.packed_one_step_settings(),
+                CubeStagedMatmulRoutine::packed_one_step_settings(),
                 predictor,
             ),
             RoutineIdentity::new,
@@ -121,7 +121,7 @@ pub(super) fn listed(
             group,
             MatmulPackedTuneCandidate::of_activation_decoded(
                 CubeStagedMatmulRoutine,
-                CubeStagedMatmulRoutine.packed_one_step_settings(),
+                CubeStagedMatmulRoutine::packed_one_step_settings(),
                 predictor,
             ),
             MatmulPackedTuneCandidate::activation_decoded_identity,

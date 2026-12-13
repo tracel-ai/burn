@@ -2,10 +2,7 @@ use super::{init_matmul_output, tile};
 use crate::tensor::CubeTensor;
 use burn_backend::DType;
 use burn_std::{MatmulTransformAnalysis, MatmulTransformPolicy};
-use cubek::matmul::{
-    definition::MatmulSetupError,
-    kernels::{MatmulKernelHeuristic, MatmulOpStrategy},
-};
+use cubek::matmul::definition::MatmulSetupError;
 
 /// The strategy to be used when launching a matmul kernel. Either way the product runs on
 /// cubek's tile-DSL routines.
@@ -25,16 +22,6 @@ impl Default for MatmulStrategy {
 
         #[cfg(not(feature = "autotune"))]
         MatmulStrategy::Cube
-    }
-}
-
-impl From<MatmulStrategy> for MatmulOpStrategy {
-    fn from(strategy: MatmulStrategy) -> Self {
-        match strategy {
-            #[cfg(feature = "autotune")]
-            MatmulStrategy::Autotune => MatmulOpStrategy::Autotune,
-            MatmulStrategy::Cube => MatmulOpStrategy::Heuristic(MatmulKernelHeuristic::Tile),
-        }
     }
 }
 
@@ -62,6 +49,6 @@ pub fn matmul(
         action.apply(&mut out_launch.meta);
     }
 
-    tile::launch(lhs, rhs, out_launch, out_dtype, strategy.into())?;
+    tile::launch(lhs, rhs, out_launch, out_dtype, strategy)?;
     Ok(out)
 }
