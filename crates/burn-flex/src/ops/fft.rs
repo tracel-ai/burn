@@ -9,6 +9,7 @@
 //! - SIMD-vectorized butterflies via macerator
 //! - Rayon parallelism across independent fibers
 
+use alloc::borrow::Cow;
 use alloc::vec;
 use alloc::vec::Vec;
 use burn_std::{Bytes, Shape};
@@ -172,23 +173,58 @@ fn get_twiddles(n: usize) -> TwiddleRef {
 
 fn precompute_twiddles_runtime(n: usize) -> (Vec<f32>, Vec<f32>, Vec<usize>) {
     let (re, im, offsets) = precompute_twiddles_f64(n);
-    let re = re.into_iter().map(|v| v as f32).collect();
-    let im = im.into_iter().map(|v| v as f32).collect();
+    let re = re.iter().map(|&v| v as f32).collect();
+    let im = im.iter().map(|&v| v as f32).collect();
     (re, im, offsets)
 }
 
+/// Largest size whose f64 twiddles are built at compile time (64 KiB in total).
+const F64_TABLE_SIZE: usize = 4096;
+
+const fn make_f64_twiddles<const M: usize>() -> ([f64; M], [f64; M]) {
+    let mut re = [0.0f64; M];
+    let mut im = [0.0f64; M];
+    let mut pos = 0usize;
+    let mut len = 2usize;
+    while pos < M {
+        let half = len / 2;
+        let angle_step = -2.0 * PI / len as f64;
+        let mut k = 0usize;
+        while k < half {
+            let angle = angle_step * k as f64;
+            re[pos] = const_cos(angle);
+            im[pos] = const_sin(angle);
+            pos += 1;
+            k += 1;
+        }
+        len <<= 1;
+    }
+    (re, im)
+}
+
+static TW_F64: ([f64; F64_TABLE_SIZE - 1], [f64; F64_TABLE_SIZE - 1]) = make_f64_twiddles();
+
 /// Full-precision twiddles for the f64 kernels, laid out like [`TwiddleTable`].
 ///
-/// The table for size `n / 2` is a prefix of the table for size `n`.
-fn precompute_twiddles_f64(n: usize) -> (Vec<f64>, Vec<f64>, Vec<usize>) {
+/// The table for size `n / 2` is a prefix of the table for size `n`, so every size up to
+/// [`F64_TABLE_SIZE`] borrows from one static table. Larger sizes are generated on each call.
+#[allow(clippy::type_complexity)]
+fn precompute_twiddles_f64(n: usize) -> (Cow<'static, [f64]>, Cow<'static, [f64]>, Vec<usize>) {
     let num_stages = n.trailing_zeros() as usize;
-    let total = n - 1;
+    // Stage `s` has `2^s` entries and starts at `2^s - 1`.
+    let offsets = (0..=num_stages).map(|s| (1 << s) - 1).collect();
+    let total = n.saturating_sub(1);
+
+    if n <= F64_TABLE_SIZE {
+        let re = Cow::Borrowed(&TW_F64.0[..total]);
+        let im = Cow::Borrowed(&TW_F64.1[..total]);
+        return (re, im, offsets);
+    }
+
     let mut re = Vec::with_capacity(total);
     let mut im = Vec::with_capacity(total);
-    let mut offsets = Vec::with_capacity(num_stages + 1);
     let mut len = 2;
     for _ in 0..num_stages {
-        offsets.push(re.len());
         let half = len / 2;
         let angle_step = -2.0 * core::f64::consts::PI / len as f64;
         for k in 0..half {
@@ -198,8 +234,7 @@ fn precompute_twiddles_f64(n: usize) -> (Vec<f64>, Vec<f64>, Vec<usize>) {
         }
         len <<= 1;
     }
-    offsets.push(re.len());
-    (re, im, offsets)
+    (re.into(), im.into(), offsets)
 }
 
 // ============================================================================
@@ -1609,8 +1644,8 @@ pub fn irfft_f64(
     let unpack_im = &tw_im[last_stage_off..];
     let tw_half_offsets = &offsets[..offsets.len() - 1];
 
-    // Returns the N/2 complex values whose parts are the even and odd samples.
-    let fiber = |fiber_idx: usize| -> (Vec<f64>, Vec<f64>) {
+    // Fills `z_re`/`z_im` (length N/2) with the even and odd samples of one fiber.
+    let fiber = |fiber_idx: usize, z_re: &mut [f64], z_im: &mut [f64]| {
         let base = slice_base_offset(fiber_idx, &shape, &in_strides, dim);
         let bin = |data: &[f64], k: usize| {
             if k < spec_bins {
@@ -1619,9 +1654,6 @@ pub fn irfft_f64(
                 0.0
             }
         };
-        let mut z_re = vec![0.0f64; half];
-        let mut z_im = vec![0.0f64; half];
-
         // Reverse the rfft unpack step (see `repack_irfft`).
         z_re[0] = (bin(re_data, 0) + bin(re_data, half)) * 0.5;
         z_im[0] = (bin(re_data, 0) - bin(re_data, half)) * 0.5;
@@ -1644,7 +1676,7 @@ pub fn irfft_f64(
         for v in z_im.iter_mut() {
             *v = -*v;
         }
-        fft_f64_inplace(&mut z_re, &mut z_im, half, &tw_re, &tw_im, tw_half_offsets);
+        fft_f64_inplace(z_re, z_im, half, &tw_re, &tw_im, tw_half_offsets);
         let scale = 1.0 / half as f64;
         for v in z_re.iter_mut() {
             *v *= scale;
@@ -1652,25 +1684,46 @@ pub fn irfft_f64(
         for v in z_im.iter_mut() {
             *v *= -scale;
         }
-        (z_re, z_im)
     };
-
-    #[cfg(feature = "rayon")]
-    let fibers: Vec<_> = if num_fibers >= 4 && fft_size >= 64 {
-        use rayon::prelude::*;
-        (0..num_fibers).into_par_iter().map(fiber).collect()
-    } else {
-        (0..num_fibers).map(fiber).collect()
-    };
-    #[cfg(not(feature = "rayon"))]
-    let fibers: Vec<_> = (0..num_fibers).map(fiber).collect();
 
     let mut signal_out = vec![0.0f64; out_shape.num_elements()];
-    for (fiber_idx, (z_re, z_im)) in fibers.into_iter().enumerate() {
+    let mut scatter = |fiber_idx: usize, z_re: &[f64], z_im: &[f64]| {
         let out_base = slice_base_offset(fiber_idx, &out_shape, &out_strides, dim);
         for k in 0..half {
             signal_out[out_base + (2 * k) * out_stride] = z_re[k];
             signal_out[out_base + (2 * k + 1) * out_stride] = z_im[k];
+        }
+    };
+
+    #[cfg(feature = "rayon")]
+    let parallel = num_fibers >= 4 && fft_size >= 64;
+    #[cfg(not(feature = "rayon"))]
+    let parallel = false;
+
+    if parallel {
+        #[cfg(feature = "rayon")]
+        {
+            use rayon::prelude::*;
+            let fibers: Vec<_> = (0..num_fibers)
+                .into_par_iter()
+                .map(|fiber_idx| {
+                    let mut z_re = vec![0.0f64; half];
+                    let mut z_im = vec![0.0f64; half];
+                    fiber(fiber_idx, &mut z_re, &mut z_im);
+                    (z_re, z_im)
+                })
+                .collect();
+            for (fiber_idx, (z_re, z_im)) in fibers.into_iter().enumerate() {
+                scatter(fiber_idx, &z_re, &z_im);
+            }
+        }
+    } else {
+        // Both buffers are fully overwritten by every fiber.
+        let mut z_re = vec![0.0f64; half];
+        let mut z_im = vec![0.0f64; half];
+        for fiber_idx in 0..num_fibers {
+            fiber(fiber_idx, &mut z_re, &mut z_im);
+            scatter(fiber_idx, &z_re, &z_im);
         }
     }
 
@@ -2014,7 +2067,7 @@ mod tests {
     /// f64 input must stay accurate to f64 precision, not f32 (#6810).
     #[test]
     fn rfft_irfft_f64_keep_f64_precision() {
-        for n in [8usize, 64, 1024] {
+        for n in [8usize, 64, 1024, 8192] {
             let data: Vec<f64> = (0..n).map(|i| (i as f64 * 0.37).sin()).collect();
             let (re, im) = rfft_f64(make_f64(data.clone(), vec![n]), 0, None);
 
