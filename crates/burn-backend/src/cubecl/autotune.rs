@@ -79,7 +79,7 @@ where
         return set;
     }
 
-    set.with_bounds(Arc::new(AtConfiguredLevel(bounds)))
+    set.with_bounds(Arc::new(ConfiguredBoundsGenerator(bounds)))
 }
 
 /// The fractions of peak the configured autotune settles for, or `None` at `Full`.
@@ -92,9 +92,9 @@ fn configured_thresholds() -> Option<Thresholds> {
     }
 }
 
-struct AtConfiguredLevel<F>(F);
+struct ConfiguredBoundsGenerator<F>(F);
 
-impl<K, I, F> BoundsGenerator<K, I> for AtConfiguredLevel<F>
+impl<K, I, F> BoundsGenerator<K, I> for ConfiguredBoundsGenerator<F>
 where
     K: 'static,
     I: TuneInputs,
