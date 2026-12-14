@@ -12,14 +12,18 @@
 //!
 //! Inside the groups a round is an **order**, and it is decided per problem. A
 //! family says of each candidate how well its cuts suit the key
-//! ([`TuneCandidate::priority`], the priority band); the round tries the candidates best first and
-//! stops at the first one that runs close enough to the device's roofline
-//! ([`bounded`](Autotune::bounded)), so the candidates after it are never
-//! compiled. A candidate that turns out to be far behind stops being sampled
-//! after its second run (cubecl's speed factor). A candidate's
-//! priority is therefore a claim about which candidate to *try first*, never
-//! about which can win: a wrong priority costs a compile, and a round with no
-//! bound compiles the whole group.
+//! ([`TuneCandidate::priority`], the priority band), and the round tries the
+//! candidates best first. In cubecl's adaptive scheduler a bound
+//! ([`bounded`](Autotune::bounded)) may end the round early, at a candidate that
+//! runs close enough to the device's roofline, once the round has measured as
+//! many candidates as every one of its groups' [`Patience`] asks: the candidates
+//! it had not reached are never measured, and at most one window of them,
+//! compiled ahead of measuring, is compiled. A candidate far behind the best may
+//! stop being sampled once it holds the minimum number of samples (cubecl's
+//! speed factor). A candidate's priority is therefore a claim about which
+//! candidate to *try first*, never about which can win: a wrong priority costs
+//! compiles, and in a round that ends early it may leave a faster candidate
+//! unmeasured.
 //!
 //! One claim is a proof rather than a judgement, and it takes a candidate out
 //! of the round: a setting that compiles a launch an earlier candidate already
@@ -28,11 +32,9 @@
 //!
 //! # What the type holds that the plumbing could not
 //!
-//! * **[`Autotune::group`] registers a group and names it in the same call**, and
-//!   there is no other way to get one. A group's priority reaches a *warm*
-//!   tuning cache only through the layout tunable, whose name carries the
-//!   priorities — so a group an autotune used but forgot to name would be one the
-//!   file could demote with no visible effect.
+//! * **[`Autotune::group`] and [`Autotune::group_ending_alone`] register a group
+//!   and name it in the same call**; [`Autotune`] says why every group handed to
+//!   it must come from them.
 //! * **[`Autotune::new`] fixes what every family benchmarks on**: clones of the
 //!   real call inputs, unless the autotune measures on inputs of its own
 //!   ([`Autotune::measured_on`]), as a cache write does.
@@ -54,27 +56,36 @@
 use super::priority_resolver::PriorityResolver;
 use super::roofline::{Bounded, ReadCold};
 use super::{CandidatePriority, GroupPriority, Roofline, TuneCandidate};
+use burn_backend::cubecl::autotune::ordered_group;
 use core::fmt::Display;
 use cubecl::config::{CubeClRuntimeConfig, RuntimeConfig};
 use cubecl::tune::{
-    AutotuneKey, BoundReach, InputGenerator, KeyGenerator, OrderedSettings, Patience, Tunable,
-    TunableSet, TuneGroup, TuneInputs,
+    AutotuneKey, BoundReach, InputGenerator, KeyGenerator, Patience, Tunable, TunableSet,
+    TuneGroup, TuneInputs,
 };
 use std::sync::Arc;
 
 /// A family's autotune: its configured groups, its candidates, and the
 /// floor under them.
 ///
-/// The type exists for one invariant. A group's priority reaches a *warm*
-/// tuning cache only through the layout tunable [`finish`](Self::finish)
-/// appends, whose name carries the priorities — so a group registered as a
-/// candidate's home but missing from that name is a group a configuration can
-/// demote with no effect anyone can see. Registering a group and naming it are
-/// therefore the same act: [`group`](Self::group) does both, and nothing else
-/// can do either.
-///
 /// `Id` is what its candidates are identified by ([`Identity`]): `()` for an autotune whose winner is
 /// only ever run again.
+///
+/// # Assumptions
+///
+/// Every group handed to [`candidate`](Self::candidate),
+/// [`candidate_after`](Self::candidate_after), [`prioritized`](Self::prioritized) or
+/// [`identified`](Self::identified) comes from its own [`group`](Self::group) or
+/// [`group_ending_alone`](Self::group_ending_alone): a group built elsewhere is one the layout
+/// tunable [`finish`](Self::finish) appends does not name, so a configuration could demote it with
+/// no visible effect.
+///
+/// # Guarantees
+///
+/// - Every group it builds, the floor's and the layout tunable's included, is ordered at a fixed
+///   priority whatever the key ([`ordered_group`]), with the patience [`Patience::for_level`]
+///   gives the autotune level configured when the autotune was built.
+/// - The floor's candidates join a group at [`GroupPriority::FALLBACK`].
 pub struct Autotune<K: AutotuneKey, I: TuneInputs, O: 'static, Id = ()> {
     set: TunableSet<K, I, O, Id>,
     /// The groups a file can name, and what the candidates are measured on.
@@ -149,42 +160,41 @@ impl<K: AutotuneKey, I: TuneInputs, O: 'static, Id: Identity> Autotune<K, I, O, 
         Self::with_set(TunableSet::new(key_gen, input_gen), Some(inputs))
     }
 
-    fn with_set(set: TunableSet<K, I, O, Id>, measured: Option<&'static str>) -> Self {
-        let layout = GroupLayout {
-            groups: Vec::new(),
-            ending_alone: Vec::new(),
-            measured,
-            patience: Patience::for_level(&CubeClRuntimeConfig::get().autotune.level),
-        };
-        Self {
-            set,
-            floor: layout.priority_group("floor", GroupPriority::FALLBACK),
-            layout,
-        }
-    }
-
     /// Register the group `name` at the priority the configuration gave it, and
     /// take the handle its candidates join.
+    ///
+    /// # Guarantees
+    ///
+    /// - The group's priority is `priority` for every key, and its bound reach is
+    ///   [`BoundReach::Batch`].
+    /// - The layout tunable [`finish`](Self::finish) appends names the group with `priority`,
+    ///   after every group registered before it.
     pub fn group(&mut self, name: &'static str, priority: GroupPriority) -> TuneGroup<K> {
-        self.layout.groups.push((name, priority));
-        self.layout.priority_group(name, priority)
+        self.register(name, priority, BoundReach::Batch)
     }
 
-    /// [`group`](Self::group), its bound ending it alone ([`BoundReach::Group`]): a candidate
-    /// close enough to the roofline stops this group's round, and the other groups' candidates
-    /// are still measured, the fastest candidate under the limit winning the key.
+    /// [`group`](Self::group), its bound ending it alone ([`BoundReach::Group`]): in cubecl's
+    /// adaptive scheduler, a candidate close enough to the roofline may end this group's round
+    /// early, and the other groups' candidates are still measured, the fastest candidate under
+    /// the limit winning the key.
     ///
     /// For groups that are different kernel families bound by the same roofline, where one
     /// family's candidate reaching the bound says nothing of whether another's runs closer
     /// still.
+    ///
+    /// # Guarantees
+    ///
+    /// - The group's priority is `priority` for every key, and its bound reach is
+    ///   [`BoundReach::Group`].
+    /// - The layout tunable [`finish`](Self::finish) appends names the group with `priority`,
+    ///   after every group registered before it, and names it again as one its bound ends alone,
+    ///   after every such group registered before it.
     pub fn group_ending_alone(
         &mut self,
         name: &'static str,
         priority: GroupPriority,
     ) -> TuneGroup<K> {
-        self.layout.groups.push((name, priority));
-        self.layout.ending_alone.push(name);
-        self.layout.group_ending_alone(name, priority)
+        self.register(name, priority, BoundReach::Group)
     }
 
     /// Add a candidate to `group`, tried with the highest-priority candidates
@@ -201,10 +211,14 @@ impl<K: AutotuneKey, I: TuneInputs, O: 'static, Id: Identity> Autotune<K, I, O, 
     /// Add a candidate to `group`, tried after every prioritized candidate of
     /// its round.
     ///
-    /// For a kernel this crate did not write and cannot prioritize — a routine of
-    /// cubek's — measured only where the family's own candidates fall short of
-    /// the roofline: a bounded round that finds its answer among them never
-    /// compiles this one, and a round that does not reaches it still.
+    /// For a kernel this crate did not write and cannot prioritize, such as a
+    /// routine of cubek's: a bound may end the round early at a close-enough
+    /// candidate tried before it, which leaves this one unmeasured, and a round
+    /// that does not end early reaches it.
+    ///
+    /// # Guarantees
+    ///
+    /// - The candidate joins `group` at [`CandidatePriority::LAST`] for every key.
     pub fn candidate_after(self, group: &TuneGroup<K>, tunable: Tunable<K, I, O, Id>) -> Self {
         self.at(group, tunable, |_| Some(CandidatePriority::LAST))
     }
@@ -256,6 +270,149 @@ impl<K: AutotuneKey, I: TuneInputs, O: 'static, Id: Identity> Autotune<K, I, O, 
         })
     }
 
+    /// Say what a problem costs, so a bound may end a round early at a
+    /// candidate that runs close enough to the device's peak.
+    ///
+    /// How close is the configuration's
+    /// ([`Thresholds::for_config`](cubecl::tune::Thresholds::for_config)): the
+    /// roofline time `roofline` states, divided by the configured fraction of
+    /// peak, plus the device's launch overhead, is the time limit under which a
+    /// candidate may end the round. At `full` there is no limit. The peaks are
+    /// cubecl's own probes, cached per runtime and hardware.
+    ///
+    /// Without this, only the groups' patience ends a round early.
+    ///
+    /// The same statement makes the round **read cold**. A problem whose bytes
+    /// fit the device's last-level cache would otherwise be measured from it —
+    /// a tuner samples one candidate several times over the same operands,
+    /// warm-up first — and a memory-bound candidate then reads as several times
+    /// the bus and meets this very bound, so the round may end early with a
+    /// winner chosen on a read production never gets. So before every measured
+    /// sample of such a problem the autotune writes past the cache
+    /// ([`cold_read_bytes`](crate::tune::cold_read_bytes)), and the candidates
+    /// are timed the way a decode step meets them: after every other weight of
+    /// the model.
+    ///
+    /// # Guarantees
+    ///
+    /// - It gives the set one bounds generator, replacing any it held, which reads the configured
+    ///   [`Thresholds`](cubecl::tune::Thresholds) each time it states bounds, and states the
+    ///   bounds of the roofline `roofline` gives for the key and inputs: the compute bound, the
+    ///   memory bound or both, as its [`Ceiling`](crate::tune::Ceiling) names, with the device's
+    ///   launch overhead.
+    /// - It gives the set one evictor, replacing any it held, which reads
+    ///   [`cold_read_bytes`](crate::tune::cold_read_bytes) of scratch through the device's caches
+    ///   ([`touch`](crate::tune::touch)) where the problem's bytes, as `roofline` states them, are
+    ///   fewer, and does nothing otherwise.
+    pub fn bounded<F>(self, roofline: F) -> Self
+    where
+        F: for<'a> Fn(&K, &<I as TuneInputs>::At<'a>) -> Roofline + Send + Sync + 'static,
+    {
+        let roofline = Arc::new(roofline);
+        Self {
+            set: self
+                .set
+                .with_bounds(Arc::new(Bounded(roofline.clone())))
+                .with_evictor(Arc::new(ReadCold(roofline))),
+            ..self
+        }
+    }
+
+    /// The cold read of [`bounded`](Self::bounded) without its bounds, for an autotune whose
+    /// candidates can be timed at **zero**.
+    ///
+    /// A zero clears any time limit, so a bound may end the round early at such a candidate and
+    /// persist it as the winner. It reads cold for the reason [`bounded`](Self::bounded) gives.
+    ///
+    /// # Guarantees
+    ///
+    /// - It gives the set the evictor [`bounded`](Self::bounded) gives it, replacing any it held.
+    /// - It registers no bounds generator.
+    pub fn read_cold<F>(self, roofline: F) -> Self
+    where
+        F: for<'a> Fn(&K, &<I as TuneInputs>::At<'a>) -> Roofline + Send + Sync + 'static,
+    {
+        Self {
+            set: self
+                .set
+                .with_evictor(Arc::new(ReadCold(Arc::new(roofline)))),
+            ..self
+        }
+    }
+
+    /// Add the candidate that answers a key every group declined — and that a
+    /// file taking every group out of the autotune still reaches, because a plan
+    /// cubecl cannot fill is a panic rather than an empty result.
+    pub fn floor(self, tunable: Tunable<K, I, O, Id>) -> Self {
+        let tunable = tunable.group(&self.floor, GroupLayout::within_group);
+        Self {
+            set: self.set.with(tunable),
+            ..self
+        }
+    }
+
+    /// The set, closed with the candidate that names the group layout.
+    ///
+    /// # Guarantees
+    ///
+    /// - It adds one candidate, in a group at [`GroupPriority::UNPLANNED`], whose name carries
+    ///   every registered group with its priority in registration order, the groups ending alone,
+    ///   the inputs [`measured_on`](Self::measured_on) names, and the patience where there is one.
+    /// - The candidate returns an error whenever it runs.
+    pub fn finish(self) -> TunableSet<K, I, O, Id> {
+        let unplanned = ordered_group(
+            "group-layout",
+            GroupPriority::UNPLANNED.get(),
+            self.layout.patience,
+            BoundReach::Batch,
+        );
+        self.set.with(
+            Id::named(&self.layout.to_string(), |_| {
+                Err::<O, String>("the group layout is a name, not a kernel".to_string())
+            })
+            .group(&unplanned, GroupLayout::within_group),
+        )
+    }
+}
+
+impl<K: AutotuneKey, I: TuneInputs, O: 'static, Id: Identity> Autotune<K, I, O, Id> {
+    fn with_set(set: TunableSet<K, I, O, Id>, measured: Option<&'static str>) -> Self {
+        let layout = GroupLayout {
+            groups: Vec::new(),
+            ending_alone: Vec::new(),
+            measured,
+            patience: Patience::for_level(&CubeClRuntimeConfig::get().autotune.level),
+        };
+        Self {
+            set,
+            floor: ordered_group(
+                "floor",
+                GroupPriority::FALLBACK.get(),
+                layout.patience,
+                BoundReach::Batch,
+            ),
+            layout,
+        }
+    }
+
+    /// Register the group `name` at `priority`, named in the layout as one its bound ends alone
+    /// where `reach` is [`BoundReach::Group`], and take the handle its candidates join.
+    fn register(
+        &mut self,
+        name: &'static str,
+        priority: GroupPriority,
+        reach: BoundReach,
+    ) -> TuneGroup<K> {
+        self.layout.groups.push((name, priority));
+        match reach {
+            BoundReach::Group => self.layout.ending_alone.push(name),
+            BoundReach::Batch => {
+                // A group whose bound ends the whole batch is named by its name and priority alone.
+            }
+        }
+        ordered_group(name, priority.get(), self.layout.patience, reach)
+    }
+
     /// Every candidate of the list in `group`, run by `run`, placed per key by [`super::priority_of`],
     /// and made a tunable by `tunable` around its launch.
     fn listed<C, Run>(
@@ -300,154 +457,26 @@ impl<K: AutotuneKey, I: TuneInputs, O: 'static, Id: Identity> Autotune<K, I, O, 
             ..self
         }
     }
-
-    /// Say what a problem costs, so a round can stop at the first candidate
-    /// that runs close enough to the device's peak.
-    ///
-    /// How close is the configured autotune level's
-    /// (`Thresholds::for_level`): the roofline time `roofline` states,
-    /// divided by the level's fraction of peak, is the time under which a
-    /// candidate ends the round. At `full` every candidate is measured. The
-    /// peaks are cubecl's own probes, cached per device.
-    ///
-    /// Without this, a group's order decides nothing: every candidate of it is
-    /// compiled and the fastest wins, which is a priority's cost with none of
-    /// its return.
-    ///
-    /// The same statement makes the round **read cold**. A problem whose bytes
-    /// fit the device's last-level cache would otherwise be measured from it —
-    /// a tuner samples one candidate several times over the same operands,
-    /// warm-up first — and a memory-bound candidate then reads as several times
-    /// the bus, meets this very bound on the first candidate tried, and ends
-    /// the round with a winner chosen on a read production never gets. So
-    /// before every measured sample of such a problem the autotune writes past the
-    /// cache ([`cold_read_bytes`](crate::tune::cold_read_bytes)), and the candidates are timed the way a decode
-    /// step meets them: after every other weight of the model.
-    pub fn bounded<F>(self, roofline: F) -> Self
-    where
-        F: for<'a> Fn(&K, &<I as TuneInputs>::At<'a>) -> Roofline + Send + Sync + 'static,
-    {
-        let roofline = Arc::new(roofline);
-        Self {
-            set: self
-                .set
-                .with_bounds(Arc::new(Bounded(roofline.clone())))
-                .with_evictor(Arc::new(ReadCold(roofline))),
-            ..self
-        }
-    }
-
-    /// The cold read of [`bounded`](Self::bounded) without the early stop.
-    ///
-    /// A round that ends at the first candidate under the limit is only sound
-    /// while every candidate's time is real. A candidate timed at **zero**
-    /// clears any limit, so the round stops at it and persists that candidate
-    /// with the rest unmeasured; the attention autotunes have met such a
-    /// candidate. The limit is not what fails, the reading is.
-    ///
-    /// So the stop waits until a zero cannot be reported as a time. The cold
-    /// read stays, because that reason is untouched: a problem inside the
-    /// last-level cache is otherwise measured from it, and production reads it
-    /// after every other weight of the model.
-    pub fn read_cold<F>(self, roofline: F) -> Self
-    where
-        F: for<'a> Fn(&K, &<I as TuneInputs>::At<'a>) -> Roofline + Send + Sync + 'static,
-    {
-        Self {
-            set: self
-                .set
-                .with_evictor(Arc::new(ReadCold(Arc::new(roofline)))),
-            ..self
-        }
-    }
-
-    /// Add the candidate that answers a key every group declined — and that a
-    /// file taking every group out of the autotune still reaches, because a plan
-    /// cubecl cannot fill is a panic rather than an empty result.
-    pub fn floor(self, tunable: Tunable<K, I, O, Id>) -> Self {
-        let tunable = tunable.group(&self.floor, GroupLayout::within_group);
-        Self {
-            set: self.set.with(tunable),
-            ..self
-        }
-    }
-
-    /// The set, closed with the candidate that names the group layout.
-    ///
-    /// cubecl invalidates a persisted tuning cache by checksumming its
-    /// candidates' **names**, and a cached winner is an *index* into the
-    /// candidate list. A configuration that reorders the groups moves
-    /// neither, so without this candidate the file's whole purpose fails
-    /// silently: a developer demotes a group, restarts, and every key tuned
-    /// before the edit goes on launching the winner measured under the old
-    /// order. Writing the layout into a name is what makes the edit reach the
-    /// cache.
-    ///
-    /// The candidate sits in a group cubecl never plans (the `GroupPriority`
-    /// below every planned one), so it costs a string and no measurement.
-    pub fn finish(self) -> TunableSet<K, I, O, Id> {
-        let unplanned = self
-            .layout
-            .priority_group("group-layout", GroupPriority::UNPLANNED);
-        self.set.with(
-            Id::named(&self.layout.to_string(), |_| {
-                Err::<O, String>("the group layout is a name, not a kernel".to_string())
-            })
-            .group(&unplanned, GroupLayout::within_group),
-        )
-    }
 }
 
 /// An autotune's groups as a file can name them, and what its candidates are measured on: what the
 /// candidate naming the layout is named by ([`Autotune::finish`]), as one name.
 struct GroupLayout {
-    /// Every group a file can name, in the order the family registered them.
-    groups: Vec<(&'static str, GroupPriority)>,
+    /// Every group a file can name, in the order the family registered them (Arrival Usage).
+    pub groups: Vec<(&'static str, GroupPriority)>,
     /// The groups whose bound ends them alone, in the order the family registered them
     /// (Arrival Usage).
-    ending_alone: Vec<&'static str>,
+    pub ending_alone: Vec<&'static str>,
     /// What the candidates are measured on, where it is not a clone of the call
     /// — named in the layout tunable for the reason
     /// [`measured_on`](Autotune::measured_on) gives.
-    measured: Option<&'static str>,
+    pub measured: Option<&'static str>,
     /// When a round stops measuring each group, read from the configured level when the
     /// autotune is built ([`Patience::for_level`]); `None` races every candidate.
-    patience: Option<Patience>,
+    pub patience: Option<Patience>,
 }
 
 impl GroupLayout {
-    /// A group at a fixed priority, whatever the key. Ordered: its candidates'
-    /// priorities say what to try first, and the layout's patience how far down that
-    /// order the round goes.
-    fn priority_group<K: AutotuneKey>(&self, name: &str, priority: GroupPriority) -> TuneGroup<K> {
-        let priority = priority.get();
-        TuneGroup::ordered(
-            name,
-            move |_key| priority,
-            OrderedSettings {
-                patience: self.patience,
-                bound_reach: BoundReach::Batch,
-            },
-        )
-    }
-
-    /// [`priority_group`](Self::priority_group), its bound ending it alone.
-    fn group_ending_alone<K: AutotuneKey>(
-        &self,
-        name: &str,
-        priority: GroupPriority,
-    ) -> TuneGroup<K> {
-        let priority = priority.get();
-        TuneGroup::ordered(
-            name,
-            move |_key| priority,
-            OrderedSettings {
-                patience: self.patience,
-                bound_reach: BoundReach::Group,
-            },
-        )
-    }
-
     /// The priority a candidate of a one-candidate group sits at — the floor's,
     /// the layout tunable's. Its group is the whole of its placement, so any
     /// priority does.

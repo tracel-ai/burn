@@ -445,13 +445,18 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
   [#6353](https://github.com/tracel-ai/burn/pull/6353),
   [#6354](https://github.com/tracel-ai/burn/pull/6354)) [@antimora](https://github.com/antimora)
 
-- Speed up Flex CPU F32 `erf`, GELU, and GELU backward on SIMD targets with hardware fused
-  multiply-add. ([#6676](https://github.com/tracel-ai/burn/pull/6676))
+- Speed up Flex CPU F32 `erf`, `tanh`, GELU, and GELU backward on SIMD targets with hardware fused
+  multiply-add. ([#6676](https://github.com/tracel-ai/burn/pull/6676),
+  [#6842](https://github.com/tracel-ai/burn/pull/6842))
   [@Kostyanikov](https://github.com/Kostyanikov)
 
 - Speed up Flex CPU `clamp` and `sign` by letting their loops vectorize, and run F32/F64 `powi`
   with integer exponents other than 0, ±1 and ±2 with SIMD, matching the scalar results bit for
   bit. ([#6351](https://github.com/tracel-ai/burn/pull/6351)) [@antimora](https://github.com/antimora)
+
+- Parallelize Flex CPU F32 transcendental SIMD operations (`exp`, `tanh`, `gelu`, `erf`, trig, and
+  related lane ops) above 64K elements instead of 4M, keeping cheap rounding and arithmetic ops at
+  4M. ([#6586](https://github.com/tracel-ai/burn/issues/6586))
 
 #### Flex tensor allocation
 
@@ -949,6 +954,14 @@ data from codes and scales already in their stored encoding, without decoding th
 - **Breaking:** `DataError` has a new `QuantizedParts` variant; an exhaustive `match` on
   `DataError` needs an arm for it.
 
+- On Flex, `transpose`, `swap_dims` and `permute` now preserve the original values and scales
+  of block-quantized tensors. `quantize` and `quantize_dynamic` also use both scales when
+  both levels cover the whole tensor.
+
+- Autodiff keeps frozen quantized weights packed between forward and backward for mixed
+  float and quantized `matmul` operations. Both passes use the backend's quantized matmul.
+  ([#6503](https://github.com/tracel-ai/burn/pull/6503))
+
 #### Random operation keys
 
 Random operations now reserve a `RandomKey` when requested, before shard, fusion, or remote queues
@@ -1256,6 +1269,11 @@ version 14).
   ([#6114](https://github.com/tracel-ai/burn/pull/6114))
 
 #### Interpolation options
+
+- Add `Interpolate3d` and `tensor::module::interpolate3d` for resizing `[N, C, D, H, W]`
+  tensors with nearest, nearest-exact or trilinear interpolation, using an output size or scale
+  factors for all three spatial dimensions. For trilinear interpolation, select `Linear` in
+  `Interpolate3dConfig` or `Bilinear` in `Interpolate3dOptions`.
 
 **Breaking:** `InterpolateMode` variants now own their coordinate transform and cubic coefficient
 `a`. `Nearest` and `NearestExact` have fixed mappings and no overrides.

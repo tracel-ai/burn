@@ -43,8 +43,7 @@ pub struct Peaks {
     pub launch_seconds: Option<f64>,
 }
 
-/// An arithmetic peak and the dtype it was measured at: the tensor-core kernel for 16-bit floats,
-/// plain arithmetic otherwise.
+/// An arithmetic peak and the dtype it was measured for.
 ///
 /// One value, because the rate means nothing without the dtype and the dtype nothing without a
 /// rate.
@@ -53,7 +52,7 @@ pub struct Peaks {
 pub struct ComputePeak {
     /// FLOP/s, at 2 per multiply-add.
     pub per_s: f64,
-    /// The dtype it was measured at, which should be the one the run computes in.
+    /// The dtype the peak was measured for, which should be the one the run computes in.
     pub dtype: FloatDType,
 }
 
@@ -110,20 +109,25 @@ pub enum PeakFinding {
 const CEILING_TOLERANCE: f64 = 0.25;
 
 impl Peaks {
-    /// Measure `device`'s peaks, the arithmetic one at `dtype`.
+    /// Measure `device`'s peaks.
     ///
     /// The probes are saturating kernels that move clocks and thermals for whatever runs after
     /// them, so measure before the run, not between its parts. The runtime keeps each value for
-    /// the process, so a second call is free. A device with no probes (one whose backend runs
-    /// none, or a runtime without timing) reports `None` for each.
-    ///
-    /// A sharded compute device of several members is probed on its lead, its first member, which
-    /// stands for every member.
+    /// the process, so a second call is free.
     ///
     /// # Assumptions
     ///
-    /// The members of a sharded compute device are one hardware, so the lead's peaks are each
-    /// member's. An uneven split hands the lead its largest shard, so no member has more to do.
+    /// The members of a sharded compute device are one hardware, so its first member's peaks are
+    /// each member's. An uneven split hands the first member its largest shard, so no member has
+    /// more to do.
+    ///
+    /// # Guarantees
+    ///
+    /// - The arithmetic peak carries `dtype`, measured on tensor cores accumulating in `f32` for
+    ///   `F16` and `BF16`, and on plain arithmetic otherwise, a `Flex32` one at `f32`.
+    /// - A sharded compute device of several members is probed on its first member only.
+    /// - A device with no probes (one whose backend runs none, or a runtime without timing)
+    ///   reports `None` for every peak.
     pub fn new(device: &burn_tensor::Device, dtype: FloatDType) -> Self {
         let lead = device
             .shard_members()
@@ -159,19 +163,13 @@ impl Peaks {
     /// - When `write_bytes_per_s > read_bytes_per_s`, both directional ceilings are cleared.
     pub fn trusted(self) -> Self {
         let cleaned = self.cleaned();
-        let trusted = match cleaned.rejected_compute().is_some() {
-            true => Self {
-                flops: None,
-                ..cleaned
-            },
-            false => cleaned,
-        };
-        let trusted = match trusted.rejected_fp4_compute().is_some() {
-            true => Self {
-                block_scaled_fp4_flops_per_s: None,
-                ..trusted
-            },
-            false => trusted,
+        let trusted = Self {
+            flops: unless_rejected(cleaned.flops, cleaned.rejected_compute()),
+            block_scaled_fp4_flops_per_s: unless_rejected(
+                cleaned.block_scaled_fp4_flops_per_s,
+                cleaned.rejected_fp4_compute(),
+            ),
+            ..cleaned
         };
         // Both directions go together: they are scored as a pair, so keeping the believable
         // half of an impossible pair would divide one direction by a reading and the other
@@ -231,18 +229,14 @@ impl Peaks {
     }
     /// The arithmetic peak, when it is too low to believe.
     fn rejected_compute(self) -> Option<PeakFinding> {
-        let compute = self.flops?.per_s;
-        let memory = self.copy_bytes_per_s?;
-        (compute < memory).then_some(PeakFinding::ImpossibleCompute {
-            flops_per_s: compute,
-        })
+        rejected_ceiling(self.flops.map(|peak| peak.per_s), self.copy_bytes_per_s)
+            .map(|flops_per_s| PeakFinding::ImpossibleCompute { flops_per_s })
     }
 
     /// The block-scaled FP4 matrix peak, when it is too low to believe.
     fn rejected_fp4_compute(self) -> Option<PeakFinding> {
-        let fp4 = self.block_scaled_fp4_flops_per_s?;
-        let memory = self.copy_bytes_per_s?;
-        (fp4 < memory).then_some(PeakFinding::ImpossibleFp4Compute { flops_per_s: fp4 })
+        rejected_ceiling(self.block_scaled_fp4_flops_per_s, self.copy_bytes_per_s)
+            .map(|flops_per_s| PeakFinding::ImpossibleFp4Compute { flops_per_s })
     }
 
     /// The read and write ceilings, when they cannot both be true.
@@ -304,6 +298,19 @@ fn block_scaled_fp4_key() -> PeakKey {
         value: QuantValue::E2M1,
         accumulator: FloatDType::F32.into(),
     }
+}
+
+/// `rate`, a compute ceiling in FLOP/s, when it falls below `copy`, the copy bandwidth in bytes/s;
+/// `None` when either reading is missing.
+fn rejected_ceiling(rate: Option<f64>, copy: Option<f64>) -> Option<f64> {
+    let rate = rate?;
+    let copy = copy?;
+    (rate < copy).then_some(rate)
+}
+
+/// `reading`, or `None` where `rejection` found it impossible.
+fn unless_rejected<T>(reading: Option<T>, rejection: Option<PeakFinding>) -> Option<T> {
+    reading.filter(|_| rejection.is_none())
 }
 
 /// Return `rate` when it is finite and strictly positive.
@@ -553,6 +560,36 @@ mod tests {
             vec![PeakFinding::ImpossibleFp4Compute { flops_per_s: 4.5e9 }]
         );
         assert_eq!(broken.trusted().block_scaled_fp4_flops_per_s, None);
+    }
+
+    /// Each compute peak is judged against the copy bandwidth on its own, so dropping one keeps
+    /// the other.
+    #[test]
+    fn each_compute_peak_is_dropped_on_its_own() {
+        let low_flops = Peaks {
+            copy_bytes_per_s: Some(166.1e9),
+            flops: Some(ComputePeak {
+                per_s: 4.5e9,
+                dtype: FloatDType::F16,
+            }),
+            block_scaled_fp4_flops_per_s: Some(1600.0e12),
+            ..Peaks::default()
+        };
+        let trusted = low_flops.trusted();
+        assert_eq!(trusted.flops, None);
+        assert_eq!(trusted.block_scaled_fp4_flops_per_s, Some(1600.0e12));
+
+        let low_fp4 = Peaks {
+            flops: Some(ComputePeak {
+                per_s: 49.3e12,
+                dtype: FloatDType::F16,
+            }),
+            block_scaled_fp4_flops_per_s: Some(4.5e9),
+            ..low_flops
+        };
+        let trusted = low_fp4.trusted();
+        assert_eq!(trusted.flops.map(|flops| flops.per_s), Some(49.3e12));
+        assert_eq!(trusted.block_scaled_fp4_flops_per_s, None);
     }
 
     #[test]

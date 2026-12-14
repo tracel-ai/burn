@@ -17,13 +17,14 @@ use crate::{
     },
     optim::{FusedOperation, elemwise::ElemwiseRunner},
 };
-use burn_backend::cubecl::dtype_to_storage_type;
+use burn_backend::DType;
+use burn_backend::cubecl::{dtype_to_elem_type, dtype_to_storage_type};
 use burn_fusion::stream::Context;
 use burn_ir::ReduceDimOpIr;
 use cubecl::{
-    bytes::Bytes,
     client::Client,
     prelude::TensorBinding,
+    std::tensor::TensorHandle,
     tile::{Geometry, launch::Decline},
 };
 use cubek::microkernel::reduce::ReduceOperation;
@@ -458,7 +459,7 @@ fn reduce_workspace(
     ReduceWorkspace {
         partials: client.empty(at_least_one(bytes.partials_bytes)),
         partial_indices: client.empty(at_least_one(bytes.partial_indices_bytes)),
-        arrivals: client.create(Bytes::from_elems(vec![0u32; counters])),
+        arrivals: TensorHandle::zeros(client, [counters], dtype_to_elem_type(DType::U32)).handle,
     }
 }
 
