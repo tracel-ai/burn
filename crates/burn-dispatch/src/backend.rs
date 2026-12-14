@@ -989,7 +989,7 @@ mod autodiff_context_tests {
         assert_eq!(product.dtype(), DType::QFloat(scheme));
         let result = product.tensor();
         assert_enabled_float(&result, strategy);
-        assert!(!Dispatch::float_is_require_grad(&result));
+        assert!(!Dispatch::is_tracked(&result));
     }
 
     #[test]
