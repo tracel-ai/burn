@@ -250,7 +250,8 @@ fn run_backend_tests(
                 ],
                 args.release,
             ),
-            None,
+            // The debug training pipeline can exceed Rust's default thread stack.
+            (!args.release).then(|| [("RUST_MIN_STACK", "8388608")].into()),
             None,
             "Flex/CPU transfer tests",
         );

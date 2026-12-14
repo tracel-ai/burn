@@ -3,23 +3,24 @@
 
 use core::num::NonZeroUsize;
 
-use super::{kept_arrivals, launch_tuned};
+use super::launch_tuned;
 use crate::tune::GroupPriority;
 use crate::{
-    CubeBackend,
+    CubeBackend, CubeDevice,
     kernel::cast,
     ops::{expand, numeric::full_device_dtype, swap_dims},
     tensor::CubeTensor,
 };
 use burn_backend::ops::{AttentionCache, AttentionModuleOptions, CausalAlignment};
 use burn_backend::{DType, Shape, cubecl::dtype_to_storage_type};
+use cubecl::client::Client;
 use cubecl::features::TypeUsage;
 use cubecl::prelude::InputScalar;
-use cubek::attention::kernels::select::problem::QueryPositions;
-use cubek::attention::kernels::{
-    AttentionScoring, AttentionTensors, AttentionTuneInputs, AttentionVisibility, QueryPlacement,
-    ScoreScale,
+use cubecl::std::tensor::TensorHandle;
+use cubek::attention::{
+    AttentionScoring, AttentionTensors, AttentionVisibility, QueryPlacement, ScoreScale,
 };
+use cubek::std::tensor::PlainTensor;
 
 /// Whether the tile routines take `query`, `key` and `value` as operands: one element, which they
 /// are verified on and the device runs, and query heads that split evenly over the key heads.
@@ -38,14 +39,14 @@ pub(crate) fn routines_take(query: &CubeTensor, key: &CubeTensor, value: &CubeTe
     elements && grouped
 }
 
-/// How `options` score an attention whose query heads are `head_dim` wide: the keys a query sees,
+/// How `options` score an attention: the keys a query sees,
 /// placed by their window and causal alignment, and the scale, standard where they give none.
-pub(crate) fn scoring(options: &AttentionModuleOptions, head_dim: usize) -> AttentionScoring {
+pub(crate) fn scoring(options: &AttentionModuleOptions) -> AttentionScoring {
     AttentionScoring {
         visibility: visibility(options),
         scale: match options.scale {
             Some(scale) => ScoreScale::Custom(scale as f32),
-            None => ScoreScale::standard(head_dim),
+            None => ScoreScale::Standard,
         },
     }
 }
@@ -105,10 +106,31 @@ pub fn forward_serves(
         && visibility_serves(options, query.meta.shape()[2], key.meta.shape()[2])
 }
 
+/// Allocates a contiguous `[batch, seq_q, heads, value_dim]` output buffer and its `PlainTensor`
+/// view for tile-DSL attention routines.
+pub(crate) fn allocate_output(
+    client: &Client,
+    shape: [usize; 4],
+    dtype: DType,
+) -> (TensorHandle, PlainTensor) {
+    PlainTensor::empty_contiguous(client, shape.into(), dtype_to_storage_type(dtype))
+}
+
+/// Views a `[batch, seq_q, heads, value_dim]` routine output as Burn's `[batch, heads, seq_q,
+/// value_dim]` without copying.
+pub(crate) fn output_to_bhqd(
+    out: TensorHandle,
+    client: Client,
+    device: CubeDevice,
+    dtype: DType,
+) -> CubeTensor {
+    let out = CubeTensor::new(client, out.handle, *out.metadata, device, dtype);
+    swap_dims(out, 1, 2)
+}
+
 /// Executes attention through the autotune over cubek's tile-DSL routines, over a key/value
 /// `cache` when one is given. Without one, every position of `key` and `value` is attended; with
-/// one, each sequence attends its first `lengths[b]` positions, a single query among the routines
-/// that serve one, counting in at counters kept for its device and stream.
+/// one, each sequence attends its first `lengths[b]` positions.
 ///
 /// # Panics
 ///
@@ -126,78 +148,93 @@ pub fn attention_autotune(
         "the tile-DSL attention takes no softcap"
     );
     let (client, device, dtype) = (query.client.clone(), query.device.clone(), query.dtype);
-    let [batch, heads, seq_q, head_dim] = query.meta.shape().dims::<4>();
+    let [batch, heads, seq_q, _] = query.meta.shape().dims::<4>();
+    let keep_arrivals = cache.is_some() && seq_q == 1;
     let seq_kv = key.meta.shape()[2];
-    let positions = QueryPositions::of(seq_q);
-    let scoring = scoring(&options, head_dim);
-    let (query, key, value) = (query.plain(), key.plain(), value.plain());
-    let inputs = match cache {
-        Some(AttentionCache {
-            lengths,
-            pages,
-            depth,
-        }) => {
-            assert!(
-                mask.is_none(),
-                "the tile-DSL attention takes no mask over a cache"
-            );
-            let arrivals = matches!(positions, QueryPositions::One)
-                .then(|| kept_arrivals(&client, &device, batch * heads));
-            AttentionTuneInputs::new(
-                &client,
-                query,
-                key,
-                value,
-                pages.map(|pages| cast(pages, DType::U32).plain()),
-                cast(lengths, DType::U32).plain(),
-                depth,
-                arrivals.map(CubeTensor::plain),
-                scoring,
-            )
-            .unwrap_or_else(|why| {
-                panic!("no tile-DSL attention routine serves this cache: {why:?}")
-            })
-        }
-        None => {
-            let lengths = full_device_dtype(
-                client.clone(),
-                Shape::new([batch]),
-                device.clone(),
-                InputScalar::new(seq_kv as u32, dtype_to_storage_type(DType::U32)),
-                DType::U32,
-            );
-            AttentionTuneInputs::new(
-                &client,
-                query,
-                key,
-                value,
-                None,
-                lengths.plain(),
-                // burn's key and value are the call's own, every position attended.
-                seq_kv,
-                None,
-                scoring,
-            )
-            .unwrap_or_else(|why| {
-                panic!("no tile-DSL attention routine serves these operands: {why:?}")
-            })
-        }
+    let value_dim = value.meta.shape()[3];
+    let scoring = scoring(&options);
+    let (out, out_view) = allocate_output(&client, [batch, seq_q, heads, value_dim], dtype);
+    let operands = (query.plain(), key.plain(), value.plain());
+    let (tensors, depth) = match cache {
+        Some(cache) => cached_tensors(&client, operands, cache, mask.is_some(), scoring, out_view),
+        None => uncached_tensors(&client, &device, operands, batch, seq_kv, scoring, out_view),
     };
     // A mask broadcast over the batch or the heads is read at stride zero there, never copied.
-    let inputs = match mask {
-        Some(mask) => {
-            let scores = Shape::new([batch, heads, seq_q, seq_kv]);
-            inputs
-                .with_mask(expand(mask, scores).plain())
-                .unwrap_or_else(|why| {
-                    panic!("no tile-DSL attention routine serves this mask: {why:?}")
-                })
-        }
-        None => inputs,
+    let tensors = match mask {
+        Some(mask) => attach_mask(tensors, mask, Shape::new([batch, heads, seq_q, seq_kv])),
+        None => tensors,
     };
-    let out = launch_tuned(positions, &device, inputs, GroupPriority::DEFAULT);
-    // The routines write `[b, q, h, dv]`, a token's heads adjacent; burn's attention is
-    // `[b, h, q, dv]`, viewed without a copy.
-    let out = CubeTensor::new(client, out.handle, *out.metadata, device, dtype);
-    swap_dims(out, 1, 2)
+    launch_tuned(
+        &device,
+        tensors,
+        depth,
+        GroupPriority::DEFAULT,
+        keep_arrivals,
+    );
+    output_to_bhqd(out, client, device, dtype)
+}
+
+fn cached_tensors(
+    client: &Client,
+    (query, key, value): (PlainTensor, PlainTensor, PlainTensor),
+    cache: AttentionCache<CubeBackend>,
+    has_mask: bool,
+    scoring: AttentionScoring,
+    out_view: PlainTensor,
+) -> (AttentionTensors, usize) {
+    assert!(
+        !has_mask,
+        "the tile-DSL attention takes no mask over a cache"
+    );
+    let lengths = cast(cache.lengths, DType::U32).plain();
+    let tensors = match cache.pages {
+        Some(pages) => AttentionTensors::paged(
+            client,
+            query,
+            key,
+            value,
+            cast(pages, DType::U32).plain(),
+            lengths,
+            scoring,
+            out_view,
+        ),
+        None => AttentionTensors::new(client, query, key, value, lengths, scoring, out_view),
+    }
+    .unwrap_or_else(|why| panic!("no tile-DSL attention routine serves this cache: {why:?}"));
+    (tensors, cache.depth)
+}
+
+fn uncached_tensors(
+    client: &Client,
+    device: &CubeDevice,
+    (query, key, value): (PlainTensor, PlainTensor, PlainTensor),
+    batch: usize,
+    seq_kv: usize,
+    scoring: AttentionScoring,
+    out_view: PlainTensor,
+) -> (AttentionTensors, usize) {
+    let lengths = full_device_dtype(
+        client.clone(),
+        Shape::new([batch]),
+        device.clone(),
+        InputScalar::new(seq_kv as u32, dtype_to_storage_type(DType::U32)),
+        DType::U32,
+    );
+    let tensors = AttentionTensors::new(
+        client,
+        query,
+        key,
+        value,
+        lengths.plain(),
+        scoring,
+        out_view,
+    )
+    .unwrap_or_else(|why| panic!("no tile-DSL attention routine serves these operands: {why:?}"));
+    (tensors, seq_kv)
+}
+
+fn attach_mask(tensors: AttentionTensors, mask: CubeTensor, scores: Shape) -> AttentionTensors {
+    tensors
+        .with_mask(expand(mask, scores).plain())
+        .unwrap_or_else(|why| panic!("no tile-DSL attention routine serves this mask: {why:?}"))
 }
