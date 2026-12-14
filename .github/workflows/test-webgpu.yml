@@ -20,15 +20,9 @@ jobs:
         working-directory: examples/mnist-inference-web
     steps:
       - uses: actions/checkout@v7
-      - uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
       - uses: taiki-e/install-action@wasm-pack
-      - name: Install software Vulkan adapter and Wasm target
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers
-          rustup target add wasm32-unknown-unknown
+      - name: Install Wasm target
+        run: rustup target add wasm32-unknown-unknown
       - name: Build Flex and WebGPU versions of the same model
         run: |
           for backend in flex wgpu; do
@@ -36,4 +30,9 @@ jobs:
               --no-default-features --features "$backend" --locked
           done
       - name: Compare WebGPU inference with Flex
-        run: deno test --unstable-webgpu --allow-read=pkg webgpu_test.js
+        run: |
+          npm install --no-save --ignore-scripts playwright-core@1.56.1
+          python3 -m http.server 8000 --bind 127.0.0.1 &
+          trap 'kill $!' EXIT
+          curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:8000/pkg/ >/dev/null
+          node --test webgpu.test.mjs
