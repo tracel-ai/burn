@@ -4,7 +4,7 @@
 
 use crate::tune::{
     Arithmetic, Autotune, CandidateIdentity, CandidatePriority, Ceiling, GroupPriority, Identity,
-    Predictor, Roofline, TuneCandidate,
+    MatrixLists, Predictor, Roofline, TuneCandidate,
 };
 use cubecl::client::Client;
 use cubecl::throughput::{CmmaDims, MemoryAccess, ThroughputKey};
@@ -15,8 +15,8 @@ use cubek::convolution::kernels::tiled::{
     ConvRoutineKind, ConvTensors, CubeStagedConvCandidate, CubeStagedConvPrepared,
     CubeStagedConvSettings, CubeStagedConvTuneKey,
 };
+use cubek::std::Hardware;
 use cubek::std::routine::{ROUTINE_LISTS_NO_SETTING, first_served};
-use cubek::std::{Hardware, Instructions, manual_mma};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
@@ -141,11 +141,7 @@ impl TuneCandidate for TileConvTuneCandidate {
     /// launch before compiling anything.
     fn priority(&self, key: &CubeStagedConvTuneKey) -> CandidatePriority {
         let hw = self.predictor.hardware();
-        let arithmetic = Arithmetic {
-            vector: ThroughputKey::compute(None, key.lhs, key.sum),
-            matrix: instruction(key, hw)
-                .map(|dims| ThroughputKey::compute(Some(dims), key.lhs, key.sum)),
-        };
+        let arithmetic = Arithmetic::contraction(hw, key.lhs, key.rhs, key.sum);
         self.predictor
             .priority_of(self.candidate.estimate(key), arithmetic)
     }
@@ -158,20 +154,7 @@ impl TuneCandidate for TileConvTuneCandidate {
 /// The largest matrix instruction `hw` offers at `key`'s elements accumulating in the key's sum,
 /// or `None` where it offers none.
 fn instruction(key: &CubeStagedConvTuneKey, hw: &Hardware) -> Option<CmmaDims> {
-    hw.properties
-        .features
-        .matmul
-        .cmma
-        .iter()
-        .copied()
-        .chain(manual_mma(hw))
-        .for_triple(key.lhs, key.rhs, key.sum)
-        .largest()
-        .map(|shape| CmmaDims {
-            m: shape.m as usize,
-            n: shape.n as usize,
-            k: shape.k as usize,
-        })
+    MatrixLists::CooperativeAndManual.largest_instruction(hw, key.lhs, key.rhs, key.sum)
 }
 
 /// The bound `key`'s convolution has on `hw`: the largest instruction the device offers at the
@@ -184,8 +167,9 @@ fn ceiling(key: &CubeStagedConvTuneKey, hw: &Hardware) -> Ceiling {
     }
 }
 
-/// The autotune over `list` on `predictor`'s device: every listed setting, a round stopping at the first within
-/// reach of the bound the convolution has, and [`launch_floor`] where none serves.
+/// The autotune over `list` on `predictor`'s device: every listed setting, in a round its bound may
+/// end early at a candidate close enough to the convolution's roofline, and [`launch_floor`] where
+/// none serves.
 fn candidates(list: Arc<[CubeStagedConvCandidate]>, predictor: Predictor) -> TileConvTunables {
     let hw = predictor.hardware().clone();
     let keyed = hw.clone();

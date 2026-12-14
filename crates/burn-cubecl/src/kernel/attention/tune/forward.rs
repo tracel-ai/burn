@@ -538,7 +538,7 @@ mod tests {
                 zeros(cache),
                 zeros(cache),
                 None,
-                PlainTensor::of_u32s(&client, &[1], &[queries as u32]),
+                PlainTensor::from_u32s(&client, &[1], &[queries as u32]),
                 queries,
                 None,
                 AttentionScoring::standard(visibility, head_dim),

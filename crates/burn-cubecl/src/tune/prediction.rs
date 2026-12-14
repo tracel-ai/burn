@@ -23,18 +23,18 @@
 //! direction's plateau, re-reads at the cache level that serves them, a matrix instruction at
 //! the tile its type is measured at.
 
-use super::{CandidatePriority, WorkerLimits};
+use super::{CandidatePriority, MatrixLists, PRODUCT_ACCUMULATOR, WorkerLimits};
 use core::time::Duration;
 use cubecl::client::Client;
-use cubecl::ir::{ElemType, FloatKind};
+use cubecl::ir::ElemType;
 use cubecl::std::throughput::{
     compute_bound, measure_cache_read, measure_launch_overhead, measure_shared_read, memory_bound,
 };
-use cubecl::throughput::{CmmaDims, MemoryAccess, ResourceBound, ThroughputKey};
+use cubecl::throughput::{MemoryAccess, ResourceBound, ThroughputKey};
 use cubecl::tile::stage::Pipelining;
 use cubecl::tune::Work;
+use cubek::std::Hardware;
 use cubek::std::microkernel::{ArithmeticInstruction, GlobalStream, KernelEstimate, UnitWork};
-use cubek::std::{Hardware, Instructions, manual_mma};
 
 /// The instructions a family's kernels compute on: what their arithmetic is measured against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,33 +54,34 @@ impl Arithmetic {
         }
     }
 
-    /// The arithmetic of a product of `element`s accumulated in `f32` on `hw`: plain arithmetic
-    /// in `f32`, and the largest matrix instruction the device offers for it, where it offers
-    /// one — a cooperative one or one a plane issues by hand ([`manual_mma`]), both of which a
-    /// routine states as matrix work.
+    /// The arithmetic of a product of `element`s on `hw`. A manual instruction
+    /// ([`manual_mma`](cubek::std::manual_mma)) counts as a cooperative one does: a routine states
+    /// both as matrix work.
     ///
     /// The instruction says whether the family has a matrix rate; cubecl reads that rate at the
     /// instruction it measures the element's matrix unit at, whatever tile this one names.
+    ///
+    /// # Guarantees
+    ///
+    /// - `vector` is plain arithmetic in `f32`, whatever `element` is.
+    /// - `matrix` names the largest matrix instruction for `element` by `element` into `f32` among
+    ///   `hw`'s cooperative ones and the manual ones [`manual_mma`](cubek::std::manual_mma) lists,
+    ///   and is `None` where there is none.
     pub fn product(hw: &Hardware, element: ElemType) -> Self {
-        let accumulate = ElemType::Float(FloatKind::F32);
-        let matrix = hw
-            .properties
-            .features
-            .matmul
-            .cmma
-            .iter()
-            .copied()
-            .chain(manual_mma(hw))
-            .for_triple(element, element, accumulate)
-            .largest()
-            .map(|instruction| CmmaDims {
-                m: instruction.m as usize,
-                n: instruction.n as usize,
-                k: instruction.k as usize,
-            });
+        Self::contraction(hw, element, element, PRODUCT_ACCUMULATOR)
+    }
+}
+
+impl Arithmetic {
+    /// The arithmetic of a contraction of `lhs` by `rhs` accumulated in `acc` on `hw`: plain
+    /// arithmetic in `acc`, and the largest matrix instruction for the three among `hw`'s
+    /// cooperative ones and the manual ones [`manual_mma`](cubek::std::manual_mma) lists, where
+    /// there is one.
+    pub(crate) fn contraction(hw: &Hardware, lhs: ElemType, rhs: ElemType, acc: ElemType) -> Self {
+        let matrix = MatrixLists::CooperativeAndManual.largest_instruction(hw, lhs, rhs, acc);
         Self {
-            vector: ThroughputKey::compute(None, element, accumulate),
-            matrix: matrix.map(|dims| ThroughputKey::compute(Some(dims), element, accumulate)),
+            vector: ThroughputKey::compute(None, lhs, acc),
+            matrix: matrix.map(|dims| ThroughputKey::compute(Some(dims), lhs, acc)),
         }
     }
 }
@@ -479,6 +480,9 @@ fn transacted_bytes(streams: &[GlobalStream], transaction: usize) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cubecl::features::MmaConfig;
+    use cubecl::ir::FloatKind;
+    use cubecl::throughput::{CmmaDims, ComputeCmmaConfig, ThroughputMode};
     use cubecl::tile::launch::{CopyEngine, MoveFill};
     use cubek::std::devices;
     use cubek::std::microkernel::{CubeFootprint, CubeStaging, UnitWork};
@@ -891,5 +895,74 @@ mod tests {
             bytes: 200,
         };
         assert_close(peaks.floor_of(demand).unwrap(), Duration::from_nanos(305));
+    }
+
+    const BF16: ElemType = ElemType::Float(FloatKind::BF16);
+    const E4M3: ElemType = ElemType::Float(FloatKind::E4M3);
+    const E2M1: ElemType = ElemType::Float(FloatKind::E2M1);
+
+    /// A device offering `bf16` products in its cooperative list, and `e4m3` and unscaled `e2m1`
+    /// ones only among its matrix intrinsics (`mma`).
+    fn fp8_and_fp4_under_mma_only() -> Hardware {
+        let bf16 = MmaConfig {
+            a_type: BF16,
+            b_type: BF16,
+            cd_type: ElemType::Float(FloatKind::F32),
+            m: 16,
+            n: 16,
+            k: 16,
+        };
+        let e4m3 = MmaConfig {
+            a_type: E4M3,
+            b_type: E4M3,
+            n: 8,
+            k: 32,
+            ..bf16
+        };
+        let e2m1 = MmaConfig {
+            a_type: E2M1,
+            b_type: E2M1,
+            ..e4m3
+        };
+        devices::offering_mma(
+            devices::offering_cmma(devices::h100(), [bf16]),
+            [e4m3, e2m1],
+        )
+    }
+
+    #[test]
+    fn a_products_plain_arithmetic_is_in_f32_whatever_its_element() {
+        let hw = fp8_and_fp4_under_mma_only();
+        let plain_f32 = ThroughputKey {
+            mode: ThroughputMode::ComputeDirect {
+                dtype: ElemType::Float(FloatKind::F32),
+            },
+        };
+        assert_eq!(Arithmetic::product(&hw, BF16).vector, plain_f32);
+        assert_eq!(Arithmetic::product(&hw, E4M3).vector, plain_f32);
+    }
+
+    /// An instruction only the manual list offers is the product's, accumulating in `f32`.
+    #[test]
+    fn a_product_names_a_manual_instruction_into_f32() {
+        let hw = fp8_and_fp4_under_mma_only();
+        let manual = ThroughputKey {
+            mode: ThroughputMode::ComputeCmma {
+                dtype: E4M3,
+                config: ComputeCmmaConfig {
+                    accumulator_type: ElemType::Float(FloatKind::F32),
+                    cmma_dims: CmmaDims { m: 16, n: 8, k: 32 },
+                },
+            },
+        };
+        assert_eq!(Arithmetic::product(&hw, E4M3).matrix, Some(manual));
+    }
+
+    /// cubek's `manual_mma` drops an unscaled `e2m1` instruction, which means nothing without
+    /// the scale of its block, so a product of `e2m1` names none.
+    #[test]
+    fn a_product_names_no_unscaled_e2m1_instruction() {
+        let hw = fp8_and_fp4_under_mma_only();
+        assert_eq!(Arithmetic::product(&hw, E2M1).matrix, None);
     }
 }
