@@ -34,7 +34,7 @@ portable-atomic = { workspace = true }
 
 [dev-dependencies]
 # Test-only dependency; omit it from the published package.
-burn-flex = { path = "../burn-flex", default-features = false }
+burn-flex = { path = "../burn-flex", default-features = false, features = ["std"] }
 
 [package.metadata.docs.rs]
 features = ["default"]

@@ -22,7 +22,7 @@ mod backend;
 use backend::*;
 use burn_tensor::{
     Bytes, ComputeEnvironment, Device, EnvironmentBundle, EnvironmentError, EnvironmentSummary,
-    PruneOptions, RecordPruning, TensorData,
+    PruneOptions, RecordPruning, TensorData, TunePruning,
 };
 use serial_test::serial;
 
@@ -270,6 +270,82 @@ fn a_prune_keeping_the_records_removes_none() {
     assert!(pruned.records.kept > 0, "{pruned:?}");
 }
 
+/// The tunes a build's work used, saved alone, hold no kernel, and an
+/// environment they are brought into runs that work by them: it measures none.
+#[test]
+#[serial]
+fn used_tunes_brought_into_an_environment_are_loaded_rather_than_measured() {
+    use burn_tensor::ProcessMode;
+
+    let device = device();
+    let shape = [61, 19, 37];
+    let (measured, _) = built(&device, "tunes-measured", shape);
+
+    let brought = ComputeEnvironment::new(&device, "tunes-brought").unwrap();
+    brought
+        .merge_bundle(measured.save_used_tunes().unwrap())
+        .unwrap();
+    let held = brought.summary().unwrap();
+    let previous = brought.activate(&device).unwrap();
+    let counted = device.mode(ProcessMode::Execute).unwrap();
+    let product = product_of_ones(&device, shape).into_data();
+    let autotune = counted.close().unwrap().autotune;
+    previous.activate(&device).unwrap();
+
+    assert!(held.tunes > 0, "{held:?}");
+    assert_eq!(held.kernels, 0, "{held:?}");
+    assert_eq!(autotune.measured, 0, "{autotune:?}");
+    assert_eq!(autotune.loaded, held.tunes, "{autotune:?}");
+    assert_product_of_ones(product, shape, &device);
+}
+
+/// A save of the tunes the work used is refused, rather than saved empty, in
+/// an environment the work never ran in.
+#[test]
+#[serial]
+fn a_save_of_the_used_tunes_where_the_work_used_none_is_refused() {
+    let device = device();
+    let idle = ComputeEnvironment::new(&device, "tunes-none").unwrap();
+
+    let saved = idle.save_used_tunes();
+
+    assert!(
+        matches!(saved, Err(EnvironmentError::NoTunesUsed { .. })),
+        "{saved:?}"
+    );
+}
+
+/// A prune keeping the used tunes removes those of the environment's tables
+/// the work did not use, and keeps those it did.
+#[test]
+#[serial]
+fn a_prune_keeping_the_used_tunes_removes_the_others() {
+    let device = device();
+    let shape = [73, 13, 43];
+    let (used, _) = built(&device, "tunes-used", shape);
+    let (unused, _) = built(&device, "tunes-unused", [257, 129, 513]);
+
+    let pruned = ComputeEnvironment::new(&device, "tunes-pruned").unwrap();
+    pruned
+        .merge_bundle(used.save_used_tunes().unwrap())
+        .unwrap();
+    pruned
+        .merge_bundle(unused.save_used_tunes().unwrap())
+        .unwrap();
+    let held = pruned.summary().unwrap().tunes;
+    let previous = pruned.activate(&device).unwrap();
+    product_of_ones(&device, shape).into_data();
+    let tunes = pruned
+        .prune(PruneOptions::new().tunes(TunePruning::KeepUsed))
+        .unwrap()
+        .tunes;
+    previous.activate(&device).unwrap();
+
+    assert!(tunes.kept > 0, "{tunes:?}");
+    assert!(tunes.removed > 0, "{tunes:?}");
+    assert_eq!(tunes.kept + tunes.removed, held, "{tunes:?}");
+}
+
 /// An environment is counted as it stands, without saving it: empty when
 /// created, then holding what the work compiled and tuned, active or not.
 #[test]
@@ -284,7 +360,7 @@ fn an_environment_is_counted_as_it_stands() {
     let summary = counted.summary().unwrap();
     previous.activate(&device).unwrap();
 
-    assert!(summary.autotune_answers > 0, "{summary:?}");
+    assert!(summary.tunes > 0, "{summary:?}");
     assert!(summary.records > 0, "{summary:?}");
     match KernelStorage::new() {
         KernelStorage::Kept => assert!(summary.kernels > 0, "{summary:?}"),

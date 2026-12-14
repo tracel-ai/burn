@@ -61,6 +61,9 @@ macro_rules! reduce_ops {
     ($name:ident, float => int, $ops:expr) => {
         $crate::reduce_ops!(@impl $name, ReduceDimOpIr, get_float_tensor, register_int_tensor, |input, desc| $ops(input, desc.axis, desc.accumulator_len, desc.out.dtype.into()));
     };
+    ($name:ident, int => int, $ops:expr) => {
+        $crate::reduce_ops!(@impl $name, ReduceDimOpIr, get_int_tensor, register_int_tensor, |input, desc| $ops(input, desc.axis, desc.accumulator_len, desc.out.dtype.into()));
+    };
     ($name:ident, int, $ops:expr) => {
         $crate::reduce_ops!(@impl $name, ReduceDimOpIr, get_int_tensor, register_int_tensor, |input, desc| $ops(input, desc.axis, desc.accumulator_len));
     };

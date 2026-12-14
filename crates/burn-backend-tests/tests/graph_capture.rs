@@ -181,31 +181,56 @@ mod cube {
         assert_eq!(inplace_alias_count(), captured);
     }
 
-    /// A closure that grows the memory pool inside the capture window cannot be
-    /// recorded, since every replay must reuse the buffers prepared before it:
-    /// the graph falls back to re-running the closure and says why. A backend
-    /// without graph support fails at the start instead, so the assertions hold
-    /// there too.
+    /// A rejected capture reports the error and returns the output of the eager rerun.
     #[test]
     #[serial]
     fn capture_reports_why_it_falls_back() {
         let device = Device::default();
         let mut runs = 0;
-
-        // Each run asks for a size no earlier run allocated, so the planning runs
-        // never settle and the recorded run allocates otherwise than the last one.
-        // The output the graph hands back then comes from a run that executed.
         let graph = burn_tensor::capture(&device, || {
             runs += 1;
-            TestTensor::<1>::ones([786_433 * runs], &device)
+            // WGPU rejects the host write during recording. Native graphs that can
+            // record the write reject the output whose size differs from the plan.
+            TestTensor::<1>::from_data(vec![runs as f32; 1024 * runs].as_slice(), &device)
         });
 
         assert!(!graph.is_hardware());
         assert!(graph.capture_error().is_some());
-        let output = graph.output().clone();
-        let ones = TestTensor::<1>::ones(output.shape(), &device);
-        output
-            .into_data()
-            .assert_approx_eq::<FloatElem>(&ones.into_data(), Tolerance::default());
+        let output = graph.output().try_to_vec_as::<f32>().unwrap();
+        drop(graph);
+        assert_eq!(output, vec![runs as f32; 1024 * runs]);
+    }
+
+    /// Calling `Transaction::execute_async` submits the readback before returning its future, so
+    /// later replays overwriting the graph's output buffer do not alter earlier unpolled reads.
+    #[test]
+    #[serial]
+    fn a_transaction_async_read_submits_before_the_next_replay() {
+        let device = Device::default();
+        let input = std::cell::RefCell::new(TestTensor::<1>::zeros([4], &device));
+        let mut graph = burn_tensor::capture(&device, || input.borrow().clone().mul_scalar(2.0));
+
+        let mut reads = Vec::new();
+        for value in [1.0f32, 2.0, 3.0, 4.0] {
+            input
+                .borrow_mut()
+                .inplace(|tensor| tensor.mul_scalar(0.0).add_scalar(value));
+            // Safety: `input` outlives `graph`, and all refreshes, replays, and read submissions
+            // run sequentially on this thread.
+            let out = unsafe { graph.replay() }.clone();
+            let tx_read = burn_tensor::Transaction::default()
+                .register(out)
+                .execute_async();
+            reads.push((value * 2.0, tx_read));
+        }
+
+        for (expected, tx_read) in reads {
+            let [tx_data] = burn_tensor::read_sync(tx_read)
+                .unwrap()
+                .try_into()
+                .expect("one registered tensor");
+            let expected = TestTensor::<1>::full([4], expected, &device).into_data();
+            tx_data.assert_approx_eq::<FloatElem>(&expected, Tolerance::default());
+        }
     }
 }

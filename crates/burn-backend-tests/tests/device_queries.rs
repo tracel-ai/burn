@@ -85,6 +85,35 @@ fn the_memory_report_holds_a_live_tensor() {
     core::mem::drop(kept);
 }
 
+/// A cleanup gives back what a tensor held once it is dropped, even while its drop waits behind
+/// work still queued on its stream: no sync comes first.
+#[test]
+fn a_cleanup_gives_back_a_tensor_dropped_behind_queued_work() {
+    let device = Device::default();
+    device.sync().unwrap();
+    device.memory_cleanup();
+    let before = device
+        .measure_memory()
+        .expect("the allocator reports")
+        .usage;
+
+    let dropped = TestTensor::<2>::ones([2048, 2048], &device) * 2.0;
+    device.sync().unwrap();
+    let queued = TestTensor::<1>::ones([16], &device) * 3.0;
+    core::mem::drop(dropped);
+    device.memory_cleanup();
+    let after = device
+        .measure_memory()
+        .expect("the allocator reports")
+        .usage;
+
+    assert!(
+        after.bytes_reserved < before.bytes_reserved + 2048 * 2048 * 4,
+        "{before:?} then {after:?}"
+    );
+    core::mem::drop(queued);
+}
+
 /// A cubecl device states what it can do: who it is, and what its kernels compile for. A
 /// remote device states its server's device, without the card.
 #[cfg(feature = "cube")]
@@ -100,6 +129,22 @@ fn a_cubecl_device_states_its_capabilities() {
     #[cfg(feature = "remote")]
     if let burn_dispatch::DispatchDevice::Remote(_) = device.as_dispatch() {
         assert_eq!(capabilities.properties.identity.physical, None);
+    }
+}
+
+/// A cubecl device names the one hardware its measurements hold for, as its own client does. A
+/// remote device names its server's.
+#[cfg(feature = "cube")]
+#[test]
+fn a_cubecl_device_names_its_hardware() {
+    let device = Device::default();
+
+    let hardware = device.hardware_identities();
+
+    assert_eq!(hardware.len(), 1, "{hardware:?}");
+    assert!(!hardware[0].is_empty());
+    if let burn_dispatch::DispatchDevice::Cube(local) = device.as_dispatch() {
+        assert_eq!(hardware[0], local.client().hardware_identity().to_string());
     }
 }
 

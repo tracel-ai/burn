@@ -3,7 +3,7 @@
 mod common;
 
 use burn_flex::Flex;
-use burn_ir::BackendIr;
+use burn_ir::IrBackend;
 use burn_remote::{
     BURN_REMOTE_ALPN,
     server::{AllowAll, AuthorizationRequest, BackendServer, PeerAuthorizer, ServeError},
@@ -48,7 +48,7 @@ fn host_dialed_from(client: &Endpoint, server: impl Into<EndpointAddr>) -> Remot
     RemoteHost::iroh(IrohHost::new(server).with_endpoint(client.clone()))
 }
 
-fn spawn_router<B: BackendIr>(
+fn spawn_router<B: IrBackend>(
     endpoint: Endpoint,
     authorizer: impl PeerAuthorizer,
     probe: TelemetryProbe,

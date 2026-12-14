@@ -15,7 +15,7 @@ use burn_std::environment::EnvironmentError as StorageError;
 
 pub use burn_std::environment::{
     BuildStamp, EnvironmentBundle, EnvironmentId, EnvironmentOrigin, EnvironmentSummary,
-    PruneOptions, PruneTally, Pruned, RecordPruning, SaveOptions,
+    PruneOptions, PruneTally, Pruned, RecordPruning, SaveOptions, SavedContent, TunePruning,
 };
 
 /// Why a compute environment could not be created, activated or saved.

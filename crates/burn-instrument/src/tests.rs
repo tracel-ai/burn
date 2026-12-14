@@ -44,6 +44,7 @@ impl Mixer {
             read: x as u64 * 6,
             write: x as u64 * 2,
             flops: 4,
+            fp4_flops: 0,
         }
     }
 
@@ -53,19 +54,21 @@ impl Mixer {
             read: *x as u64 * 3,
             write: *x as u64,
             flops: 2,
+            fp4_flops: 0,
         }
     }
 
     /// The floor of mixing `x`, of which the lead of a sharded compute device does half.
     fn shared_bounds(&self, x: &u32) -> Bounds {
-        let x = match crate::pricing_lead() {
-            true => *x as u64 / 2,
-            false => *x as u64,
+        let x = match crate::bounds_scope() {
+            crate::BoundsScope::Lead => *x as u64 / 2,
+            crate::BoundsScope::Whole => *x as u64,
         };
         Bounds {
             read: x * 4,
             write: x * 2,
             flops: 2,
+            fp4_flops: 0,
         }
     }
 
@@ -115,6 +118,7 @@ impl Mixer {
         read: 5,
         write: 1,
         flops: 0,
+        fp4_flops: 0,
     };
 
     /// Consumes the component: a bare-path floor is handed `&self`, so pricing it leaves
@@ -173,6 +177,7 @@ impl Mixer {
             read: rows.len() as u64 * 4,
             write: 0,
             flops: 0,
+            fp4_flops: 0,
         }
     }
 
@@ -294,6 +299,7 @@ fn a_parameter_named_as_the_label_binding_is_still_the_floor() {
                 read: 5,
                 write: 0,
                 flops: 0,
+                fp4_flops: 0,
             },
         );
     });
@@ -321,6 +327,7 @@ fn a_floor_can_be_a_value_named_by_a_path() {
         read: 2,
         write: 2,
         flops: 0,
+        fp4_flops: 0,
     };
     let seen = entered(|| {
         mixer.decline(7);
@@ -396,33 +403,33 @@ fn the_leads_pricing_run_prices_its_share_with_the_same_bounds() {
 
 #[test]
 fn the_leads_share_ends_with_the_bounds_it_priced() {
-    let mut after = true;
+    let mut after = crate::BoundsScope::Lead;
     entered_at_lead(|| {
         Mixer { scale: 3 }.split(8);
-        after = crate::pricing_lead();
+        after = crate::bounds_scope();
     });
 
-    assert!(!after);
+    assert_eq!(after, crate::BoundsScope::Whole);
 }
 
 #[test]
-fn a_lead_pricing_inside_another_leaves_the_enclosing_one_priced() {
-    let enclosing = crate::price_at_lead(|| {
-        crate::price_at_lead(|| ());
-        crate::pricing_lead()
+fn a_lead_scope_inside_another_leaves_the_enclosing_one_in_scope() {
+    let enclosing = crate::bounds_at_lead(|| {
+        crate::bounds_at_lead(|| ());
+        crate::bounds_scope()
     });
 
-    assert!(enclosing);
+    assert_eq!(enclosing, crate::BoundsScope::Lead);
 }
 
 #[test]
-fn a_lead_pricing_inside_another_keeps_what_the_enclosing_one_asked() {
-    let lead = crate::Observing.price_lead();
-    crate::pricing_lead();
+fn a_lead_scope_inside_another_keeps_what_the_enclosing_one_asked() {
+    let lead = crate::Observing.lead_scope();
+    crate::bounds_scope();
 
-    crate::price_at_lead(|| ());
+    crate::bounds_at_lead(|| ());
 
-    assert!(lead.priced(Some(Bounds::default())).is_some());
+    assert!(lead.floor(Some(Bounds::default())).is_some());
 }
 
 #[test]

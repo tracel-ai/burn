@@ -70,7 +70,7 @@ impl StateSink {
 ///
 /// Tensors are taken (removed) by name so the same source can feed several parameters in turn;
 /// scalars are looked up by name and left in place.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct StateSource {
     tensors: BTreeMap<String, TensorData>,
     scalars: BTreeMap<String, Scalar>,
@@ -88,6 +88,25 @@ impl StateSource {
     /// Register a tensor under its full `name`.
     pub fn insert_tensor(&mut self, name: String, data: TensorData) {
         self.tensors.insert(name, data);
+    }
+
+    pub(crate) fn insert_scalar(&mut self, name: String, value: Scalar) {
+        self.scalars.insert(name, value);
+    }
+
+    pub(crate) fn to_sink(&self) -> StateSink {
+        StateSink {
+            tensors: self
+                .tensors
+                .iter()
+                .map(|(name, data)| (name.clone(), data.clone()))
+                .collect(),
+            scalars: self
+                .scalars
+                .iter()
+                .map(|(name, value)| (name.clone(), *value))
+                .collect(),
+        }
     }
 
     /// Take the tensor named `{prefix}.{leaf}`, if present.

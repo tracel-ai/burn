@@ -6,6 +6,7 @@ use burn_backend::DType;
 use burn_backend::cubecl::dtype_to_storage_type;
 use cubecl::tile::{Dimension, launch::Decline};
 use cubek::matmul::kernels::tensor::{PlainTensor, StoredTensor};
+use cubek::std::Hardware;
 
 impl CubeTensor {
     /// This tensor bound as its values, at the element they are stored in.
@@ -22,20 +23,21 @@ impl CubeTensor {
     /// For a quantized tensor, what [`StoredTensor::of_quantized`] declines.
     pub fn stored(self, dimensions: [Dimension; 2]) -> Result<StoredTensor, Decline> {
         let DType::QFloat(scheme) = self.dtype else {
-            return Ok(StoredTensor::Plain(self.plain()));
+            return Ok(StoredTensor::plain(self.plain()));
         };
         let block_scales = self
             .scales()
             .expect("a quantized tensor holds its scales")
             .plain();
-        let global = self.global().map(CubeTensor::plain);
+        let coarser = self.coarser().map(CubeTensor::plain);
         let client = self.client.clone();
         StoredTensor::of_quantized(
             &client,
+            &Hardware::from_client(&client),
             self.stored_binding(),
             scheme,
             block_scales,
-            global,
+            coarser,
             dimensions,
         )
     }
@@ -47,10 +49,10 @@ mod tests {
     use burn_backend::{
         DType, TensorData,
         ops::QTensorOps,
-        quantization::{QuantScheme, QuantValue, ScaleDtype},
+        quantization::{BlockScale, QuantScheme, QuantValue, ScaleDtype},
     };
     use cubecl::quant::scheme::QuantStore;
-    use cubek::matmul::kernels::tensor::StoredTensor;
+    use cubek::matmul::kernels::tensor::StoredRead;
     use cubek::std::matmul_dimensions::{K, N};
 
     use crate::{
@@ -70,14 +72,19 @@ mod tests {
         let embedding: CubeTensor = from_data(TensorData::new(values, [n, k]), &device);
         let scheme = QuantScheme::default()
             .with_value(QuantValue::E2M1)
-            .per_block([16], ScaleDtype::UE4M3)
-            .per_tensor(ScaleDtype::F32)
+            .with_levels([
+                BlockScale::per_block([16], ScaleDtype::UE4M3),
+                BlockScale::per_tensor(ScaleDtype::F32),
+            ])
             .with_store(QuantStore::PackedU32(0));
         let head = swap_dims(CubeBackend::quantize_dynamic(embedding, &scheme), 0, 1);
 
         let stored = head.stored([K, N]);
         assert!(
-            matches!(stored, Ok(StoredTensor::Packed(_))),
+            matches!(
+                stored.as_ref().map(|stored| stored.read()),
+                Ok(StoredRead::Blocks(_))
+            ),
             "a transposed packed matrix is read packed, got {stored:?}"
         );
     }
@@ -100,8 +107,10 @@ mod tests {
         let values: Vec<f32> = (0..n * k).map(|i| (i % 29) as f32 / 29. - 0.5).collect();
         let scheme = QuantScheme::default()
             .with_value(QuantValue::E2M1)
-            .per_block([16], ScaleDtype::UE4M3)
-            .per_tensor(ScaleDtype::F32)
+            .with_levels([
+                BlockScale::per_block([16], ScaleDtype::UE4M3),
+                BlockScale::per_tensor(ScaleDtype::F32),
+            ])
             .with_store(QuantStore::PackedU32(0));
         // As a checkpoint holds a projection, `[n, k]` packed along `k`, served as `[k, n]`.
         let weight = from_data(TensorData::new(values, [n, k]), &device);
@@ -126,7 +135,10 @@ mod tests {
 
         let stored = tiled.clone().stored([K, N]);
         assert!(
-            matches!(stored, Ok(StoredTensor::Packed(_))),
+            matches!(
+                stored.as_ref().map(|stored| stored.read()),
+                Ok(StoredRead::Blocks(_))
+            ),
             "a packed matrix in tile order is read packed, got {stored:?}"
         );
 
@@ -139,6 +151,7 @@ mod tests {
             let out = CubeBackend::q_matmul(
                 TensorPrimitive::Float(input.clone()),
                 TensorPrimitive::QFloat(weight),
+                FloatDType::BF16.into(),
             );
             let TensorPrimitive::Float(out) = out else {
                 unreachable!("a product against a float input is float")
@@ -161,9 +174,11 @@ mod tests {
         use burn_backend::ops::FloatTensorOps;
         use burn_std::FloatDType;
         use cubecl::ir::{ElemType, FloatKind};
-        use cubek::matmul::kernels::{MatmulTensors, create_key};
+        use cubek::matmul::kernels::{
+            MatmulKey, MatmulReading, MatmulTensors, OperandLayout, OperandMetadata,
+        };
         use cubek::matmul::tiled::storage::{StoredValues, stored_tile};
-        use cubek::microkernel::matmul::MatmulOperand;
+        use cubek::microkernel::matmul::{MatmulDestination, MatmulOperand};
         use cubek::std::Hardware;
         use cubek::std::matmul_dimensions::M;
 
@@ -173,8 +188,10 @@ mod tests {
         let values: Vec<f32> = (0..n * k).map(|i| (i % 29) as f32 / 29. - 0.5).collect();
         let scheme = QuantScheme::default()
             .with_value(QuantValue::E2M1)
-            .per_block([16], ScaleDtype::UE4M3)
-            .per_tensor(ScaleDtype::F32)
+            .with_levels([
+                BlockScale::per_block([16], ScaleDtype::UE4M3),
+                BlockScale::per_tensor(ScaleDtype::F32),
+            ])
             .with_store(QuantStore::PackedU32(0));
         let weight = from_data(TensorData::new(values, [n, k]), &device);
         let rows = swap_dims(CubeBackend::quantize_dynamic(weight, &scheme), 0, 1);
@@ -211,15 +228,32 @@ mod tests {
                 .clone()
                 .stored([K, N])
                 .expect("the weight is read packed");
-            let key = create_key(
+            let key = MatmulKey::from_metadata(
                 activation,
-                (&input.meta, lhs.kind()),
-                (&weight.meta, rhs.kind()),
+                OperandMetadata {
+                    meta: &input.meta,
+                    kind: lhs.kind(),
+                    elem: lhs.logical_elem(),
+                    start_bytes: lhs.values().start_bytes(),
+                },
+                OperandMetadata {
+                    meta: &weight.meta,
+                    kind: rhs.kind(),
+                    elem: rhs.logical_elem(),
+                    start_bytes: rhs.values().start_bytes(),
+                },
+                OperandLayout::Along(N),
+                None,
+                0,
+                MatmulDestination::Buffer,
+                MatmulReading::AsStored,
+                false,
+                None,
             );
             let stated = MatmulTensors::written_in(&input.client, lhs, rhs, activation)
                 .expect("a product of a float and a packed input")
                 .problem();
-            assert_eq!(key.packed_problem(&hw), Some(stated), "{key:?}");
+            assert_eq!(key.to_problem(&hw), Some(stated), "{key:?}");
         }
     }
 
@@ -228,7 +262,10 @@ mod tests {
     mod tile_order {
         use burn_backend::cubecl::dtype_to_storage_type;
         use burn_backend::{DType, quantization::QParamTensor};
-        use burn_std::{Metadata, Shape, quantization::QParams};
+        use burn_std::{
+            Metadata, Shape,
+            quantization::{QParams, inner_level},
+        };
         use cubecl::server::Handle;
         use cubecl::tile::kind::Field;
         use cubek::matmul::tiled::storage;
@@ -308,7 +345,7 @@ mod tests {
                             DType::U32,
                         ),
                         &tile_order::scales_dimensions(N),
-                        Field::of_scale(scheme.finest().dtype),
+                        Field::of_scale(inner_level(&scheme).dtype),
                         storage,
                     );
                     let bytes =
@@ -325,7 +362,7 @@ mod tests {
                     blocks * n,
                 ),
             };
-            let global = weight.global();
+            let global = weight.coarser();
 
             let align = |bytes: usize| {
                 bytes.next_multiple_of(client.properties().memory.alignment as usize)
@@ -375,7 +412,7 @@ mod tests {
                     metadata: scales_metadata,
                     dtype: DType::U8,
                 },
-                global: global.map(|_| QParamTensor {
+                coarser: global.map(|_| QParamTensor {
                     offset_start: global_at,
                     offset_end: 0,
                     metadata: Metadata::new(Shape::new([1]), vec![1]),

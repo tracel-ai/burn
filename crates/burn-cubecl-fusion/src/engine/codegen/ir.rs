@@ -155,6 +155,7 @@ pub enum FuseOp {
     Exp(UnaryFuseArgs),
     Log(UnaryFuseArgs),
     Log1p(UnaryFuseArgs),
+    Expm1(UnaryFuseArgs),
     Cos(UnaryFuseArgs),
     Sin(UnaryFuseArgs),
     Tanh(UnaryFuseArgs),
@@ -214,6 +215,12 @@ pub enum FuseOp {
     Powi(BinaryFuseArgs),
     IsNan(UnaryFuseArgs),
     BoolOr(BinaryFuseArgs),
+    Arange {
+        start: FuseArg,
+        step: FuseArg,
+        out: FuseArg,
+    },
+    Sign(UnaryFuseArgs),
 }
 
 impl Display for FuseOp {
@@ -227,10 +234,13 @@ impl Display for FuseOp {
             FuseOp::Powi(args) => write!(f, "{} = powi({}, {})", args.out, args.lhs, args.rhs),
             FuseOp::IsNan(args) => write!(f, "{} = is_nan({})", args.out, args.input),
             FuseOp::BoolOr(args) => write!(f, "{} = {} || {}", args.out, args.lhs, args.rhs),
+            FuseOp::Arange { start, step, out } => write!(f, "{out} = arange({start}, {step})"),
+            FuseOp::Sign(args) => write!(f, "{} = sign({})", args.out, args.input),
             FuseOp::Abs(args) => write!(f, "{} = abs({})", args.out, args.input),
             FuseOp::Exp(args) => write!(f, "{} = exp({})", args.out, args.input),
             FuseOp::Log(args) => write!(f, "{} = log({})", args.out, args.input),
             FuseOp::Log1p(args) => write!(f, "{} = log1p({})", args.out, args.input),
+            FuseOp::Expm1(args) => write!(f, "{} = expm1({})", args.out, args.input),
             FuseOp::Cos(args) => write!(f, "{} = cos({})", args.out, args.input),
             FuseOp::Sin(args) => write!(f, "{} = sin({})", args.out, args.input),
             FuseOp::Tanh(args) => write!(f, "{} = tanh({})", args.out, args.input),
@@ -341,10 +351,11 @@ impl FuseOp {
             FuseOp::Powi(op) => op.lhs.precision().into_elem(),
             FuseOp::IsNan(op) => op.input.precision().into_elem(),
             FuseOp::BoolOr(_) => ElemType::Bool,
-            FuseOp::Abs(op) => op.out.precision().into_elem(),
+            FuseOp::Sign(op) | FuseOp::Abs(op) => op.out.precision().into_elem(),
             FuseOp::Exp(op) => op.out.precision().into_elem(),
             FuseOp::Log(op) => op.out.precision().into_elem(),
             FuseOp::Log1p(op) => op.out.precision().into_elem(),
+            FuseOp::Expm1(op) => op.out.precision().into_elem(),
             FuseOp::Cos(op) => op.out.precision().into_elem(),
             FuseOp::Sin(op) => op.out.precision().into_elem(),
             FuseOp::Tanh(op) => op.out.precision().into_elem(),
@@ -363,7 +374,9 @@ impl FuseOp {
             FuseOp::BitwiseLeftShift(op) => op.lhs.precision().into_elem(),
             FuseOp::BitwiseRightShift(op) => op.lhs.precision().into_elem(),
             FuseOp::BitwiseNot(op) => op.out.precision().into_elem(),
-            FuseOp::ConditionalAssign { out, .. } => out.precision().into_elem(),
+            FuseOp::Arange { out, .. } | FuseOp::ConditionalAssign { out, .. } => {
+                out.precision().into_elem()
+            }
             FuseOp::Gather { output, .. } => output.precision().into_elem(),
             FuseOp::Select { output, .. } => output.precision().into_elem(),
             FuseOp::Cat { output, .. } => output.precision().into_elem(),
@@ -777,11 +790,14 @@ impl FuseOp {
                 binary_fuse_args.rhs.multi_block_variable(registers);
                 binary_fuse_args.out.multi_block_variable(registers);
             }
-            FuseOp::Abs(unary_fuse_args)
+            FuseOp::Arange { out, .. } => out.multi_block_variable(registers),
+            FuseOp::Sign(unary_fuse_args)
+            | FuseOp::Abs(unary_fuse_args)
             | FuseOp::IsNan(unary_fuse_args)
             | FuseOp::Exp(unary_fuse_args)
             | FuseOp::Log(unary_fuse_args)
             | FuseOp::Log1p(unary_fuse_args)
+            | FuseOp::Expm1(unary_fuse_args)
             | FuseOp::Cos(unary_fuse_args)
             | FuseOp::Sin(unary_fuse_args)
             | FuseOp::Tanh(unary_fuse_args)
@@ -974,7 +990,14 @@ impl FuseType {
         match scheme.store {
             QuantStore::Native => match scheme.value {
                 QuantValue::Q8F | QuantValue::Q8S => Some(Self::I8),
-                QuantValue::E4M3 | QuantValue::E5M2 => None,
+                QuantValue::E4M3
+                | QuantValue::E5M2
+                | QuantValue::F32
+                | QuantValue::F16
+                | QuantValue::BF16
+                | QuantValue::Index8
+                | QuantValue::Index4
+                | QuantValue::Index2 => None,
                 QuantValue::Q4F
                 | QuantValue::Q4S
                 | QuantValue::Q2F

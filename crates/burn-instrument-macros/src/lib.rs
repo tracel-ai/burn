@@ -44,7 +44,7 @@ use proc_macro::TokenStream;
 ///   entries. The expression must preserve model state and randomness needed by the forward pass.
 ///   On a sharded compute device of several members the instrument prices a second run, at the
 ///   lead's share, where `burn::instrument::tensor_bytes` and `tensor_dims` answer for the lead's
-///   shards (see `burn::instrument::pricing_lead`).
+///   shards (see `burn::instrument::bounds_scope`).
 ///
 /// The method must take `self` (the type names the component), and with a bare-path `bounds` bind each
 /// parameter to a plain name (the path is handed them by name). It may be an inherent method, a

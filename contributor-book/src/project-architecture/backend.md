@@ -24,6 +24,11 @@ for configuration and per-tensor dtype examples.
 Do not assume every backend supports every precision. Backend kernels should handle the dtypes they
 advertise, and shared tests use the test target's `FloatElem` and `IntElem` aliases.
 
+For quantized matrix multiplication, the tensor bridge resolves the output dtype before dispatch.
+Backend implementations of `QTensorOps::q_matmul(lhs, rhs, out_dtype)` receive either a floating
+dtype for the product or `DType::QFloat(scheme)` for a quantized result. The backend can operate on
+packed inputs in either case. Router and fusion replay pass the output dtype stored in the IR.
+
 ## Operations
 
 Backend operations are associated functions taking and returning primitives. Backends may enqueue
@@ -37,7 +42,14 @@ facade names such as `Cuda` and `Wgpu` are aliases of `Cube`, not distinct exten
 Runtime dispatch uses a fixed backend catalog defined in
 `crates/burn-backend-extension/src/catalog.rs`, shared by generated and handwritten routing.
 `#[backend_extension]` extends the operations available on supported backends; it does not provide a
-mechanism for registering additional backends.
+mechanism for registering additional backends. The catalog's `External` entry routes built-in
+operations through a local `BackendRouter` to the application's `IrBackend`. Each registration
+has its own handle table. Native operations run between taking their inputs and publishing their
+outputs, so independent calls can execute concurrently. See [Plug in an external backend](https://burn.dev/books/burn/advanced/backend-extension/#plug-in-an-external-backend).
+
+Backends whose native tensor primitives retain their shape can derive `burn_ir::IrBackend` to
+convert float, integer, boolean, and quantized tensors to and from IR handles. Implement the trait
+manually when reconstructing a primitive requires the shape stored alongside its handle.
 
 ## Kernels and fusion
 

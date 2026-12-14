@@ -14,11 +14,8 @@ use cubecl::bytes::Bytes;
 use cubecl::client::Client;
 use cubecl::prelude::InputScalar;
 use cubek::reduce::{
-    ReduceError, ReduceOperation,
-    kernels::{
-        Reduce, ReduceElements, ReduceKernel, ReduceKernelHeuristic, ReduceOpStrategy,
-        ReduceTensors, ReduceWorkspace,
-    },
+    Reduce, ReduceElements, ReduceError, ReduceKernel, ReduceOperation, ReduceOutputMode,
+    ReduceStrategy, ReduceTensors, ReduceWorkspace,
 };
 
 /// The value a reduction over zero elements must produce, or `None` if there is none.
@@ -398,6 +395,15 @@ fn argsort(shape: &[usize]) -> Vec<usize> {
     indices
 }
 
+/// CubeK carries the axis length and positions of an indexed reduction in `u32`.
+fn check_indexed_axis_len(axis_len: usize) {
+    assert!(
+        u32::try_from(axis_len).is_ok(),
+        "CubeK indexed reductions support axis lengths up to {}, got {axis_len}",
+        u32::MAX
+    );
+}
+
 /// Reduce the given `axis` of the `input` tensor using the instruction `Rd` and the given [strategy](KernelReduceStrategy).
 ///
 /// Return an error if `strategy` is `Specific(strategy)` and the specified strategy is not supported by the `client`.
@@ -405,6 +411,11 @@ fn argsort(shape: &[usize]) -> Vec<usize> {
 ///
 /// If there is no error, the output is a tensor with decreasing strides
 /// where the shape of reduced dim is set to 1 but all shape are similar to the input.
+///
+/// # Panics
+///
+/// Panics when the reduction produces indices and the nonempty result requires an axis
+/// longer than `u32::MAX`.
 pub fn reduce_dim(
     input: CubeTensor,
     output_dtype: Option<DType>,
@@ -452,8 +463,18 @@ pub fn reduce_dim(
     }
 
     let device = input.device.clone();
-    let workspace = reduce_workspace(&client, &input, dim, config, elements, false);
-    let tensors = ReduceTensors::checked(
+    if config.carrier().carries_indices() {
+        check_indexed_axis_len(axis_length);
+    }
+    let workspace = reduce_workspace(
+        &client,
+        &input,
+        dim,
+        config,
+        elements,
+        ReduceOutputMode::Single,
+    );
+    let tensors = ReduceTensors::new(
         &client,
         input.binding(),
         output.clone().binding(),
@@ -476,6 +497,10 @@ pub fn reduce_dim(
 /// config is an alias of its value counterpart here, since both halves are written either
 /// way. Any other operation returns [`ReduceError::IndicesUnsupported`]. Both outputs are
 /// contiguous with the reduced `dim` set to `k` for top-k and `1` otherwise.
+///
+/// # Panics
+///
+/// Panics when the result is nonempty and the reduced axis is longer than `u32::MAX`.
 pub fn reduce_dim_with_indices(
     input: CubeTensor,
     indices_dtype: DType,
@@ -533,8 +558,16 @@ pub fn reduce_dim_with_indices(
     let client = input.client.clone();
 
     let device = input.device.clone();
-    let workspace = reduce_workspace(&client, &input, dim, config, elements, true);
-    let tensors = ReduceTensors::checked_with_indices(
+    check_indexed_axis_len(input.meta.shape[dim]);
+    let workspace = reduce_workspace(
+        &client,
+        &input,
+        dim,
+        config,
+        elements,
+        ReduceOutputMode::WithIndices,
+    );
+    let tensors = ReduceTensors::with_indices(
         &client,
         input.binding(),
         values.clone().binding(),
@@ -548,7 +581,7 @@ pub fn reduce_dim_with_indices(
 }
 
 /// The scratch cubek's reductions that split a row across cubes take for reducing `dim` of
-/// `input` by `config` in `elements`, `with_indices` where the indices go beside the values: cubek
+/// `input` by `config` in `elements`, written as `output_mode` says: cubek
 /// allocates none, so its caller does, sized for whichever kernel the strategy picks, its arrival
 /// counters zero.
 fn reduce_workspace(
@@ -557,7 +590,7 @@ fn reduce_workspace(
     dim: usize,
     config: ReduceOperation,
     elements: ReduceElements,
-    with_indices: bool,
+    output_mode: ReduceOutputMode,
 ) -> ReduceWorkspace {
     let bytes = ReduceWorkspace::bytes_for(
         client,
@@ -565,7 +598,7 @@ fn reduce_workspace(
         dim,
         config,
         elements,
-        with_indices,
+        output_mode,
     );
     // A runtime may refuse an empty allocation: every buffer holds at least one counter.
     let at_least_one = |bytes: u64| (bytes as usize).max(size_of::<u32>());
@@ -634,11 +667,9 @@ fn launch_reduce(
     tensors: ReduceTensors,
 ) -> Result<(), ReduceError> {
     match strategy {
-        KernelReduceStrategy::Unspecified => {
-            Reduce::new(ReduceOpStrategy::Heuristic(ReduceKernelHeuristic::Tile)).launch(tensors)
-        }
+        KernelReduceStrategy::Unspecified => Reduce::new(ReduceStrategy::Heuristic).launch(tensors),
         KernelReduceStrategy::Specific(kernel) => {
-            Reduce::new(ReduceOpStrategy::Specific(kernel)).launch(tensors)
+            Reduce::new(ReduceStrategy::Specific(kernel)).launch(tensors)
         }
         #[cfg(feature = "autotune")]
         KernelReduceStrategy::Autotune => {
@@ -655,5 +686,19 @@ impl Default for KernelReduceStrategy {
 
         #[cfg(not(feature = "autotune"))]
         return Self::Unspecified;
+    }
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod tests {
+    use super::check_indexed_axis_len;
+
+    #[test]
+    #[should_panic(
+        expected = "CubeK indexed reductions support axis lengths up to 4294967295, got 4294967296"
+    )]
+    fn indexed_axis_length_must_fit_u32() {
+        check_indexed_axis_len(u32::MAX as usize);
+        check_indexed_axis_len(u32::MAX as usize + 1);
     }
 }

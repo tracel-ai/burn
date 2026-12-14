@@ -2415,7 +2415,7 @@ mod tests {
     use alloc::vec;
     use burn_backend::TensorData;
     use burn_backend::ops::{FloatTensorOps, IntTensorOps};
-    use burn_std::{Shape, bf16, f16};
+    use burn_std::{IntDType, Shape, bf16, f16};
 
     use crate::strided_index::StridedIter;
     use crate::{Flex, FlexTensor, Layout};
@@ -2629,73 +2629,90 @@ mod tests {
     fn test_argmax_i32() {
         let data: Vec<i32> = vec![1, 5, 3, 2, 4];
         let tensor = FlexTensor::from_data(TensorData::new(data, [5]));
-        let result = Flex::int_argmax(tensor, 0);
+        let result = Flex::int_argmax(tensor, 0, IntDType::I32);
 
         assert_eq!(result.layout().shape().to_vec(), vec![1]);
-        let result_data = result.into_data();
-        #[cfg(target_pointer_width = "64")]
-        let values: Vec<i64> = bytemuck::cast_slice(result_data.as_bytes()).to_vec();
-        #[cfg(target_pointer_width = "32")]
-        let values: Vec<i64> = bytemuck::cast_slice::<u8, i32>(result_data.as_bytes())
-            .iter()
-            .map(|&v| v as i64)
-            .collect();
+        let values: Vec<i32> = result.into_data().try_into_vec().unwrap();
         assert_eq!(values, vec![1]);
     }
 
     // Regression tests for https://github.com/tracel-ai/burn/issues/5608:
     // `int_argmax`/`int_argmin` panicked on unsigned dtypes.
-    fn arg_indices(result: FlexTensor) -> Vec<isize> {
+    fn arg_indices(result: FlexTensor) -> Vec<i32> {
         assert_eq!(result.layout().shape().to_vec(), vec![1]);
-        bytemuck::cast_slice(result.into_data().as_bytes()).to_vec()
+        result.into_data().try_into_vec().unwrap()
     }
 
     #[test]
     fn test_argmax_u8() {
         let tensor = FlexTensor::from_data(TensorData::new(vec![1u8, 5, 3], [3]));
-        assert_eq!(arg_indices(Flex::int_argmax(tensor, 0)), vec![1]);
+        assert_eq!(
+            arg_indices(Flex::int_argmax(tensor, 0, IntDType::I32)),
+            vec![1]
+        );
     }
 
     #[test]
     fn test_argmax_u16() {
         let tensor = FlexTensor::from_data(TensorData::new(vec![1u16, 5, 3], [3]));
-        assert_eq!(arg_indices(Flex::int_argmax(tensor, 0)), vec![1]);
+        assert_eq!(
+            arg_indices(Flex::int_argmax(tensor, 0, IntDType::I32)),
+            vec![1]
+        );
     }
 
     #[test]
     fn test_argmax_u32() {
         let tensor = FlexTensor::from_data(TensorData::new(vec![1u32, 5, 3], [3]));
-        assert_eq!(arg_indices(Flex::int_argmax(tensor, 0)), vec![1]);
+        assert_eq!(
+            arg_indices(Flex::int_argmax(tensor, 0, IntDType::I32)),
+            vec![1]
+        );
     }
 
     #[test]
     fn test_argmax_u64() {
         let tensor = FlexTensor::from_data(TensorData::new(vec![1u64, 5, 3], [3]));
-        assert_eq!(arg_indices(Flex::int_argmax(tensor, 0)), vec![1]);
+        assert_eq!(
+            arg_indices(Flex::int_argmax(tensor, 0, IntDType::I32)),
+            vec![1]
+        );
     }
 
     #[test]
     fn test_argmin_u8() {
         let tensor = FlexTensor::from_data(TensorData::new(vec![3u8, 1, 2], [3]));
-        assert_eq!(arg_indices(Flex::int_argmin(tensor, 0)), vec![1]);
+        assert_eq!(
+            arg_indices(Flex::int_argmin(tensor, 0, IntDType::I32)),
+            vec![1]
+        );
     }
 
     #[test]
     fn test_argmin_u16() {
         let tensor = FlexTensor::from_data(TensorData::new(vec![3u16, 1, 2], [3]));
-        assert_eq!(arg_indices(Flex::int_argmin(tensor, 0)), vec![1]);
+        assert_eq!(
+            arg_indices(Flex::int_argmin(tensor, 0, IntDType::I32)),
+            vec![1]
+        );
     }
 
     #[test]
     fn test_argmin_u32() {
         let tensor = FlexTensor::from_data(TensorData::new(vec![3u32, 1, 2], [3]));
-        assert_eq!(arg_indices(Flex::int_argmin(tensor, 0)), vec![1]);
+        assert_eq!(
+            arg_indices(Flex::int_argmin(tensor, 0, IntDType::I32)),
+            vec![1]
+        );
     }
 
     #[test]
     fn test_argmin_u64() {
         let tensor = FlexTensor::from_data(TensorData::new(vec![3u64, 1, 2], [3]));
-        assert_eq!(arg_indices(Flex::int_argmin(tensor, 0)), vec![1]);
+        assert_eq!(
+            arg_indices(Flex::int_argmin(tensor, 0, IntDType::I32)),
+            vec![1]
+        );
     }
 
     #[test]
@@ -2789,9 +2806,9 @@ mod tests {
     #[test]
     fn test_max_dim_with_indices_u32() {
         let tensor = FlexTensor::from_data(TensorData::new(vec![5u32, 10, 3, 8], [2, 2]));
-        let (values, indices) = Flex::int_max_dim_with_indices(tensor, 1);
+        let (values, indices) = Flex::int_max_dim_with_indices(tensor, 1, IntDType::I32);
         let vals: Vec<u32> = values.into_data().try_into_vec().unwrap();
-        let idxs: Vec<isize> = bytemuck::cast_slice(indices.into_data().as_bytes()).to_vec();
+        let idxs: Vec<i32> = indices.into_data().try_into_vec().unwrap();
         assert_eq!(vals, vec![10, 8]);
         assert_eq!(idxs, vec![1, 1]);
     }

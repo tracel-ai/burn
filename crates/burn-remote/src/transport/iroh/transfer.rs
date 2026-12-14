@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use burn_backend::TensorData;
-use burn_ir::BackendIr;
+use burn_ir::IrBackend;
 use tokio::sync::{Mutex, Notify};
 
 use super::node::{RemoteNode, StreamKind};
@@ -39,14 +39,14 @@ struct ExposedTensor {
 }
 
 /// Authenticated tensor transfer service carried on independent Iroh streams.
-pub(crate) struct IrohTransfer<B: BackendIr> {
+pub(crate) struct IrohTransfer<B: IrBackend> {
     node: RemoteNode,
     exposed: Arc<Mutex<HashMap<TransferCapability, ExposedTensor>>>,
     exposed_notify: Notify,
     _backend: core::marker::PhantomData<B>,
 }
 
-impl<B: BackendIr> IrohTransfer<B> {
+impl<B: IrBackend> IrohTransfer<B> {
     pub(crate) fn new(node: RemoteNode) -> Self {
         Self {
             node,
@@ -146,7 +146,7 @@ impl<B: BackendIr> IrohTransfer<B> {
 const TRANSFER_WAIT_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(300);
 const TRANSFER_CAPABILITY_TTL: core::time::Duration = core::time::Duration::from_secs(300);
 
-impl<B: BackendIr> TensorTransfer<B> for IrohTransfer<B> {
+impl<B: IrBackend> TensorTransfer<B> for IrohTransfer<B> {
     async fn expose_data(
         &self,
         data: TensorData,

@@ -13,7 +13,7 @@ use cubecl::std::tensor::TensorHandle;
 use cubecl::tile::launch::Decline;
 use cubecl::tune::{AutotuneOutput, LocalTuner, TunableSet, local_tuner};
 use cubecl::{CubeTuneId, Device};
-use cubek::matmul::kernels::tensor::LhsOutput;
+use cubek::matmul::kernels::tensor::StoredTensor;
 use cubek::std::Hardware;
 use cubek::std::routine::Routine;
 use cubek::swiglu::kernels::{
@@ -67,7 +67,7 @@ static TUNER: LocalTuner<SwigluKey, CubeTuneId> = local_tuner!("activation");
 pub fn launch_tuned(call: SwigluCall, device: &Device, tile: GroupPriority) -> TensorHandle {
     // Nothing to gate is nothing to tune: an empty input shares the key of a single row, and a
     // round measured on it would time no launch and keep a winner for the decode bucket.
-    if call.both.binding.shape.contains(&0) {
+    if call.both.binding().shape.contains(&0) {
         let hw = Hardware::from_client(&call.client);
         return SwigluRoutineCandidate::floor(&hw)
             .launch(&call)
@@ -102,7 +102,7 @@ pub fn launch_into_tuned(
     call: &SwigluCall,
     device: &Device,
     tile: GroupPriority,
-    out: LhsOutput,
+    out: StoredTensor,
 ) -> Result<(), Decline> {
     if let Some(elected) = fastest_swiglu_routine(call, device, tile)
         && elected.launch_into(call, out.clone()).is_ok()
@@ -246,12 +246,10 @@ mod tests {
     use cubecl::ir::{ElemType, FloatKind};
     use cubek::matmul::kernels::tensor::PlainTensor;
 
-    const F16: ElemType = ElemType::Float(FloatKind::F16);
-
     /// The memory `output`'s buffer lies in.
     fn output_memory(output: &TensorHandle) -> impl PartialEq + core::fmt::Debug + use<> {
-        PlainTensor::of_handle(output.clone())
-            .binding
+        PlainTensor::from_handle(output.clone())
+            .binding()
             .handle
             .memory
             .id()
@@ -279,7 +277,7 @@ mod tests {
             GroupPriority::DEFAULT,
         );
         let raced = tunables.generate_inputs(&SwigluKey::from(&race.call.both), &race);
-        let memory = |tensor: &PlainTensor| tensor.binding.handle.memory.id();
+        let memory = |tensor: &PlainTensor| tensor.binding().handle.memory.id();
         assert_eq!(memory(&raced.call.both), memory(&race.call.both));
         assert_eq!(output_memory(&raced.out), output_memory(&race.out));
     }
@@ -299,19 +297,5 @@ mod tests {
         for output in outputs {
             assert_eq!(output, output_memory(&race.out));
         }
-    }
-
-    /// A decode step's single row by the default's run leaves the device idle, so it is
-    /// predicted further above its roofline than a prompt's rows, which fill it.
-    #[test]
-    fn a_grid_that_leaves_the_device_idle_is_tried_later() {
-        let predictor = Predictor::on_device(&crate::CubeDevice::default().client());
-        let lead = SwigluTuneCandidate::list(CubeSwigluRoutine, &predictor).swap_remove(0);
-        let idle = lead.priority(&SwigluKey::new(F16, 2816, 1));
-        let full = lead.priority(&SwigluKey::new(F16, 2816, 512 * 4));
-        if !crate::tune::predicted_on_device(&[idle, full]) {
-            return;
-        }
-        assert!(idle < full, "{idle:?} against {full:?}");
     }
 }

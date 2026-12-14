@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 
 use macerator::{
-    Mask, Scalar, Simd, VBitAnd, VBitOr, VBitXor, VCeil, VDiv, VFloor, VMul, VRoundTiesEven,
+    Mask, Scalar, Simd, VBitAnd, VBitOr, VBitXor, VCeil, VDiv, VFloor, VFma, VMul, VRoundTiesEven,
     VTrunc, Vector, vload_partial, vload_unaligned, vstore_partial, vstore_unaligned,
 };
 
@@ -675,7 +675,7 @@ fn with_sign_of<S: Simd>(mag: Vector<S, f32>, sign: Vector<S, f32>) -> Vector<S,
     (mag.reinterpret::<i32>() | sign_bit).reinterpret::<f32>()
 }
 
-// `Ln`, `Ln1p` and `erf_f32` are adapted from FreeBSD msun's `e_logf.c`,
+// `Ln`, `Ln1p` and `erf_f32_fdlibm` are adapted from FreeBSD msun's `e_logf.c`,
 // `s_log1pf.c` and `s_erff.c`, by way of the `libm` crate, under this notice:
 //
 // ====================================================
@@ -838,6 +838,84 @@ impl LaneOp<f32> for Tanh {
     }
 }
 
+/// `erf(x)` for f32 lanes. Use the two-region approximation when the SIMD
+/// backend can evaluate its polynomials with hardware fused multiply-adds.
+#[inline(always)]
+pub fn erf_f32<S: Simd>(x: Vector<S, f32>) -> Vector<S, f32> {
+    if <f32 as VFma>::is_accelerated::<S>() {
+        erf_f32_fma(x)
+    } else {
+        erf_f32_fdlibm(x)
+    }
+}
+
+/// Evaluate a polynomial with one rounding per Horner step.
+#[inline(always)]
+fn horner_fma<S: Simd, const N: usize>(x: Vector<S, f32>, c: [f32; N]) -> Vector<S, f32> {
+    let mut p = c[0].splat::<S>();
+    for &ci in &c[1..] {
+        p = p.fma(x, ci.splat());
+    }
+    p
+}
+
+#[allow(clippy::excessive_precision)]
+#[inline(always)]
+fn erf_f32_fma<S: Simd>(x: Vector<S, f32>) -> Vector<S, f32> {
+    let one = 1.0f32.splat::<S>();
+    let four = 4.0f32.splat::<S>();
+    let a = x.abs().min(four);
+
+    // Below 1, approximate erf(a)/a with a relative-error Chebyshev fit in a².
+    // Center the polynomial at a² = 1/2 and split off 1 so the final FMA adds
+    // the correction to a with a single rounding.
+    let t = a.fma(a, (-0.5f32).splat());
+    let p = horner_fma(
+        t,
+        [
+            7.847259126321465e-05,
+            -0.0005654011585132497,
+            0.003480323775869223,
+            -0.01828335917353135,
+            0.07940997855337642,
+            -0.28107219437963593,
+            -0.03453126119196662,
+        ],
+    );
+    let small = a.fma(p, a);
+
+    // On [1, 4], N(a) / D(a) is a rational fit to erfc(a) for absolute error.
+    // Write N(a) as N(4) + (4 - a) * Q(3 - a) to avoid cancellation near
+    // saturation. Above 4, erf(a) already rounds to 1.
+    let q = horner_fma(
+        3.0f32.splat::<S>() - a,
+        [
+            0.0003453634386736286,
+            0.0010998982751019681,
+            0.0017842692228910077,
+            0.0017825130248852862,
+            0.0010476378572154177,
+            0.00028309029177077101,
+        ],
+    );
+    let num = (four - a).fma(q, 1.4835696624094e-06f32.splat());
+    let den = horner_fma(
+        a - one,
+        [
+            0.028360336554163174,
+            0.04506657165509326,
+            0.17163533508577447,
+            0.27360722390920605,
+            0.6504408638039056,
+            0.5431072565662445,
+            1.0,
+        ],
+    );
+    let y = a.lt(one).select(small, one - num / den);
+    let is_nan = !x.le(x);
+    is_nan.select(x, with_sign_of(y, x))
+}
+
 /// `erf(x)` for f32 lanes, on fdlibm's rational approximations. Above
 /// `|x| = 1.25` erf is `1 - erfc`, and erfc is below 0.08 there, so its
 /// `e^(-x^2)` factor is taken with one [`exp_f32`] instead of fdlibm's
@@ -845,7 +923,7 @@ impl LaneOp<f32> for Tanh {
 /// passes through.
 #[allow(clippy::excessive_precision)]
 #[inline(always)]
-pub fn erf_f32<S: Simd>(x: Vector<S, f32>) -> Vector<S, f32> {
+fn erf_f32_fdlibm<S: Simd>(x: Vector<S, f32>) -> Vector<S, f32> {
     let a = x.abs();
     let one = 1.0f32.splat::<S>();
 
@@ -2898,7 +2976,8 @@ mod tests {
 
     #[test]
     fn erf_f32_within_1_ulp_of_libm() {
-        let input = odd_grid();
+        let mut input = odd_grid();
+        input.push(f32::from_bits(0x3f7d_814c)); // Sensitive to unfused polynomial evaluation.
         let out = map_to_vec(&input, Erf);
         for (&x, &y) in input.iter().zip(&out) {
             let expected = libm::erff(x);
@@ -2909,6 +2988,31 @@ mod tests {
         }
 
         check_odd_saturating_specials(Erf);
+    }
+
+    fn assert_erf_nondecreasing(input: [f32; 2]) {
+        let output = map_to_vec(&input, Erf);
+        assert!(
+            output[0] <= output[1],
+            "erf decreased at {input:?}: {output:?}"
+        );
+    }
+
+    #[test]
+    fn erf_f32_is_monotone_in_the_lower_polynomial() {
+        let x = f32::from_bits(0x3f72_78d7);
+        assert_erf_nondecreasing([x, x.next_up()]);
+    }
+
+    #[test]
+    fn erf_f32_is_monotone_across_one() {
+        assert_erf_nondecreasing([1.0f32.next_down(), 1.0]);
+    }
+
+    #[test]
+    fn erf_f32_is_monotone_near_saturation() {
+        let x = f32::from_bits(0x4077_f671);
+        assert_erf_nondecreasing([x, x.next_up()]);
     }
 
     // GELU and its derivative cancel where `1 + erf` nears 0 and where the

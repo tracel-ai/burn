@@ -6,8 +6,8 @@ use core::time::Duration;
 use cubecl::{
     config::{CubeClRuntimeConfig, RuntimeConfig, autotune::AutotuneLevel},
     tune::{
-        AutotuneKey, Bounds, BoundsGenerator, OrderedSettings, Patience, Thresholds, TunableSet,
-        TuneGroup, TuneInputs,
+        AutotuneKey, BoundReach, Bounds, BoundsGenerator, OrderedSettings, Patience, Thresholds,
+        TunableSet, TuneGroup, TuneInputs,
     },
 };
 
@@ -25,6 +25,7 @@ pub fn raced_group<K: AutotuneKey>(name: &str) -> TuneGroup<K> {
         |_key| RACED_PRIORITY,
         OrderedSettings {
             patience: Patience::for_level(&CubeClRuntimeConfig::get().autotune.level),
+            bound_reach: BoundReach::Batch,
         },
     )
 }
@@ -54,13 +55,13 @@ where
     set.with_bounds(Arc::new(AtConfiguredLevel(bounds)))
 }
 
-/// The fractions of peak the configured level settles for, or `None` at `Full`.
+/// The fractions of peak the configured autotune settles for, or `None` at `Full`.
 fn configured_thresholds() -> Option<Thresholds> {
     let config = CubeClRuntimeConfig::get();
 
     match &config.autotune.level {
         AutotuneLevel::Full => None,
-        level => Some(Thresholds::for_level(level)),
+        _ => Some(Thresholds::for_config(&config.autotune)),
     }
 }
 

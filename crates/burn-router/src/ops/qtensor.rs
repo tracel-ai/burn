@@ -1,9 +1,8 @@
 use burn_backend::ops::ReadFuture;
 use burn_backend::{
-    DType, FloatDType, Shape, Slice, TensorData, TensorMetadata, TensorPrimitive,
-    get_or_init_device_settings,
+    DType, FloatDType, Shape, Slice, TensorData, TensorPrimitive,
     ops::{FloatTensorOps, QTensorOps},
-    quantization::{QuantPropagation, QuantScheme, QuantizationParametersPrimitive},
+    quantization::{QuantScheme, QuantizationParametersPrimitive},
     tensor::{Device, FloatTensor, IntTensor, QuantizedTensor},
 };
 use burn_ir::{
@@ -27,7 +26,7 @@ impl<R: RouterChannel> QTensorOps<Self> for BackendRouter<R> {
         let client = tensor.client.clone();
         let qparams = QuantizationParametersIr {
             scales: qparams.scales.into_ir(),
-            global: qparams.global.map(RouterTensor::into_ir),
+            coarser: qparams.coarser.map(RouterTensor::into_ir),
         };
         let desc = QuantizeOpIr::create(tensor.into_ir(), qparams, *scheme, || {
             client.create_empty_handle()
@@ -106,38 +105,27 @@ impl<R: RouterChannel> QTensorOps<Self> for BackendRouter<R> {
         Self::float_expand(tensor, shape)
     }
 
-    fn q_matmul(lhs: TensorPrimitive<Self>, rhs: TensorPrimitive<Self>) -> TensorPrimitive<Self> {
-        // rhs's scheme and lhs's float dtype win, as in the default `q_matmul` and fusion.
-        let scheme = match (&lhs, &rhs) {
-            (_, TensorPrimitive::QFloat(tensor)) | (TensorPrimitive::QFloat(tensor), _) => {
-                Some(tensor.scheme())
-            }
-            _ => None,
-        };
-        let float_dtype = match (&lhs, &rhs) {
-            (TensorPrimitive::Float(tensor), _) | (_, TensorPrimitive::Float(tensor)) => {
-                Some(tensor.dtype)
-            }
-            _ => None,
-        };
+    fn q_matmul(
+        lhs: TensorPrimitive<Self>,
+        rhs: TensorPrimitive<Self>,
+        out_dtype: DType,
+    ) -> TensorPrimitive<Self> {
         let [lhs, rhs] = [lhs, rhs].map(|operand| match operand {
             TensorPrimitive::Float(tensor) | TensorPrimitive::QFloat(tensor) => tensor,
         });
 
         let client = lhs.client.clone();
-        let settings = get_or_init_device_settings::<Self>(&client.device());
-        let dtype = match (scheme, settings.quantization.propagation) {
-            (Some(scheme), QuantPropagation::Propagate) => DType::QFloat(scheme),
-            _ => float_dtype.unwrap_or_else(|| settings.float_dtype.into()),
-        };
-        let desc = MatmulOpIr::create_mixed(lhs.into_ir(), rhs.into_ir(), dtype, || {
+        let desc = MatmulOpIr::create_mixed(lhs.into_ir(), rhs.into_ir(), out_dtype, || {
             client.create_empty_handle()
         });
 
         let out = client
-            .register(OperationIr::Float(dtype, FloatOperationIr::Matmul(desc)))
+            .register(OperationIr::Float(
+                out_dtype,
+                FloatOperationIr::Matmul(desc),
+            ))
             .output();
-        match dtype {
+        match out_dtype {
             DType::QFloat(_) => TensorPrimitive::QFloat(out),
             _ => TensorPrimitive::Float(out),
         }

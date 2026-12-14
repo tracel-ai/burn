@@ -8,6 +8,7 @@
 //! `burn-backend` (with the `cubecl` feature) and call these functions
 //! explicitly.
 
+use alloc::string::String;
 use burn_std::{
     BoolStore, DType, QuantScheme, QuantStore, QuantValue, distributed::ReduceOperation,
 };
@@ -31,18 +32,22 @@ pub use cubecl::Device;
 pub use cubecl::RuntimeId;
 pub use cubecl::ir::{AdapterLuid, DeviceIdentity, PciAddress, PciVendor, PhysicalDevice};
 pub use cubecl::std::throughput::{
-    measure_link_throughput, measure_peak_throughput, transfer_route,
+    measure_device_peaks, measure_link_throughput, measure_peak_throughput, transfer_route,
 };
 
 /// What a cubecl device can do, as its runtime states it once the device is
-/// open: the features, limits and memory it reports, its identity, and the
-/// target its kernels compile for. What a kernel written in cubecl selects its
-/// routines by, so a device whose work runs elsewhere — a remote device's
-/// server — answers it from there.
+/// open: the features, limits and memory it reports, its identity, the
+/// hardware it is, and the target its kernels compile for. What a kernel
+/// written in cubecl selects its routines by, so a device whose work runs
+/// elsewhere, as a remote device's does on its server, answers it from there.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CubeCapabilities {
     /// The features, limits, memory and identity the runtime reports.
     pub properties: cubecl::ir::DeviceProperties,
+    /// The hardware the device is, as the client's `hardware_identity` writes
+    /// it: what is measured on one device holds for every device of the same
+    /// hardware, and its tunes are kept under it.
+    pub hardware: String,
     /// The target the runtime compiles kernels for.
     pub target: cubecl::ir::TargetProperties,
 }
@@ -115,11 +120,17 @@ pub fn dtype_to_elem_type(dtype: DType) -> ElemType {
                 QuantValue::Q8F | QuantValue::Q8S => ElemType::Int(IntKind::I8),
                 QuantValue::E4M3 => ElemType::Float(FloatKind::E4M3),
                 QuantValue::E5M2 => ElemType::Float(FloatKind::E5M2),
+                QuantValue::F32 => ElemType::Float(FloatKind::F32),
+                QuantValue::F16 => ElemType::Float(FloatKind::F16),
+                QuantValue::BF16 => ElemType::Float(FloatKind::BF16),
+                QuantValue::Index8 => ElemType::UInt(UIntKind::U8),
                 QuantValue::Q4F
                 | QuantValue::Q4S
                 | QuantValue::Q2F
                 | QuantValue::Q2S
-                | QuantValue::E2M1 => {
+                | QuantValue::E2M1
+                | QuantValue::Index4
+                | QuantValue::Index2 => {
                     panic!("Can't store native sub-byte values")
                 }
             },

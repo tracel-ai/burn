@@ -743,7 +743,7 @@ mod parts {
     use crate::{fusion::CubeFusionHandle, ops::numeric::full_device_dtype};
     use burn_backend::cubecl::dtype_to_storage_type;
     use burn_fusion::{Collective, CollectivePart};
-    use burn_ir::{BackendIr, TensorHandle};
+    use burn_ir::{IrBackend, TensorHandle};
     use cubecl::prelude::InputScalar;
 
     impl Exchange {

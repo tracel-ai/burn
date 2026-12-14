@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use burn_backend::RandomKey;
 use burn_backend::{
-    BoolDType, FloatDType, IntDType, Scalar, Shape, Slice, TensorData,
+    BoolDType, FloatDType, IntDType, IntRange, Scalar, Shape, Slice, TensorData,
     ops::{IntTensorOps, PadMode},
     tensor::{BoolTensor, FloatTensor, IndexingUpdateOp, IntTensor},
 };
@@ -290,12 +290,17 @@ impl IntTensorOps<Self> for Dispatch {
         B::int_cummax(tensor, dim)
     }
 
-    fn int_argmax(tensor: IntTensor<Self>, dim: usize) -> IntTensor<Self> {
-        B::int_argmax(tensor, dim)
+    fn int_argmax(tensor: IntTensor<Self>, dim: usize, indices_dtype: IntDType) -> IntTensor<Self> {
+        B::int_argmax(tensor, dim, indices_dtype)
     }
 
-    fn int_argtopk(tensor: IntTensor<Self>, dim: usize, k: usize) -> IntTensor<Self> {
-        B::int_argtopk(tensor, dim, k)
+    fn int_argtopk(
+        tensor: IntTensor<Self>,
+        dim: usize,
+        k: usize,
+        indices_dtype: IntDType,
+    ) -> IntTensor<Self> {
+        B::int_argtopk(tensor, dim, k, indices_dtype)
     }
 
     fn int_topk(tensor: IntTensor<Self>, dim: usize, k: usize) -> IntTensor<Self> {
@@ -306,12 +311,13 @@ impl IntTensorOps<Self> for Dispatch {
         tensor: IntTensor<Self>,
         dim: usize,
         k: usize,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Self>, IntTensor<Self>) {
-        B::int_topk_with_indices(tensor, dim, k)
+        B::int_topk_with_indices(tensor, dim, k, indices_dtype)
     }
 
-    fn int_argmin(tensor: IntTensor<Self>, dim: usize) -> IntTensor<Self> {
-        B::int_argmin(tensor, dim)
+    fn int_argmin(tensor: IntTensor<Self>, dim: usize, indices_dtype: IntDType) -> IntTensor<Self> {
+        B::int_argmin(tensor, dim, indices_dtype)
     }
 
     fn int_abs(tensor: IntTensor<Self>) -> IntTensor<Self> {
@@ -481,8 +487,9 @@ impl IntTensorOps<Self> for Dispatch {
     fn int_max_dim_with_indices(
         tensor: IntTensor<Self>,
         dim: usize,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Self>, IntTensor<Self>) {
-        B::int_max_dim_with_indices(tensor, dim)
+        B::int_max_dim_with_indices(tensor, dim, indices_dtype)
     }
 
     fn int_max_abs(tensor: IntTensor<Self>) -> IntTensor<Self> {
@@ -504,8 +511,9 @@ impl IntTensorOps<Self> for Dispatch {
     fn int_min_dim_with_indices(
         tensor: IntTensor<Self>,
         dim: usize,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Self>, IntTensor<Self>) {
-        B::int_min_dim_with_indices(tensor, dim)
+        B::int_min_dim_with_indices(tensor, dim, indices_dtype)
     }
 
     fn int_transpose(tensor: IntTensor<Self>) -> IntTensor<Self> {
@@ -513,12 +521,11 @@ impl IntTensorOps<Self> for Dispatch {
     }
 
     fn int_arange_step(
-        range: core::ops::Range<i64>,
-        step: usize,
+        range: IntRange,
         device: &DispatchDevice,
         dtype: IntDType,
     ) -> IntTensor<Self> {
-        B::int_arange_step(range, step, device, dtype)
+        B::int_arange_step(range, device, dtype)
     }
 
     fn int_arange(
@@ -557,11 +564,17 @@ impl IntTensorOps<Self> for Dispatch {
         tensor: IntTensor<Self>,
         dim: usize,
         descending: bool,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Self>, IntTensor<Self>) {
-        B::int_sort_with_indices(tensor, dim, descending)
+        B::int_sort_with_indices(tensor, dim, descending, indices_dtype)
     }
 
-    fn int_argsort(tensor: IntTensor<Self>, dim: usize, descending: bool) -> IntTensor<Self> {
-        B::int_argsort(tensor, dim, descending)
+    fn int_argsort(
+        tensor: IntTensor<Self>,
+        dim: usize,
+        descending: bool,
+        indices_dtype: IntDType,
+    ) -> IntTensor<Self> {
+        B::int_argsort(tensor, dim, descending, indices_dtype)
     }
 }

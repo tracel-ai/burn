@@ -6,7 +6,7 @@ use burn_fusion::{
     Collective, CollectivePart, FusionBackend, FusionRuntime,
     stream::{FallbackOp, OrderedExecution},
 };
-use burn_ir::{BackendIr, TensorHandle};
+use burn_ir::{IrBackend, TensorHandle};
 
 mod elector;
 mod registry;
@@ -57,7 +57,7 @@ impl FallbackOperation for FallbackOperationWrapper<FallbackOp<FusionCubeRuntime
     }
 }
 
-impl BackendIr for CubeBackend {
+impl IrBackend for CubeBackend {
     type Handle = CubeFusionHandle;
 
     fn float_tensor(handle: TensorHandle<Self::Handle>) -> FloatTensor<Self> {

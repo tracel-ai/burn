@@ -21,7 +21,7 @@ const FORMAT_BEFORE_VERSION_3: &str = "burn-instrument pass";
 ///
 /// Every change to what a file serializes as (a field added, removed, renamed or re-encoded) is a
 /// new version, so a saved measurement is read back as it was taken or not at all.
-pub const MEASUREMENT_FILE_VERSION: u32 = 8;
+pub const MEASUREMENT_FILE_VERSION: u32 = 12;
 
 /// An instrumented run and what it is scored against: what a measurement file holds.
 ///
@@ -177,12 +177,12 @@ fn required<T>(field: Option<T>, name: &'static str) -> Result<T, MeasurementFil
 mod tests {
     use std::time::Duration;
 
-    use burn_tensor::FloatDType;
+    use burn_tensor::{FloatDType, ReshardingTally, Sharding};
 
     use super::*;
     use crate::breakdown::{
-        CollectiveMemberTime, CollectivePath, CollectiveTime, Component, Kernel, MemberSchedule,
-        MemberTime, PerMember, Unplaced, Variant,
+        CollectiveMemberTime, CollectiveOrigin, CollectivePath, CollectiveTime, Component, Kernel,
+        MemberSchedule, MemberTime, PerMember, Unplaced, Variant,
     };
     use crate::{Bounds, ComponentPath, ComputePeak};
 
@@ -209,13 +209,13 @@ mod tests {
         assert_eq!(read.clean_wall, None);
     }
 
-    /// The format version 8 is, field for field. A change that fails this test is a new
+    /// The format version 12 is, field for field. A change that fails this test is a new
     /// [`MEASUREMENT_FILE_VERSION`], not an edit to the expected text.
     #[test]
-    fn version_eight_is_pinned() {
+    fn version_twelve_is_pinned() {
         let expected = r#"{
   "format": "burn-instrument measurement",
-  "version": 8,
+  "version": 12,
   "device": "Rocm(0)",
   "peaks": {
     "copy_bytes_per_s": 161000000000.0,
@@ -225,6 +225,7 @@ mod tests {
       "per_s": 49300000000000.0,
       "dtype": "F16"
     },
+    "block_scaled_fp4_flops_per_s": 1600000000000000.0,
     "launch_seconds": 2.5e-6
   },
   "clean_wall": 2000,
@@ -244,13 +245,16 @@ mod tests {
         "bounds": {
           "read": 64,
           "write": 16,
-          "flops": 128
+          "flops": 128,
+          "fp4_flops": 256
         },
         "lead_bounds": {
           "read": 40,
           "write": 16,
-          "flops": 64
+          "flops": 64,
+          "fp4_flops": 128
         },
+        "lead_entries": 2,
         "entries": 2,
         "children": [],
         "kernels": [
@@ -290,19 +294,29 @@ mod tests {
     "per_member": {
       "members": [
         {
+          "members": [
+            0
+          ],
           "on_device": 900,
           "idle": 40
         },
         {
+          "members": [
+            1
+          ],
           "on_device": 600,
           "idle": 340
         }
       ],
-      "member_count": 2,
       "schedule": "Concurrent",
       "off_members": 25,
       "collectives": [
         {
+          "origin": {
+            "Component": [
+              "attention"
+            ]
+          },
           "operation": "all_reduce",
           "path": {
             "Native": {
@@ -323,12 +337,25 @@ mod tests {
           ]
         }
       ]
-    }
+    },
+    "reshardings": [
+      {
+        "operation": "BaseFloat::Select",
+        "from": {
+          "Split": {
+            "dim": 0
+          }
+        },
+        "to": "Replicated",
+        "count": 2,
+        "bytes": 8192
+      }
+    ]
   }
 }"#;
         assert_eq!(written(&measurement()), expected);
         assert_eq!(
-            Measurement::read(expected.as_bytes()).expect("version 8 reads"),
+            Measurement::read(expected.as_bytes()).expect("version 12 reads"),
             measurement(),
             "and reads back as the measurement it pins"
         );
@@ -419,6 +446,7 @@ mod tests {
                     per_s: 49.3e12,
                     dtype: FloatDType::F16,
                 }),
+                block_scaled_fp4_flops_per_s: Some(1600.0e12),
             }),
             clean_wall: Some(Duration::from_nanos(2_000)),
             breakdown: Breakdown {
@@ -433,12 +461,15 @@ mod tests {
                         read: 64,
                         write: 16,
                         flops: 128,
+                        fp4_flops: 256,
                     }),
                     lead_bounds: Some(Bounds {
                         read: 40,
                         write: 16,
                         flops: 64,
+                        fp4_flops: 128,
                     }),
+                    lead_entries: 2,
                     entries: 2,
                     children: Vec::new(),
                     kernels: vec![Kernel {
@@ -462,18 +493,20 @@ mod tests {
                 per_member: Some(PerMember {
                     members: vec![
                         MemberTime {
+                            members: vec![0],
                             on_device: Duration::from_nanos(900),
                             idle: Duration::from_nanos(40),
                         },
                         MemberTime {
+                            members: vec![1],
                             on_device: Duration::from_nanos(600),
                             idle: Duration::from_nanos(340),
                         },
                     ],
-                    member_count: 2,
                     schedule: MemberSchedule::Concurrent,
                     off_members: Duration::from_nanos(25),
                     collectives: vec![CollectiveTime {
+                        origin: CollectiveOrigin::Component(ComponentPath::new(["attention"])),
                         operation: "all_reduce".to_string(),
                         path: CollectivePath::Native {
                             transport: "Nccl".to_string(),
@@ -492,6 +525,13 @@ mod tests {
                         ],
                     }],
                 }),
+                reshardings: vec![ReshardingTally {
+                    operation: "BaseFloat::Select".to_string(),
+                    from: Sharding::Split { dim: 0 },
+                    to: Sharding::Replicated,
+                    count: 2,
+                    bytes: 8192,
+                }],
             },
         }
     }

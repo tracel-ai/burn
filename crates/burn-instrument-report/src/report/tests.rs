@@ -48,6 +48,7 @@ fn measurement() -> Measurement {
             unplaced: Unplaced::default(),
             unfused: false,
             per_member: None,
+            reshardings: Vec::new(),
         },
     }
 }
@@ -71,6 +72,7 @@ fn tree() -> Vec<Component> {
                 read: 15_000_000,
                 write: 5_000_000,
                 flops: 0,
+                fp4_flops: 0,
             }),
             kernels: vec![kernel("Gather", 1, 50)],
             ..component()
@@ -82,6 +84,7 @@ fn tree() -> Vec<Component> {
                 read: 82_500_000,
                 write: 27_500_000,
                 flops: 3_000_000_000,
+                fp4_flops: 0,
             }),
             children: vec![
                 Component {
@@ -91,6 +94,7 @@ fn tree() -> Vec<Component> {
                         read: 15_000_000,
                         write: 5_000_000,
                         flops: 0,
+                        fp4_flops: 0,
                     }),
                     kernels: vec![kernel("RmsNormKernel", 2, 70)],
                     ..component()
@@ -102,6 +106,7 @@ fn tree() -> Vec<Component> {
                         read: 45_000_000,
                         write: 15_000_000,
                         flops: 900_000_000,
+                        fp4_flops: 0,
                     }),
                     children: vec![
                         Component {
@@ -111,6 +116,7 @@ fn tree() -> Vec<Component> {
                                 read: 30_000_000,
                                 write: 10_000_000,
                                 flops: 300_000_000,
+                                fp4_flops: 0,
                             }),
                             kernels: vec![kernel("Matmul", 2, 160)],
                             ..component()
@@ -122,6 +128,7 @@ fn tree() -> Vec<Component> {
                                 read: 30_000_000,
                                 write: 10_000_000,
                                 flops: 12_000_000_000,
+                                fp4_flops: 0,
                             }),
                             kernels: vec![kernel("FlashAttention", 2, 220)],
                             ..component()
@@ -136,6 +143,7 @@ fn tree() -> Vec<Component> {
                         read: 45_000_000,
                         write: 15_000_000,
                         flops: 2_000_000_000,
+                        fp4_flops: 0,
                     }),
                     children: vec![
                         Component {
@@ -145,6 +153,7 @@ fn tree() -> Vec<Component> {
                                 read: 30_000_000,
                                 write: 10_000_000,
                                 flops: 800_000_000,
+                                fp4_flops: 0,
                             }),
                             kernels: vec![kernel("Matmul", 2, 240)],
                             ..component()
@@ -156,6 +165,7 @@ fn tree() -> Vec<Component> {
                                 read: 30_000_000,
                                 write: 10_000_000,
                                 flops: 800_000_000,
+                                fp4_flops: 0,
                             }),
                             kernels: vec![kernel("Matmul", 2, 240)],
                             ..component()
@@ -172,6 +182,7 @@ fn tree() -> Vec<Component> {
                 read: 7_500_000,
                 write: 2_500_000,
                 flops: 0,
+                fp4_flops: 0,
             }),
             kernels: vec![kernel("RmsNormKernel", 1, 30)],
             ..component()
@@ -182,6 +193,7 @@ fn tree() -> Vec<Component> {
                 read: 22_500_000,
                 write: 7_500_000,
                 flops: 1_000_000_000,
+                fp4_flops: 0,
             }),
             children: vec![Component {
                 label: "head projection".into(),
@@ -189,6 +201,7 @@ fn tree() -> Vec<Component> {
                     read: 30_000_000,
                     write: 10_000_000,
                     flops: 1_000_000_000,
+                    fp4_flops: 0,
                 }),
                 kernels: vec![kernel("Matmul", 1, 260)],
                 ..component()
@@ -206,6 +219,7 @@ fn component() -> Component {
         sites: Vec::new(),
         bounds: None,
         lead_bounds: None,
+        lead_entries: 0,
         entries: 1,
         children: Vec::new(),
         kernels: Vec::new(),
@@ -608,6 +622,28 @@ fn a_parents_own_work_fused_with_a_priced_child_still_counts() {
     );
 }
 
+#[test]
+fn a_component_part_of_whose_work_fused_elsewhere_says_so_without_a_floor() {
+    let mut measurement = measurement();
+    let block = &mut measurement.breakdown.tree[1];
+    block.children[1].children[0].kernels = vec![kernel("Matmul", 1, 10)];
+    block.children[1].children[0].bounds = None;
+    block.kernels = vec![Kernel {
+        fuses: vec![ComponentPath::new(["attention", "query"])],
+        fuses_own: true,
+        ..kernel("MatmulAdd", 1, 80)
+    }];
+    measurement.breakdown.timed_alone = false;
+
+    let table = Report::new(&measurement).to_string();
+
+    let row = table
+        .lines()
+        .find(|line| line.contains(" query ×2"))
+        .expect("the projection's component");
+    assert!(row.contains("partly fused ↓"), "{row}");
+}
+
 /// A stack whose first layer's projection ran alone and whose second fused with
 /// the residual add holds one launch on the projection and the rest in a kernel on
 /// the block. The projection's time is then one layer's and its floor both
@@ -755,15 +791,16 @@ fn a_run_on_several_members_reads_each_member_apart() {
     measurement.breakdown.per_member = Some(PerMember {
         members: vec![
             MemberTime {
+                members: vec![0],
                 on_device: micros(600),
                 idle: micros(1_300),
             },
             MemberTime {
+                members: vec![1],
                 on_device: micros(500),
                 idle: micros(1_500),
             },
         ],
-        member_count: 2,
         schedule: MemberSchedule::Concurrent,
         off_members: micros(300),
         collectives: Vec::new(),
@@ -805,6 +842,26 @@ fn a_run_on_several_members_reads_each_member_apart() {
     );
 }
 
+/// Members on `[GPU 0, GPU 0, GPU 1]` are printed by the members each lane holds.
+#[test]
+fn a_lane_shared_by_two_members_names_both() {
+    let mut measurement = measurement();
+    measurement.breakdown.timed_alone = false;
+    let lane = |members: Vec<usize>| MemberTime {
+        members,
+        ..MemberTime::default()
+    };
+    measurement.breakdown.per_member = Some(PerMember {
+        members: vec![lane(vec![0, 1]), lane(vec![2])],
+        schedule: MemberSchedule::Concurrent,
+        ..PerMember::default()
+    });
+
+    let table = Report::new(&measurement).to_string();
+    assert!(table.contains("members 0, 1 "), "{table}");
+    assert!(table.contains("member 2 "), "{table}");
+}
+
 /// What members in turn leave of the run holds the hops between them, so none of it is read as
 /// the host's, and what is not computing is the wall outside every member's kernels.
 #[test]
@@ -812,13 +869,13 @@ fn a_run_on_members_in_turn_reads_their_sum() {
     let mut measurement = measurement();
     measurement.breakdown.timed_alone = false;
     let micros = Duration::from_micros;
-    let member = |on_device| MemberTime {
+    let member = |index, on_device| MemberTime {
+        members: vec![index],
         on_device: micros(on_device),
         idle: Duration::ZERO,
     };
     measurement.breakdown.per_member = Some(PerMember {
-        members: vec![member(600), member(500)],
-        member_count: 2,
+        members: vec![member(0, 600), member(1, 500)],
         schedule: MemberSchedule::Sequential,
         off_members: Duration::ZERO,
         collectives: Vec::new(),
@@ -861,8 +918,10 @@ fn at_once() -> Measurement {
             read: 19_890_000,
             write: 0,
             flops: 0,
+            fp4_flops: 0,
         }),
         lead_bounds: Some(lead_bounds()),
+        lead_entries: 1,
         kernels: vec![Kernel {
             members: vec![micros(100), micros(200)],
             member_launches: vec![1, 1],
@@ -870,7 +929,8 @@ fn at_once() -> Measurement {
         }],
         ..component()
     };
-    let member = |on_device| MemberTime {
+    let member = |index, on_device| MemberTime {
+        members: vec![index],
         on_device: micros(on_device),
         idle: Duration::ZERO,
     };
@@ -880,8 +940,7 @@ fn at_once() -> Measurement {
     measurement.breakdown.untagged.clear();
     measurement.breakdown.timed_alone = false;
     measurement.breakdown.per_member = Some(PerMember {
-        members: vec![member(100), member(200)],
-        member_count: 2,
+        members: vec![member(0, 100), member(1, 200)],
         schedule: MemberSchedule::Concurrent,
         off_members: Duration::ZERO,
         collectives: Vec::new(),
@@ -895,7 +954,13 @@ fn lead_bounds() -> Bounds {
         read: 9_945_000,
         write: 0,
         flops: 0,
+        fp4_flops: 0,
     }
+}
+
+#[test]
+fn reads_at_lead_under_the_lead_reading() {
+    assert!(Report::new(&at_once()).reads_at_lead());
 }
 
 #[test]
@@ -990,6 +1055,77 @@ fn members_at_once_leave_the_slowest_members_extra_time_to_no_kernel() {
 }
 
 #[test]
+fn members_at_once_leave_a_component_an_entry_declined_at_the_lead_no_floor_or_score() {
+    let mut measurement = at_once();
+    measurement.breakdown.tree[0].entries = 2;
+    let report = Report::new(&measurement);
+
+    let project = &measurement.breakdown.tree[0];
+    assert!(report.roofline().floor_of(project).is_none());
+    assert!(report.roofline().score_of(project).is_none());
+}
+
+/// [`at_once`] with its `project` under a `model` that prices only its traffic, `project`'s
+/// floor at the device carrying `flops` and declined at the lead by one of its two entries.
+fn at_once_under_a_model(flops: u64) -> Measurement {
+    let mut measurement = at_once();
+    let mut project = measurement.breakdown.tree.remove(0);
+    project.entries = 2;
+    project.bounds = project.bounds.map(|bounds| Bounds { flops, ..bounds });
+    measurement.breakdown.tree = vec![Component {
+        label: "model".to_string(),
+        bounds: Some(lead_bounds()),
+        lead_bounds: Some(lead_bounds()),
+        lead_entries: 1,
+        children: vec![project],
+        ..component()
+    }];
+    measurement
+}
+
+#[test]
+fn members_at_once_leave_a_composite_no_lead_floor_where_a_part_with_arithmetic_declined_one() {
+    let measurement = at_once_under_a_model(1_000_000);
+    let report = Report::new(&measurement);
+
+    let model = &measurement.breakdown.tree[0];
+    assert!(report.roofline().floor_of(model).is_none());
+    assert!(report.roofline().score_of(model).is_none());
+}
+
+#[test]
+fn members_at_once_floor_a_composite_at_the_lead_where_only_a_part_without_arithmetic_declined() {
+    let measurement = at_once_under_a_model(0);
+    let report = Report::new(&measurement);
+
+    assert!(
+        report
+            .roofline()
+            .floor_of(&measurement.breakdown.tree[0])
+            .is_some()
+    );
+}
+
+#[test]
+fn members_at_once_floor_a_composite_stating_its_own_arithmetic_at_the_lead_though_a_part_declined()
+{
+    let mut measurement = at_once_under_a_model(1_000_000);
+    let model = &mut measurement.breakdown.tree[0];
+    model.lead_bounds = model.lead_bounds.map(|bounds| Bounds {
+        flops: 2_000_000,
+        ..bounds
+    });
+    let report = Report::new(&measurement);
+
+    assert!(
+        report
+            .roofline()
+            .floor_of(&measurement.breakdown.tree[0])
+            .is_some()
+    );
+}
+
+#[test]
 fn members_at_once_wait_for_what_the_leads_kernels_leave_of_the_clean_run() {
     let measurement = at_once();
     let report = Report::new(&measurement);
@@ -1042,7 +1178,7 @@ fn members_at_once_with_a_timing_left_unplaced_are_not_read_at_the_lead() {
 
 /// Members on `[GPU 0, GPU 0, GPU 1]`: the first lane holds the lead and the member beside it.
 #[test]
-fn members_sharing_the_leads_device_are_not_read_at_the_lead() {
+fn two_members_on_one_lane_are_not_read_at_lead() {
     let micros = Duration::from_micros;
     let mut measurement = at_once();
     measurement.breakdown.tree[0].kernels = vec![Kernel {
@@ -1051,10 +1187,12 @@ fn members_sharing_the_leads_device_are_not_read_at_the_lead() {
         ..kernel("Matmul", 3, 300)
     }];
     if let Some(per_member) = measurement.breakdown.per_member.as_mut() {
-        per_member.member_count = 3;
+        per_member.members[0].members = vec![0, 1];
+        per_member.members[1].members = vec![2];
     }
     let report = Report::new(&measurement);
 
+    assert!(!report.reads_at_lead());
     assert_eq!(report.reading(), TimeReading::InPlace);
     assert!(
         (report.roofline())
@@ -1224,6 +1362,7 @@ fn a_composite_is_held_to_the_arithmetic_of_its_parts() {
             read: 1_000_000,
             write: 1_000,
             flops: 0,
+            fp4_flops: 0,
         }),
         children: measurement.breakdown.tree.clone(),
         ..component()
@@ -1237,6 +1376,7 @@ fn a_composite_is_held_to_the_arithmetic_of_its_parts() {
         read: 1_000_000,
         write: 1_000,
         flops: parts,
+        fp4_flops: 0,
     };
     let expected = Floor::new(held, &peaks()).expect("the device was probed");
     assert_eq!(
@@ -1280,6 +1420,7 @@ fn a_priced_component_over_an_unpriced_subtree_keeps_its_own_floor() {
             read: 45_000_000,
             write: 15_000_000,
             flops: 0,
+            fp4_flops: 0,
         }),
         children: vec![Component {
             label: "wrapper".into(),
@@ -1380,6 +1521,7 @@ fn an_impossible_write_ceiling_is_reported_not_divided_by() {
             per_s: 49.3e12,
             dtype: FloatDType::F16,
         }),
+        block_scaled_fp4_flops_per_s: None,
     };
     let measurement = Measurement {
         peaks: Some(broken),
@@ -1418,6 +1560,7 @@ fn ceilings_that_do_not_predict_each_other_are_a_caveat_not_a_fallback() {
             per_s: 49.3e12,
             dtype: FloatDType::F16,
         }),
+        block_scaled_fp4_flops_per_s: None,
     };
     let measurement = Measurement {
         peaks: Some(odd),
@@ -1500,6 +1643,7 @@ fn a_row_past_the_peak_is_marked_and_still_shows_its_numbers() {
         read: 240_000_000,
         write: 80_000_000,
         flops: 0,
+        fp4_flops: 0,
     });
     measurement.breakdown.tree[0].children.clear();
     measurement.breakdown.tree[0].kernels = vec![kernel("TheHead", 1, 1_700)];
@@ -2014,4 +2158,38 @@ fn a_component_fused_elsewhere_reads_no_time() {
     assert_eq!((norm.time, norm.share, norm.host), (None, None, None));
     assert!(norm.score.is_none(), "nothing of its own to score");
     assert!(norm.floor.is_none(), "its floor is the fused kernel's");
+}
+
+#[test]
+fn the_device_header_prints_the_fp4_ceiling_when_measured() {
+    let mut measurement = measurement();
+    assert!(!Report::new(&measurement).to_string().contains("at FP4"));
+
+    measurement.peaks = Some(Peaks {
+        block_scaled_fp4_flops_per_s: Some(1600.0e12),
+        ..peaks()
+    });
+    let table = Report::new(&measurement).to_string();
+    assert!(
+        table.contains("· 1600.0 TFLOP/s at FP4"),
+        "expected FP4 ceiling in device header:\n{table}"
+    );
+}
+
+#[test]
+fn the_device_header_reports_a_rejected_fp4_peak() {
+    let mut measurement = measurement();
+    measurement.peaks = Some(Peaks {
+        block_scaled_fp4_flops_per_s: Some(4.5e9),
+        ..peaks()
+    });
+    let table = Report::new(&measurement).to_string();
+    assert!(
+        table.contains("REJECTED the block-scaled FP4 compute peak"),
+        "expected rejection note in device header:\n{table}"
+    );
+    assert!(
+        !table.contains("at FP4"),
+        "rejected FP4 peak must not be printed as a trusted ceiling:\n{table}"
+    );
 }

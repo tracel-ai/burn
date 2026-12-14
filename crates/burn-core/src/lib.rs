@@ -63,6 +63,12 @@ pub use tensor::Tensor;
 /// Backend module.
 pub mod backend;
 
+#[cfg(all(feature = "external", not(feature = "extension")))]
+/// Backend contracts for external providers.
+pub mod backend {
+    pub use burn_ir as ir;
+}
+
 extern crate alloc;
 
 // TODO: configurable device priority

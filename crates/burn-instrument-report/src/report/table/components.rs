@@ -96,7 +96,10 @@ impl<'r, 'a> ComponentTable<'r, 'a> {
             // scored against a floor no kernel could meet.
             (None, None) => (
                 "—".to_string(),
-                String::new(),
+                match fused {
+                    Some(FusedShare::Part) => "partly fused ↓".to_string(),
+                    Some(FusedShare::All) | None => String::new(),
+                },
                 "—".to_string(),
                 "—".to_string(),
             ),

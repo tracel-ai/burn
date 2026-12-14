@@ -14,16 +14,16 @@ let optimizer = AdamConfig::new().init();
 let learner = Learner::new(model, optimizer, learning_rate);
 ```
 
-Configuration builders expose optimizer-specific options such as momentum, weight decay, AMSGrad,
-and gradient clipping. For example:
+Set weight decay and other algorithm options on the optimizer config. Set gradient clipping
+on the resulting `ModuleOptimizer`.
 
 ```rust, ignore
-use burn::optim::{AdamWConfig, grad_clipping::GradientClippingConfig};
+use burn::optim::{AdamWConfig, grad_clipping::GradientClipping};
 
 let optimizer = AdamWConfig::new()
     .with_weight_decay(5e-5)
-    .with_grad_clipping(Some(GradientClippingConfig::Norm(1.0)))
-    .init();
+    .init()
+    .with_grad_clipping(GradientClipping::Norm(1.0));
 ```
 
 Adafactor saves memory by storing row and column second moments for matrices and higher-rank
@@ -42,7 +42,6 @@ defaults are:
 | `relative_step` | `true` |
 | `scale_parameter` | `true` |
 | `weight_decay` | `0.0` |
-| `grad_clipping` | `None` |
 
 For an absolute learning rate controlled by an external scheduler, disable both options:
 
@@ -90,7 +89,7 @@ The low-level [`Optimizer`](#implementing-an-optimizer) trait updates one tensor
 1. It traverses trainable parameters through `Module::map`.
 2. It finds and consumes each parameter's gradient by `ParamId`.
 3. It chooses the optimizer and learning rate assigned to that parameter group.
-4. It moves optimizer state to the parameter's device when necessary.
+4. It restores checkpoint state or moves live state to the gradient's device when necessary.
 5. It calls the per-tensor optimizer and stores the returned state.
 6. It preserves whether the updated parameter requires gradients.
 
@@ -159,6 +158,53 @@ For `step_multi`, each parameter's running sum must fit in F32 (F64 for F64 grad
 Learning-rate schedulers support the same grouping model, so optimizer choice and learning-rate
 policy can be assigned independently. See [Learner](./learner.md#parameter-groups).
 
+### Saving gradient clipping in a training config
+
+For example, an AdamW training run clips each gradient tensor to an L2 norm of `1.0`.
+Move the same value from inside `optimizer` to a sibling field on the training config.
+For SGD, the old nested key was `gradient_clipping`.
+
+```diff
+ {
++  "grad_clipping": { "Norm": 1.0 },
+   "optimizer": {
+-    "grad_clipping": { "Norm": 1.0 },
+     "beta_1": 0.9,
+     "beta_2": 0.999,
+     "epsilon": 0.00001,
+     "weight_decay": 0.01,
+     "cautious_weight_decay": false,
+     "amsgrad": false
+   }
+ }
+```
+
+Declare the field on your training config and apply it when building the optimizer.
+
+```rust
+use burn::config::Config;
+use burn::optim::{AdamWConfig, ModuleOptimizer, grad_clipping::GradientClippingConfig};
+
+#[derive(Config, Debug)]
+struct TrainingConfig {
+    optimizer: AdamWConfig,
+    grad_clipping: Option<GradientClippingConfig>,
+}
+
+impl TrainingConfig {
+    fn init_optimizer(&self) -> ModuleOptimizer {
+        let optimizer = self.optimizer.init();
+        match &self.grad_clipping {
+            Some(clipping) => optimizer.with_grad_clipping(clipping.init()),
+            None => optimizer,
+        }
+    }
+}
+```
+
+A missing or `null` top-level value disables clipping. The optimizer config ignores the old
+nested key, so move it before resuming training. Optimizer state checkpoints require no conversion.
+
 ## Optimizer State and Records
 
 State belongs to the optimizer and is stored per parameter. Adam, for example, records first- and
@@ -173,12 +219,13 @@ let optimizer = AdamConfig::new().init().load("optimizer")?;
 ```
 
 An optimizer record is keyed by `ParamId`. It contains named tensor leaves, typed scalar leaves, the
-tensor rank, and the parameter path used to restore parameter-group routing. State tensors are moved
-to the corresponding parameter device on the next step, so loading does not require a device
-argument. The `Learner` handles optimizer checkpoints automatically when checkpointers are enabled.
-
-Optimizer checkpoints restore numeric state tensors in their saved dtype. The load device and
-the training device must support that dtype.
+tensor rank, and the parameter path used to restore parameter-group routing. Each parameter's
+optimizer state is restored directly on the device that applies its first update. With
+`step_multi`, this is the device selected to accumulate that parameter's gradients. This avoids
+allocations and transfers through the default device when training on a non-default GPU or across
+multiple GPUs. The update device must support the saved numeric dtypes. A new checkpoint includes
+any state still waiting for an update. The `Learner` handles optimizer checkpoints automatically
+when checkpointers are enabled.
 
 See [Record](./record.md) for the common save, load, and in-memory byte APIs.
 

@@ -7,7 +7,7 @@ use crate::{
         launch::FuseTraceLauncher,
         trace::{FuseTrace, TuneOutput},
     },
-    optim::{FusedOperation, elemwise::ElemwiseRunner, matmul::args::MatmulArg},
+    optim::{FusedOperation, elemwise::ElemwiseRunner},
 };
 use burn_fusion::stream::Context;
 use burn_ir::{BinaryOpIr, TensorIr};
@@ -132,8 +132,16 @@ impl MatmulOptimization {
         context: &mut Context<CubeFusionHandle>,
         fallback: impl Fn(usize) -> Box<dyn FallbackOperation>,
     ) {
-        // The matmul is always the first operation, and the reshapes of its product follow it.
-        let fallbacks = (0..=self.info.matmul.reshapes).map(fallback).collect();
+        // The matmul and the reshapes of its product the fuser absorbed, at their positions in
+        // the segment.
+        let fallbacks = self
+            .info
+            .matmul
+            .replayed
+            .iter()
+            .copied()
+            .map(fallback)
+            .collect();
         let arg = MatmulOptimizationTuneArg {
             info: self.info.clone(),
             fallbacks,
@@ -184,16 +192,14 @@ impl MatmulOptimization {
 
 #[derive(new, Clone, Serialize, Deserialize, Debug)]
 pub struct FusedMatmul {
-    pub(crate) lhs: MatmulArg,
-    pub(crate) rhs: MatmulArg,
-    pub(crate) out: FuseArg,
-    pub(crate) op: BinaryOpIr,
+    pub out: FuseArg,
+    pub op: BinaryOpIr,
     /// The tensor the routine writes: the matmul's output, or the last reshape of it the fuser
     /// absorbed.
-    pub(crate) output: TensorIr,
-    /// How many reshapes of the product the fuser absorbed, which the fallback runs after the
-    /// matmul.
-    pub(crate) reshapes: usize,
+    pub output: TensorIr,
+    /// Positions in the segment of the operations the fallback runs before the tail's trace: the
+    /// matmul, then each reshape of its product the fuser absorbed (Arrival Usage).
+    pub replayed: Vec<usize>,
 }
 
 /// Name of the matmul fusion optimization.

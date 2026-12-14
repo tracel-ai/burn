@@ -178,6 +178,10 @@ impl<B: Backend, C: CheckpointStrategy> Backend for Autodiff<B, C> {
         B::memory_cleanup(device)
     }
 
+    fn release_device(device: &Self::Device) -> Result<(), ExecutionError> {
+        B::release_device(device)
+    }
+
     fn device_description(device: &Self::Device) -> Option<DeviceDescription> {
         B::device_description(device)
     }
@@ -192,6 +196,10 @@ impl<B: Backend, C: CheckpointStrategy> Backend for Autodiff<B, C> {
 
     fn measure_peaks(device: &Self::Device, keys: &[PeakKey]) -> Vec<Result<Peak, PeakError>> {
         B::measure_peaks(device, keys)
+    }
+
+    fn measure_device_peaks(device: &Self::Device) {
+        B::measure_device_peaks(device)
     }
 
     fn measure_link(

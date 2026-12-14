@@ -1,11 +1,12 @@
 use burn_tensor::{
     Bool, Device, Distribution, Int, Sharding,
     Sharding::{PartialSum, Replicated, ReplicatedSplit, Split},
-    Shards, ShardsError, Tensor, TensorData, Tolerance, activation,
+    Shards, ShardsError, Tensor, TensorData, Tolerance, Transaction, activation,
     kind::Autodiff,
     module,
     quantization::{
-        Calibration, QuantScheme, QuantValue, ScaleDtype, compute_q_params, compute_range,
+        BlockScale, Calibration, QuantScheme, QuantValue, ScaleDtype, compute_q_params,
+        compute_range,
     },
     s,
     shard::{DimSplit, ShardError},
@@ -15,6 +16,48 @@ use std::sync::{Mutex, PoisonError};
 
 // All random tests share the backend RNG, including those that do not seed it.
 static RNG: Mutex<()> = Mutex::new(());
+
+#[test]
+fn transaction_reads_mixed_sharded_tensors_in_registration_order() {
+    let device = sharded_compute(2);
+    let members = device.shard_members().unwrap();
+    let split_data = values([4, 6], 1);
+    let split_float = sharded::<2>(split_data.clone(), &device, Split { dim: 1 });
+    let int_data = TensorData::from([[3i32, 7]]);
+    let replicated_int = Tensor::<2, Int>::from_data(int_data, &device);
+    let bool_data = TensorData::from([true, false, true]);
+    let replicated_bool = Tensor::<1, Bool>::from_data(bool_data, &device);
+    let partial = Tensor::<1>::from_shards(
+        Shards {
+            shards: vec![
+                Tensor::from_data([-3.0f32, 4.0], &members[0]),
+                Tensor::from_data([1.0f32, 2.5], &members[1]),
+            ],
+            sharding: PartialSum,
+        },
+        &device,
+    )
+    .unwrap();
+
+    let results = burn_std::future::block_on(
+        Transaction::default()
+            .register(split_float)
+            .register(replicated_int)
+            .register(replicated_bool)
+            .register(partial)
+            .execute_async(),
+    )
+    .unwrap();
+
+    assert_eq!(results.len(), 4);
+    results[0].assert_approx_eq::<f32>(&split_data, tolerance());
+    assert_eq!(results[1].iter::<i32>().collect::<Vec<_>>(), [3, 7]);
+    assert_eq!(
+        results[2].iter::<bool>().collect::<Vec<_>>(),
+        [true, false, true]
+    );
+    results[3].assert_approx_eq::<f32>(&TensorData::from([-2.0f32, 6.5]), tolerance());
+}
 
 #[test]
 fn megatron_mlp_on_a_sharded_compute_device_matches_one_device() {
@@ -38,6 +81,75 @@ fn silu_keeps_a_split() {
     split
         .into_data()
         .assert_approx_eq::<f32>(&expected, tolerance());
+}
+
+#[test]
+fn strict_gathers_report_the_refused_cumsum_on_read() {
+    let device = Device::shard_options(&[Device::flex(), Device::flex()])
+        .with_strict_gathers()
+        .init()
+        .unwrap();
+    let x = sharded::<2>(values([4, 6], 1), &device, Split { dim: 0 });
+
+    let error = x.cumsum(0).try_into_data().unwrap_err().to_string();
+    assert!(error.contains("NumericFloat::CumSum"), "{error}");
+    assert!(error.contains("strict gathers"), "{error}");
+}
+
+#[test]
+fn strict_gathers_still_reduce_a_partial_sum() {
+    let members = [Device::flex(), Device::flex()];
+    let device = Device::shard_options(&members)
+        .with_strict_gathers()
+        .init()
+        .unwrap();
+    let partial = Tensor::<1>::from_shards(
+        Shards {
+            shards: vec![
+                Tensor::from_data([-3.0f32], &members[0]),
+                Tensor::from_data([1.0f32], &members[1]),
+            ],
+            sharding: PartialSum,
+        },
+        &device,
+    )
+    .unwrap();
+
+    partial
+        .abs()
+        .into_data()
+        .assert_eq(&TensorData::from([2.0f32]), true);
+}
+
+#[test]
+fn one_member_has_no_inter_member_reshardings() {
+    let device = sharded_compute(1);
+    let x = sharded::<2>(values([4, 6], 1), &device, Split { dim: 0 });
+    let _ = x.cumsum(0).into_data();
+
+    let tallies = device.as_dispatch().shard_reshardings().unwrap();
+    assert!(tallies.is_empty(), "{tallies:?}");
+}
+
+#[test]
+fn a_cumsum_along_the_split_dim_is_tallied_as_a_gather() {
+    let device = sharded_compute(2);
+    let x = sharded::<2>(values([4, 6], 1), &device, Split { dim: 0 });
+
+    let _ = x.cumsum(0).into_data();
+
+    let tallies = device
+        .as_dispatch()
+        .shard_reshardings()
+        .expect("A sharded compute device");
+    let gathers: Vec<_> = tallies
+        .iter()
+        .map(|tally| (tally.operation.as_str(), tally.from, tally.to, tally.count))
+        .collect();
+    assert_eq!(
+        gathers,
+        [("NumericFloat::CumSum", Split { dim: 0 }, Replicated, 1)]
+    );
 }
 
 #[test]
@@ -437,6 +549,22 @@ fn shards_join_into_one_tensor_and_come_back_as_they_were() {
     }
 }
 
+#[cfg(any(feature = "test-cuda", feature = "test-mixed-runtimes"))]
+#[test]
+fn a_sharded_compute_device_names_the_hardware_of_every_member() {
+    let device = sharded_compute(2);
+
+    let of_members: Vec<String> = device
+        .shard_members()
+        .unwrap()
+        .iter()
+        .flat_map(Device::hardware_identities)
+        .collect();
+
+    assert_eq!(of_members.len(), 2);
+    assert_eq!(device.hardware_identities(), of_members);
+}
+
 #[test]
 fn shards_that_are_not_the_balanced_split_are_refused() {
     let device = sharded_compute(2);
@@ -466,7 +594,7 @@ fn shards_that_are_not_the_balanced_split_are_refused() {
 
 #[test]
 fn a_quantized_tensor_split_either_way_reads_back_unchanged() {
-    let scheme = QuantScheme::default().per_block([4], ScaleDtype::F32);
+    let scheme = QuantScheme::default().with_levels([BlockScale::per_block([4], ScaleDtype::F32)]);
     let whole = Tensor::<2>::from_data(values([4, 8], 1), &Device::flex())
         .quantize_dynamic(&scheme)
         .into_data();
@@ -489,7 +617,7 @@ fn a_quantized_tensor_on_a_sharded_compute_device_reports_its_sharding() {
 
 #[test]
 fn a_tensor_split_by_whole_blocks_quantizes_on_each_member() {
-    let scheme = QuantScheme::default().per_block([4], ScaleDtype::F32);
+    let scheme = QuantScheme::default().with_levels([BlockScale::per_block([4], ScaleDtype::F32)]);
     let data = values([4, 8], 1);
     let expected = Tensor::<2>::from_data(data.clone(), &one_member())
         .quantize_dynamic(&scheme)
@@ -524,7 +652,7 @@ fn a_split_tensor_quantizes_on_each_member_by_one_shared_scale() {
 #[cfg(not(any(feature = "test-cuda", feature = "test-mixed-runtimes")))]
 #[test]
 fn a_tensor_quantized_by_scales_of_another_grid_matches_one_device() {
-    let scheme = QuantScheme::default().per_block([4], ScaleDtype::F32);
+    let scheme = QuantScheme::default().with_levels([BlockScale::per_block([4], ScaleDtype::F32)]);
     let data = values([2, 8], 1);
     let quantize = |device: &Device, tensor: Tensor<2>| {
         let calibrated = Tensor::<2>::from_data(values([1, 16], 3), device);
@@ -548,8 +676,10 @@ fn a_tensor_quantized_by_scales_of_another_grid_matches_one_device() {
 fn a_select_of_a_split_tensor_with_a_global_scale_lands_whole() {
     let scheme = QuantScheme::default()
         .with_value(QuantValue::Q8S)
-        .per_block([4], ScaleDtype::F16)
-        .per_tensor(ScaleDtype::F32);
+        .with_levels([
+            BlockScale::per_block([4], ScaleDtype::F16),
+            BlockScale::per_tensor(ScaleDtype::F32),
+        ]);
     let values: Vec<f32> = (0..32)
         .map(|i| ((i * 7) as f32 * 0.37).sin() * if i % 8 < 4 { 1.0 } else { 4.0 })
         .collect();
@@ -883,7 +1013,7 @@ fn on_members<const D: usize, K: Autodiff>(
 
 /// `data` quantized on the host with a scale per block of four along its last dim.
 fn block_quantized(data: TensorData) -> TensorData {
-    let scheme = QuantScheme::default().per_block([4], ScaleDtype::F32);
+    let scheme = QuantScheme::default().with_levels([BlockScale::per_block([4], ScaleDtype::F32)]);
     Tensor::<2>::from_data(data, &Device::flex())
         .quantize_dynamic(&scheme)
         .into_data()

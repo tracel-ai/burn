@@ -5,6 +5,7 @@
 //! Use these through `burn`, which re-exports them; this crate is not meant to be a direct
 //! dependency.
 //!
+//! - `#[derive(IrBackend)]` stores a backend's native tensor primitives in IR handles.
 //! - `#[derive(Module)]` implements `Module` for a struct or enum of modules, parameters and
 //!   constants. `#[module(skip)]` excludes a field.
 //! - `#[derive(Config)]` makes a struct a serializable configuration with a generated `new`
@@ -25,10 +26,22 @@ use proc_macro::TokenStream;
 pub(crate) mod autodiff_signal;
 pub(crate) mod config;
 pub(crate) mod einsum;
+mod ir_backend;
 pub(crate) mod module;
 pub(crate) mod record_state;
 pub(crate) mod shape;
 pub(crate) mod shared;
+
+/// Implement `IrBackend` by storing each native tensor primitive in the matching `HandleKind`
+/// variant. The primitive must retain its logical shape. Recovering a handle through a different
+/// tensor kind panics, even if both kinds share a Rust primitive type.
+#[proc_macro_derive(IrBackend)]
+pub fn ir_backend_derive(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as syn::DeriveInput);
+    ir_backend::expand(input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
 
 /// Derive macro for the `Module` trait.
 ///

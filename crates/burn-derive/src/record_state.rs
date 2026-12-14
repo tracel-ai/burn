@@ -1,5 +1,5 @@
-use proc_macro_crate::{FoundCrate, crate_name};
-use proc_macro2::{Ident, Span, TokenStream};
+use crate::shared::dependency_path;
+use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::{Data, DeriveInput, Fields, GenericArgument, PathArguments, Type};
 
@@ -281,14 +281,4 @@ fn device_path() -> syn::Result<TokenStream> {
         Span::call_site(),
         "deriving RecordState with burn-optim requires a direct dependency on burn, burn-core, or burn-tensor",
     ))
-}
-
-fn dependency_path(package: &str) -> Option<TokenStream> {
-    Some(match crate_name(package).ok()? {
-        FoundCrate::Itself => quote!(crate),
-        FoundCrate::Name(name) => {
-            let ident = Ident::new_raw(&name, Span::call_site());
-            quote!(::#ident)
-        }
-    })
 }

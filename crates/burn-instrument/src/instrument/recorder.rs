@@ -32,13 +32,14 @@ use std::time::{Duration, Instant};
 use burn_fusion::observer::{BlockOperations, FusionObserver};
 #[cfg(feature = "fusion")]
 use burn_ir::OperationIr;
+use burn_tensor::ReshardingTally;
 use cubecl::logging::{
     Execution, ExecutionKind, ExecutionObserver, ExecutionPlace, Measurement, TimedExecutions,
     TimingRequest,
 };
 use cubecl::profile::{ProfileDuration, TimingMethod};
 
-use super::collective_ledger::CollectiveLedger;
+use super::collective_ledger::{CollectiveLedger, SettledCollectives};
 use super::component_tree::ComponentTree;
 use super::cursor::{Attribution, LaunchCursor};
 use super::devices::DeviceList;
@@ -48,7 +49,7 @@ use super::origins::{BlockOrigin, OperationId, OperationOrigins};
 use super::pricing::Floors;
 use super::timing::{ReadTiming, Timeline, Timings, UnreadTiming};
 use super::watching::Watching;
-use crate::breakdown::{Breakdown, CollectiveTime, PerMember};
+use crate::breakdown::{Breakdown, PerMember};
 use crate::{ComponentObserver, Declaration};
 
 /// Records a run's events into its component tree.
@@ -77,6 +78,9 @@ pub struct RunRecorder {
     epoch: Instant,
     /// Where each launching thread records, moved at every boundary.
     cursor: LaunchCursor,
+    /// What the device had tallied of its reshardings before the run, empty when it is not a
+    /// sharded compute device.
+    reshardings_before: Vec<ReshardingTally>,
     /// The members of a sharded compute device, which place each execution by its device.
     members: MemberList,
     /// A mutex rather than a cell: components are entered on the thread driving
@@ -100,6 +104,8 @@ struct State {
     floors: Floors,
     /// What each member did, on a sharded compute device: see [`Breakdown::per_member`].
     per_member: Option<PerMember>,
+    /// See [`Breakdown::reshardings`].
+    reshardings: Vec<ReshardingTally>,
 }
 
 impl RunRecorder {
@@ -119,6 +125,7 @@ impl RunRecorder {
         cursor.point_at(Attribution::Untagged);
         Self {
             devices: devices.clone(),
+            reshardings_before: reshardings_of(devices),
             epoch: Instant::now(),
             cursor,
             members,
@@ -180,10 +187,26 @@ impl RunRecorder {
         };
         let read: Vec<ReadTiming> = unread.into_iter().map(UnreadTiming::read).collect();
         let collectives = ledger.settle(&self.members);
+        let reshardings = self.reshardings_during_run();
         let mut state = self.locked();
         #[cfg(feature = "fusion")]
         state.origins.clear();
-        state.settle(read, self.epoch, &self.members, collectives);
+        state.settle(read, self.epoch, &self.members, collectives, reshardings);
+    }
+
+    /// The reshardings the device tallied since the run began. A tally keeps its position, so
+    /// the first ones line up with those taken before it.
+    fn reshardings_during_run(&self) -> Vec<ReshardingTally> {
+        let after = reshardings_of(&self.devices);
+        after
+            .iter()
+            .enumerate()
+            .map(|(index, tally)| match self.reshardings_before.get(index) {
+                Some(before) => tally.since(before),
+                None => tally.clone(),
+            })
+            .filter(|tally| tally.count > 0)
+            .collect()
     }
 
     /// What the run left behind.
@@ -194,11 +217,14 @@ impl RunRecorder {
     /// kernels its open components have yet to launch.
     fn breakdown(&self) -> Breakdown {
         let state = self.locked();
-        state.tree.breakdown(
-            state.timings.quality(),
-            self.cursor.fusion(),
-            state.per_member.clone(),
-        )
+        Breakdown {
+            reshardings: state.reshardings.clone(),
+            ..state.tree.breakdown(
+                state.timings.quality(),
+                self.cursor.fusion(),
+                state.per_member.clone(),
+            )
+        }
     }
 
     /// The shared state, recovering a lock a panicking run poisoned: a tree
@@ -247,7 +273,12 @@ impl ExecutionObserver for RunRecorder {
     fn observe(&self, execution: &Execution) {
         match execution.kind {
             ExecutionKind::Kernel { name, .. } => self.count_launch(name),
-            _ => self.locked().collectives.issued(execution, &self.members),
+            _ => {
+                let attribution = LaunchCursor::current();
+                self.locked()
+                    .collectives
+                    .issued(execution, &self.members, attribution)
+            }
         }
     }
 
@@ -353,13 +384,14 @@ impl FusionObserver for RunRecorder {
 impl State {
     /// File every timing read back under the component that counted its
     /// launch, charge each device's idle stretches between them, and, over several `members`,
-    /// keep what each did and what the `collectives` cost each.
+    /// keep what each did, what the `collectives` cost each and the `reshardings` behind them.
     fn settle(
         &mut self,
         read: Vec<ReadTiming>,
         epoch: Instant,
         members: &MemberList,
-        collectives: Vec<CollectiveTime>,
+        collectives: Vec<SettledCollectives>,
+        reshardings: Vec<ReshardingTally>,
     ) {
         let mut timeline = Timeline::new(epoch, members.clone());
         for timed in read {
@@ -380,10 +412,17 @@ impl State {
         for (attribution, idle) in settled.idle {
             self.tree.charge_idle(attribution, idle);
         }
+        let collectives = (collectives.into_iter())
+            .map(|settled| {
+                let origin = self.tree.origin_of(settled.attribution);
+                settled.into_row(origin)
+            })
+            .collect();
         self.per_member = settled.per_member.map(|per_member| PerMember {
             collectives,
             ..per_member
         });
+        self.reshardings = reshardings;
     }
 
     /// Add `duration` to the component that counted `kernel`'s launch under
@@ -404,6 +443,21 @@ impl State {
     }
 }
 
+fn reshardings_of(devices: &DeviceList) -> Vec<ReshardingTally> {
+    #[cfg(feature = "shard")]
+    {
+        devices
+            .single()
+            .and_then(|device| device.as_dispatch().shard_reshardings())
+            .unwrap_or_default()
+    }
+    #[cfg(not(feature = "shard"))]
+    {
+        let _ = devices;
+        Vec::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use burn_tensor::Device;
@@ -414,8 +468,10 @@ mod tests {
 
     use super::super::test_observation::minted;
     use super::*;
+    use crate::ComponentPath;
     use crate::breakdown::{
-        CollectiveMemberTime, CollectivePath, Component, MemberSchedule, MemberTime, Unplaced,
+        CollectiveMemberTime, CollectiveOrigin, CollectivePath, Component, MemberSchedule,
+        MemberTime, Unplaced,
     };
 
     /// A launch on the thread driving the model lands under the component that
@@ -622,6 +678,72 @@ mod tests {
         );
     }
 
+    /// The same collective issued under two components and under none is three rows, as the
+    /// same kernel is.
+    #[test]
+    fn collectives_are_counted_apart_per_origin() {
+        let [first, second, third, fourth] = minted();
+        let recorder = sharded();
+        for (label, id) in [("attention", first), ("feed forward", second)] {
+            recorder.enter(declared(label));
+            recorder.issue(id, None, all_reduce(4096, native()));
+            recorder.exit();
+        }
+        recorder.issue(third, None, all_reduce(4096, native()));
+        recorder.enter(declared("attention"));
+        recorder.issue(fourth, None, all_reduce(4096, native()));
+        recorder.exit();
+
+        recorder.end_run();
+        let rows: Vec<_> = (recorder.collectives().into_iter())
+            .map(|row| (row.origin, row.count))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (
+                    CollectiveOrigin::Component(ComponentPath::new(["attention"])),
+                    2
+                ),
+                (
+                    CollectiveOrigin::Component(ComponentPath::new(["feed forward"])),
+                    1
+                ),
+                (CollectiveOrigin::Untagged, 1),
+            ]
+        );
+    }
+
+    /// A collective is where its thread was when the runtime observed it. Its part, observed
+    /// later on a worker the cursor never reached, moves nothing, and still counts to it. This is
+    /// the test that tells capture at issue from capture at the part.
+    #[test]
+    fn a_collective_is_placed_where_it_was_issued() {
+        let [collective, part_0, wait_0] = minted();
+        let recorder = std::sync::Arc::new(sharded());
+        recorder.enter(declared("block"));
+        recorder.enter(declared("attention"));
+        recorder.issue(collective, None, all_reduce(4096, native()));
+        recorder.exit();
+        recorder.exit();
+
+        let elsewhere = std::sync::Arc::clone(&recorder);
+        std::thread::spawn(move || {
+            elsewhere.share(part_0, collective, part(0), 30);
+            elsewhere.share(wait_0, collective, wait(0, WaitTarget::Part(part_0)), 10);
+        })
+        .join()
+        .expect("the other thread ran");
+
+        recorder.end_run();
+        let [row] = recorder.collectives().try_into().expect("one row");
+        assert_eq!(
+            row.origin,
+            CollectiveOrigin::Component(ComponentPath::new(["block", "attention"]))
+        );
+        assert_eq!(row.members[0], member_time(30, 10));
+    }
+
     /// A kernel is on the member whose device its place names, whichever thread launched it,
     /// and one on a device that is no member's is on none: in each member's totals, and in the
     /// part of the kernel's own time each member ran.
@@ -644,7 +766,13 @@ mod tests {
         recorder.end_run();
         let breakdown = recorder.breakdown();
         let per_member = breakdown.per_member.expect("two members");
-        assert_eq!(per_member.members[0], MemberTime::default());
+        assert_eq!(
+            per_member.members[0],
+            MemberTime {
+                members: vec![0],
+                ..MemberTime::default()
+            }
+        );
         assert_eq!(per_member.members[1].on_device, Duration::from_micros(9));
         assert_eq!(per_member.off_members, Duration::from_micros(4));
         let matmul = &breakdown.untagged[0];
