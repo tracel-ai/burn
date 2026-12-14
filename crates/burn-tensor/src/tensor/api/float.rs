@@ -358,6 +358,8 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     ///
     /// This is a no-op when casting to the current dtype within the same kind.
     ///
+    /// Quantized inputs cast to a floating dtype are dequantized directly into that dtype.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -372,8 +374,6 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     /// // Cross-kind cast (float to int)
     /// let int_tensor = float_tensor.cast(IntDType::I64);
     /// ```
-    ///
-    /// Quantized inputs cast to a floating dtype are dequantized directly into that dtype.
     #[must_use]
     pub fn cast<T: Cast<D, Float>>(self, dtype: T) -> Tensor<D, T::OutputKind> {
         T::cast(self, dtype)
