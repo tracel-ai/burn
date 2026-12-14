@@ -73,7 +73,7 @@ impl QTensorOps<Flex> for Flex {
 
         let (quantized, scales, coarser) = match (inner_level(scheme).size, scheme.levels().nth(1))
         {
-            (BlockSize::TENSOR, _) => quantize_per_tensor(&float_data, scheme, range),
+            (BlockSize::TENSOR, None) => quantize_per_tensor(&float_data, scheme, range),
             (block, Some(coarser)) => quantize_two_level(
                 &float_data,
                 [
@@ -128,7 +128,7 @@ impl QTensorOps<Flex> for Flex {
         });
 
         let quantized = match inner_level(scheme).size {
-            BlockSize::TENSOR => {
+            BlockSize::TENSOR if coarser.is_none() => {
                 let scale = scales[0];
                 scheme.value.encode_all(&float_data, move |_| scale)
             }
@@ -1017,6 +1017,37 @@ mod tests {
         let result = Flex::dequantize(Flex::q_transpose(tensor), FloatDType::F32);
 
         assert_eq!(result.storage::<f32>(), &[6., 18., 12., 24.]);
+    }
+
+    #[test]
+    fn quantize_uses_both_per_tensor_scales() {
+        let input = FlexTensor::from_data([6.0f32, -24.0].into());
+        let params = QuantizationParametersPrimitive {
+            scales: FlexTensor::from_data([2.0f32].into()),
+            coarser: Some(FlexTensor::from_data([3.0f32].into())),
+        };
+
+        let quantized = Flex::quantize(input, &two_per_tensor_levels(), params);
+
+        assert_eq!(quantized.tensor.storage::<i8>(), &[1, -4]);
+    }
+
+    #[test]
+    fn quantize_dynamic_preserves_both_per_tensor_scales() {
+        // A Q8S peak of 254 gives an effective scale of 2.
+        let input = FlexTensor::from_data([254.0f32, -6.0].into());
+
+        let quantized = Flex::quantize_dynamic(input, &two_per_tensor_levels());
+        let result = Flex::dequantize(quantized, FloatDType::F32);
+
+        assert_eq!(result.storage::<f32>(), &[254., -6.]);
+    }
+
+    fn two_per_tensor_levels() -> QuantScheme {
+        QuantScheme::new(QuantValue::Q8S, QuantStore::Native).with_levels([
+            BlockScale::per_tensor(ScaleDtype::F16),
+            BlockScale::per_tensor(ScaleDtype::F32),
+        ])
     }
 
     #[test]

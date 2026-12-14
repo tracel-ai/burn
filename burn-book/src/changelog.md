@@ -950,7 +950,8 @@ data from codes and scales already in their stored encoding, without decoding th
   `DataError` needs an arm for it.
 
 - On Flex, `transpose`, `swap_dims` and `permute` now preserve the original values and scales
-  of block-quantized tensors.
+  of block-quantized tensors. `quantize` and `quantize_dynamic` also use both scales when
+  both levels cover the whole tensor.
 
 #### Random operation keys
 
