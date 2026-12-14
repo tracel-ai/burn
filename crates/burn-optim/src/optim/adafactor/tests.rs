@@ -249,57 +249,72 @@ fn weight_decay_uses_supplied_learning_rate_and_original_parameter() {
     );
 }
 
-#[test]
-fn zero_gradients_remain_finite_in_both_state_representations() {
+fn check_zero_gradients<const D: usize>(shape: [usize; D], dtype: FloatDType) {
     let device = Device::default();
-    let optimizer = AdafactorConfig::new().build();
-    for dtype in [FloatDType::F32, FloatDType::F16] {
-        if !device.supports_dtype(dtype) {
-            continue;
-        }
-        let mut vector = Tensor::<1>::ones([3], &device).cast(dtype);
-        let mut matrix = Tensor::<2>::ones([2, 2], &device).cast(dtype);
-        let mut vector_state = None;
-        let mut matrix_state = None;
-        for _ in 0..2 {
-            let vector_grad = vector.zeros_like();
-            let matrix_grad = matrix.zeros_like();
-            (vector, vector_state) = optimizer.step(0.1, vector, vector_grad, vector_state);
-            (matrix, matrix_state) = optimizer.step(0.1, matrix, matrix_grad, matrix_state);
-        }
-        vector
-            .to_data()
-            .assert_eq(&TensorData::from([1.0f32; 3]), false);
-        matrix
-            .to_data()
-            .assert_eq(&TensorData::from([[1.0f32; 2]; 2]), false);
+    if !device.supports_dtype(dtype) {
+        return;
     }
+    let optimizer = AdafactorConfig::new().build();
+    let mut tensor = Tensor::<D>::ones(shape, &device).cast(dtype);
+    let expected = tensor.to_data();
+    let mut state = None;
+    for _ in 0..2 {
+        let grad = tensor.zeros_like();
+        (tensor, state) = optimizer.step(0.1, tensor, grad, state);
+    }
+    tensor.into_data().assert_eq(&expected, true);
 }
 
 #[test]
-fn native_half_precision_keeps_factored_moments_in_the_parameter_dtype() {
+fn zero_gradients_preserve_f32_vector() {
+    check_zero_gradients([3], FloatDType::F32);
+}
+
+#[test]
+fn zero_gradients_preserve_f32_matrix() {
+    check_zero_gradients([2, 2], FloatDType::F32);
+}
+
+#[test]
+fn zero_gradients_preserve_f16_vector() {
+    check_zero_gradients([3], FloatDType::F16);
+}
+
+#[test]
+fn zero_gradients_preserve_f16_matrix() {
+    check_zero_gradients([2, 2], FloatDType::F16);
+}
+
+fn check_native_factored_moments(dtype: FloatDType) {
     let device = Device::default();
-    let optimizer = AdafactorConfig::new().with_scale_parameter(false).build();
-
-    for dtype in [FloatDType::F16, FloatDType::BF16] {
-        if !device.supports_dtype(dtype) {
-            continue;
-        }
-        let weight = 1.0 / 128.0;
-        let tensor = Tensor::<2>::full([2, 2], weight, &device).cast(dtype);
-        let grad = Tensor::<2>::ones([2, 2], &device).cast(dtype);
-        // The learning rate rounds to the weight in both half dtypes. An F32 update
-        // would leave a representable residual of 2^-20 after subtraction.
-        let (tensor, state) = optimizer.step(weight - 2f64.powi(-20), tensor, grad, None);
-
-        assert_eq!(tensor.dtype(), dtype.into());
-        tensor
-            .to_data()
-            .assert_eq(&TensorData::from([[0.0f32; 2]; 2]), false);
-        let state = state.unwrap();
-        assert_eq!(state.second_moment.dtype(), dtype.into());
-        assert_eq!(state.column_second_moment.unwrap().dtype(), dtype.into());
+    if !device.supports_dtype(dtype) {
+        return;
     }
+    let optimizer = AdafactorConfig::new().with_scale_parameter(false).build();
+    let weight = 1.0 / 128.0;
+    let tensor = Tensor::<2>::full([2, 2], weight, &device).cast(dtype);
+    let grad = Tensor::<2>::ones([2, 2], &device).cast(dtype);
+    // The learning rate rounds to the weight in both half dtypes. An F32 update
+    // would leave a representable residual of 2^-20 after subtraction.
+    let (tensor, state) = optimizer.step(weight - 2f64.powi(-20), tensor, grad, None);
+
+    assert_eq!(tensor.dtype(), dtype.into());
+    tensor
+        .to_data()
+        .assert_eq(&TensorData::from([[0.0f32; 2]; 2]), false);
+    let state = state.unwrap();
+    assert_eq!(state.second_moment.dtype(), dtype.into());
+    assert_eq!(state.column_second_moment.unwrap().dtype(), dtype.into());
+}
+
+#[test]
+fn native_f16_keeps_factored_moments_in_f16() {
+    check_native_factored_moments(FloatDType::F16);
+}
+
+#[test]
+fn native_bf16_keeps_factored_moments_in_bf16() {
+    check_native_factored_moments(FloatDType::BF16);
 }
 
 #[test]
