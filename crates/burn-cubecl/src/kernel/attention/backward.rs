@@ -81,7 +81,7 @@ pub fn attention_with_logsumexp(
     )
     .and_then(|tensors| tensors.with_logsumexp(logsumexp_view))
     .unwrap_or_else(|why| panic!("no tile-DSL attention routine serves these operands: {why:?}"));
-    launch_tuned(&device, tensors, seq_kv, GroupPriority::DEFAULT);
+    launch_tuned(&device, tensors, seq_kv, GroupPriority::DEFAULT, false);
     // The routines write `[b, q, h, dv]`, a token's heads adjacent; burn's attention is
     // `[b, h, q, dv]`, viewed without a copy.
     let out = cube_tensor(out, &client, &device, dtype);

@@ -3,9 +3,10 @@
 use alloc::vec::Vec;
 
 use crate::{CubeDevice, tensor::CubeTensor};
+use burn_backend::cubecl::dtype_to_elem_type;
 use burn_backend::{DType, Shape};
 use burn_std::{Bytes, Metadata, id::StreamId, sync::Mutex};
-use cubecl::client::Client;
+use cubecl::{client::Client, server::Handle, std::tensor::TensorHandle};
 
 /// The `u32` counters a decode's cubes count themselves in at, kept per device and stream.
 ///
@@ -29,11 +30,30 @@ struct ArrivalCounters {
 
 static ARRIVALS: Mutex<ArrivalCounters> = Mutex::new(ArrivalCounters { kept: Vec::new() });
 
-/// At least `count` counters at zero on `device`, for the current stream: the newest ones kept,
+pub(super) fn attention_arrivals(
+    client: &Client,
+    device: &CubeDevice,
+    partials: &Handle,
+    count: usize,
+    keep: bool,
+) -> Handle {
+    match (count, keep) {
+        // Routines that need no counters never bind this buffer.
+        (0, _) => client.empty(size_of::<u32>()),
+        (_, true) => kept_arrivals(client, device, partials.stream, count).handle,
+        (_, false) => TensorHandle::zeros(client, [count], dtype_to_elem_type(DType::U32)).handle,
+    }
+}
+
+/// At least `count` counters at zero on `device`, for the submission stream: the newest ones kept,
 /// unless they are too few, in which case `count` new ones are kept after them.
-pub(crate) fn kept_arrivals(client: &Client, device: &CubeDevice, count: usize) -> CubeTensor {
+fn kept_arrivals(
+    client: &Client,
+    device: &CubeDevice,
+    stream: StreamId,
+    count: usize,
+) -> CubeTensor {
     let mut arrivals = ARRIVALS.lock();
-    let stream = StreamId::current();
     let newest = arrivals
         .kept
         .iter()
@@ -67,7 +87,13 @@ fn zeroed_counters(client: &Client, device: &CubeDevice, count: usize) -> CubeTe
 }
 
 #[cfg(test)]
-#[cfg(any(feature = "cuda", feature = "hip", feature = "wgpu", feature = "metal"))]
+#[cfg(any(
+    feature = "cpu",
+    feature = "cuda",
+    feature = "hip",
+    feature = "wgpu",
+    feature = "metal"
+))]
 mod tests {
     use super::*;
     use cubecl::execution::{StreamMode, StreamModeOverride};
@@ -87,7 +113,7 @@ mod tests {
             drop(client.create(Bytes::from_elems(alloc::vec![u32::MAX; count])));
 
             let discarding = StreamModeOverride::new(StreamMode::Discard, &client);
-            let counters = kept_arrivals(&client, &device, count);
+            let counters = kept_arrivals(&client, &device, StreamId::current(), count);
             drop(discarding);
 
             let bytes = client
@@ -110,10 +136,10 @@ mod tests {
         std::thread::spawn(|| {
             let device = CubeDevice::default();
             let client = device.client();
-            kept_arrivals(&client, &device, 8);
-            kept_arrivals(&client, &device, 16);
-
             let stream = StreamId::current();
+            kept_arrivals(&client, &device, stream, 8);
+            kept_arrivals(&client, &device, stream, 16);
+
             let kept: Vec<usize> = ARRIVALS
                 .lock()
                 .kept
@@ -125,5 +151,46 @@ mod tests {
         })
         .join()
         .expect("the check should run to its end");
+    }
+
+    #[test]
+    fn retained_counters_follow_the_submission_stream() {
+        let device = CubeDevice::default();
+        let mut first = device.client();
+        let mut second = first.clone();
+        // SAFETY: Each pinned client allocates and accesses only its own scratch buffers.
+        unsafe {
+            first.set_stream(StreamId::allocate());
+            second.set_stream(StreamId::allocate());
+        }
+        let arrivals = |client: &Client| {
+            let partials = client.empty(4);
+            attention_arrivals(client, &device, &partials, 2, true)
+                .binding()
+                .memory
+                .id()
+        };
+        let first_arrivals = arrivals(&first);
+        let second_arrivals = arrivals(&second);
+        assert_ne!(first_arrivals, second_arrivals);
+        assert_eq!(first_arrivals, arrivals(&first));
+    }
+
+    #[test]
+    fn unused_and_launch_local_counters_are_not_retained() {
+        StreamId::allocate().executes(|| {
+            let device = CubeDevice::default();
+            let client = device.client();
+            let partials = client.empty(4);
+            attention_arrivals(&client, &device, &partials, 2, false);
+            attention_arrivals(&client, &device, &partials, 0, true);
+            let arrivals = ARRIVALS.lock();
+            assert!(
+                arrivals
+                    .kept
+                    .iter()
+                    .all(|(_, stream, _)| *stream != partials.stream)
+            );
+        });
     }
 }

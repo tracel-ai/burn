@@ -228,6 +228,12 @@ and saved on any device that reaches its storage, a remote server's included.
   product is reshaped before the tail reads it, as a projection that flattens its batches into
   rows does, and when an operand is stored in tiles. ([#6440](https://github.com/tracel-ai/burn/pull/6440)) [@louisfd](https://github.com/louisfd)
 
+- **Breaking:** `AttentionAutotuneGroups::fastest(positions)` is replaced by
+  `groups.fastest(&device, tensors, depth)`. Allocate `[batch, queries, heads, value_dim]` with
+  `PlainTensor::empty_contiguous` and keep the returned output handle. Bind the returned view with
+  `AttentionTensors::new(&client, query, key, value, lengths, scoring, out_view)` and pass the
+  attended key depth for tuning. `fastest` selects the race from `tensors` and writes to the output.
+
 #### Device descriptions and measurements
 
 **Breaking:** What a device is and what it measures are `Backend` methods in Burn's own types, so a

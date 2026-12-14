@@ -1,7 +1,7 @@
 //! Choosing an attention's routine by measurement, in one of two autotunes: a call of many query
 //! positions, and a call of one.
 
-use super::super::kept_arrivals;
+use super::super::attention_arrivals;
 use crate::tune::{
     Arithmetic, Autotune, CandidatePriority, Ceiling, GroupPriority, Predictor, Roofline,
     TuneCandidate,
@@ -38,7 +38,7 @@ impl AttentionAutotuneGroups {
     /// The caller supplies the attended depth for tuning.
     pub fn fastest(self, device: &Device, tensors: AttentionTensors, depth: usize) {
         let race = AttentionRace::from_problem(tensors.problem());
-        launch_tuned(device, tensors, depth, self.of(race));
+        launch_tuned(device, tensors, depth, self.of(race), false);
     }
 }
 
@@ -57,6 +57,7 @@ pub(crate) fn launch_tuned(
     tensors: AttentionTensors,
     depth: usize,
     routines: GroupPriority,
+    keep_arrivals: bool,
 ) {
     let client = tensors.client().clone();
     let id = CubeTuneId::new(&client, device);
@@ -66,6 +67,7 @@ pub(crate) fn launch_tuned(
         tensors,
         device: device.clone(),
         depth,
+        keep_arrivals,
     };
     match race {
         AttentionRace::ManyQueries => {
@@ -86,6 +88,7 @@ struct AttentionTuneInputs {
     tensors: AttentionTensors,
     device: Device,
     depth: usize,
+    keep_arrivals: bool,
 }
 
 impl AttentionTuneInputs {
@@ -108,10 +111,17 @@ impl AttentionTuneInputs {
             return self.tensors;
         }
         let client = self.tensors.client();
+        let partials = client.empty(bytes.partials_bytes.max(4) as usize);
         let words = bytes.arrivals_bytes.div_ceil(size_of::<u32>() as u64);
-        let arrivals = kept_arrivals(client, &self.device, words.max(1) as usize).handle;
+        let arrivals = attention_arrivals(
+            client,
+            &self.device,
+            &partials,
+            words as usize,
+            self.keep_arrivals,
+        );
         let workspace = AttentionWorkspace {
-            partials: client.empty(bytes.partials_bytes.max(4) as usize),
+            partials,
             arrivals,
             query: client.empty(bytes.query_bytes.max(4) as usize),
         };
@@ -423,6 +433,7 @@ mod tests {
                 tensors,
                 device: device.clone(),
                 depth: queries,
+                keep_arrivals: false,
             };
             let raced = tunables(race, &predictor, GroupPriority::DEFAULT)
                 .generate_inputs(&call.key(), &call);

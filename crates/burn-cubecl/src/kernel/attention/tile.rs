@@ -125,6 +125,7 @@ pub fn attention_autotune(
     );
     let (client, device, dtype) = (query.client.clone(), query.device.clone(), query.dtype);
     let [batch, heads, seq_q, _] = query.meta.shape().dims::<4>();
+    let keep_arrivals = cache.is_some() && seq_q == 1;
     let seq_kv = key.meta.shape()[2];
     let value_dim = value.meta.shape()[3];
     let scoring = scoring(&options);
@@ -200,7 +201,13 @@ pub fn attention_autotune(
         }
         None => tensors,
     };
-    launch_tuned(&device, tensors, depth, GroupPriority::DEFAULT);
+    launch_tuned(
+        &device,
+        tensors,
+        depth,
+        GroupPriority::DEFAULT,
+        keep_arrivals,
+    );
     // The routines write `[b, q, h, dv]`, a token's heads adjacent; burn's attention is
     // `[b, h, q, dv]`, viewed without a copy.
     let out = CubeTensor::new(client, out.handle, *out.metadata, device, dtype);
