@@ -949,6 +949,9 @@ data from codes and scales already in their stored encoding, without decoding th
 - **Breaking:** `DataError` has a new `QuantizedParts` variant; an exhaustive `match` on
   `DataError` needs an arm for it.
 
+- On Flex, `transpose`, `swap_dims` and `permute` now preserve the original values and scales
+  of block-quantized tensors.
+
 #### Random operation keys
 
 Random operations now reserve a `RandomKey` when requested, before shard, fusion, or remote queues

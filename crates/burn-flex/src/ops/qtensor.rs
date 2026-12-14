@@ -11,14 +11,16 @@ use burn_backend::{
     ops::{IntTensorOps, QTensorOps},
     quantization::{
         BlockLayout, BlockSize, QuantScheme, QuantizationParametersPrimitive, QuantizedBytes,
-        ScaleDtype, scale_to_dtype,
+        ScaleDtype, coarser_shape, params_shape, scale_to_dtype,
     },
     tensor::{Device, FloatTensor, IntTensor, QuantizedTensor},
 };
 use burn_std::{Bytes, Shape, Slice, bf16, f16};
 
 use super::float_storage_as_f32;
-use crate::{Flex, FlexQTensor, FlexTensor, Layout, quant_codes::QuantCodes};
+use crate::{
+    Flex, FlexQTensor, FlexTensor, Layout, quant_codes::QuantCodes, strided_index::StridedIter,
+};
 
 /// The blocks over `shape`, which must be a whole number of blocks along every axis.
 fn block_layout(shape: &Shape, block: &BlockSize) -> BlockLayout {
@@ -216,15 +218,22 @@ impl QTensorOps<Flex> for Flex {
         dim1: usize,
         dim2: usize,
     ) -> QuantizedTensor<Flex> {
-        let mut scheme = tensor.scheme;
-        scheme.swap_dims(tensor.tensor.shape().num_dims(), dim1, dim2);
-        block_safe_layout_op(tensor, scheme, |t| t.transpose(dim1, dim2))
+        let mut axes: Vec<_> = (0..tensor.rank()).collect();
+        axes.swap(dim1, dim2);
+        Self::q_permute(tensor, &axes)
     }
 
     fn q_permute(tensor: QuantizedTensor<Flex>, axes: &[usize]) -> QuantizedTensor<Flex> {
+        let shape = tensor.shape();
         let mut scheme = tensor.scheme;
+        let scales = permute_scales(tensor.scales, params_shape(&shape, &scheme), axes);
+        let coarser = tensor
+            .coarser
+            .zip(coarser_shape(&shape, &scheme))
+            .map(|(scales, grid)| permute_scales(scales, grid, axes));
+
         scheme.permute_dims(axes);
-        block_safe_layout_op(tensor, scheme, |t| t.permute(axes))
+        FlexQTensor::new(tensor.tensor.permute(axes), scheme, scales, coarser)
     }
 
     fn q_flip(tensor: QuantizedTensor<Flex>, axes: &[usize]) -> QuantizedTensor<Flex> {
@@ -412,6 +421,22 @@ impl<'a> CoarserScales<'a> {
     }
 }
 
+/// Flex stores scales in row-major order. Permute their original block grid along
+/// the same axes as the codes so that each block keeps its exact scale.
+fn permute_scales(scales: Vec<f32>, grid: Shape, axes: &[usize]) -> Vec<f32> {
+    // A per-tensor scale has no axes to permute.
+    if scales.len() == 1 {
+        return scales;
+    }
+    let layout = Layout::contiguous(grid).permute(axes);
+    if layout.is_contiguous() {
+        return scales;
+    }
+    StridedIter::new(&layout)
+        .map(|index| scales[index])
+        .collect()
+}
+
 /// Apply a layout operation to a quantized tensor, which takes `scheme`, already rewritten by the
 /// caller to follow the move as every other backend does. A block-quantized tensor is dequantized,
 /// moved and requantized, since its blocks would no longer line up with its scales.
@@ -457,7 +482,7 @@ fn validated_scale(scale: f32, dtype: ScaleDtype) -> f32 {
 
 // Tests kept here exercise flex-specific behavior: quantization scheme
 // roundtrips, per-block / dynamic quantization, block-quantized layout
-// ops (transpose / select / flip dequantize), and f16/f64 dequantize
+// ops (swap_dims / permute / select / flip), and f16/f64 dequantize
 // dtype paths. Plain layout-preservation / select / slice / argmax /
 // argmin / gather tests are covered generically in
 // crates/burn-backend-tests/tests/tensor/float/quantization/ops/extended/
@@ -944,36 +969,59 @@ mod tests {
     }
 
     #[test]
-    fn test_block_quantized_transpose_dequantize() {
-        use burn_std::quantization::BlockSize;
-
-        // 2x4 tensor, 2 blocks of 4
-        let values = vec![1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
-        let tensor = FlexTensor::from_data(TensorData::new(values, [2, 4]));
-
-        let block_size = BlockSize::new([4]);
+    fn swap_dims_preserves_explicit_block_scales() {
         let scheme = QuantScheme::default()
             .with_value(QuantValue::Q8S)
-            .with_levels([BlockScale::per_block(block_size, ScaleDtype::F32)])
+            .with_levels([BlockScale::per_block([2], ScaleDtype::F32)])
             .with_store(QuantStore::Native);
+        // Recalibrating the first block would change its scale from 1 to 100/127.
+        let data = TensorData::quantized(
+            vec![1i8, 100, 2, 3, 4, 5, 6, 7],
+            [2, 4],
+            scheme,
+            &[1., 2., 3., 4.],
+            None,
+        );
+        let tensor = Flex::q_from_data(data, &Default::default());
 
-        let qtensor = Flex::quantize_dynamic(tensor, &scheme);
+        let swapped = Flex::q_swap_dims(tensor, 0, 1);
 
-        // Transpose to [4, 2], then dequantize
-        let transposed = Flex::q_swap_dims(qtensor, 0, 1);
-        assert_eq!(transposed.tensor.shape().to_vec(), vec![4, 2]);
+        assert_eq!(swapped.scales, [1., 3., 2., 4.]);
+        let result = Flex::dequantize(swapped, FloatDType::F32);
+        assert_eq!(result.shape(), Shape::new([4, 2]));
+        assert_eq!(
+            result.storage::<f32>(),
+            &[1., 12., 100., 15., 4., 24., 6., 28.]
+        );
+    }
 
-        let result = Flex::dequantize(transposed, FloatDType::F32);
-        let result_vals: &[f32] = result.storage();
+    #[test]
+    fn permute_moves_both_scale_grids_with_the_codes() {
+        let scheme = QuantScheme::default()
+            .with_value(QuantValue::Q8S)
+            .with_levels([
+                BlockScale::per_block([2], ScaleDtype::F32),
+                BlockScale::per_block([4], ScaleDtype::F32),
+            ])
+            .with_store(QuantStore::Native);
+        let data = TensorData::quantized(
+            (1i8..=16).collect(),
+            [2, 2, 4],
+            scheme,
+            &[1., 2., 3., 4., 5., 6., 7., 8.],
+            Some(&[2., 3., 5., 7.]),
+        );
+        let tensor = Flex::q_from_data(data, &Default::default());
+        let expected = Flex::dequantize(tensor.clone(), FloatDType::F32).permute(&[1, 2, 0]);
 
-        // Original [[1,2,3,4],[5,6,7,8]] transposed to [[1,5],[2,6],[3,7],[4,8]]
-        let expected = [1.0f32, 5.0, 2.0, 6.0, 3.0, 7.0, 4.0, 8.0];
-        for (exp, deq) in expected.iter().zip(result_vals.iter()) {
-            assert!(
-                (exp - deq).abs() < 0.15,
-                "expected={exp}, dequantized={deq}"
-            );
-        }
+        let permuted = Flex::q_permute(tensor, &[1, 2, 0]);
+
+        assert_eq!(permuted.coarser, Some(vec![2., 5., 3., 7.]));
+        let result = Flex::dequantize(permuted, FloatDType::F32);
+        assert_eq!(
+            result.storage::<f32>(),
+            expected.to_contiguous().storage::<f32>()
+        );
     }
 
     #[test]
