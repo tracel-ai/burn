@@ -35,6 +35,8 @@ See CONTRIBUTING.md#changelog for entry guidance. -->
 
 - The gradients of `recip` and of a division's denominator no longer square their input, which
   overflowed `f16` for `|x| > 255` and made the gradient zero.
+  ([#6861](https://github.com/tracel-ai/burn/pull/6861))
+  [@Ammar-S-Malik](https://github.com/Ammar-S-Malik)
 
 #### Backend extensions
 
