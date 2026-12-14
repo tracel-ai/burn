@@ -32,7 +32,7 @@ mod roofline;
 #[cfg(test)]
 mod tests;
 
-pub use base::MatmulAutotuneGroups;
 #[cfg(any(feature = "fusion", test))]
 pub use base::fastest_routine;
+pub use base::{MatmulAutotuneGroups, MatmulTuneCall, launch_tuned};
 pub use roofline::matmul_ceiling;

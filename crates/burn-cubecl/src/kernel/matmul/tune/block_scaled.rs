@@ -1,17 +1,15 @@
 use super::base::{
-    MatmulAutotuneGroups, MatmulProduct, MatmulTunable, MatmulTunables, candidate_list,
+    MatmulAutotuneGroups, MatmulProduct, MatmulTunable, MatmulTunables, MatmulTuneCall,
+    candidate_list,
 };
 use super::floor;
 use crate::tune::Predictor;
 use crate::tune::{CandidateIdentity, GroupPriority};
 use cubecl::tile::StageStorage;
 use cubecl::tune::Tunable;
-use cubek::matmul::kernels::plan::MatmulCall;
-use cubek::matmul::kernels::tensor::PlainTensor;
 use cubek::matmul::kernels::{
     CubeStagedMatmulRoutine, CubeStagedMatmulRoutineBlueprint, CubeStagedMatmulRoutineSettings,
     CubeStagedTmaStoredMatmulRoutine, MatmulRoutine, MatmulRoutineProblem, MatmulRoutineSettings,
-    MatmulTensors,
 };
 use cubek::microkernel::matmul::cube::CubeStagedMicrokernel;
 use cubek::std::Hardware;
@@ -46,8 +44,8 @@ pub(super) fn candidates(predictor: Predictor, _groups: MatmulAutotuneGroups) ->
 /// autotune races, and what the few-rows block-scaled autotune races after the few-rows
 /// candidates.
 pub(super) fn listed(hw: &Hardware) -> impl Iterator<Item = MatmulTunable> {
-    let staged = CubeStagedMatmulRoutine.block_scaled_settings(hw);
-    let tma_stored = CubeStagedTmaStoredMatmulRoutine.block_scaled_settings(hw);
+    let staged = CubeStagedMatmulRoutine::block_scaled_settings(hw);
+    let tma_stored = CubeStagedTmaStoredMatmulRoutine::block_scaled_settings(hw);
     let (on_stage, on_store) = (hw.clone(), hw.clone());
     let staged = staged
         .into_iter()
@@ -67,7 +65,7 @@ pub(super) fn listed(hw: &Hardware) -> impl Iterator<Item = MatmulTunable> {
 /// they are stored. Identified by its routine and setting, so a caller storing the product through
 /// a sink of its own launches the winner again
 /// ([`fastest_routine`](super::fastest_routine)).
-fn candidate<R>(hw: Hardware, routine: R, settings: R::Settings) -> MatmulTunable
+fn candidate<R>(hw: Hardware, _routine: R, settings: R::Settings) -> MatmulTunable
 where
     R: MatmulRoutine<CubeStagedMicrokernel, StageStorage>
         + Routine<
@@ -82,34 +80,15 @@ where
 {
     Tunable::identified(
         CandidateIdentity::Routine(settings.into()),
-        move |call: MatmulCall| {
+        move |call: MatmulTuneCall| {
             let declined = |why| format!("{settings} does not serve this product: {why:?}");
-            let (lhs, rhs) = (call.lhs.tensor, call.rhs.tensor);
-            let tensors = match &call.destination {
-                Some(destination) => MatmulTensors::writing_into(
-                    &call.client,
-                    lhs,
-                    rhs,
-                    PlainTensor::of_handle(destination.clone()),
-                    R::ROWS_KIND,
-                ),
-                None => MatmulTensors::written_in(&call.client, lhs, rhs, call.out),
-            }
-            .map_err(declined)?;
+            let tensors = call.tensors(R::ROWS_KIND).map_err(declined)?;
             let (blueprint, grid) =
                 R::prepare(&hw, &tensors.problem(), &settings).map_err(declined)?;
-            routine
-                .dispatch_into_buffer(&tensors, blueprint, grid)
-                .map_err(declined)?;
-            let handle = match call.destination {
-                Some(destination) => destination,
-                None => tensors
-                    .into_out()
-                    .expect("a launch allocating its output hands it back"),
-            };
+            R::dispatch_into_buffer(&tensors, blueprint, grid).map_err(declined)?;
             Ok::<_, String>(MatmulProduct {
                 client: call.client,
-                handle,
+                handle: call.destination,
             })
         },
     )

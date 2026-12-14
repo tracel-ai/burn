@@ -174,9 +174,11 @@ mod tests {
         use burn_backend::ops::FloatTensorOps;
         use burn_std::FloatDType;
         use cubecl::ir::{ElemType, FloatKind};
-        use cubek::matmul::kernels::{MatmulTensors, create_key};
+        use cubek::matmul::kernels::{
+            MatmulKey, MatmulReading, MatmulTensors, OperandLayout, OperandMetadata,
+        };
         use cubek::matmul::tiled::storage::{StoredValues, stored_tile};
-        use cubek::microkernel::matmul::MatmulOperand;
+        use cubek::microkernel::matmul::{MatmulDestination, MatmulOperand};
         use cubek::std::Hardware;
         use cubek::std::matmul_dimensions::M;
 
@@ -226,15 +228,32 @@ mod tests {
                 .clone()
                 .stored([K, N])
                 .expect("the weight is read packed");
-            let key = create_key(
+            let key = MatmulKey::from_metadata(
                 activation,
-                (&input.meta, lhs.kind()),
-                (&weight.meta, rhs.kind()),
+                OperandMetadata {
+                    meta: &input.meta,
+                    kind: lhs.kind(),
+                    elem: lhs.logical_elem(),
+                    start_bytes: lhs.values().start_bytes(),
+                },
+                OperandMetadata {
+                    meta: &weight.meta,
+                    kind: rhs.kind(),
+                    elem: rhs.logical_elem(),
+                    start_bytes: rhs.values().start_bytes(),
+                },
+                OperandLayout::Along(N),
+                None,
+                0,
+                MatmulDestination::Buffer,
+                MatmulReading::AsStored,
+                false,
+                None,
             );
             let stated = MatmulTensors::written_in(&input.client, lhs, rhs, activation)
                 .expect("a product of a float and a packed input")
                 .problem();
-            assert_eq!(key.packed_problem(&hw), Some(stated), "{key:?}");
+            assert_eq!(key.to_problem(&hw), Some(stated), "{key:?}");
         }
     }
 

@@ -67,7 +67,7 @@ static TUNER: LocalTuner<SwigluKey, CubeTuneId> = local_tuner!("activation");
 pub fn launch_tuned(call: SwigluCall, device: &Device, tile: GroupPriority) -> TensorHandle {
     // Nothing to gate is nothing to tune: an empty input shares the key of a single row, and a
     // round measured on it would time no launch and keep a winner for the decode bucket.
-    if call.both.binding.shape.contains(&0) {
+    if call.both.binding().shape.contains(&0) {
         let hw = Hardware::from_client(&call.client);
         return SwigluRoutineCandidate::floor(&hw)
             .launch(&call)
@@ -248,8 +248,8 @@ mod tests {
 
     /// The memory `output`'s buffer lies in.
     fn output_memory(output: &TensorHandle) -> impl PartialEq + core::fmt::Debug + use<> {
-        PlainTensor::of_handle(output.clone())
-            .binding
+        PlainTensor::from_handle(output.clone())
+            .binding()
             .handle
             .memory
             .id()
@@ -277,7 +277,7 @@ mod tests {
             GroupPriority::DEFAULT,
         );
         let raced = tunables.generate_inputs(&SwigluKey::from(&race.call.both), &race);
-        let memory = |tensor: &PlainTensor| tensor.binding.handle.memory.id();
+        let memory = |tensor: &PlainTensor| tensor.binding().handle.memory.id();
         assert_eq!(memory(&raced.call.both), memory(&race.call.both));
         assert_eq!(output_memory(&raced.out), output_memory(&race.out));
     }
