@@ -17,7 +17,11 @@ use rayon::prelude::*;
 /// Threshold for parallel execution (elements).
 /// For memory-bound operations, parallelism helps when data exceeds L3 cache.
 #[cfg(feature = "rayon")]
-const PARALLEL_THRESHOLD: usize = 4 * 1024 * 1024;
+const MEMORY_BOUND_THRESHOLD: usize = 4 * 1024 * 1024;
+
+/// Compute-bound kernels amortize Rayon overhead on smaller inputs.
+#[cfg(feature = "rayon")]
+const COMPUTE_BOUND_THRESHOLD: usize = 64 * 1024;
 
 #[cfg(feature = "rayon")]
 const CHUNK_SIZE: usize = 4096;
@@ -37,7 +41,7 @@ macro_rules! define_inplace_f32_op {
             debug_assert_eq!(a.len(), b.len());
 
             #[cfg(feature = "rayon")]
-            if a.len() >= PARALLEL_THRESHOLD {
+            if a.len() >= MEMORY_BOUND_THRESHOLD {
                 $par_fn(a, b);
                 return;
             }
@@ -129,7 +133,7 @@ define_inplace_f32_op!(
 #[inline]
 pub fn abs_inplace_f32(a: &mut [f32]) {
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= MEMORY_BOUND_THRESHOLD {
         abs_inplace_f32_par(a);
         return;
     }
@@ -167,7 +171,7 @@ fn abs_inplace_f32_par(a: &mut [f32]) {
 #[inline]
 pub fn recip_inplace_f32(a: &mut [f32]) {
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= MEMORY_BOUND_THRESHOLD {
         recip_inplace_f32_par(a);
         return;
     }
@@ -219,6 +223,11 @@ const MAX_LANES: usize = 64;
 /// since the drivers also apply it to the zeroed lanes of a partial tail
 /// vector.
 pub trait LaneOp<F: Scalar>: Copy + Send + Sync {
+    /// Minimum element count for parallel execution. Override with
+    /// [`MEMORY_BOUND_THRESHOLD`] for cheap operations such as rounding.
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = COMPUTE_BOUND_THRESHOLD;
+
     fn apply<S: Simd>(self, v: Vector<S, F>) -> Vector<S, F>;
 }
 
@@ -226,7 +235,7 @@ pub trait LaneOp<F: Scalar>: Copy + Send + Sync {
 #[inline]
 pub fn map_inplace<F: Scalar + Send, O: LaneOp<F>>(a: &mut [F], op: O) {
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= O::PARALLEL_THRESHOLD {
         a.par_chunks_mut(CHUNK_SIZE)
             .for_each(|chunk| map_inplace_seq(chunk, op));
         return;
@@ -243,7 +252,7 @@ pub fn map_to_vec<F: Scalar + Send + Sync, O: LaneOp<F>>(src: &[F], op: O) -> Ve
     let dst = &mut out.spare_capacity_mut()[..src.len()];
 
     #[cfg(feature = "rayon")]
-    if src.len() >= PARALLEL_THRESHOLD {
+    if src.len() >= O::PARALLEL_THRESHOLD {
         dst.par_chunks_mut(CHUNK_SIZE)
             .zip(src.par_chunks(CHUNK_SIZE))
             .for_each(|(d, s)| map_into_seq(s, d, op));
@@ -346,7 +355,7 @@ impl<F: Scalar, O: LaneOp2<F>> LaneOp2<F> for Swap<O> {
 pub fn zip_map_inplace<F: Scalar + Send + Sync, O: LaneOp2<F>>(a: &mut [F], b: &[F], op: O) {
     assert_eq!(a.len(), b.len());
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= COMPUTE_BOUND_THRESHOLD {
         a.par_chunks_mut(CHUNK_SIZE)
             .zip(b.par_chunks(CHUNK_SIZE))
             .for_each(|(a, b)| zip_inplace_seq(a, b, op));
@@ -365,7 +374,7 @@ pub fn zip_map_to_vec<F: Scalar + Send + Sync, O: LaneOp2<F>>(a: &[F], b: &[F], 
     let dst = &mut out.spare_capacity_mut()[..a.len()];
 
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= COMPUTE_BOUND_THRESHOLD {
         dst.par_chunks_mut(CHUNK_SIZE)
             .zip(a.par_chunks(CHUNK_SIZE).zip(b.par_chunks(CHUNK_SIZE)))
             .for_each(|(d, (a, b))| zip_into_seq(a, b, d, op));
@@ -472,6 +481,9 @@ pub struct Trunc;
 pub struct RoundTiesEven;
 
 impl<F: VFloor> LaneOp<F> for Floor {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = MEMORY_BOUND_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, v: Vector<S, F>) -> Vector<S, F> {
         v.floor()
@@ -479,6 +491,9 @@ impl<F: VFloor> LaneOp<F> for Floor {
 }
 
 impl<F: VCeil> LaneOp<F> for Ceil {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = MEMORY_BOUND_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, v: Vector<S, F>) -> Vector<S, F> {
         v.ceil()
@@ -486,6 +501,9 @@ impl<F: VCeil> LaneOp<F> for Ceil {
 }
 
 impl<F: VTrunc> LaneOp<F> for Trunc {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = MEMORY_BOUND_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, v: Vector<S, F>) -> Vector<S, F> {
         v.trunc()
@@ -493,6 +511,9 @@ impl<F: VTrunc> LaneOp<F> for Trunc {
 }
 
 impl<F: VRoundTiesEven> LaneOp<F> for RoundTiesEven {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = MEMORY_BOUND_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, v: Vector<S, F>) -> Vector<S, F> {
         v.round_ties_even()
@@ -534,6 +555,9 @@ fn pow_vec<S: Simd, F: VMul + num_traits::One>(
 }
 
 impl<F: VMul + VDiv + num_traits::One> LaneOp<F> for PowI {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = MEMORY_BOUND_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, F>) -> Vector<S, F> {
         let magnitude = self.0.unsigned_abs();
@@ -1611,7 +1635,7 @@ pub fn cmp_f32(a: &[f32], b: &[f32], out: &mut [u8], op: CmpOp) {
     debug_assert_eq!(a.len(), out.len());
 
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= MEMORY_BOUND_THRESHOLD {
         cmp_f32_par(a, b, out, op);
         return;
     }
@@ -1677,7 +1701,7 @@ pub fn cmp_scalar_f32(a: &[f32], scalar: f32, out: &mut [u8], op: CmpOp) {
     debug_assert_eq!(a.len(), out.len());
 
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= MEMORY_BOUND_THRESHOLD {
         cmp_scalar_f32_par(a, scalar, out, op);
         return;
     }
@@ -1748,7 +1772,7 @@ macro_rules! define_bool_binary_u8_op {
             debug_assert_eq!(a.len(), out.len());
 
             #[cfg(feature = "rayon")]
-            if a.len() >= PARALLEL_THRESHOLD {
+            if a.len() >= MEMORY_BOUND_THRESHOLD {
                 $par_fn(a, b, out);
                 return;
             }
@@ -1796,7 +1820,7 @@ macro_rules! define_bool_binary_u8_op {
             debug_assert_eq!(a.len(), b.len());
 
             #[cfg(feature = "rayon")]
-            if a.len() >= PARALLEL_THRESHOLD {
+            if a.len() >= MEMORY_BOUND_THRESHOLD {
                 $inplace_par(a, b);
                 return;
             }
@@ -1860,7 +1884,7 @@ pub fn bool_not_u8(a: &[u8], out: &mut [u8]) {
     debug_assert_eq!(a.len(), out.len());
 
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= MEMORY_BOUND_THRESHOLD {
         bool_not_u8_par(a, out);
         return;
     }
@@ -1905,7 +1929,7 @@ fn bool_not_u8_par(a: &[u8], out: &mut [u8]) {
 #[inline]
 pub fn bool_not_inplace_u8(a: &mut [u8]) {
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= MEMORY_BOUND_THRESHOLD {
         bool_not_inplace_u8_par(a);
         return;
     }
@@ -1962,7 +1986,7 @@ pub fn mask_where_f32(tensor: &[f32], mask: &[u8], value: &[f32], out: &mut [f32
     let o = bytemuck::cast_slice_mut::<f32, u32>(out);
 
     #[cfg(feature = "rayon")]
-    if tensor.len() >= PARALLEL_THRESHOLD {
+    if tensor.len() >= MEMORY_BOUND_THRESHOLD {
         mask_where_u32_par(t, mask, v, o);
         return;
     }
@@ -1982,7 +2006,7 @@ pub fn mask_where_f64(tensor: &[f64], mask: &[u8], value: &[f64], out: &mut [f64
     let o = bytemuck::cast_slice_mut::<f64, u64>(out);
 
     #[cfg(feature = "rayon")]
-    if tensor.len() >= PARALLEL_THRESHOLD {
+    if tensor.len() >= MEMORY_BOUND_THRESHOLD {
         mask_where_u64_par(t, mask, v, o);
         return;
     }
@@ -2002,7 +2026,7 @@ pub fn mask_where_i64(tensor: &[i64], mask: &[u8], value: &[i64], out: &mut [i64
     let o = bytemuck::cast_slice_mut::<i64, u64>(out);
 
     #[cfg(feature = "rayon")]
-    if tensor.len() >= PARALLEL_THRESHOLD {
+    if tensor.len() >= MEMORY_BOUND_THRESHOLD {
         mask_where_u64_par(t, mask, v, o);
         return;
     }
@@ -2018,7 +2042,7 @@ pub fn mask_where_u8(tensor: &[u8], mask: &[u8], value: &[u8], out: &mut [u8]) {
     debug_assert_eq!(tensor.len(), out.len());
 
     #[cfg(feature = "rayon")]
-    if tensor.len() >= PARALLEL_THRESHOLD {
+    if tensor.len() >= MEMORY_BOUND_THRESHOLD {
         mask_where_u8_par(tensor, mask, value, out);
         return;
     }
@@ -2037,7 +2061,7 @@ pub fn mask_fill_f32(tensor: &[f32], mask: &[u8], fill_value: f32, out: &mut [f3
     let fill_bits = fill_value.to_bits();
 
     #[cfg(feature = "rayon")]
-    if tensor.len() >= PARALLEL_THRESHOLD {
+    if tensor.len() >= MEMORY_BOUND_THRESHOLD {
         mask_fill_u32_par(t, mask, fill_bits, o);
         return;
     }
@@ -2056,7 +2080,7 @@ pub fn mask_fill_f64(tensor: &[f64], mask: &[u8], fill_value: f64, out: &mut [f6
     let fill_bits = fill_value.to_bits();
 
     #[cfg(feature = "rayon")]
-    if tensor.len() >= PARALLEL_THRESHOLD {
+    if tensor.len() >= MEMORY_BOUND_THRESHOLD {
         mask_fill_u64_par(t, mask, fill_bits, o);
         return;
     }
@@ -2075,7 +2099,7 @@ pub fn mask_fill_i64(tensor: &[i64], mask: &[u8], fill_value: i64, out: &mut [i6
     let fill_bits = fill_value as u64;
 
     #[cfg(feature = "rayon")]
-    if tensor.len() >= PARALLEL_THRESHOLD {
+    if tensor.len() >= MEMORY_BOUND_THRESHOLD {
         mask_fill_u64_par(t, mask, fill_bits, o);
         return;
     }
@@ -2090,7 +2114,7 @@ pub fn mask_fill_u8(tensor: &[u8], mask: &[u8], fill_value: u8, out: &mut [u8]) 
     debug_assert_eq!(tensor.len(), out.len());
 
     #[cfg(feature = "rayon")]
-    if tensor.len() >= PARALLEL_THRESHOLD {
+    if tensor.len() >= MEMORY_BOUND_THRESHOLD {
         mask_fill_u8_par(tensor, mask, fill_value, out);
         return;
     }
@@ -3248,12 +3272,12 @@ mod tests {
         }
     }
 
-    /// Above `PARALLEL_THRESHOLD`, `map_to_vec` writes rayon chunks into
-    /// uninitialized memory; every element must still be written once.
+    /// Parallel `map_to_vec` writes into uninitialized memory. Every element
+    /// must still be written once, including the partial final chunk.
     #[cfg(feature = "rayon")]
     #[test]
     fn map_to_vec_parallel_writes_every_element() {
-        let input: Vec<f32> = (0..PARALLEL_THRESHOLD + 3)
+        let input: Vec<f32> = (0..MEMORY_BOUND_THRESHOLD + 3)
             .map(|i| i as f32 * 0.25 - 1000.5)
             .collect();
         let out = map_to_vec(&input, Floor);
@@ -3263,9 +3287,70 @@ mod tests {
         }
     }
 
-    /// Above `PARALLEL_THRESHOLD` both zip maps split into rayon chunks, which
-    /// must pair each `a` chunk with its own `b` chunk. Subtraction shows a
-    /// swap or a misaligned pair.
+    /// Observe dispatch from outside the Rayon pool without relying on how
+    /// many workers pick up chunks. Wasm can run Rayon on the calling thread.
+    #[cfg(all(feature = "rayon", not(target_family = "wasm")))]
+    mod lane_map_dispatch {
+        use super::*;
+
+        #[derive(Clone, Copy)]
+        struct CheckDispatch<O> {
+            op: O,
+            expect_rayon: bool,
+        }
+
+        impl<O: LaneOp<f32>> LaneOp<f32> for CheckDispatch<O> {
+            const PARALLEL_THRESHOLD: usize = O::PARALLEL_THRESHOLD;
+
+            fn apply<S: Simd>(self, v: Vector<S, f32>) -> Vector<S, f32> {
+                assert_eq!(rayon::current_thread_index().is_some(), self.expect_rayon);
+                self.op.apply(v)
+            }
+        }
+
+        impl<O: LaneOp2<f32>> LaneOp2<f32> for CheckDispatch<O> {
+            fn apply<S: Simd>(self, a: Vector<S, f32>, b: Vector<S, f32>) -> Vector<S, f32> {
+                assert_eq!(rayon::current_thread_index().is_some(), self.expect_rayon);
+                self.op.apply(a, b)
+            }
+        }
+
+        fn check_dispatch(n: usize, expect_rayon: bool) {
+            let mut a = alloc::vec![1.0; n];
+            let b = alloc::vec![2.0; n];
+            let exp = CheckDispatch {
+                op: Exp,
+                expect_rayon,
+            };
+            let atan2 = CheckDispatch {
+                op: Atan2,
+                expect_rayon,
+            };
+            map_inplace(&mut a, exp);
+            map_to_vec(&a, exp);
+            zip_map_inplace(&mut a, &b, Swap(atan2));
+            zip_map_to_vec(&a, &b, atan2);
+            let floor = CheckDispatch {
+                op: Floor,
+                expect_rayon: false,
+            };
+            map_inplace(&mut a, floor);
+            map_to_vec(&a, floor);
+        }
+
+        #[test]
+        fn all_ops_stay_serial_below_compute_bound_threshold() {
+            check_dispatch(64 * 1024 - 1, false);
+        }
+
+        #[test]
+        fn only_compute_bound_ops_use_rayon_at_threshold() {
+            check_dispatch(64 * 1024, true);
+        }
+    }
+
+    /// Parallel zip maps must pair each `a` chunk with its own `b` chunk.
+    /// Subtraction shows a swap or a misaligned pair.
     #[cfg(feature = "rayon")]
     #[test]
     fn zip_maps_parallel_pair_every_element() {
@@ -3277,7 +3362,7 @@ mod tests {
             }
         }
 
-        let n = PARALLEL_THRESHOLD + 3;
+        let n = COMPUTE_BOUND_THRESHOLD + 3;
         let a: Vec<f32> = (0..n).map(|i| i as f32).collect();
         let b: Vec<f32> = (0..n).map(|i| (i % 7) as f32).collect();
         let out = zip_map_to_vec(&a, &b, Sub);
