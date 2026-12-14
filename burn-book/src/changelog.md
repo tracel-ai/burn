@@ -445,8 +445,9 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
   [#6353](https://github.com/tracel-ai/burn/pull/6353),
   [#6354](https://github.com/tracel-ai/burn/pull/6354)) [@antimora](https://github.com/antimora)
 
-- Speed up Flex CPU F32 `erf`, GELU, and GELU backward on SIMD targets with hardware fused
-  multiply-add. ([#6676](https://github.com/tracel-ai/burn/pull/6676))
+- Speed up Flex CPU F32 `erf`, `tanh`, GELU, and GELU backward on SIMD targets with hardware fused
+  multiply-add. ([#6676](https://github.com/tracel-ai/burn/pull/6676),
+  [#6842](https://github.com/tracel-ai/burn/pull/6842))
   [@Kostyanikov](https://github.com/Kostyanikov)
 
 - Speed up Flex CPU `clamp` and `sign` by letting their loops vectorize, and run F32/F64 `powi`

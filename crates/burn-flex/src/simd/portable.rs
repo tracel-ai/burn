@@ -810,7 +810,7 @@ impl LaneOp<f32> for Atanh {
 #[derive(Clone, Copy)]
 pub struct Tanh;
 
-/// `tanh(x)` for f32 lanes, at most 2 ulp from the correctly rounded result.
+/// `tanh(x)` for f32 lanes, within 2 ulp of `libm::tanhf`.
 /// Use the exponential-free two-region approximation when the SIMD backend
 /// can evaluate its polynomials with hardware fused multiply-adds.
 #[inline(always)]
@@ -827,13 +827,6 @@ const TANH_ROUNDS_TO_ONE: f32 = f32::from_bits(0x4110_2cb4);
 
 /// Two-region `tanh` without an exponential.
 ///
-/// Up to `|x| = 1`, `tanh(a) = a + a*a²*R(a²)` with `R` a degree-5 polynomial
-/// fitted for relative error. Above that, on `(1, 9.0109)`, it is
-/// `1 - N(a-1) / D(a-1)`, a degree 6 over degree 5 rational fit to
-/// `1 - tanh(a)` for absolute error: the quotient is at most 0.24, so its
-/// rounding errors are scaled down by the final subtraction from 1. From
-/// `|x| = 9.0109` on `tanh` rounds to exactly 1.
-///
 /// Both regions are evaluated for every lane and blended; lanes that are out
 /// of range (huge, infinite or NaN) produce NaN or infinity in the unused
 /// region, which the blend discards, and a NaN input stays NaN.
@@ -843,47 +836,53 @@ fn tanh_f32_fma<S: Simd>(x: Vector<S, f32>) -> Vector<S, f32> {
     let one = 1.0f32.splat::<S>();
     let a = x.abs();
 
+    // On [0, 1], interpolate (tanh(a) - a) / a³ in a². Bias the six
+    // interpolation nodes toward 1, where the correction has more weight.
     let t = a * a;
     let r = horner_fma(
         t,
         [
-            1.058237627e-03,
-            -6.259265821e-03,
-            2.035968564e-02,
-            -5.349867418e-02,
-            1.332640797e-01,
-            -3.333298564e-01,
+            1.09472320791e-03,
+            -6.37365674125e-03,
+            2.04941110847e-02,
+            -5.35708547049e-02,
+            1.33281020545e-01,
+            -3.33331132259e-01,
         ],
     );
     let small = (a * t).fma(r, a);
 
-    let s = a - one;
+    // Fit 1 - tanh(a) for absolute error from 1 to saturation. Center the
+    // numerator at 5 to avoid cancellation that can reverse adjacent results
+    // in the tail. The denominator has positive coefficients in a - 1.
     let num = horner_fma(
-        s,
+        5.0f32.splat::<S>() - a,
         [
-            2.249915724e-06,
-            -8.772656292e-05,
-            1.448467607e-03,
-            -1.302779373e-02,
-            6.766138226e-02,
-            -1.933223158e-01,
-            2.384058684e-01,
+            7.49352097980e-05,
+            9.71154624373e-04,
+            5.23400672709e-03,
+            1.42225856049e-02,
+            1.64340967777e-02,
         ],
     );
     let den = horner_fma(
-        s,
+        a - one,
         [
-            6.967403926e-03,
-            4.373308271e-02,
-            1.916953176e-01,
-            6.168314219e-01,
-            9.507059455e-01,
+            1.82780713399e-03,
+            5.45145249119e-03,
+            4.03466370443e-02,
+            1.47178564623e-01,
+            4.43200088604e-01,
+            9.61821522103e-01,
+            1.25031477622,
             1.0,
         ],
     );
-    let y = a.le(one).select(small, one - num / den);
-    // `tanh` rounds to 1 from here on; NaN compares false and falls through.
-    let y = a.ge(TANH_ROUNDS_TO_ONE.splat::<S>()).select(one, y);
+    // Mask the correction to zero at saturation. NaN compares false.
+    let correction = a
+        .ge(TANH_ROUNDS_TO_ONE.splat::<S>())
+        .select(0.0f32.splat(), num / den);
+    let y = a.le(one).select(small, one - correction);
     with_sign_of(y, x)
 }
 
@@ -994,7 +993,7 @@ fn erf_f32_fma<S: Simd>(x: Vector<S, f32>) -> Vector<S, f32> {
             1.0,
         ],
     );
-    let y = a.le(one).select(small, one - num / den);
+    let y = a.lt(one).select(small, one - num / den);
     let is_nan = !x.le(x);
     is_nan.select(x, with_sign_of(y, x))
 }
@@ -3042,19 +3041,16 @@ mod tests {
         );
     }
 
+    fn check_tanh(op: impl LaneOp<f32>) {
+        let mut input = odd_grid();
+        input.push(f32::from_bits(0x3e00_2304)); // Sensitive to the small-input correction.
+        check_values(op, libm::tanhf, 2, &input);
+        check_odd_saturating_specials(op);
+    }
+
     #[test]
     fn tanh_f32_within_2_ulp_of_libm() {
-        let input = odd_grid();
-        let out = map_to_vec(&input, Tanh);
-        for (&x, &y) in input.iter().zip(&out) {
-            let expected = libm::tanhf(x);
-            assert!(
-                ulps(y, expected) <= 2,
-                "tanh({x}) = {y:e}, libm gives {expected:e}"
-            );
-        }
-
-        check_odd_saturating_specials(Tanh);
+        check_tanh(Tanh);
     }
 
     /// The non-FMA fallback, which is not what runs on hardware with fused
@@ -3071,22 +3067,9 @@ mod tests {
 
     #[test]
     fn tanh_f32_cephes_within_2_ulp_of_libm() {
-        let input = odd_grid();
-        let out = map_to_vec(&input, TanhCephes);
-        for (&x, &y) in input.iter().zip(&out) {
-            let expected = libm::tanhf(x);
-            assert!(
-                ulps(y, expected) <= 2,
-                "tanh({x}) = {y:e}, libm gives {expected:e}"
-            );
-        }
-
-        check_odd_saturating_specials(TanhCephes);
+        check_tanh(TanhCephes);
     }
 
-    /// Points near the join at `|x| = 1`, the largest errors of the fit, and
-    /// the first input that rounds to 1, against the correctly rounded `f64`
-    /// result.
     #[test]
     fn tanh_f32_within_2_ulp_at_region_edges() {
         let saturation = TANH_ROUNDS_TO_ONE;
@@ -3100,7 +3083,9 @@ mod tests {
                 input.extend([lo, hi]);
             }
         }
-        input.push(f32::from_bits(0x3f66_9570)); // Largest error of the lower polynomial.
+        // Largest errors against f64 in the polynomial and rational regions.
+        input.push(f32::from_bits(0x3f67_ace8));
+        input.push(f32::from_bits(0x3f84_538b));
         input.push(1.0);
         input.push(saturation);
         let input: Vec<f32> = input.iter().flat_map(|&x| [x, -x]).collect();
@@ -3130,10 +3115,16 @@ mod tests {
     }
 
     #[test]
-    fn tanh_f32_is_monotone_near_saturation() {
-        let x = TANH_ROUNDS_TO_ONE;
-        assert_tanh_nondecreasing([x.next_down(), x]);
+    fn tanh_f32_is_monotone_in_the_rational_region() {
+        let x = f32::from_bits(0x403c_4b31);
         assert_tanh_nondecreasing([x, x.next_up()]);
+    }
+
+    #[test]
+    fn tanh_f32_saturates_at_the_first_input_rounding_to_one() {
+        let x = 9.010_914_f32;
+        let out = map_to_vec(&[x.next_down(), x, x.next_up()], Tanh);
+        assert_eq!(out, [1.0f32.next_down(), 1.0, 1.0]);
     }
 
     #[test]
