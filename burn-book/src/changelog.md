@@ -234,7 +234,7 @@ and saved on any device that reaches its storage, a remote server's included.
   `AttentionTensors::new(&client, query, key, value, lengths, scoring, out_view)` and pass the
   attended key depth for tuning. `fastest` selects the race from `tensors` and writes to the output.
   For `groups.of(...)`, replace `QueryPositions::One` and `QueryPositions::Many` with
-  `AttentionRace::OneQuery` and `AttentionRace::ManyQueries`, respectively. ([#6859](https://github.com/tracel-ai/burn/pull/6859)) [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+  `AttentionRace::OneQuery` and `AttentionRace::ManyQueries`, respectively. ([#6863](https://github.com/tracel-ai/burn/pull/6863)) [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
 #### Device descriptions and measurements
 
