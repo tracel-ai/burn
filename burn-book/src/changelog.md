@@ -233,6 +233,8 @@ and saved on any device that reaches its storage, a remote server's included.
   `PlainTensor::empty_contiguous` and keep the returned output handle. Bind the returned view with
   `AttentionTensors::new(&client, query, key, value, lengths, scoring, out_view)` and pass the
   attended key depth for tuning. `fastest` selects the race from `tensors` and writes to the output.
+  For `groups.of(...)`, replace `QueryPositions::One` and `QueryPositions::Many` with
+  `AttentionRace::OneQuery` and `AttentionRace::ManyQueries`, respectively.
 
 #### Device descriptions and measurements
 

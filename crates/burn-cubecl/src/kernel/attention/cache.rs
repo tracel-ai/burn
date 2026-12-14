@@ -53,18 +53,25 @@ fn kept_arrivals(
     stream: StreamId,
     count: usize,
 ) -> CubeTensor {
-    let mut arrivals = ARRIVALS.lock();
-    let newest = arrivals
-        .kept
-        .iter()
-        .rev()
-        .find(|(on_device, on_stream, _)| on_device == device && *on_stream == stream);
-    if let Some((_, _, counters)) = newest
-        && counters.meta.shape()[0] >= count
-    {
-        return counters.clone();
+    let find = |arrivals: &ArrivalCounters| {
+        arrivals
+            .kept
+            .iter()
+            .rev()
+            .find(|(on_device, on_stream, _)| on_device == device && *on_stream == stream)
+            .filter(|(_, _, counters)| counters.meta.shape()[0] >= count)
+            .map(|(_, _, counters)| counters.clone())
+    };
+    if let Some(counters) = find(&ARRIVALS.lock()) {
+        return counters;
     }
+
+    // Submitting the allocation can wait for the device thread, which also uses this cache.
     let counters = zeroed_counters(client, device, count);
+    let mut arrivals = ARRIVALS.lock();
+    if let Some(cached) = find(&arrivals) {
+        return cached;
+    }
     arrivals
         .kept
         .push((device.clone(), stream, counters.clone()));
