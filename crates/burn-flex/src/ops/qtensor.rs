@@ -224,16 +224,7 @@ impl QTensorOps<Flex> for Flex {
     }
 
     fn q_permute(tensor: QuantizedTensor<Flex>, axes: &[usize]) -> QuantizedTensor<Flex> {
-        let shape = tensor.shape();
-        let mut scheme = tensor.scheme;
-        let scales = permute_scales(tensor.scales, params_shape(&shape, &scheme), axes);
-        let coarser = tensor
-            .coarser
-            .zip(coarser_shape(&shape, &scheme))
-            .map(|(scales, grid)| permute_scales(scales, grid, axes));
-
-        scheme.permute_dims(axes);
-        FlexQTensor::new(tensor.tensor.permute(axes), scheme, scales, coarser)
+        permute(tensor, axes)
     }
 
     fn q_flip(tensor: QuantizedTensor<Flex>, axes: &[usize]) -> QuantizedTensor<Flex> {
@@ -421,10 +412,25 @@ impl<'a> CoarserScales<'a> {
     }
 }
 
-/// Flex stores scales in row-major order. Permute their original block grid along
-/// the same axes as the codes so that each block keeps its exact scale.
+/// `axes` must permute the axes of `tensor`. Both scale grids follow the original
+/// block extents, so compute them before updating the scheme.
+fn permute(tensor: FlexQTensor, axes: &[usize]) -> FlexQTensor {
+    let shape = tensor.shape();
+    let mut scheme = tensor.scheme;
+    let scales = permute_scales(tensor.scales, params_shape(&shape, &scheme), axes);
+    let coarser = tensor
+        .coarser
+        .zip(coarser_shape(&shape, &scheme))
+        .map(|(scales, grid)| permute_scales(scales, grid, axes));
+
+    scheme.permute_dims(axes);
+    FlexQTensor::new(tensor.tensor.permute(axes), scheme, scales, coarser)
+}
+
+/// `scales` holds one entry per cell of the original `grid` in row-major order.
+/// For multiple scales, `axes` must permute all grid axes. A single scale stays
+/// in place even when its grid has a different rank from the tensor.
 fn permute_scales(scales: Vec<f32>, grid: Shape, axes: &[usize]) -> Vec<f32> {
-    // A per-tensor scale has no axes to permute.
     if scales.len() == 1 {
         return scales;
     }
