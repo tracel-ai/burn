@@ -1,6 +1,6 @@
 use super::*;
-use burn_tensor::TensorData;
 use burn_tensor::Tolerance;
+use burn_tensor::{DType, TensorData};
 
 #[test]
 fn should_diff_recip() {
@@ -18,5 +18,25 @@ fn should_diff_recip() {
     grad.to_data().assert_approx_eq::<FloatElem>(
         &TensorData::from([-0.25, -0.04, -6.25]),
         Tolerance::default(),
+    );
+}
+
+#[test]
+fn should_diff_recip_f16_where_the_square_overflows() {
+    let device = AutodiffDevice::new();
+    if !device.supports_dtype(DType::F16) {
+        return;
+    }
+    // x² overflows F16 for |x| > 255.9, but the gradient -1000 / x² does not.
+    let tensor =
+        TestTensor::<1>::from_data([-4000.0, -300.0, 300.0, 4000.0], (&device, DType::F16))
+            .require_grad();
+    let grads = (tensor.clone().recip() * 1000.0).sum().backward();
+
+    let grad = tensor.grad(&grads).unwrap();
+    assert_eq!(grad.dtype(), DType::F16);
+    grad.cast(DType::F32).into_data().assert_approx_eq::<f32>(
+        &TensorData::from([-6.25e-5, -1.1111111e-2, -1.1111111e-2, -6.25e-5]),
+        Tolerance::relative(1e-2),
     );
 }

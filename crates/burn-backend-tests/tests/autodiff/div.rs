@@ -1,5 +1,5 @@
 use super::*;
-use burn_tensor::{TensorData, Tolerance};
+use burn_tensor::{DType, TensorData, Tolerance};
 
 #[test]
 fn should_diff_div() {
@@ -102,4 +102,24 @@ fn test_div_complex_2() {
     grad_2
         .to_data()
         .assert_approx_eq::<FloatElem>(&expected, tolerance);
+}
+
+#[test]
+fn should_diff_div_f16_where_the_denominator_squared_overflows() {
+    let device = AutodiffDevice::new();
+    if !device.supports_dtype(DType::F16) {
+        return;
+    }
+    let options = (&device, DType::F16);
+    // rhs² overflows F16 for |rhs| > 255.9, but the gradient -1000 * lhs / rhs² does not.
+    let lhs = TestTensor::<1>::from_data([1.0, 2.0, -2.0, 1.0], options);
+    let rhs = TestTensor::<1>::from_data([-4000.0, -300.0, 300.0, 4000.0], options).require_grad();
+    let grads = (lhs.div(rhs.clone()) * 1000.0).sum().backward();
+
+    let grad = rhs.grad(&grads).unwrap();
+    assert_eq!(grad.dtype(), DType::F16);
+    grad.cast(DType::F32).into_data().assert_approx_eq::<f32>(
+        &TensorData::from([-6.25e-5, -2.2222222e-2, 2.2222222e-2, -6.25e-5]),
+        Tolerance::relative(1e-2),
+    );
 }

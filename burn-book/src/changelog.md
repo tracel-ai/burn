@@ -33,6 +33,9 @@ See CONTRIBUTING.md#changelog for entry guidance. -->
   stay local if the loss or parameter is outside the group. Higher-order derivatives are follow-up work.
   ([#1942](https://github.com/tracel-ai/burn/issues/1942))
 
+- The gradients of `recip` and of a division's denominator no longer square their input, which
+  overflowed `f16` for `|x| > 255` and made the gradient zero.
+
 #### Backend extensions
 
 Backend extensions run on the remote backend without handwritten remote code: listing `Remote`

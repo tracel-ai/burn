@@ -456,9 +456,10 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
                     |grad| {
                         let rhs = rhs_4rhs.unwrap();
                         let lhs = lhs.unwrap();
-                        let value =
-                            B::float_div(B::float_neg(lhs), B::float_powi_scalar(rhs, 2.into()));
-                        let grad = B::float_mul(grad, value);
+                        // -(grad / rhs) * (lhs / rhs): squaring `rhs` overflows half
+                        // precision long before the gradient does.
+                        let output = B::float_div(lhs, rhs.clone());
+                        let grad = B::float_neg(B::float_mul(B::float_div(grad, rhs), output));
 
                         broadcast.backward_rhs::<B>(grad)
                     },
@@ -862,10 +863,14 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
             ) {
                 let tensor = checkpointer.retrieve_node_output(ops.state);
                 unary::<B, _>(ops.parents, ops.node, grads, |grad| {
-                    let tmp = B::float_powi_scalar(tensor, (-2).into());
-                    let value = B::float_neg(tmp);
+                    // -(grad * y) * y with y = 1 / x: squaring `x` overflows half
+                    // precision long before the gradient does, and `grad * y` lies
+                    // between `grad` and the result, so it can't overflow or
+                    // underflow on its own.
+                    let output = B::float_recip(tensor);
+                    let tmp = B::float_mul(B::float_mul(grad, output.clone()), output);
 
-                    B::float_mul(grad, value)
+                    B::float_neg(tmp)
                 });
             }
         }
