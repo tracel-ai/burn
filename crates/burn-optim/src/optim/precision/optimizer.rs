@@ -154,6 +154,26 @@ mod tests {
     }
 
     #[test]
+    fn centered_rmsprop_clamps_negative_variance_from_bf16_moments() {
+        let rmsprop = crate::RmsPropConfig::new()
+            .with_centered(true)
+            .with_alpha(0.5)
+            .with_momentum(0.0)
+            .with_epsilon(0.125)
+            .build();
+        let mut optim =
+            ModuleOptimizer::with_precision(rmsprop, DIRECT.with_state_storage(FloatDType::BF16));
+        let mut param = parameter(0.0, FloatDType::F32);
+        for _ in 0..7 {
+            param = update(&mut optim, param, 0.0, 1.02);
+        }
+        // On step eight, BF16 rounding makes the estimated variance negative.
+        // With zero variance and a learning rate equal to epsilon, the update is the gradient.
+        let param = update(&mut optim, param, 0.125, 1.02);
+        assert_eq!(param.val().into_scalar::<f32>(), -1.02);
+    }
+
+    #[test]
     fn next_update_uses_rounded_statistics_with_f32_parameters() {
         let lion = LionConfig::new().with_beta_1(0.5).with_beta_2(0.5).build();
         let policy = DIRECT.with_state_storage(FloatDType::BF16);

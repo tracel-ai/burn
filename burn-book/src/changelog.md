@@ -1457,6 +1457,7 @@ For example, update custom progress logger implementations:
 - **Breaking:** Adafactor now uses the input dtype and floors `epsilon_1` at its smallest positive normal value. For F16 or BF16 models, use
   `ModuleOptimizer::with_precision(config.build(), OptimizerPrecision::new(FloatDType::F32))`
   for F32 update and moment precision, including when resuming an older checkpoint.
+- Centered RMSProp treats negative variance estimates caused by rounding as zero to avoid NaN updates.
 - Optimizer checkpoints preserve saved tensor dtypes and check record structure on resume. Use `load_record` for partial imports.
 
 #### Optimizer-step metrics

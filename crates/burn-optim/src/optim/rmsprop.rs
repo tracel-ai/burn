@@ -210,10 +210,12 @@ impl<const D: usize> CenteredState<D> {
                     }),
                 _ => grad_avg_constant,
             };
+            // Rounding the two stored moments independently can make the variance negative.
             let avg = square_avg_state
                 .square_avg
                 .clone()
-                .sub(grad_avg.clone().square());
+                .sub(grad_avg.clone().square())
+                .clamp_min(0.0);
 
             (
                 grad,
