@@ -1,10 +1,10 @@
-name: WebGPU inference
+name: WebGPU
 
 on:
   push:
     paths:
       - ".github/workflows/test-webgpu.yml"
-      - "examples/mnist-inference-web/**"
+      - "crates/burn/tests/webgpu.rs"
   pull_request:
     branches: [main]
 
@@ -12,27 +12,35 @@ permissions:
   contents: read
 
 jobs:
-  mnist:
+  webgpu:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: examples/mnist-inference-web
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - uses: taiki-e/install-action@wasm-pack
+      - name: Get wasm-bindgen version from Cargo.lock
+        id: bindgen
+        run: |
+          version=$(awk '/^name = "wasm-bindgen"$/ { getline; print $3; exit }' Cargo.lock | tr -d '"')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@${{ steps.bindgen.outputs.version }}
       - name: Install Wasm target
         run: rustup target add wasm32-unknown-unknown
-      - name: Build Flex and WebGPU versions of the same model
+      - name: Run WebGPU integration test in headless Chrome
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+          CARGO_PROFILE_DEV_DEBUG: 0
+          WASM_BINDGEN_TEST_WEBDRIVER_JSON: ${{ github.workspace }}/webdriver.json
         run: |
-          for backend in flex wgpu; do
-            wasm-pack build --dev --target web --out-dir "pkg/$backend" \
-              --no-default-features --features "$backend" --locked
-          done
-      - name: Compare WebGPU inference with Flex
-        run: |
-          npm install --no-save --ignore-scripts playwright-core@1.56.1
-          python3 -m http.server 8000 --bind 127.0.0.1 &
-          trap 'kill $!' EXIT
-          curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:8000/pkg/ >/dev/null
-          node --test webgpu.test.mjs
+          # Use Chrome's software adapter on runners without a GPU.
+          cat > webdriver.json <<'JSON'
+          {
+            "goog:chromeOptions": {
+              "args": ["--enable-unsafe-webgpu", "--use-angle=swiftshader"]
+            }
+          }
+          JSON
+          export CHROMEDRIVER="$(command -v chromedriver)"
+          cargo test --locked -p burn --test webgpu --target wasm32-unknown-unknown \
+            --no-default-features --features wgpu
