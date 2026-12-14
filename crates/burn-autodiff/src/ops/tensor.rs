@@ -1,5 +1,6 @@
 use alloc::{boxed::Box, vec, vec::Vec};
 use burn_backend::RandomKey;
+use burn_backend::ops::ReadFuture;
 use core::marker::PhantomData;
 
 #[cfg(not(feature = "std"))]
@@ -21,7 +22,7 @@ use crate::{
 };
 
 use burn_backend::{
-    Backend, ExecutionError, TensorData, TensorMetadata, get_or_init_device_settings,
+    Backend, TensorData, TensorMetadata, get_or_init_device_settings,
     ops::FloatTensorOps,
     tensor::{BoolTensor, Device, FloatTensor, IntTensor},
 };
@@ -31,6 +32,27 @@ use burn_std::{BoolDType, FloatDType, IndexingUpdateOp, IntDType, Shape, Slice};
 use burn_backend::distributed::DistributedParams;
 
 use super::maxmin::MaxMinDim;
+
+/// Chooses a dtype that can store the positions saved for the backward pass.
+fn backward_index_dtype<B: Backend>(device: &Device<B>, axis_len: usize) -> IntDType {
+    let configured = get_or_init_device_settings::<B>(device).int_dtype;
+    let max_index = axis_len.saturating_sub(1) as u64;
+    if max_index <= configured.max_value() {
+        return configured;
+    }
+    [
+        IntDType::I32,
+        IntDType::U32,
+        IntDType::I64,
+        IntDType::U64,
+        IntDType::I16,
+        IntDType::U16,
+        IntDType::U8,
+    ]
+    .into_iter()
+    .find(|&dtype| max_index <= dtype.max_value() && B::supports_dtype(device, dtype.into()))
+    .unwrap_or_else(|| panic!("No supported integer dtype can index an axis of length {axis_len}"))
+}
 
 // Unsqueeze op on primitive.
 fn unsqueeze_like<B: Backend>(
@@ -108,11 +130,6 @@ fn prod_backward<B: Backend>(
 }
 
 impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> {
-    #[cfg_attr(feature = "tracing", tracing::instrument(
-        level="trace",
-        skip(data),
-        fields(shape = ?data.shape(), dtype = ?data.dtype())
-    ))]
     fn float_from_data(data: TensorData, device: &Device<Self>) -> FloatTensor<Self> {
         AutodiffTensor::new(B::float_from_data(data, device))
     }
@@ -135,28 +152,10 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
         AutodiffTensor::new(B::float_ones(shape, device, dtype))
     }
 
-    #[cfg_attr(feature = "tracing", tracing::instrument(
-        level="trace",
-        skip(tensor),
-        fields(
-            from = ?tensor.node,
-            shape = ?tensor.shape(),
-            dtype = ?tensor.dtype(),
-        )
-    ))]
-    async fn float_into_data(tensor: FloatTensor<Self>) -> Result<TensorData, ExecutionError> {
-        B::float_into_data(tensor.primitive).await
+    fn float_into_data(tensor: FloatTensor<Self>) -> impl ReadFuture<TensorData> {
+        B::float_into_data(tensor.primitive)
     }
 
-    #[cfg_attr(feature = "tracing", tracing::instrument(
-        level="trace",
-        skip(tensor),
-        fields(
-            from = ?tensor.node,
-            shape = ?tensor.shape(),
-            dtype = ?tensor.dtype(),
-        )
-    ))]
     fn float_to_device(tensor: FloatTensor<Self>, device: &Device<Self>) -> FloatTensor<Self> {
         #[derive(Debug)]
         struct ToDevice;
@@ -2517,7 +2516,7 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
         struct MaskFill;
 
         impl<B: Backend> Backward<B, 1> for MaskFill {
-            type State = BoolTensor<B>;
+            type State = (BoolTensor<B>, Shape);
 
             fn backward(
                 self,
@@ -2525,8 +2524,10 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
                 grads: &mut Gradients,
                 _checkpointer: &mut Checkpointer,
             ) {
+                let (mask, shape) = ops.state;
                 unary::<B, _>(ops.parents, ops.node, grads, |grad| {
-                    B::float_mask_fill(grad, ops.state, 0f32.into())
+                    let grad = B::float_mask_fill(grad, mask, 0f32.into());
+                    broadcast_shape::<B>(grad, &shape)
                 });
             }
         }
@@ -2537,7 +2538,7 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
             .stateful()
         {
             OpsKind::Tracked(prep) => prep.finish(
-                mask.clone(),
+                (mask.clone(), tensor.primitive.shape()),
                 B::float_mask_fill(tensor.primitive, mask, value),
             ),
             OpsKind::UnTracked(prep) => {
@@ -3172,9 +3173,10 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
         {
             OpsKind::Tracked(prep) => {
                 let shape = tensor.primitive.shape();
-                let settings = get_or_init_device_settings::<B>(&tensor.primitive.device());
+                let indices_dtype =
+                    backward_index_dtype::<B>(&tensor.primitive.device(), shape[dim]);
                 let (tensor, indices) =
-                    B::float_topk_with_indices(tensor.primitive, dim, k, settings.int_dtype);
+                    B::float_topk_with_indices(tensor.primitive, dim, k, indices_dtype);
                 prep.finish((indices, shape, dim), tensor)
             }
             OpsKind::UnTracked(prep) => prep.finish(B::float_topk(tensor.primitive, dim, k)),
@@ -3298,6 +3300,44 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
                 prep.finish(state, B::float_log1p(tensor.primitive))
             }
             OpsKind::UnTracked(prep) => prep.finish(B::float_log1p(tensor.primitive)),
+        }
+    }
+
+    fn float_expm1(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
+        #[derive(Debug)]
+        struct Expm1;
+
+        retro_unary!(RetroExpm1, B::float_expm1);
+
+        impl<B: Backend> Backward<B, 1> for Expm1 {
+            type State = NodeId;
+
+            fn backward(
+                self,
+                ops: Ops<Self::State, 1>,
+                grads: &mut Gradients,
+                checkpointer: &mut Checkpointer,
+            ) {
+                let input = checkpointer.retrieve_node_output(ops.state);
+                let output = B::float_exp(input);
+                unary::<B, _>(ops.parents, ops.node, grads, |grad| {
+                    B::float_mul(grad, output)
+                });
+            }
+        }
+
+        match Expm1
+            .prepare::<C>([tensor.node()])
+            .memory_bound()
+            .retro_forward(RetroExpm1::<B>::new(tensor.node.id))
+            .parents([&tensor])
+            .stateful()
+        {
+            OpsKind::Tracked(mut prep) => {
+                let state = prep.checkpoint(&tensor);
+                prep.finish(state, B::float_expm1(tensor.primitive))
+            }
+            OpsKind::UnTracked(prep) => prep.finish(B::float_expm1(tensor.primitive)),
         }
     }
 
@@ -4325,9 +4365,10 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
         {
             OpsKind::Tracked(prep) => {
                 let shape = tensor.primitive.shape();
-                let settings = get_or_init_device_settings::<B>(&tensor.primitive.device());
+                let indices_dtype =
+                    backward_index_dtype::<B>(&tensor.primitive.device(), shape[dim]);
                 let (tensor, index) =
-                    B::float_max_dim_with_indices(tensor.primitive, dim, settings.int_dtype);
+                    B::float_max_dim_with_indices(tensor.primitive, dim, indices_dtype);
                 prep.finish((index, shape, dim), tensor)
             }
             OpsKind::UnTracked(prep) => prep.finish(B::float_max_dim(tensor.primitive, dim)),
@@ -4369,9 +4410,10 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
         {
             OpsKind::Tracked(prep) => {
                 let shape = tensor.primitive.shape();
-                let settings = get_or_init_device_settings::<B>(&tensor.primitive.device());
+                let indices_dtype =
+                    backward_index_dtype::<B>(&tensor.primitive.device(), shape[dim]);
                 let (tensor, index) =
-                    B::float_min_dim_with_indices(tensor.primitive, dim, settings.int_dtype);
+                    B::float_min_dim_with_indices(tensor.primitive, dim, indices_dtype);
                 prep.finish((index, shape, dim), tensor)
             }
             OpsKind::UnTracked(prep) => prep.finish(B::float_min_dim(tensor.primitive, dim)),

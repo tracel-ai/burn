@@ -6,14 +6,15 @@ use burn_backend::{
     DType, DeviceOps, Shape,
     cubecl::{dtype_to_elem_type, reduce_operation_to_cubecl},
     distributed::ReduceOperation,
-    ops::{CollectiveOps, EmulatedCollectives},
+    ops::{CollectiveOps, DimSplit, EmulatedCollectives},
     tensor::{BoolTensor, FloatTensor, IntTensor},
 };
 use core::{cmp::Ordering, fmt};
 use cubecl::{
-    client::{Client, ClientGroup, ClientGroupError, GroupMember, MemberBuffers},
+    client::{Client, ClientGroup, ClientGroupError, MemberBuffers},
     ir::ElemType,
-    server::TransportProvider,
+    logging::{CollectivePath, Communication, ExecutionScope},
+    server::{Collective, TransportProvider},
 };
 use std::{
     collections::BTreeSet,
@@ -35,8 +36,9 @@ impl CollectiveOps<Self> for CubeBackend {
         let order = DeviceOrder::sort(&mut tensors);
         let outputs = match CollectivePlan::new(tensors, Exchange::AllReduce { op }) {
             CollectivePlan::Native(native) => native.run(),
-            CollectivePlan::Emulated(tensors) => {
-                EmulatedCollectives::<Self>::float_all_reduce(tensors, op)
+            CollectivePlan::Skipped(skipped) => skipped.run(),
+            CollectivePlan::Emulated(emulated) => {
+                emulated.run(|tensors| EmulatedCollectives::<Self>::float_all_reduce(tensors, op))
             }
         };
         order.restored(outputs)
@@ -45,8 +47,9 @@ impl CollectiveOps<Self> for CubeBackend {
     fn float_all_gather(tensors: Vec<FloatTensor<Self>>, dim: usize) -> Vec<FloatTensor<Self>> {
         match CollectivePlan::new(tensors, Exchange::AllGather { dim }) {
             CollectivePlan::Native(native) => native.run(),
-            CollectivePlan::Emulated(tensors) => {
-                EmulatedCollectives::<Self>::float_all_gather(tensors, dim)
+            CollectivePlan::Skipped(skipped) => skipped.run(),
+            CollectivePlan::Emulated(emulated) => {
+                emulated.run(|tensors| EmulatedCollectives::<Self>::float_all_gather(tensors, dim))
             }
         }
     }
@@ -58,9 +61,9 @@ impl CollectiveOps<Self> for CubeBackend {
     ) -> Vec<FloatTensor<Self>> {
         match CollectivePlan::new(tensors, Exchange::ReduceScatter { dim, op }) {
             CollectivePlan::Native(native) => native.run(),
-            CollectivePlan::Emulated(tensors) => {
-                EmulatedCollectives::<Self>::float_reduce_scatter(tensors, dim, op)
-            }
+            CollectivePlan::Skipped(skipped) => skipped.run(),
+            CollectivePlan::Emulated(emulated) => emulated
+                .run(|tensors| EmulatedCollectives::<Self>::float_reduce_scatter(tensors, dim, op)),
         }
     }
 
@@ -71,9 +74,10 @@ impl CollectiveOps<Self> for CubeBackend {
     ) -> Vec<FloatTensor<Self>> {
         match CollectivePlan::new(tensors, Exchange::all_to_all(split_dim, concat_dim)) {
             CollectivePlan::Native(native) => native.run(),
-            CollectivePlan::Emulated(tensors) => {
+            CollectivePlan::Skipped(skipped) => skipped.run(),
+            CollectivePlan::Emulated(emulated) => emulated.run(|tensors| {
                 EmulatedCollectives::<Self>::float_all_to_all(tensors, split_dim, concat_dim)
-            }
+            }),
         }
     }
 
@@ -84,8 +88,9 @@ impl CollectiveOps<Self> for CubeBackend {
         let order = DeviceOrder::sort(&mut tensors);
         let outputs = match CollectivePlan::new(tensors, Exchange::AllReduce { op }) {
             CollectivePlan::Native(native) => native.run(),
-            CollectivePlan::Emulated(tensors) => {
-                EmulatedCollectives::<Self>::int_all_reduce(tensors, op)
+            CollectivePlan::Skipped(skipped) => skipped.run(),
+            CollectivePlan::Emulated(emulated) => {
+                emulated.run(|tensors| EmulatedCollectives::<Self>::int_all_reduce(tensors, op))
             }
         };
         order.restored(outputs)
@@ -94,8 +99,9 @@ impl CollectiveOps<Self> for CubeBackend {
     fn int_all_gather(tensors: Vec<IntTensor<Self>>, dim: usize) -> Vec<IntTensor<Self>> {
         match CollectivePlan::new(tensors, Exchange::AllGather { dim }) {
             CollectivePlan::Native(native) => native.run(),
-            CollectivePlan::Emulated(tensors) => {
-                EmulatedCollectives::<Self>::int_all_gather(tensors, dim)
+            CollectivePlan::Skipped(skipped) => skipped.run(),
+            CollectivePlan::Emulated(emulated) => {
+                emulated.run(|tensors| EmulatedCollectives::<Self>::int_all_gather(tensors, dim))
             }
         }
     }
@@ -107,9 +113,9 @@ impl CollectiveOps<Self> for CubeBackend {
     ) -> Vec<IntTensor<Self>> {
         match CollectivePlan::new(tensors, Exchange::ReduceScatter { dim, op }) {
             CollectivePlan::Native(native) => native.run(),
-            CollectivePlan::Emulated(tensors) => {
-                EmulatedCollectives::<Self>::int_reduce_scatter(tensors, dim, op)
-            }
+            CollectivePlan::Skipped(skipped) => skipped.run(),
+            CollectivePlan::Emulated(emulated) => emulated
+                .run(|tensors| EmulatedCollectives::<Self>::int_reduce_scatter(tensors, dim, op)),
         }
     }
 
@@ -120,17 +126,19 @@ impl CollectiveOps<Self> for CubeBackend {
     ) -> Vec<IntTensor<Self>> {
         match CollectivePlan::new(tensors, Exchange::all_to_all(split_dim, concat_dim)) {
             CollectivePlan::Native(native) => native.run(),
-            CollectivePlan::Emulated(tensors) => {
+            CollectivePlan::Skipped(skipped) => skipped.run(),
+            CollectivePlan::Emulated(emulated) => emulated.run(|tensors| {
                 EmulatedCollectives::<Self>::int_all_to_all(tensors, split_dim, concat_dim)
-            }
+            }),
         }
     }
 
     fn bool_all_gather(tensors: Vec<BoolTensor<Self>>, dim: usize) -> Vec<BoolTensor<Self>> {
         match CollectivePlan::new(tensors, Exchange::AllGather { dim }) {
             CollectivePlan::Native(native) => native.run(),
-            CollectivePlan::Emulated(tensors) => {
-                EmulatedCollectives::<Self>::bool_all_gather(tensors, dim)
+            CollectivePlan::Skipped(skipped) => skipped.run(),
+            CollectivePlan::Emulated(emulated) => {
+                emulated.run(|tensors| EmulatedCollectives::<Self>::bool_all_gather(tensors, dim))
             }
         }
     }
@@ -142,9 +150,10 @@ impl CollectiveOps<Self> for CubeBackend {
     ) -> Vec<BoolTensor<Self>> {
         match CollectivePlan::new(tensors, Exchange::all_to_all(split_dim, concat_dim)) {
             CollectivePlan::Native(native) => native.run(),
-            CollectivePlan::Emulated(tensors) => {
+            CollectivePlan::Skipped(skipped) => skipped.run(),
+            CollectivePlan::Emulated(emulated) => emulated.run(|tensors| {
                 EmulatedCollectives::<Self>::bool_all_to_all(tensors, split_dim, concat_dim)
-            }
+            }),
         }
     }
 }
@@ -154,12 +163,16 @@ enum CollectivePlan {
     /// Natively, by cubecl over a group of the members' devices: NCCL on CUDA.
     Native(NativeCollective),
     /// Emulated with transfers between devices, slices, concatenations and additions.
-    Emulated(Vec<CubeTensor>),
+    Emulated(EmulatedCollective),
+    /// Not at all, since a member's device skips communication and the collective would be
+    /// emulated.
+    Skipped(SkippedCollective),
 }
 
 impl CollectivePlan {
     /// Native when the members' tensors are alike and their devices form a group that runs
-    /// `exchange`, emulated otherwise.
+    /// `exchange`, emulated otherwise, and skipped instead of emulated when a member's device
+    /// skips communication. cubecl skips a native one itself.
     fn new(tensors: Vec<CubeTensor>, exchange: Exchange) -> Self {
         match Self::try_native(&tensors, exchange) {
             Ok(group) => Self::Native(NativeCollective {
@@ -167,9 +180,19 @@ impl CollectivePlan {
                 exchange,
                 tensors,
             }),
-            Err(emulation) => {
-                emulation.report(exchange);
-                Self::Emulated(tensors)
+            Err(reason) => {
+                reason.report(exchange);
+                let skipped = tensors
+                    .iter()
+                    .any(|tensor| tensor.client.skips_communication());
+                match skipped {
+                    true => Self::Skipped(SkippedCollective { exchange, tensors }),
+                    false => Self::Emulated(EmulatedCollective {
+                        exchange,
+                        reason,
+                        tensors,
+                    }),
+                }
             }
         }
     }
@@ -255,7 +278,7 @@ enum EmulationReason {
 
 impl EmulationReason {
     /// Logs that `exchange` is emulated, once per process for each collective and reason.
-    fn report(self, exchange: Exchange) {
+    fn report(&self, exchange: Exchange) {
         static REPORTED: Mutex<Vec<(&str, EmulationReason)>> = Mutex::new(Vec::new());
         if !log::log_enabled!(self.level()) {
             return;
@@ -264,7 +287,7 @@ impl EmulationReason {
         let mut reported = REPORTED.lock().unwrap_or_else(PoisonError::into_inner);
         if reported
             .iter()
-            .any(|(reported, reason)| *reported == collective && *reason == self)
+            .any(|(reported, reason)| *reported == collective && reason == self)
         {
             return;
         }
@@ -273,7 +296,7 @@ impl EmulationReason {
             "{collective} is emulated {}, which is slower than natively: {self}",
             self.path()
         );
-        reported.push((collective, self));
+        reported.push((collective, self.clone()));
     }
 
     /// How the emulation moves data. Only devices without a transport between them stage
@@ -391,6 +414,15 @@ impl Exchange {
         }
     }
 
+    fn operation(self) -> Collective {
+        match self {
+            Self::AllReduce { .. } => Collective::AllReduce,
+            Self::AllGather { .. } => Collective::AllGather,
+            Self::ReduceScatter { .. } => Collective::ReduceScatter,
+            Self::AllToAll { .. } => Collective::AllToAll,
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::AllReduce { .. } => "all-reduce",
@@ -454,6 +486,20 @@ impl Exchange {
         self.leading().restored(output)
     }
 
+    /// This collective over the members' `tensors`, as an execution observer is told of it.
+    fn communication(self, tensors: &[CubeTensor], path: CollectivePath) -> Communication {
+        let first = &tensors[0];
+        Communication::Collective {
+            operation: self.operation(),
+            members: tensors
+                .iter()
+                .map(|tensor| tensor.client.service_id())
+                .collect(),
+            bytes: (first.meta.shape().num_elements() * first.elem_size()) as u64,
+            path,
+        }
+    }
+
     /// Queues every member's part over `clients`.
     fn run_group(self, clients: &ClientGroup, elem: ElemType, buffers: Vec<MemberBuffers>) {
         match self {
@@ -468,17 +514,20 @@ impl Exchange {
         }
     }
 
-    /// Queues `member`'s own part.
-    fn run_member(self, member: &GroupMember, elem: ElemType, buffers: MemberBuffers) {
+    /// This collective as cubecl's group runs it, over elements of `elem`.
+    #[cfg(feature = "fusion")]
+    fn in_cubecl(self, elem: ElemType) -> cubecl::client::Exchange {
+        let reduction = |op| cubecl::server::Reduction {
+            dtype: elem,
+            op: reduce_operation_to_cubecl(op),
+        };
         match self {
-            Self::AllReduce { op } => {
-                member.all_reduce(buffers, elem, reduce_operation_to_cubecl(op))
-            }
-            Self::AllGather { .. } => member.all_gather(buffers),
+            Self::AllReduce { op } => cubecl::client::Exchange::AllReduce(reduction(op)),
+            Self::AllGather { .. } => cubecl::client::Exchange::AllGather,
             Self::ReduceScatter { op, .. } => {
-                member.reduce_scatter(buffers, elem, reduce_operation_to_cubecl(op))
+                cubecl::client::Exchange::ReduceScatter(reduction(op))
             }
-            Self::AllToAll { .. } => member.all_to_all(buffers),
+            Self::AllToAll { .. } => cubecl::client::Exchange::AllToAll,
         }
     }
 }
@@ -515,6 +564,78 @@ impl NativeCollective {
         outputs
             .into_iter()
             .map(|output| exchange.restored(output))
+            .collect()
+    }
+}
+
+/// A collective emulated over the members, for `reason`.
+struct EmulatedCollective {
+    exchange: Exchange,
+    reason: EmulationReason,
+    tensors: Vec<CubeTensor>,
+}
+
+impl EmulatedCollective {
+    /// Runs `emulation` under one communication over every member, which an observer sees as the
+    /// parent of each kernel and transfer it issues.
+    fn run(self, emulation: impl FnOnce(Vec<CubeTensor>) -> Vec<CubeTensor>) -> Vec<CubeTensor> {
+        let Self {
+            exchange,
+            reason,
+            tensors,
+        } = self;
+        let _collective = ExecutionScope::communication(|| {
+            let why = reason.to_string();
+            exchange.communication(&tensors, CollectivePath::Emulated { why })
+        });
+        emulation(tensors)
+    }
+}
+
+/// A collective that moves nothing: each member receives a tensor of the shape and dtype it
+/// would, its own where that is the shape and an empty one otherwise.
+struct SkippedCollective {
+    exchange: Exchange,
+    tensors: Vec<CubeTensor>,
+}
+
+impl SkippedCollective {
+    fn run(self) -> Vec<CubeTensor> {
+        let Self { exchange, tensors } = self;
+        let _skipped = ExecutionScope::communication(|| {
+            exchange.communication(&tensors, CollectivePath::Skipped)
+        });
+        let members = tensors.len();
+        let chunk = |shape: &Shape, dim: usize, member: usize| {
+            let split = DimSplit {
+                dim,
+                len: shape[dim],
+                members,
+            };
+            split.range(member).len()
+        };
+        let gathered: usize = match exchange {
+            Exchange::AllGather { dim } => {
+                tensors.iter().map(|tensor| tensor.meta.shape()[dim]).sum()
+            }
+            _ => 0,
+        };
+        tensors
+            .into_iter()
+            .enumerate()
+            .map(|(member, tensor)| {
+                let mut shape = tensor.meta.shape().clone();
+                match exchange {
+                    Exchange::AllReduce { .. } => return tensor,
+                    Exchange::AllGather { dim } => shape[dim] = gathered,
+                    Exchange::ReduceScatter { dim, .. } => shape[dim] = chunk(&shape, dim, member),
+                    Exchange::AllToAll { dim, concat_dim } => {
+                        shape[dim] = chunk(&shape, dim, member);
+                        shape[concat_dim] *= members;
+                    }
+                }
+                empty_device_contiguous_dtype(tensor.client, tensor.device, shape, tensor.dtype)
+            })
             .collect()
     }
 }
@@ -622,7 +743,7 @@ mod parts {
     use crate::{fusion::CubeFusionHandle, ops::numeric::full_device_dtype};
     use burn_backend::cubecl::dtype_to_storage_type;
     use burn_fusion::{Collective, CollectivePart};
-    use burn_ir::{BackendIr, TensorHandle};
+    use burn_ir::{IrBackend, TensorHandle};
     use cubecl::prelude::InputScalar;
 
     impl Exchange {
@@ -664,18 +785,18 @@ mod parts {
         let clients = ranked.iter().map(|device| device.client()).collect();
         let group = NativeGroup::new(clients, shape.clone(), dtype).ok()?;
         exchange.check(&group).ok()?;
-        let (members, elem) = (group.members(), group.elem());
+        let members = group.members();
+        let bytes = (shape.num_elements() * dtype.size()) as u64;
         let parts = group
             .clients
-            .members()
+            .parts(exchange.in_cubecl(group.elem()), bytes)
             .into_iter()
             .zip(ranked)
-            .map(|(member, device)| {
+            .map(|(part, device)| {
                 Box::new(MemberPart {
-                    member,
+                    part: Mutex::new(Some(part)),
                     exchange,
                     members,
-                    elem,
                     stand_in: StandIn {
                         device,
                         shape: shape.clone(),
@@ -689,10 +810,10 @@ mod parts {
 
     /// One member's part, run by its own device.
     struct MemberPart {
-        member: GroupMember,
+        /// Taken once: burn-fusion reaches `run` and `stand_in` through `&self`.
+        part: Mutex<Option<cubecl::client::MemberPart>>,
         exchange: Exchange,
         members: usize,
-        elem: ElemType,
         stand_in: StandIn,
     }
 
@@ -710,8 +831,13 @@ mod parts {
         fn exchange(&self, tensor: CubeTensor) -> CubeTensor {
             let source = self.exchange.source(tensor);
             let output = self.exchange.output(&source, self.members);
-            self.exchange
-                .run_member(&self.member, self.elem, member_buffers(&source, &output));
+            let part = self
+                .part
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+                .expect("a member queues its part of a collective once");
+            part.queue(member_buffers(&source, &output));
             self.exchange.restored(output)
         }
     }
@@ -746,6 +872,16 @@ mod parts {
 
 #[cfg(feature = "fusion")]
 pub(crate) use parts::collective_parts;
+
+/// Held across a whole test that issues a collective: execution observers and the skip guard are
+/// process-wide.
+#[cfg(all(test, any(feature = "cuda", all(feature = "fusion", feature = "hip"))))]
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static SERIAL: Mutex<()> = Mutex::new(());
+    SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 #[cfg(all(test, feature = "cuda"))]
 mod tests {
@@ -871,6 +1007,7 @@ mod tests {
     #[test]
     #[ignore = "needs two CUDA devices and NCCL"]
     fn a_member_standing_in_for_a_failed_tensor_lets_its_peers_finish() {
+        let _serial = serial();
         use crate::fusion::CubeFusionHandle;
         use burn_fusion::Collective;
         use burn_ir::TensorHandle;
@@ -909,5 +1046,149 @@ mod tests {
             .map(|word| f32::from_ne_bytes(*word))
             .collect();
         assert!(values.iter().all(|value| value.is_nan()), "{values:?}");
+    }
+}
+
+/// What an execution observer is told of a fused native collective, whose parts each member's own
+/// thread queues.
+#[cfg(all(test, feature = "fusion", any(feature = "cuda", feature = "hip")))]
+mod observed_parts {
+    use super::*;
+    use crate::fusion::CubeFusionHandle;
+    use burn_backend::DType;
+    use burn_fusion::Collective;
+    use burn_ir::TensorHandle;
+    use cubecl::benchmark::CommunicationSkipGuard;
+    use cubecl::logging::{Execution, ExecutionKind, ExecutionObservation, ExecutionObserver};
+    use std::sync::Arc;
+
+    /// Every execution issued while it is installed.
+    #[derive(Default)]
+    struct Issued(Mutex<Vec<Execution>>);
+
+    impl ExecutionObserver for Issued {
+        fn observe(&self, execution: &Execution) {
+            self.0.lock().unwrap().push(execution.clone());
+        }
+    }
+
+    /// The communications and parts issued for one all-reduce over two devices, each member's
+    /// part run from a thread of its own as its fusion stream runs it.
+    fn all_reduce_observed() -> Vec<Execution> {
+        let devices = two_devices();
+        let shape = Shape::new([4, 2]);
+        let issued = Arc::new(Issued::default());
+        let observation = ExecutionObservation::new(issued.clone());
+        let parts = super::collective_parts(
+            &devices,
+            &shape,
+            DType::F32,
+            Collective::AllReduce {
+                op: ReduceOperation::Sum,
+            },
+        )
+        .expect("two devices run an all-reduce natively");
+        let members: Vec<_> = parts
+            .into_iter()
+            .zip(devices)
+            .map(|(part, device)| {
+                let shape = shape.clone();
+                std::thread::spawn(move || {
+                    let tensor = empty_device_contiguous_dtype(
+                        device.client(),
+                        device,
+                        shape.clone(),
+                        DType::F32,
+                    );
+                    let handle: CubeFusionHandle = tensor.into();
+                    let received = part.run(TensorHandle { handle, shape });
+                    received.client.read_one(received.handle).unwrap();
+                })
+            })
+            .collect();
+        for member in members {
+            member.join().unwrap();
+        }
+        drop(observation);
+        let issued = issued.0.lock().unwrap().clone();
+        issued
+            .into_iter()
+            .filter(|execution| !matches!(execution.kind, ExecutionKind::Kernel { .. }))
+            .collect()
+    }
+
+    /// One communication, recorded when the parts were made, parents the part each member's own
+    /// thread queued, each placed on its member's device.
+    #[test]
+    #[ignore = "needs two devices with a device transport"]
+    fn a_fused_collective_parents_every_members_part() {
+        let _serial = serial();
+        let issued = all_reduce_observed();
+        let [communication, parts @ ..] = issued.as_slice() else {
+            panic!("a communication first: {issued:?}");
+        };
+        assert!(
+            matches!(
+                &communication.kind,
+                ExecutionKind::Communication(Communication::Collective {
+                    path: CollectivePath::Native(_),
+                    ..
+                })
+            ),
+            "{communication:?}"
+        );
+        assert!(
+            parts
+                .iter()
+                .all(|part| part.parent == Some(communication.id)),
+            "{issued:?}"
+        );
+        let mut placed: Vec<_> = parts
+            .iter()
+            .map(|part| match part.kind {
+                ExecutionKind::Part { place } => place.service.device,
+                _ => panic!("only parts after the communication: {issued:?}"),
+            })
+            .collect();
+        placed.sort();
+        let mut devices: Vec<_> = two_devices()
+            .iter()
+            .map(|device| device.client().service_id().device)
+            .collect();
+        devices.sort();
+        assert_eq!(placed, devices);
+    }
+
+    /// A skipping group records one skipped communication and its parts queue nothing.
+    #[test]
+    #[ignore = "needs two devices with a device transport"]
+    fn a_skipped_fused_collective_is_one_communication_and_no_part() {
+        let _serial = serial();
+        let clients: Vec<_> = two_devices().iter().map(CubeDevice::client).collect();
+        let _skip = CommunicationSkipGuard::enter(&clients);
+        let issued = all_reduce_observed();
+        let [communication] = issued.as_slice() else {
+            panic!("one communication: {issued:?}");
+        };
+        assert!(
+            matches!(
+                &communication.kind,
+                ExecutionKind::Communication(Communication::Collective {
+                    path: CollectivePath::Skipped,
+                    ..
+                })
+            ),
+            "{communication:?}"
+        );
+    }
+
+    #[cfg(feature = "cuda")]
+    fn two_devices() -> [CubeDevice; 2] {
+        [0, 1].map(|index| CubeDevice::Cuda(cubecl::cuda::CudaDevice { index }))
+    }
+
+    #[cfg(all(feature = "hip", not(feature = "cuda")))]
+    fn two_devices() -> [CubeDevice; 2] {
+        [0, 1].map(|index| CubeDevice::Hip(cubecl::hip::AmdDevice { index }))
     }
 }

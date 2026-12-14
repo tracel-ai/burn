@@ -1,5 +1,5 @@
 use burn::{
-    grad_clipping::GradientClippingConfig,
+    grad_clipping::GradientClipping,
     optim::AdamWConfig,
     tensor::Device,
     train::{
@@ -45,8 +45,8 @@ pub fn run(device: Device) {
 
     let policy_model = MlpNet::new(&model_config, &device);
     let optimizer = AdamWConfig::new()
-        .with_grad_clipping(Some(GradientClippingConfig::Value(100.0)))
-        .init();
+        .init()
+        .with_grad_clipping(GradientClipping::Value(100.0));
     let agent = DqnLearningAgent::new(policy_model, optimizer, dqn_config);
     let learner = RLTraining::new(ARTIFACT_DIR, CartPoleWrapper::new)
         .metrics_train((LossMetric::new(),))

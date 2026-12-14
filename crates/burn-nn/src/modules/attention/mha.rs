@@ -576,6 +576,7 @@ mod tests {
                 read: 3 * heads * 4,
                 write: (heads + 2 * 2 * 3 * 3) * 4,
                 flops: 2 * (2 * 2 * 3) * 3 * (4 + 4),
+                fp4_flops: 0,
             })
         );
     }

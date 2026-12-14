@@ -2,7 +2,9 @@ use super::*;
 use burn_tensor::Tolerance;
 use burn_tensor::{
     Shape,
-    quantization::{QuantScheme, QuantStore, QuantValue, ScaleDtype},
+    quantization::{
+        BlockExtent, BlockScale, BlockSize, QuantScheme, QuantStore, QuantValue, ScaleDtype,
+    },
 };
 
 fn should_quantize_dequantize_symmetric_arange<S: Into<Shape>>(
@@ -37,6 +39,44 @@ fn should_quantize_dequantize_symmetric_arange<S: Into<Shape>>(
         .assert_approx_eq::<FloatElem>(&output_ref.to_data(), Tolerance::default());
 }
 
+/// A `[3, 40]` range quantized under a scale per row, packed, and its reference stored natively.
+fn quantize_under_a_scale_per_row() -> (TestTensor<2>, TestTensor<2>) {
+    let device = Default::default();
+    let ref_device = ReferenceDevice::new();
+    let row = BlockSize::with_rest(&[BlockExtent::WholeAxis], BlockExtent::VALUE);
+    let scheme = QuantScheme::default()
+        .with_value(QuantValue::Q8S)
+        .with_levels([BlockScale::per_block(row, ScaleDtype::F32)])
+        .with_store(QuantStore::PackedU32(0));
+
+    let input: TestTensor<2> = TestTensorInt::arange(0..3 * 40, &device)
+        .float()
+        .reshape([3, 40]);
+    let input_ref = TestTensor::<2>::from_data(input.to_data(), &ref_device);
+
+    (
+        input.quantize_dynamic(&scheme),
+        input_ref.quantize_dynamic(&scheme.with_store(QuantStore::Native)),
+    )
+}
+
+#[test]
+fn should_quantize_under_a_scale_per_row() {
+    let (output, output_ref) = quantize_under_a_scale_per_row();
+
+    output.to_data().assert_eq(&output_ref.to_data(), false);
+}
+
+#[test]
+fn should_dequantize_under_a_scale_per_row() {
+    let (output, output_ref) = quantize_under_a_scale_per_row();
+
+    output
+        .dequantize()
+        .into_data()
+        .assert_approx_eq::<FloatElem>(&output_ref.dequantize().to_data(), Tolerance::default());
+}
+
 fn should_quantize_dequantize_symmetric_per_block_arange<S: Into<Shape>>(
     value: QuantValue,
     block_size: usize,
@@ -48,7 +88,7 @@ fn should_quantize_dequantize_symmetric_per_block_arange<S: Into<Shape>>(
 
     let scheme = QuantScheme::default()
         .with_value(value)
-        .per_block([block_size as u8], ScaleDtype::F32)
+        .with_levels([BlockScale::per_block([block_size as u8], ScaleDtype::F32)])
         .with_store(store);
     let scheme_ref = scheme.with_store(QuantStore::Native);
 
@@ -78,7 +118,7 @@ fn should_quantize_dequantize_symmetric_per_block(
 ) {
     let scheme = QuantScheme::default()
         .with_value(value)
-        .per_block([block_size as u8], ScaleDtype::F32)
+        .with_levels([BlockScale::per_block([block_size as u8], ScaleDtype::F32)])
         .with_store(store);
     let scheme_ref = scheme.with_store(QuantStore::Native);
 
@@ -224,20 +264,39 @@ fn should_quantize_dequantize_symmetric_arange_128x256_q8s_packed() {
 }
 
 /// Packing into `u32` needs the innermost dim to be a multiple of the values a word holds, so
-/// this shape is refused. The quantize runs on the device's thread, so the refusal comes back
-/// when the tensor is read, and the device keeps running.
-#[cfg(not(feature = "fusion"))]
+/// this shape is refused. Under fusion, the quantize runs on the device's thread and the refusal
+/// comes back when the tensor is read; without fusion, it panics synchronously.
 #[test]
 fn should_refuse_a_shape_that_cannot_store_quants() {
     let device = Default::default();
     let scheme = QuantScheme::default();
+    let tensor = TestTensor::<2>::from_data([[1.0, 6.35], [2.0, 3.0], [1.0, 3.0]], &device);
 
-    let error = TestTensor::<2>::from_data([[1.0, 6.35], [2.0, 3.0], [1.0, 3.0]], &device)
-        .quantize_dynamic(&scheme)
-        .try_into_data()
-        .expect_err("a last dim of 2 does not fill a word of 4 values");
+    let message = match burn_cubecl::FUSED {
+        true => format!(
+            "{:?}",
+            tensor
+                .quantize_dynamic(&scheme)
+                .try_into_data()
+                .expect_err("a last dim of 2 does not fill a word of 4 values")
+        ),
+        false => panic_message(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = tensor.quantize_dynamic(&scheme);
+            }))
+            .expect_err("a last dim of 2 does not fill a word of 4 values"),
+        ),
+    };
     assert!(
-        format!("{error:?}").contains("Can't store in u32"),
-        "refused for another reason: {error:?}"
+        message.contains("Can't store in u32"),
+        "refused for another reason: {message}"
     );
+}
+
+fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_default()
 }

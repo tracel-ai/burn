@@ -21,7 +21,7 @@ const FORMAT_BEFORE_VERSION_3: &str = "burn-instrument pass";
 ///
 /// Every change to what a file serializes as (a field added, removed, renamed or re-encoded) is a
 /// new version, so a saved measurement is read back as it was taken or not at all.
-pub const MEASUREMENT_FILE_VERSION: u32 = 5;
+pub const MEASUREMENT_FILE_VERSION: u32 = 12;
 
 /// An instrumented run and what it is scored against: what a measurement file holds.
 ///
@@ -177,10 +177,13 @@ fn required<T>(field: Option<T>, name: &'static str) -> Result<T, MeasurementFil
 mod tests {
     use std::time::Duration;
 
-    use burn_tensor::FloatDType;
+    use burn_tensor::{FloatDType, ReshardingTally, Sharding};
 
     use super::*;
-    use crate::breakdown::{Component, Kernel, MemberTime, PerMember, Unplaced, Variant};
+    use crate::breakdown::{
+        CollectiveMemberTime, CollectiveOrigin, CollectivePath, CollectiveTime, Component, Kernel,
+        MemberSchedule, MemberTime, PerMember, Unplaced, Variant,
+    };
     use crate::{Bounds, ComponentPath, ComputePeak};
 
     /// A measurement written and read back is the one that was written, so one taken on a device
@@ -206,13 +209,13 @@ mod tests {
         assert_eq!(read.clean_wall, None);
     }
 
-    /// The format version 5 is, field for field. A change that fails this test is a new
+    /// The format version 12 is, field for field. A change that fails this test is a new
     /// [`MEASUREMENT_FILE_VERSION`], not an edit to the expected text.
     #[test]
-    fn version_five_is_pinned() {
+    fn version_twelve_is_pinned() {
         let expected = r#"{
   "format": "burn-instrument measurement",
-  "version": 5,
+  "version": 12,
   "device": "Rocm(0)",
   "peaks": {
     "copy_bytes_per_s": 161000000000.0,
@@ -222,6 +225,7 @@ mod tests {
       "per_s": 49300000000000.0,
       "dtype": "F16"
     },
+    "block_scaled_fp4_flops_per_s": 1600000000000000.0,
     "launch_seconds": 2.5e-6
   },
   "clean_wall": 2000,
@@ -241,8 +245,16 @@ mod tests {
         "bounds": {
           "read": 64,
           "write": 16,
-          "flops": 128
+          "flops": 128,
+          "fp4_flops": 256
         },
+        "lead_bounds": {
+          "read": 40,
+          "write": 16,
+          "flops": 64,
+          "fp4_flops": 128
+        },
+        "lead_entries": 2,
         "entries": 2,
         "children": [],
         "kernels": [
@@ -250,6 +262,14 @@ mod tests {
             "name": "matmul",
             "launches": 2,
             "total": 1500,
+            "members": [
+              900,
+              600
+            ],
+            "member_launches": [
+              1,
+              1
+            ],
             "fuses": [
               [
                 "query"
@@ -274,21 +294,68 @@ mod tests {
     "per_member": {
       "members": [
         {
+          "members": [
+            0
+          ],
           "on_device": 900,
           "idle": 40
         },
         {
+          "members": [
+            1
+          ],
           "on_device": 600,
           "idle": 340
         }
       ],
-      "off_members": 25
-    }
+      "schedule": "Concurrent",
+      "off_members": 25,
+      "collectives": [
+        {
+          "origin": {
+            "Component": [
+              "attention"
+            ]
+          },
+          "operation": "all_reduce",
+          "path": {
+            "Native": {
+              "transport": "Nccl"
+            }
+          },
+          "bytes": 4096,
+          "count": 2,
+          "members": [
+            {
+              "part": 80,
+              "exposed": 10
+            },
+            {
+              "part": 70,
+              "exposed": 0
+            }
+          ]
+        }
+      ]
+    },
+    "reshardings": [
+      {
+        "operation": "BaseFloat::Select",
+        "from": {
+          "Split": {
+            "dim": 0
+          }
+        },
+        "to": "Replicated",
+        "count": 2,
+        "bytes": 8192
+      }
+    ]
   }
 }"#;
         assert_eq!(written(&measurement()), expected);
         assert_eq!(
-            Measurement::read(expected.as_bytes()).expect("version 5 reads"),
+            Measurement::read(expected.as_bytes()).expect("version 12 reads"),
             measurement(),
             "and reads back as the measurement it pins"
         );
@@ -300,6 +367,10 @@ mod tests {
     fn a_file_unlike_what_its_version_writes_is_refused() {
         let pinned = written(&measurement());
         let unknown = pinned.replace(r#""unfused": false"#, r#""unfused": false, "extra": 1"#);
+        let unknown_in_path = pinned.replace(
+            r#""transport": "Nccl""#,
+            r#""transport": "Nccl", "extra": 1"#,
+        );
         let bounds = pinned.find(r#""bounds""#).unwrap();
         let after_bounds = bounds + pinned[bounds..].find(r#""entries""#).unwrap();
         let missing = pinned.replace(&pinned[bounds..after_bounds], "");
@@ -307,7 +378,7 @@ mod tests {
             &pinned[pinned.find(r#""peaks""#).unwrap()..pinned.find(r#""clean_wall""#).unwrap()],
             "",
         );
-        for file in [&unknown, &missing, &no_peaks] {
+        for file in [&unknown, &unknown_in_path, &missing, &no_peaks] {
             assert_ne!(file, &pinned);
             assert!(
                 matches!(
@@ -375,6 +446,7 @@ mod tests {
                     per_s: 49.3e12,
                     dtype: FloatDType::F16,
                 }),
+                block_scaled_fp4_flops_per_s: Some(1600.0e12),
             }),
             clean_wall: Some(Duration::from_nanos(2_000)),
             breakdown: Breakdown {
@@ -389,7 +461,15 @@ mod tests {
                         read: 64,
                         write: 16,
                         flops: 128,
+                        fp4_flops: 256,
                     }),
+                    lead_bounds: Some(Bounds {
+                        read: 40,
+                        write: 16,
+                        flops: 64,
+                        fp4_flops: 128,
+                    }),
+                    lead_entries: 2,
                     entries: 2,
                     children: Vec::new(),
                     kernels: vec![Kernel {
@@ -398,6 +478,8 @@ mod tests {
                         total: Duration::from_nanos(1_500),
                         fuses: vec![ComponentPath::new(["query"])],
                         fuses_own: true,
+                        members: vec![Duration::from_nanos(900), Duration::from_nanos(600)],
+                        member_launches: vec![1, 1],
                     }],
                     own_wait: Duration::from_nanos(20),
                 }],
@@ -411,16 +493,45 @@ mod tests {
                 per_member: Some(PerMember {
                     members: vec![
                         MemberTime {
+                            members: vec![0],
                             on_device: Duration::from_nanos(900),
                             idle: Duration::from_nanos(40),
                         },
                         MemberTime {
+                            members: vec![1],
                             on_device: Duration::from_nanos(600),
                             idle: Duration::from_nanos(340),
                         },
                     ],
+                    schedule: MemberSchedule::Concurrent,
                     off_members: Duration::from_nanos(25),
+                    collectives: vec![CollectiveTime {
+                        origin: CollectiveOrigin::Component(ComponentPath::new(["attention"])),
+                        operation: "all_reduce".to_string(),
+                        path: CollectivePath::Native {
+                            transport: "Nccl".to_string(),
+                        },
+                        bytes: 4096,
+                        count: 2,
+                        members: vec![
+                            CollectiveMemberTime {
+                                part: Duration::from_nanos(80),
+                                exposed: Duration::from_nanos(10),
+                            },
+                            CollectiveMemberTime {
+                                part: Duration::from_nanos(70),
+                                exposed: Duration::ZERO,
+                            },
+                        ],
+                    }],
                 }),
+                reshardings: vec![ReshardingTally {
+                    operation: "BaseFloat::Select".to_string(),
+                    from: Sharding::Split { dim: 0 },
+                    to: Sharding::Replicated,
+                    count: 2,
+                    bytes: 8192,
+                }],
             },
         }
     }

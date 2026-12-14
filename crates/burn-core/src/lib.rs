@@ -28,7 +28,6 @@
 //! - `network`: file downloads with a progress bar.
 //! - `instrument`: arm the `#[compute]` annotations, for [`instrument`] to measure a model.
 //!   Without it they compile away.
-//! - `tracing`: trace operations with the `tracing` crate.
 
 // `derive_new` provides the `#[derive(new)]` macro used across the crate; the lint mistakenly
 // reports the `#[macro_use]` as unused.
@@ -63,6 +62,12 @@ pub use tensor::Tensor;
 #[cfg(feature = "extension")]
 /// Backend module.
 pub mod backend;
+
+#[cfg(all(feature = "external", not(feature = "extension")))]
+/// Backend contracts for external providers.
+pub mod backend {
+    pub use burn_ir as ir;
+}
 
 extern crate alloc;
 

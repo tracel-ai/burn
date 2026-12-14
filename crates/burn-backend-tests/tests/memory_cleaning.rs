@@ -1023,4 +1023,42 @@ mod fusion {
             );
         });
     }
+
+    /// A memory cleanup drains every stream before it cleans: a tensor dropped on another
+    /// stream, behind work still queued there, gives back its memory to a cleanup called from
+    /// this one, with no sync on either stream.
+    #[test]
+    #[serial]
+    fn memory_cleanup_releases_a_drop_queued_on_another_stream() {
+        let stream = test_stream();
+        let peer = test_stream();
+        stream.executes(|| {
+            let device: Device = Default::default();
+            let reserved_on_peer = || {
+                peer.executes(|| device.measure_memory())
+                    .expect("the allocator reports")
+                    .usage
+                    .bytes_reserved
+            };
+            device.memory_cleanup();
+            let before = reserved_on_peer();
+
+            let queued = peer.executes(|| {
+                let dropped = TestTensor::<2>::ones([2048, 2048], &device) * 2.0;
+                device.sync().unwrap();
+                let queued = TestTensor::<1>::ones([16], &device) * 3.0;
+                drop(dropped);
+                queued
+            });
+            device.memory_cleanup();
+            let after = reserved_on_peer();
+
+            assert!(
+                after < before + 2048 * 2048 * 4,
+                "the peer's pools held {before} bytes, then {after}"
+            );
+            drop(queued);
+            sync_all(&device, peer);
+        });
+    }
 }

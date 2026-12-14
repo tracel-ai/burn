@@ -1,6 +1,6 @@
 use burn_backend::{
-    Backend, ExecutionError, TensorData, TensorMetadata, TensorPrimitive,
-    ops::{FloatTensorOps, QTensorOps},
+    Backend, DType, TensorData, TensorMetadata, TensorPrimitive,
+    ops::{FloatTensorOps, QTensorOps, ReadFuture},
     quantization::QuantizationParametersPrimitive,
     tensor::{Device, FloatTensor, IntTensor, QuantizedTensor},
 };
@@ -27,29 +27,35 @@ impl QuantizedSide {
         self,
         float: FloatTensor<B>,
         quantized: QuantizedTensor<B>,
+        out_dtype: DType,
     ) -> TensorPrimitive<B> {
         let float = TensorPrimitive::Float(float);
         let quantized = TensorPrimitive::QFloat(quantized);
 
         match self {
-            Self::Lhs => B::q_matmul(quantized, float),
-            Self::Rhs => B::q_matmul(float, quantized),
+            Self::Lhs => B::q_matmul(quantized, float, out_dtype),
+            Self::Rhs => B::q_matmul(float, quantized, out_dtype),
         }
     }
 }
 
-/// Matmul of a float tensor with a quantized one, differentiated with respect to the float
-/// operand only.
-///
-/// The quantized operand is frozen, so the only thing backward needs is the operand itself. It
-/// is kept in its packed form and handed back to the inner backend's `q_matmul`, which lets a
-/// backend that multiplies packed weights directly do so in both passes. Dequantizing it here
-/// instead would hold a dense copy of every quantized weight from the forward pass until
-/// backward.
+/// A product with two frozen operands or a quantized result has no gradient history.
+fn detached<B: Backend, C: CheckpointStrategy>(
+    output: TensorPrimitive<B>,
+) -> TensorPrimitive<Autodiff<B, C>> {
+    match output {
+        TensorPrimitive::Float(output) => TensorPrimitive::Float(AutodiffTensor::new(output)),
+        TensorPrimitive::QFloat(output) => TensorPrimitive::QFloat(output),
+    }
+}
+
+/// Only the float operand is differentiable. Save the frozen weight in packed form
+/// so backward can use the backend's quantized matmul without retaining a dense copy.
 fn matmul_quantized<B: Backend, C: CheckpointStrategy>(
     float: AutodiffTensor<B>,
     quantized: QuantizedTensor<B>,
     side: QuantizedSide,
+    out_dtype: DType,
 ) -> TensorPrimitive<Autodiff<B, C>> {
     #[derive(Debug)]
     struct MatmulQuantized;
@@ -66,37 +72,41 @@ fn matmul_quantized<B: Backend, C: CheckpointStrategy>(
             let (quantized, side, float_shape) = ops.state;
 
             unary::<B, _>(ops.parents, ops.node, grads, |grad| {
-                let dtype: FloatDType = grad.dtype().into();
-                let rank = quantized.rank();
-                let transposed = B::q_swap_dims(quantized, rank - 2, rank - 1);
-
-                let grad = match side.matmul::<B>(grad, transposed) {
-                    TensorPrimitive::Float(grad) => grad,
-                    TensorPrimitive::QFloat(grad) => B::dequantize(grad, dtype),
-                };
-
+                let dtype = grad.dtype();
+                let grad = side
+                    .matmul::<B>(grad, B::q_transpose(quantized), dtype)
+                    .tensor();
                 broadcast_shape::<B>(grad, &float_shape)
             });
         }
     }
 
-    let node = float.node();
-    let float_shape = float.primitive.shape();
+    if matches!(out_dtype, DType::QFloat(_)) {
+        return detached::<B, C>(side.matmul::<B>(float.primitive, quantized, out_dtype));
+    }
 
-    let output = match side.matmul::<B>(float.primitive, quantized.clone()) {
-        TensorPrimitive::Float(output) => output,
-        // The device propagates quantization: the product was quantized, which detaches it
-        // just as `quantize` does.
-        TensorPrimitive::QFloat(output) => return TensorPrimitive::QFloat(output),
+    // Record the cast so backward restores the input dtype after reducing broadcast axes.
+    let float = if float.dtype() != out_dtype {
+        Autodiff::<B, C>::float_cast(float, out_dtype.into())
+    } else {
+        float
     };
-
+    let (float, node) = float.into_parts();
     let output = match MatmulQuantized
         .prepare::<C>([node])
         .compute_bound()
         .stateful()
     {
-        OpsKind::Tracked(prep) => prep.finish((quantized, side, float_shape), output),
-        OpsKind::UnTracked(prep) => prep.finish(output),
+        OpsKind::Tracked(prep) => {
+            let state = (quantized.clone(), side, float.shape());
+            prep.finish(
+                state,
+                side.matmul::<B>(float, quantized, out_dtype).tensor(),
+            )
+        }
+        OpsKind::UnTracked(prep) => {
+            prep.finish(side.matmul::<B>(float, quantized, out_dtype).tensor())
+        }
     };
 
     TensorPrimitive::Float(output)
@@ -120,7 +130,7 @@ impl<B: Backend, C: CheckpointStrategy> QTensorOps<Self> for Autodiff<B, C> {
             scheme,
             QuantizationParametersPrimitive {
                 scales: qparams.scales.primitive,
-                global: qparams.global.map(|global| global.primitive),
+                coarser: qparams.coarser.map(|coarser| coarser.primitive),
             },
         )
     }
@@ -137,25 +147,27 @@ impl<B: Backend, C: CheckpointStrategy> QTensorOps<Self> for Autodiff<B, C> {
         AutodiffTensor::new(B::dequantize(tensor, dtype))
     }
 
-    fn q_matmul(lhs: TensorPrimitive<Self>, rhs: TensorPrimitive<Self>) -> TensorPrimitive<Self> {
+    fn q_matmul(
+        lhs: TensorPrimitive<Self>,
+        rhs: TensorPrimitive<Self>,
+        out_dtype: DType,
+    ) -> TensorPrimitive<Self> {
         match (lhs, rhs) {
             (TensorPrimitive::Float(lhs), TensorPrimitive::Float(rhs)) => {
                 TensorPrimitive::Float(Self::float_matmul(lhs, rhs))
             }
             (TensorPrimitive::Float(lhs), TensorPrimitive::QFloat(rhs)) => {
-                matmul_quantized::<B, C>(lhs, rhs, QuantizedSide::Rhs)
+                matmul_quantized::<B, C>(lhs, rhs, QuantizedSide::Rhs, out_dtype)
             }
             (TensorPrimitive::QFloat(lhs), TensorPrimitive::Float(rhs)) => {
-                matmul_quantized::<B, C>(rhs, lhs, QuantizedSide::Lhs)
+                matmul_quantized::<B, C>(rhs, lhs, QuantizedSide::Lhs, out_dtype)
             }
             (TensorPrimitive::QFloat(lhs), TensorPrimitive::QFloat(rhs)) => {
-                // Neither operand carries a graph, so the product is a leaf.
-                match B::q_matmul(TensorPrimitive::QFloat(lhs), TensorPrimitive::QFloat(rhs)) {
-                    TensorPrimitive::Float(output) => {
-                        TensorPrimitive::Float(AutodiffTensor::new(output))
-                    }
-                    TensorPrimitive::QFloat(output) => TensorPrimitive::QFloat(output),
-                }
+                detached::<B, C>(B::q_matmul(
+                    TensorPrimitive::QFloat(lhs),
+                    TensorPrimitive::QFloat(rhs),
+                    out_dtype,
+                ))
             }
         }
     }
@@ -168,8 +180,8 @@ impl<B: Backend, C: CheckpointStrategy> QTensorOps<Self> for Autodiff<B, C> {
         B::q_reshape(tensor, shape)
     }
 
-    async fn q_into_data(tensor: QuantizedTensor<Self>) -> Result<TensorData, ExecutionError> {
-        B::q_into_data(tensor).await
+    fn q_into_data(tensor: QuantizedTensor<Self>) -> impl ReadFuture<TensorData> {
+        B::q_into_data(tensor)
     }
 
     fn q_swap_dims(

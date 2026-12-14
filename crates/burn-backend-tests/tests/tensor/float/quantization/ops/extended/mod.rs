@@ -16,6 +16,7 @@ mod div;
 mod erf;
 mod exp;
 mod expand;
+mod expm1;
 mod flip;
 mod floor;
 mod gather_scatter;

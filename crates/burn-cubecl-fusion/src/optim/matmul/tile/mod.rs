@@ -2,42 +2,41 @@
 //!
 //! A routine stores its product through a destination the caller chooses, so the fused one is
 //! the unfused routine's own kernel storing into the trace's element-wise block ([`TraceSink`](sink::TraceSink))
-//! instead of a buffer. Which routine runs is the one cubek's matmul autotune elected for the
-//! product ([`elected`]); the autotune then races it fused against the fallback, the routine
+//! instead of a buffer. Which routine runs is the one the backend's matmul autotune elected for
+//! the product ([`elected`]); the autotune then races it fused against the fallback, the routine
 //! storing its product and the block running as its own kernel.
 
 mod operand;
 mod runner;
 mod sink;
 
-use super::optimization::MatmulOptimizationTuneArg;
+use super::optimization::{MatmulOptimizationInfo, MatmulOptimizationTuneArg};
 use crate::{
     CubeFusionHandle,
+    elector::elected_matmul,
     engine::{
         launch::FuseTraceLauncher,
         trace::{TraceError, TuneOutput},
     },
     tune::{FusionInputGen, TuneInput},
 };
+use burn_backend::cubecl::autotune::{RACED_PRIORITY, raced_group};
 use burn_backend::cubecl::dtype_to_storage_type;
 use burn_fusion::stream::Context;
 use cubecl::{
     AutotuneKey, CubeTuneId,
-    tile::launch::{Refusal, SinkLaunch, SinkLaunchVisitor},
+    tile::launch::Decline,
     tune::{LocalTuner, Tunable, TunableSet, local_tuner},
 };
+use cubek::matmul::Matmul;
 use cubek::matmul::kernels::{
-    MatmulOpStrategy,
-    plan::MatmulCall,
-    select::{problem::MatmulProblem, selector::measured_autotune},
-    tune::{
-        MatmulAutotuneGroups,
-        key::{MatmulTuneKey, create_key},
-    },
+    CandidateGroup, MatmulCandidate, MatmulKey, MatmulRace, MatmulReading, MatmulRoutineSettings,
+    MatmulTensors, MatmulWorkspace, OperandLayout, OperandMetadata,
 };
+use cubek::microkernel::matmul::{MatmulDestination, MatmulRowsKind};
 use cubek::std::{
     Hardware,
-    matmul_axes::{K, M, N},
+    matmul_dimensions::{K, M, N},
 };
 use operand::TraceOperand;
 use runner::SinkRunner;
@@ -49,9 +48,9 @@ pub enum TileFusedMatmulError {
     /// No routine is elected for the product.
     NoRoutineElected,
     /// An operand the routines do not read as it is stored.
-    Operand(Refusal),
+    Operand(Decline),
     /// The elected routine declined the product, or a sink.
-    Routine(Refusal),
+    Routine(Decline),
     /// The launcher ran the trace twice, and the routine's launch is taken by the first.
     RanTwice,
     /// The trace holds other than one block, which the routine stores into.
@@ -84,44 +83,93 @@ impl core::fmt::Display for TileFusedMatmulError {
 
 #[derive(Hash, Eq, PartialEq, Debug, Clone, Serialize, Deserialize, AutotuneKey)]
 pub struct TileFusedMatmulAutotuneKey {
-    matmul: MatmulTuneKey,
+    matmul: MatmulKey,
     #[autotune(anchor)]
     num_out_buffers: usize,
     #[autotune(anchor)]
     num_ops: usize,
+    /// The routine the plain matmul's race elected for the product, by its name: `None` while
+    /// that race has not settled. A fused race run before then measures the tile candidate on no
+    /// routine, so its persisted decision must not answer a key whose routine is elected.
+    routine: Option<String>,
 }
 
 /// Run the fused product: its elected routine storing into the block, or the fallback, whichever
 /// the autotune measured faster for its key.
-pub(crate) fn execute(arg: MatmulOptimizationTuneArg, context: &mut Context<CubeFusionHandle>) {
+pub(crate) fn execute(mut arg: MatmulOptimizationTuneArg, context: &mut Context<CubeFusionHandle>) {
     static TUNER: LocalTuner<TileFusedMatmulAutotuneKey, CubeTuneId> = local_tuner!();
+
+    arg.routine = elected(&arg.info, context);
 
     let client = arg.info.client.clone();
     let tune_id = CubeTuneId::new(&client, &arg.info.device);
     let tunables = TUNER.init(&tune_id, || {
         // The fallback first: it always runs.
+        let raced = raced_group("kernels");
         TunableSet::new(create_autotune_key, FusionInputGen)
-            .with(Tunable::new("fused_matmul_fallback", tune_fallback))
-            .with(Tunable::new("fused_matmul_tile", tune_fused))
+            .with(
+                Tunable::new("fused_matmul_fallback", tune_fallback)
+                    .group(&raced, |_| RACED_PRIORITY),
+            )
+            .with(Tunable::new("fused_matmul_tile", tune_fused).group(&raced, |_| RACED_PRIORITY))
     });
 
     TUNER.execute(&tune_id, &client, tunables, TuneInput::new(context, arg));
 }
 
-/// The routine cubek's matmul autotune elected for `call`, prepared for a sink and handed to
-/// `visitor`; `None` where the product's plan is no single autotune, or the autotune has not
-/// measured the product's key yet.
-///
-/// The autotune is the one the unfused product races on, under the same device identity, so the
-/// fused product launches whichever routine the unfused one settled.
-fn elected<V: SinkLaunchVisitor>(call: &MatmulCall, visitor: V) -> Option<V::Output> {
-    let problem = MatmulProblem::new(
-        (call.lhs.meta.shape(), call.lhs.tensor.kind()),
-        (call.rhs.meta.shape(), call.rhs.tensor.kind()),
+/// The matmul autotune key of `info` in `context`, matching the unfused matmul's key so the
+/// fused product queries whichever routine the unfused race settled.
+fn unfused_key(
+    info: &MatmulOptimizationInfo,
+    context: &Context<CubeFusionHandle>,
+    hw: &Hardware,
+) -> MatmulKey {
+    let op = &info.matmul.op;
+    let out = dtype_to_storage_type(context.tensors[&op.out.id].dtype);
+    let lhs = TraceOperand::new(context, &op.lhs).key(out);
+    let rhs = TraceOperand::new(context, &op.rhs).key(out);
+    let mut key = MatmulKey::from_metadata(
+        out,
+        OperandMetadata {
+            meta: &lhs.0,
+            kind: lhs.1,
+            elem: lhs.2,
+            start_bytes: lhs.3,
+        },
+        OperandMetadata {
+            meta: &rhs.0,
+            kind: rhs.1,
+            elem: rhs.2,
+            start_bytes: rhs.3,
+        },
+        OperandLayout::Along(N),
+        None,
+        0,
+        MatmulDestination::Buffer,
+        MatmulReading::AsStored,
+        false,
+        None,
     );
-    let autotune = measured_autotune(MatmulOpStrategy::Autotune, &problem, &call.hw)?;
-    let (settings, _) = autotune.fastest_routine(call, MatmulAutotuneGroups::default())?;
-    Some(settings.sink_launch(call, visitor))
+    if Matmul::workspace_bytes(hw, &key).is_some() {
+        key.has_workspace = true;
+    }
+    key
+}
+
+/// The routine the backend's matmul autotune elected for `info` in `context`; `None` where the
+/// product has no single race, or the race has not measured the product's key yet
+/// ([`RoutineElector::elect_matmul`](crate::RoutineElector::elect_matmul)).
+///
+/// The race is the one cubek's classification sends the unfused product to, under the same device
+/// identity, so the fused product launches whichever routine the unfused one settled.
+fn elected(
+    info: &MatmulOptimizationInfo,
+    context: &Context<CubeFusionHandle>,
+) -> Option<MatmulRoutineSettings> {
+    let hw = Hardware::from_client(&info.client);
+    let key = unfused_key(info, context, &hw);
+    let race = MatmulRace::from_key(&hw, &key)?;
+    elected_matmul(race, &info.client, &info.device, &key)
 }
 
 /// The product's routine storing into the trace's block.
@@ -129,61 +177,42 @@ fn execute_fused(
     arg: &MatmulOptimizationTuneArg,
     context: &mut Context<CubeFusionHandle>,
 ) -> Result<TuneOutput, TraceError<TileFusedMatmulError>> {
+    let Some(settings) = arg.routine else {
+        return Err(TraceError::RunnerError(
+            TileFusedMatmulError::NoRoutineElected,
+        ));
+    };
     let info = &arg.info;
     let op = &info.matmul.op;
+    let hw = Hardware::from_client(&info.client);
     let lhs = TraceOperand::new(context, &op.lhs)
-        .call_input([M, K])
+        .stored(&hw, [M, K])
         .map_err(TraceError::RunnerError)?;
     let rhs = TraceOperand::new(context, &op.rhs)
-        .call_input([K, N])
+        .stored(&hw, [K, N])
         .map_err(TraceError::RunnerError)?;
-    let call = MatmulCall {
-        hw: Hardware::from_client(&info.client),
-        client: info.client.clone(),
-        tune_id: CubeTuneId::new(&info.client, &info.device),
-        lhs,
-        rhs,
-        out: dtype_to_storage_type(context.tensors[&op.out.id].dtype),
-        destination: None,
-    };
-    elected(&call, FusedRun { arg, context }).unwrap_or(Err(TraceError::RunnerError(
-        TileFusedMatmulError::NoRoutineElected,
-    )))
-}
-
-/// A fused product waiting for its routine's launch: the trace runs with the launch storing into
-/// its block.
-struct FusedRun<'a> {
-    arg: &'a MatmulOptimizationTuneArg,
-    context: &'a mut Context<CubeFusionHandle>,
-}
-
-impl SinkLaunchVisitor for FusedRun<'_> {
-    type Output = Result<TuneOutput, TraceError<TileFusedMatmulError>>;
-
-    fn visit<L: SinkLaunch>(self, prepared: Result<L, Refusal>) -> Self::Output {
-        let info = &self.arg.info;
-        let launch =
-            prepared.map_err(|why| TraceError::RunnerError(TileFusedMatmulError::Routine(why)))?;
-        let runner = SinkRunner::new(launch, info.matmul.out.clone());
-        FuseTraceLauncher::new(&info.trace, &runner).launch(
-            &info.client,
-            &info.device,
-            self.context,
-        )
+    let mut tensors = MatmulTensors::sink(&info.client, lhs, rhs, MatmulRowsKind::Tiled)
+        .map_err(|why| TraceError::RunnerError(TileFusedMatmulError::Routine(why)))?;
+    if let Some(bytes) = Matmul::workspace_bytes_for_problem(&hw, &tensors.problem()) {
+        tensors = tensors.with_workspace(MatmulWorkspace::allocate(&info.client, bytes));
     }
+    let candidate = MatmulCandidate::from_settings(hw, settings, CandidateGroup::Either);
+    let launch = candidate
+        .prepare_sink(tensors)
+        .map_err(|why| TraceError::RunnerError(TileFusedMatmulError::Routine(why)))?;
+    let runner = SinkRunner::new(launch, info.matmul.out.clone());
+    FuseTraceLauncher::new(&info.trace, &runner).launch(&info.client, &info.device, context)
 }
 
 fn create_autotune_key(input: &TuneInput<MatmulOptimizationTuneArg>) -> TileFusedMatmulAutotuneKey {
     let opt = input.optimization();
-    let op = &opt.info.matmul.op;
-    let lhs = TraceOperand::new(input.context(), &op.lhs).key();
-    let rhs = TraceOperand::new(input.context(), &op.rhs).key();
-    let out = dtype_to_storage_type(input.tensors()[&op.out.id].dtype);
+    let routine = opt.routine.map(|settings| settings.to_string());
+    let hw = Hardware::from_client(&opt.info.client);
     TileFusedMatmulAutotuneKey::new(
-        create_key(out, (&lhs.0, lhs.1), (&rhs.0, rhs.1)),
+        unfused_key(&opt.info, input.context(), &hw),
         opt.info.num_output_buffers(),
         opt.info.num_ops_fused(),
+        routine,
     )
 }
 

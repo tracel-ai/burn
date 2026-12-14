@@ -5,7 +5,7 @@ use std::{
 };
 
 use burn_backend::tensor::Device;
-use burn_ir::BackendIr;
+use burn_ir::IrBackend;
 
 use crate::shared::{DeviceQueryFailure, DeviceQueryId};
 
@@ -16,11 +16,11 @@ type DeviceQueryHandler<B> = Arc<dyn Fn(&Device<B>) -> Vec<u8> + Send + Sync>;
 ///
 /// A query is a side request, not a tensor operation: it asks about the session's device, such as
 /// its hardware properties, which the client cannot learn from the operations it sends.
-pub struct DeviceQueries<B: BackendIr> {
+pub struct DeviceQueries<B: IrBackend> {
     handlers: HashMap<DeviceQueryId, DeviceQueryHandler<B>>,
 }
 
-impl<B: BackendIr> DeviceQueries<B> {
+impl<B: IrBackend> DeviceQueries<B> {
     /// Answer `id` with `handler`, replacing the handler `id` had.
     pub fn register<F>(&mut self, id: DeviceQueryId, handler: F)
     where
@@ -48,7 +48,7 @@ impl<B: BackendIr> DeviceQueries<B> {
     }
 }
 
-impl<B: BackendIr> Default for DeviceQueries<B> {
+impl<B: IrBackend> Default for DeviceQueries<B> {
     fn default() -> Self {
         Self {
             handlers: HashMap::new(),
@@ -56,7 +56,7 @@ impl<B: BackendIr> Default for DeviceQueries<B> {
     }
 }
 
-impl<B: BackendIr> Clone for DeviceQueries<B> {
+impl<B: IrBackend> Clone for DeviceQueries<B> {
     fn clone(&self) -> Self {
         Self {
             handlers: self.handlers.clone(),

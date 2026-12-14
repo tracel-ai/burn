@@ -64,7 +64,9 @@ let leaf = source.to_device(&destination).detach().require_grad(); // New destin
 The first result cannot retain its own gradient; retrieve the source's gradient after backward. The
 second can retain its gradient, but is disconnected from the source graph. Distributed backward
 currently requires every distributed parameter to use the same backend as the loss; incompatible
-graphs are rejected before synchronization or gradient computation begins.
+graphs are rejected before synchronization or gradient computation begins. A loss outside the
+distributed group produces local gradients. For a loss inside the group, only parameters on
+group devices participate in gradient synchronization.
 
 When combining tensors that both have autodiff enabled, their checkpointing strategies must match or
 the operation panics. A transferred tensor keeps its source strategy, which may differ from that of

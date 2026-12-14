@@ -21,8 +21,8 @@ mod backend;
 
 use backend::*;
 use burn_tensor::{
-    Bytes, ComputeEnvironment, Device, EnvironmentBundle, EnvironmentError, PruneOptions,
-    RecordPruning, TensorData,
+    Bytes, ComputeEnvironment, Device, EnvironmentBundle, EnvironmentError, EnvironmentSummary,
+    PruneOptions, RecordPruning, TensorData, TunePruning,
 };
 use serial_test::serial;
 
@@ -263,13 +263,192 @@ fn a_prune_keeping_the_records_removes_none() {
     let (built, _) = built(&device, "pruned-with-records", [41, 17, 23]);
 
     let pruned = built
-        .prune(PruneOptions {
-            records: RecordPruning::KeepAll,
-        })
+        .prune(PruneOptions::new().records(RecordPruning::KeepAll))
         .unwrap();
 
     assert_eq!(pruned.records.removed, 0, "{pruned:?}");
     assert!(pruned.records.kept > 0, "{pruned:?}");
+}
+
+/// The tunes a build's work used, saved alone, hold no kernel, and an
+/// environment they are brought into runs that work by them: it measures none.
+#[test]
+#[serial]
+fn used_tunes_brought_into_an_environment_are_loaded_rather_than_measured() {
+    use burn_tensor::ProcessMode;
+
+    let device = device();
+    let shape = [61, 19, 37];
+    let (measured, _) = built(&device, "tunes-measured", shape);
+
+    let brought = ComputeEnvironment::new(&device, "tunes-brought").unwrap();
+    brought
+        .merge_bundle(measured.save_used_tunes().unwrap())
+        .unwrap();
+    let held = brought.summary().unwrap();
+    let previous = brought.activate(&device).unwrap();
+    let counted = device.mode(ProcessMode::Execute).unwrap();
+    let product = product_of_ones(&device, shape).into_data();
+    let autotune = counted.close().unwrap().autotune;
+    previous.activate(&device).unwrap();
+
+    assert!(held.tunes > 0, "{held:?}");
+    assert_eq!(held.kernels, 0, "{held:?}");
+    assert_eq!(autotune.measured, 0, "{autotune:?}");
+    assert_eq!(autotune.loaded, held.tunes, "{autotune:?}");
+    assert_product_of_ones(product, shape, &device);
+}
+
+/// A save of the tunes the work used is refused, rather than saved empty, in
+/// an environment the work never ran in.
+#[test]
+#[serial]
+fn a_save_of_the_used_tunes_where_the_work_used_none_is_refused() {
+    let device = device();
+    let idle = ComputeEnvironment::new(&device, "tunes-none").unwrap();
+
+    let saved = idle.save_used_tunes();
+
+    assert!(
+        matches!(saved, Err(EnvironmentError::NoTunesUsed { .. })),
+        "{saved:?}"
+    );
+}
+
+/// A prune keeping the used tunes removes those of the environment's tables
+/// the work did not use, and keeps those it did.
+#[test]
+#[serial]
+fn a_prune_keeping_the_used_tunes_removes_the_others() {
+    let device = device();
+    let shape = [73, 13, 43];
+    let (used, _) = built(&device, "tunes-used", shape);
+    let (unused, _) = built(&device, "tunes-unused", [257, 129, 513]);
+
+    let pruned = ComputeEnvironment::new(&device, "tunes-pruned").unwrap();
+    pruned
+        .merge_bundle(used.save_used_tunes().unwrap())
+        .unwrap();
+    pruned
+        .merge_bundle(unused.save_used_tunes().unwrap())
+        .unwrap();
+    let held = pruned.summary().unwrap().tunes;
+    let previous = pruned.activate(&device).unwrap();
+    product_of_ones(&device, shape).into_data();
+    let tunes = pruned
+        .prune(PruneOptions::new().tunes(TunePruning::KeepUsed))
+        .unwrap()
+        .tunes;
+    previous.activate(&device).unwrap();
+
+    assert!(tunes.kept > 0, "{tunes:?}");
+    assert!(tunes.removed > 0, "{tunes:?}");
+    assert_eq!(tunes.kept + tunes.removed, held, "{tunes:?}");
+}
+
+/// An environment is counted as it stands, without saving it: empty when
+/// created, then holding what the work compiled and tuned, active or not.
+#[test]
+#[serial]
+fn an_environment_is_counted_as_it_stands() {
+    let device = device();
+    let counted = ComputeEnvironment::new(&device, "counted").unwrap();
+    assert_eq!(counted.summary().unwrap(), EnvironmentSummary::default());
+
+    let previous = counted.activate(&device).unwrap();
+    product_of_ones(&device, [47, 13, 31]).into_data();
+    let summary = counted.summary().unwrap();
+    previous.activate(&device).unwrap();
+
+    assert!(summary.tunes > 0, "{summary:?}");
+    assert!(summary.records > 0, "{summary:?}");
+    match KernelStorage::new() {
+        KernelStorage::Kept => assert!(summary.kernels > 0, "{summary:?}"),
+        KernelStorage::NotKept => assert_eq!(summary.kernels, 0, "{summary:?}"),
+        // Whether the server keeps them is its configuration's to say.
+        KernelStorage::OnServer => {}
+    }
+    assert_eq!(
+        counted.summary().unwrap(),
+        summary,
+        "counted while inactive"
+    );
+}
+
+/// A bundle saved under a name reads back from its file without being
+/// loaded: the name, when and by which executable it was saved, and what the
+/// environment held then, which is what it holds as it stands.
+#[test]
+#[serial]
+#[cfg(feature = "persistence")]
+fn a_named_save_reads_back_its_name_stamp_and_counts() {
+    use burn_tensor::{BuildStamp, ReadBundle};
+
+    let device = device();
+    let (built, _) = built(&device, "named", [29, 41, 17]);
+    let file = BundleFile::new("named");
+
+    std::fs::write(
+        &file.path,
+        &*built.save_named("built for this device").unwrap().bytes,
+    )
+    .unwrap();
+    let description = EnvironmentBundle::read(&file.path)
+        .unwrap()
+        .describe()
+        .unwrap();
+
+    assert_eq!(description.name, "built for this device");
+    assert!(description.saved_at.is_some());
+    assert_ne!(description.summary, EnvironmentSummary::default());
+    assert_eq!(description.summary, built.summary().unwrap());
+    match KernelStorage::new() {
+        // A remote environment is saved by the server's executable.
+        KernelStorage::OnServer => assert!(description.saved_by.is_some()),
+        KernelStorage::Kept | KernelStorage::NotKept => {
+            assert_eq!(description.saved_by, Some(BuildStamp::current()))
+        }
+    }
+}
+
+/// A bundle file that is not there fails to read with the error every other
+/// environment call answers with.
+#[test]
+#[cfg(feature = "persistence")]
+fn a_missing_bundle_file_fails_with_a_storage_error() {
+    use burn_tensor::ReadBundle;
+
+    let file = BundleFile::new("missing");
+
+    assert!(matches!(
+        EnvironmentBundle::read(&file.path),
+        Err(EnvironmentError::Storage { .. })
+    ));
+}
+
+/// A bundle file under this run's directory, removed when dropped.
+#[cfg(feature = "persistence")]
+struct BundleFile {
+    path: std::path::PathBuf,
+}
+
+#[cfg(feature = "persistence")]
+impl BundleFile {
+    fn new(name: &str) -> Self {
+        let directory =
+            std::env::temp_dir().join(format!("burn-compute-environment-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        Self {
+            path: directory.join(format!("{name}.cubecl")),
+        }
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl Drop for BundleFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 /// The default device, its environments kept in a directory of this run's.

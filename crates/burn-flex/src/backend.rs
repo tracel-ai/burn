@@ -1,11 +1,11 @@
 use alloc::string::String;
 use burn_backend::RandomKey;
-use burn_std::{BoolStore, DeviceSettings, QuantConfig, QuantMode, QuantScheme, QuantStore};
+use burn_std::{BoolStore, DeviceSettings, QuantConfig, QuantScheme, QuantStore};
 
 use burn_backend::{
     Backend, BackendTypes, DType, DTypeUsage, DTypeUsageSet, DeviceId, DeviceOps, ExecutionError,
 };
-use burn_ir::{BackendIr, HandleKind, TensorHandle};
+use burn_ir::IrBackend;
 use burn_std::device::Device;
 use burn_std::rand::{SeedableRng, StdRng};
 use burn_std::sync::Mutex;
@@ -102,7 +102,7 @@ impl core::fmt::Debug for FlexDevice {
 /// fn requires_backend<B: Backend>() {}
 /// requires_backend::<Flex<f64, i64>>();
 /// ```
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, IrBackend)]
 pub struct Flex {}
 
 impl BackendTypes for Flex {
@@ -157,10 +157,7 @@ impl Backend for Flex {
             }
             DType::Bool(burn_std::BoolStore::U32) => DTypeUsageSet::empty(),
             // Ops without a quantized kernel dequantize, so a symmetric scheme serves every op.
-            DType::QFloat(scheme)
-                if scheme.mode == QuantMode::Symmetric
-                    && burn_std::quantization::quantizable(&scheme) =>
-            {
+            DType::QFloat(scheme) if burn_std::quantization::quantizable(&scheme) => {
                 DTypeUsage::general()
             }
             DType::QFloat(_) => DTypeUsageSet::empty(),
@@ -173,54 +170,6 @@ impl Backend for Flex {
     }
 }
 
-impl BackendIr for Flex {
-    type Handle = HandleKind<Self>;
-
-    fn float_tensor(handle: TensorHandle<Self::Handle>) -> FlexTensor {
-        match handle.handle {
-            HandleKind::Float(t) => t,
-            _ => panic!("Expected float handle, got {}", handle.handle.name()),
-        }
-    }
-
-    fn int_tensor(handle: TensorHandle<Self::Handle>) -> FlexTensor {
-        match handle.handle {
-            HandleKind::Int(t) => t,
-            _ => panic!("Expected int handle, got {}", handle.handle.name()),
-        }
-    }
-
-    fn bool_tensor(handle: TensorHandle<Self::Handle>) -> FlexTensor {
-        match handle.handle {
-            HandleKind::Bool(t) => t,
-            _ => panic!("Expected bool handle, got {}", handle.handle.name()),
-        }
-    }
-
-    fn quantized_tensor(handle: TensorHandle<Self::Handle>) -> FlexQTensor {
-        match handle.handle {
-            HandleKind::Quantized(t) => t,
-            _ => panic!("Expected quantized handle, got {}", handle.handle.name()),
-        }
-    }
-
-    fn float_tensor_handle(tensor: FlexTensor) -> Self::Handle {
-        HandleKind::Float(tensor)
-    }
-
-    fn int_tensor_handle(tensor: FlexTensor) -> Self::Handle {
-        HandleKind::Int(tensor)
-    }
-
-    fn bool_tensor_handle(tensor: FlexTensor) -> Self::Handle {
-        HandleKind::Bool(tensor)
-    }
-
-    fn quantized_tensor_handle(tensor: FlexQTensor) -> Self::Handle {
-        HandleKind::Quantized(tensor)
-    }
-}
-
 // Ops traits are implemented in the ops module
 
 #[cfg(test)]
@@ -229,6 +178,59 @@ mod tests {
     use burn_std::{BoolStore, QuantValue};
 
     use super::*;
+
+    #[test]
+    fn ir_handles_round_trip_native_primitives() {
+        use burn_backend::TensorData;
+        use burn_ir::{HandleKind, TensorHandle};
+
+        let handle = |handle| TensorHandle {
+            handle,
+            shape: [2].into(),
+        };
+        let check = |data: TensorData,
+                     pack: fn(FlexTensor) -> HandleKind<Flex>,
+                     unpack: fn(TensorHandle<HandleKind<Flex>>) -> FlexTensor| {
+            let tensor = FlexTensor::from_data(data.clone());
+            assert_eq!(unpack(handle(pack(tensor))).into_data(), data);
+        };
+        check(
+            TensorData::from([0.5f32, -2.0]),
+            Flex::float_tensor_handle,
+            Flex::float_tensor,
+        );
+        check(
+            TensorData::from([4i32, -1]),
+            Flex::int_tensor_handle,
+            Flex::int_tensor,
+        );
+        check(
+            TensorData::from([false, true]),
+            Flex::bool_tensor_handle,
+            Flex::bool_tensor,
+        );
+
+        let codes = TensorData::from([3i8, -2]);
+        let quantized = FlexQTensor::new(
+            FlexTensor::from_data(codes.clone()),
+            QuantScheme::default(),
+            alloc::vec![0.25],
+            None,
+        );
+        let recovered = Flex::quantized_tensor(handle(Flex::quantized_tensor_handle(quantized)));
+        assert_eq!(recovered.tensor.into_data(), codes);
+        assert_eq!(recovered.scales, [0.25]);
+    }
+
+    #[test]
+    #[should_panic(expected = "Expected int handle, got float")]
+    fn ir_handles_distinguish_kinds_that_share_a_primitive() {
+        let tensor = FlexTensor::from_data(burn_backend::TensorData::from([1.0f32]));
+        Flex::int_tensor(burn_ir::TensorHandle {
+            handle: Flex::float_tensor_handle(tensor),
+            shape: [1].into(),
+        });
+    }
 
     #[test]
     fn keyed_draws_replay_without_advancing_the_default_generator() {
@@ -294,7 +296,7 @@ mod tests {
         }
         assert!(!Flex::supports_dtype(
             &device,
-            DType::QFloat(q8.with_mode(QuantMode::Lookup))
+            DType::QFloat(q8.with_value(QuantValue::Index8))
         ));
     }
 

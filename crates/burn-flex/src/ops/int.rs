@@ -7,7 +7,7 @@ use burn_backend::{
     ops::IntTensorOps,
     tensor::{BoolTensor, Device, FloatTensor, IntTensor},
 };
-use burn_std::{Bytes, Element, IntDType, Shape, Slice, bf16, f16};
+use burn_std::{Bytes, Element, IntDType, IntRange, Shape, Slice, bf16, f16};
 use num_traits::{AsPrimitive, ToPrimitive, WrappingShl, WrappingShr};
 
 use crate::Layout;
@@ -893,28 +893,28 @@ impl IntTensorOps<Flex> for Flex {
 
     fn int_cumsum(tensor: IntTensor<Flex>, dim: usize) -> IntTensor<Flex> {
         match tensor.dtype() {
-            DType::I64 => crate::ops::cumulative::cumsum::<i64>(tensor, dim),
-            DType::I32 => crate::ops::cumulative::cumsum::<i32>(tensor, dim),
-            DType::I16 => crate::ops::cumulative::cumsum::<i16>(tensor, dim),
-            DType::I8 => crate::ops::cumulative::cumsum::<i8>(tensor, dim),
-            DType::U64 => crate::ops::cumulative::cumsum::<u64>(tensor, dim),
-            DType::U32 => crate::ops::cumulative::cumsum::<u32>(tensor, dim),
-            DType::U16 => crate::ops::cumulative::cumsum::<u16>(tensor, dim),
-            DType::U8 => crate::ops::cumulative::cumsum::<u8>(tensor, dim),
+            DType::I64 => crate::ops::cumulative::cumsum_int::<i64>(tensor, dim),
+            DType::I32 => crate::ops::cumulative::cumsum_int::<i32>(tensor, dim),
+            DType::I16 => crate::ops::cumulative::cumsum_int::<i16>(tensor, dim),
+            DType::I8 => crate::ops::cumulative::cumsum_int::<i8>(tensor, dim),
+            DType::U64 => crate::ops::cumulative::cumsum_int::<u64>(tensor, dim),
+            DType::U32 => crate::ops::cumulative::cumsum_int::<u32>(tensor, dim),
+            DType::U16 => crate::ops::cumulative::cumsum_int::<u16>(tensor, dim),
+            DType::U8 => crate::ops::cumulative::cumsum_int::<u8>(tensor, dim),
             dt => panic!("int_cumsum: unsupported dtype {:?}", dt),
         }
     }
 
     fn int_cumprod(tensor: IntTensor<Flex>, dim: usize) -> IntTensor<Flex> {
         match tensor.dtype() {
-            DType::I64 => crate::ops::cumulative::cumprod::<i64>(tensor, dim),
-            DType::I32 => crate::ops::cumulative::cumprod::<i32>(tensor, dim),
-            DType::I16 => crate::ops::cumulative::cumprod::<i16>(tensor, dim),
-            DType::I8 => crate::ops::cumulative::cumprod::<i8>(tensor, dim),
-            DType::U64 => crate::ops::cumulative::cumprod::<u64>(tensor, dim),
-            DType::U32 => crate::ops::cumulative::cumprod::<u32>(tensor, dim),
-            DType::U16 => crate::ops::cumulative::cumprod::<u16>(tensor, dim),
-            DType::U8 => crate::ops::cumulative::cumprod::<u8>(tensor, dim),
+            DType::I64 => crate::ops::cumulative::cumprod_int::<i64>(tensor, dim),
+            DType::I32 => crate::ops::cumulative::cumprod_int::<i32>(tensor, dim),
+            DType::I16 => crate::ops::cumulative::cumprod_int::<i16>(tensor, dim),
+            DType::I8 => crate::ops::cumulative::cumprod_int::<i8>(tensor, dim),
+            DType::U64 => crate::ops::cumulative::cumprod_int::<u64>(tensor, dim),
+            DType::U32 => crate::ops::cumulative::cumprod_int::<u32>(tensor, dim),
+            DType::U16 => crate::ops::cumulative::cumprod_int::<u16>(tensor, dim),
+            DType::U8 => crate::ops::cumulative::cumprod_int::<u8>(tensor, dim),
             dt => panic!("int_cumprod: unsupported dtype {:?}", dt),
         }
     }
@@ -947,12 +947,14 @@ impl IntTensorOps<Flex> for Flex {
         }
     }
 
-    fn int_argmax(tensor: IntTensor<Flex>, dim: usize) -> IntTensor<Flex> {
-        crate::ops::reduce::argmax(tensor, dim)
+    fn int_argmax(tensor: IntTensor<Flex>, dim: usize, indices_dtype: IntDType) -> IntTensor<Flex> {
+        let indices = crate::ops::reduce::argmax(tensor, dim);
+        Flex::int_cast(indices, indices_dtype)
     }
 
-    fn int_argmin(tensor: IntTensor<Flex>, dim: usize) -> IntTensor<Flex> {
-        crate::ops::reduce::argmin(tensor, dim)
+    fn int_argmin(tensor: IntTensor<Flex>, dim: usize, indices_dtype: IntDType) -> IntTensor<Flex> {
+        let indices = crate::ops::reduce::argmin(tensor, dim);
+        Flex::int_cast(indices, indices_dtype)
     }
 
     fn int_abs(tensor: IntTensor<Flex>) -> IntTensor<Flex> {
@@ -1273,15 +1275,19 @@ impl IntTensorOps<Flex> for Flex {
     fn int_max_dim_with_indices(
         tensor: IntTensor<Flex>,
         dim: usize,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Flex>, IntTensor<Flex>) {
-        crate::ops::reduce::max_dim_with_indices(tensor, dim)
+        let (values, indices) = crate::ops::reduce::max_dim_with_indices(tensor, dim);
+        (values, Flex::int_cast(indices, indices_dtype))
     }
 
     fn int_min_dim_with_indices(
         tensor: IntTensor<Flex>,
         dim: usize,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Flex>, IntTensor<Flex>) {
-        crate::ops::reduce::min_dim_with_indices(tensor, dim)
+        let (values, indices) = crate::ops::reduce::min_dim_with_indices(tensor, dim);
+        (values, Flex::int_cast(indices, indices_dtype))
     }
 
     fn int_any(tensor: IntTensor<Flex>, out_dtype: burn_std::BoolDType) -> BoolTensor<Flex> {
@@ -1394,12 +1400,18 @@ impl IntTensorOps<Flex> for Flex {
         tensor: IntTensor<Flex>,
         dim: usize,
         descending: bool,
+        indices_dtype: IntDType,
     ) -> (IntTensor<Flex>, IntTensor<Flex>) {
-        crate::ops::sort::sort_with_indices(tensor, dim, descending)
+        crate::ops::sort::sort_with_indices(tensor, dim, descending, indices_dtype)
     }
 
-    fn int_argsort(tensor: IntTensor<Flex>, dim: usize, descending: bool) -> IntTensor<Flex> {
-        crate::ops::sort::argsort(tensor, dim, descending)
+    fn int_argsort(
+        tensor: IntTensor<Flex>,
+        dim: usize,
+        descending: bool,
+        indices_dtype: IntDType,
+    ) -> IntTensor<Flex> {
+        crate::ops::sort::argsort(tensor, dim, descending, indices_dtype)
     }
 
     fn int_powi_scalar(lhs: IntTensor<Flex>, rhs: burn_backend::Scalar) -> IntTensor<Flex> {
@@ -1439,25 +1451,17 @@ impl IntTensorOps<Flex> for Flex {
         crate::ops::reduce::max_dim(abs, dim)
     }
 
-    fn int_arange(
-        range: core::ops::Range<i64>,
-        _device: &Device<Flex>,
-        dtype: IntDType,
-    ) -> IntTensor<Flex> {
-        Self::int_arange_step(range, 1, &Default::default(), dtype)
-    }
-
     fn int_arange_step(
-        range: core::ops::Range<i64>,
-        step: usize,
+        range: IntRange,
         _device: &Device<Flex>,
         dtype: IntDType,
     ) -> IntTensor<Flex> {
+        range.validate_dtype(dtype);
         let dt: DType = dtype.into();
 
         macro_rules! arange_typed {
             ($ty:ty) => {{
-                let data: Vec<$ty> = range.step_by(step).map(|v| v as $ty).collect();
+                let data: Vec<$ty> = range.iter().map(|v| v as $ty).collect();
                 let shape = Shape::from(alloc::vec![data.len()]);
                 FlexTensor::new(Bytes::from_elems(data), Layout::contiguous(shape), dt)
             }};

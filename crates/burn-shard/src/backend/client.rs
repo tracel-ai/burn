@@ -3,14 +3,14 @@ use std::{any::Any, sync::Arc};
 
 use burn_backend::{
     DType, DTypeUsageSet, DeviceSettings, EnvironmentBundle, EnvironmentError, EnvironmentId,
-    EnvironmentOrigin, ExecutionError, ExecutionMode, ExecutionModeToken, PruneOptions, Pruned,
-    TensorData,
+    EnvironmentOrigin, EnvironmentSummary, ExecutionError, ExecutionMode, ExecutionModeToken,
+    PruneOptions, Pruned, SaveOptions, TensorData,
 };
 use burn_ir::{
-    BackendIr, CapturedGraphId, GraphBindings, GraphId, HandleKind, OperationIr, TensorId, TensorIr,
+    CapturedGraphId, GraphBindings, GraphId, HandleKind, IrBackend, OperationIr, TensorId, TensorIr,
 };
 use burn_router::{RouterClient, RouterTensor};
-use burn_std::{future::DynFut, sync::Mutex};
+use burn_std::{distributed::ReshardingTally, future::DynFut, sync::Mutex};
 
 use super::{ShardedComputeDevice, interpreter::DynShardInterpreter};
 use crate::{Sharding, Shards, ShardsError};
@@ -55,7 +55,7 @@ impl ShardClient {
     /// # Errors
     ///
     /// When the members run another backend than `B`, or the shards do not make up one tensor.
-    pub fn join_shards<B: BackendIr>(
+    pub fn join_shards<B: IrBackend>(
         &self,
         shards: Shards<HandleKind<B>>,
     ) -> Result<RouterTensor<Self>, ShardsError> {
@@ -73,7 +73,7 @@ impl ShardClient {
     /// # Panics
     ///
     /// When the members run another backend than `B`.
-    pub fn take_shards<B: BackendIr>(&self, tensor: RouterTensor<Self>) -> Shards<HandleKind<B>> {
+    pub fn take_shards<B: IrBackend>(&self, tensor: RouterTensor<Self>) -> Shards<HandleKind<B>> {
         // Giving up the tensor can register a drop through this same interpreter, so its ir is
         // taken before the lock.
         let ir = tensor.into_ir();
@@ -92,6 +92,12 @@ impl ShardClient {
     pub fn num_members(&self) -> usize {
         self.interpreter.lock().num_members()
     }
+
+    /// Every resharding an op asked for that sends part of an input between members, tallied by
+    /// operation and shardings.
+    pub fn reshardings(&self) -> Vec<ReshardingTally> {
+        self.interpreter.lock().reshardings().to_vec()
+    }
 }
 
 impl RouterClient for ShardClient {
@@ -103,6 +109,13 @@ impl RouterClient for ShardClient {
 
     fn read_tensor_async(&self, tensor: TensorIr) -> DynFut<Result<TensorData, ExecutionError>> {
         self.interpreter.lock().read(tensor)
+    }
+
+    fn read_tensors_async(
+        &self,
+        tensors: Vec<TensorIr>,
+    ) -> DynFut<Result<Vec<TensorData>, ExecutionError>> {
+        self.interpreter.lock().read_tensors(tensors)
     }
 
     fn sync(&self) -> Result<(), ExecutionError> {
@@ -167,7 +180,18 @@ impl RouterClient for ShardClient {
         Err(shard_environment())
     }
 
-    fn environment_save(&self, _id: EnvironmentId) -> Result<EnvironmentBundle, EnvironmentError> {
+    fn environment_save(
+        &self,
+        _id: EnvironmentId,
+        _options: SaveOptions,
+    ) -> Result<EnvironmentBundle, EnvironmentError> {
+        Err(shard_environment())
+    }
+
+    fn environment_summary(
+        &self,
+        _id: EnvironmentId,
+    ) -> Result<EnvironmentSummary, EnvironmentError> {
         Err(shard_environment())
     }
 
@@ -189,6 +213,14 @@ impl RouterClient for ShardClient {
 
     fn graph_prepare(&self) -> Result<(), ExecutionError> {
         self.interpreter.lock().graph_prepare()
+    }
+
+    fn graph_end_run(&self) -> Result<bool, ExecutionError> {
+        self.interpreter.lock().graph_end_run()
+    }
+
+    fn graph_start_run(&self) -> Result<(), ExecutionError> {
+        self.interpreter.lock().graph_start_run()
     }
 
     fn graph_start_capture(&self) -> Result<(), ExecutionError> {

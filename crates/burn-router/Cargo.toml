@@ -19,12 +19,12 @@ workspace = true
 
 [features]
 default = ["std"]
+external = ["dep:portable-atomic-util"]
 std = ["burn-backend/std", "burn-std/std", "burn-ir/std"]
 # Client-side operation fusion / caching for router backends (e.g. the remote backend). Requires
 # std (the fusion engine uses threads).
 fusion = ["std", "dep:burn-fusion", "dep:serde"]
-doc = ["default", "fusion"]
-tracing = ["burn-backend/tracing", "burn-ir/tracing", "burn-std/tracing"]
+doc = ["default", "external", "fusion"]
 
 [dependencies]
 burn-ir = { workspace = true }
@@ -37,9 +37,12 @@ spin = { workspace = true }
 portable-atomic = { workspace = true }
 serde = { workspace = true, optional = true }
 
+[target.'cfg(not(target_has_atomic = "ptr"))'.dependencies]
+portable-atomic-util = { workspace = true, optional = true }
+
 [dev-dependencies]
 # Use path instead of workspace dep (which specifies a version, creating a circular publish dependency chain)
-burn-flex = { path = "../burn-flex", features = ["default"] }
+burn-flex = { path = "../burn-flex", default-features = false, features = ["std"] }
 
 [package.metadata.docs.rs]
 features = ["doc"]

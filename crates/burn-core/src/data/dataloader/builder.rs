@@ -150,15 +150,11 @@ where
         self
     }
 
-    /// Builds the data loader.
+    /// Builds a data loader for the given dataset.
     ///
-    /// # Arguments
-    ///
-    /// * `dataset` - The dataset.
-    ///
-    /// # Returns
-    ///
-    /// The data loader.
+    /// Build the loader once before the epoch loop and call [`DataLoader::iter`] each epoch.
+    /// Each pass reuses the loader's worker threads, if any, and reshuffles the data when
+    /// [`shuffle`](Self::shuffle) is enabled.
     pub fn build<D>(self, dataset: D) -> Arc<dyn DataLoader<O>>
     where
         D: Dataset<I> + 'static,
