@@ -219,7 +219,7 @@ cubecl = { git = "https://github.com/tracel-ai/cubecl", default-features = false
 cubecl-common = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "29166f3ed84409db06dcc5fcc37ef3ca9f0bcbc0" }
 cubecl-environment = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "29166f3ed84409db06dcc5fcc37ef3ca9f0bcbc0" }
 cubecl-zspace = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "29166f3ed84409db06dcc5fcc37ef3ca9f0bcbc0" }
-cubek = { git = "https://github.com/tracel-ai/cubek", default-features = false, rev = "d3cf03c2890fc2064ded4b042df63990945eb15e" }
+cubek = { git = "https://github.com/tracel-ai/cubek", default-features = false, rev = "cda5f365ee0b5ff29c8fb80479eea36881ea04d6" }
 ### For local development. ###
 # cubecl = { path = "../cubecl/crates/cubecl", default-features = false }
 # cubecl-common = { path = "../cubecl/crates/cubecl-common", default-features = false }
@@ -252,3 +252,7 @@ opt-level = 3
 
 [profile.dev.package.naga]
 opt-level = 3
+
+# Unoptimized shuffle matmul candidate selection exhausts the device service thread's stack.
+[profile.dev.package.cubek-microkernel]
+opt-level = 1

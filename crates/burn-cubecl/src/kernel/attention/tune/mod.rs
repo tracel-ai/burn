@@ -6,4 +6,3 @@ mod forward;
 
 pub(crate) use backward::*;
 pub use forward::AttentionAutotuneGroups;
-pub(crate) use forward::launch_tuned;

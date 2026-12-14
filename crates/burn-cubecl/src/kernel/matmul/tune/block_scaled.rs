@@ -5,13 +5,13 @@ use super::base::{
 use super::floor;
 use crate::tune::Predictor;
 use crate::tune::{CandidateIdentity, GroupPriority};
-use cubecl::tile::StageStorage;
 use cubecl::tune::Tunable;
 use cubek::matmul::kernels::{
     CubeStagedMatmulRoutine, CubeStagedMatmulRoutineBlueprint, CubeStagedMatmulRoutineSettings,
-    CubeStagedTmaStoredMatmulRoutine, MatmulRoutine, MatmulRoutineProblem, MatmulRoutineSettings,
+    CubeStagedMatmulRoutineWalk, CubeStagedTmaStoredMatmulRoutine, MatmulRoutine,
+    MatmulRoutineProblem, MatmulRoutineSettings,
 };
-use cubek::microkernel::matmul::cube::CubeStagedMicrokernel;
+use cubek::microkernel::matmul::cube::CubeStagedMatmulMicrokernel;
 use cubek::std::Hardware;
 use cubek::std::routine::Routine;
 
@@ -67,10 +67,10 @@ pub(super) fn listed(hw: &Hardware) -> impl Iterator<Item = MatmulTunable> {
 /// ([`fastest_routine`](super::fastest_routine)).
 fn candidate<R>(hw: Hardware, _routine: R, settings: R::Settings) -> MatmulTunable
 where
-    R: MatmulRoutine<CubeStagedMicrokernel, StageStorage>
+    R: MatmulRoutine<CubeStagedMatmulMicrokernel, CubeStagedMatmulRoutineWalk>
         + Routine<
             Problem = MatmulRoutineProblem,
-            Microkernel = CubeStagedMicrokernel,
+            Microkernel = CubeStagedMatmulMicrokernel,
             Blueprint = CubeStagedMatmulRoutineBlueprint,
         > + Copy
         + Send

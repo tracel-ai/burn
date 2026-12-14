@@ -209,6 +209,12 @@ and saved on any device that reaches its storage, a remote server's included.
 
 #### CubeK tile kernels
 
+- Fix a panic when making tensors contiguous on CubeCL devices with no vector size limit,
+  including the CPU backend, when overflow checks are enabled.
+  ([CubeK #1413](https://github.com/tracel-ai/cubek/pull/1413))
+- For callers of `burn_cubecl::kernel::attention`, replace `groups.fastest(positions)` with
+  `groups.launch(&device, tensors, depth)`. Supply the output in `AttentionTensors` and pass
+  an `AttentionRace` to `groups.of`. ([CubeK #1414](https://github.com/tracel-ai/cubek/pull/1414))
 - Run matmul, fused matmul and attention on CubeCL backends through CubeK's tile routines, chosen
   by Burn's CubeCL backend autotuners or, without the `autotune` feature, by CubeK's rules. Quantized
   matmul inputs are read packed where the routines can, and dequantized first elsewhere. Attention takes a bool mask,
