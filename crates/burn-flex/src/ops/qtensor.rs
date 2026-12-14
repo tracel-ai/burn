@@ -154,7 +154,7 @@ impl QTensorOps<Flex> for Flex {
         let q_data: &[i8] = qt.storage();
 
         let dequantized = match inner_level(&tensor.scheme).size {
-            BlockSize::TENSOR => {
+            BlockSize::TENSOR if tensor.coarser.is_none() => {
                 let scale = tensor.scales[0];
                 tensor.scheme.value.decode_all(q_data, move |_| scale)
             }
@@ -999,6 +999,24 @@ mod tests {
             result.storage::<f32>(),
             &[1., 12., 100., 15., 4., 24., 6., 28.]
         );
+    }
+
+    #[test]
+    fn transpose_keeps_the_coarser_scale_when_one_block_covers_the_tensor() {
+        use burn_std::quantization::BlockExtent::{self, WholeAxis};
+
+        // On a matrix the batch axis is absent, so permuting this block yields TENSOR.
+        let block = BlockSize::with_rest(&[BlockExtent::VALUE, WholeAxis, WholeAxis], WholeAxis);
+        let scheme = QuantScheme::new(QuantValue::Q8S, QuantStore::Native).with_levels([
+            BlockScale::per_block(block, ScaleDtype::F16),
+            BlockScale::per_tensor(ScaleDtype::F32),
+        ]);
+        let data = TensorData::quantized(vec![1i8, 2, 3, 4], [2, 2], scheme, &[2.], Some(&[3.]));
+        let tensor = Flex::q_from_data(data, &Default::default());
+
+        let result = Flex::dequantize(Flex::q_transpose(tensor), FloatDType::F32);
+
+        assert_eq!(result.storage::<f32>(), &[6., 18., 12., 24.]);
     }
 
     #[test]
