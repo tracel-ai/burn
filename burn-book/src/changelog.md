@@ -958,6 +958,10 @@ data from codes and scales already in their stored encoding, without decoding th
   of block-quantized tensors. `quantize` and `quantize_dynamic` also use both scales when
   both levels cover the whole tensor.
 
+- Autodiff keeps frozen quantized weights packed between forward and backward for mixed
+  float and quantized `matmul` operations. Both passes use the backend's quantized matmul.
+  ([#6503](https://github.com/tracel-ai/burn/pull/6503))
+
 #### Random operation keys
 
 Random operations now reserve a `RandomKey` when requested, before shard, fusion, or remote queues
