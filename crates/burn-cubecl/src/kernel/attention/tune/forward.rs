@@ -35,7 +35,15 @@ impl AttentionAutotuneGroups {
     }
 
     /// Writes the attention of `tensors` through the fastest measured routine on `device`.
+    ///
+    /// # Assumptions
+    ///
     /// The caller supplies the attended depth for tuning.
+    /// The KV cache uses float tensors.
+    ///
+    /// # Panics
+    ///
+    /// Panics for packed KV caches. Use CubeK's [`AttentionStrategy::Heuristic`] for them.
     pub fn fastest(self, device: &Device, tensors: AttentionTensors, depth: usize) {
         let race = AttentionRace::from_problem(tensors.problem());
         launch_tuned(device, tensors, depth, self.of(race), false);
