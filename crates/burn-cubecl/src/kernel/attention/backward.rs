@@ -2,14 +2,10 @@
 //! tile-DSL routines: what autodiff records instead of the decomposed attention, for the
 //! attentions [`backward_serves`] admits.
 
-use super::tile::{routines_take, scoring, visibility_serves};
+use super::tile::{allocate_output, output_to_bhqd, routines_take, scoring, visibility_serves};
 use super::{launch_backward_tuned, launch_tuned};
 use crate::tune::GroupPriority;
-use crate::{
-    CubeBackend, CubeDevice,
-    ops::{numeric::full_device_dtype, swap_dims},
-    tensor::CubeTensor,
-};
+use crate::{CubeBackend, CubeDevice, ops::numeric::full_device_dtype, tensor::CubeTensor};
 use burn_backend::ops::{AttentionBackward, AttentionModuleOptions};
 use burn_backend::{DType, Shape, cubecl::dtype_to_storage_type};
 use cubecl::client::Client;
@@ -60,11 +56,7 @@ pub fn attention_with_logsumexp(
         InputScalar::new(seq_kv as u32, dtype_to_storage_type(DType::U32)),
         DType::U32,
     );
-    let (out, out_view) = PlainTensor::empty_contiguous(
-        &client,
-        [batch, seq_q, heads, value_dim].into(),
-        dtype_to_storage_type(dtype),
-    );
+    let (out, out_view) = allocate_output(&client, [batch, seq_q, heads, value_dim], dtype);
     let (logsumexp, logsumexp_view) = PlainTensor::empty_contiguous(
         &client,
         [batch, heads, seq_q].into(),
@@ -82,11 +74,8 @@ pub fn attention_with_logsumexp(
     .and_then(|tensors| tensors.with_logsumexp(logsumexp_view))
     .unwrap_or_else(|why| panic!("no tile-DSL attention routine serves these operands: {why:?}"));
     launch_tuned(&device, tensors, seq_kv, GroupPriority::DEFAULT, false);
-    // The routines write `[b, q, h, dv]`, a token's heads adjacent; burn's attention is
-    // `[b, h, q, dv]`, viewed without a copy.
-    let out = cube_tensor(out, &client, &device, dtype);
     let logsumexp = cube_tensor(logsumexp, &client, &device, DType::F32);
-    (swap_dims(out, 1, 2), logsumexp)
+    (output_to_bhqd(out, client, device, dtype), logsumexp)
 }
 
 /// The gradients of [`attention_with_logsumexp`]'s attention against its query, key and value,

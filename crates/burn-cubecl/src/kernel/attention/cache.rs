@@ -31,7 +31,7 @@ struct ArrivalCounters {
 
 static ARRIVALS: Mutex<ArrivalCounters> = Mutex::new(ArrivalCounters { kept: Vec::new() });
 
-pub(super) fn attention_arrivals(
+pub fn attention_arrivals(
     client: &Client,
     device: &CubeDevice,
     partials: &Handle,
@@ -192,14 +192,20 @@ mod tests {
         .expect("the check should run to its end");
     }
 
-    #[test]
     #[cfg(feature = "cpu")]
-    fn recording_reuses_counters_retained_during_planning() {
+    fn pinned_cpu_client() -> (CubeDevice, Client, Handle) {
         let device = CubeDevice::Cpu(Default::default());
         let mut client = device.client();
         // SAFETY: This client uses only its own scratch buffers on the capture stream.
         unsafe { client.set_stream(StreamId::allocate()) };
         let partials = client.empty(size_of::<u32>());
+        (device, client, partials)
+    }
+
+    #[test]
+    #[cfg(feature = "cpu")]
+    fn recording_reuses_counters_retained_during_planning() {
+        let (device, client, partials) = pinned_cpu_client();
 
         client.graph_prepare().expect("start planning");
         let planned = attention_arrivals(&client, &device, &partials, 2, true);
@@ -217,11 +223,7 @@ mod tests {
     #[test]
     #[cfg(feature = "cpu")]
     fn recording_a_cache_miss_leaves_eager_counters_unallocated() {
-        let device = CubeDevice::Cpu(Default::default());
-        let mut client = device.client();
-        // SAFETY: This client uses only its own scratch buffers on the capture stream.
-        unsafe { client.set_stream(StreamId::allocate()) };
-        let partials = client.empty(size_of::<u32>());
+        let (device, client, partials) = pinned_cpu_client();
 
         client.graph_prepare().expect("start planning");
         drop(attention_arrivals(&client, &device, &partials, 2, false));
@@ -264,16 +266,32 @@ mod tests {
     }
 
     #[test]
-    fn unused_and_launch_local_counters_are_not_retained() {
+    fn launch_local_counters_are_not_retained() {
         StreamId::allocate().executes(|| {
             let device = CubeDevice::default();
             let client = device.client();
             let partials = client.empty(4);
             attention_arrivals(&client, &device, &partials, 2, false);
-            attention_arrivals(&client, &device, &partials, 0, true);
-            let arrivals = ARRIVALS.lock();
             assert!(
-                arrivals
+                ARRIVALS
+                    .lock()
+                    .kept
+                    .iter()
+                    .all(|(_, stream, _)| *stream != partials.stream)
+            );
+        });
+    }
+
+    #[test]
+    fn zero_count_counters_are_not_retained() {
+        StreamId::allocate().executes(|| {
+            let device = CubeDevice::default();
+            let client = device.client();
+            let partials = client.empty(4);
+            attention_arrivals(&client, &device, &partials, 0, true);
+            assert!(
+                ARRIVALS
+                    .lock()
                     .kept
                     .iter()
                     .all(|(_, stream, _)| *stream != partials.stream)

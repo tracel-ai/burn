@@ -35,7 +35,7 @@ webgpu = ["cubecl/webgpu", "burn-backend/cubecl-webgpu"]
 [dependencies]
 cubecl = { workspace = true, features = ["wgpu"] }
 
-burn-cubecl = { workspace = true }
+burn-cubecl = { workspace = true, features = ["wgpu"] }
 burn-fusion = { workspace = true, optional = true, features = ["default"] }
 burn-backend = { workspace = true, features = [
     "cubecl-wgpu",
