@@ -6,7 +6,7 @@ mod tune;
 
 pub use backward::*;
 pub use base::*;
-use cache::attention_arrivals;
-pub use tile::*;
-pub use tune::AttentionAutotuneGroups;
-use tune::{launch_backward_tuned, launch_tuned};
+use cache::ArrivalCounterReserver;
+pub use tile::{attention_autotune, forward_serves};
+use tune::launch_backward_tuned;
+pub use tune::{AttentionAutotune, AttentionAutotuneGroups};

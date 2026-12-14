@@ -6,13 +6,24 @@ use crate::{CubeDevice, tensor::CubeTensor};
 use burn_backend::cubecl::dtype_to_elem_type;
 use burn_backend::{DType, Shape};
 use burn_std::{Bytes, Metadata, id::StreamId, sync::Mutex};
-use cubecl::{
-    __private::Runtime,
-    client::Client,
-    server::{Handle, ServerUtilities},
-    std::tensor::TensorHandle,
-};
-use cubecl_common::{device::ServiceId, device_handle::DeviceHandle};
+#[cfg(any(
+    feature = "cpu",
+    feature = "cuda",
+    feature = "hip",
+    feature = "wgpu",
+    all(feature = "metal", target_vendor = "apple")
+))]
+use cubecl::{__private::Runtime, server::ServerUtilities};
+use cubecl::{client::Client, server::Handle, std::tensor::TensorHandle};
+use cubecl_common::device::ServiceId;
+#[cfg(any(
+    feature = "cpu",
+    feature = "cuda",
+    feature = "hip",
+    feature = "wgpu",
+    all(feature = "metal", target_vendor = "apple")
+))]
+use cubecl_common::device_handle::DeviceHandle;
 
 /// The `u32` counters a decode's cubes count themselves in at, kept per device and stream.
 ///
@@ -31,20 +42,40 @@ struct ArrivalCounters {
 
 static ARRIVALS: Mutex<ArrivalCounters> = Mutex::new(ArrivalCounters { kept: Vec::new() });
 
-pub fn attention_arrivals(
-    client: &Client,
-    device: &CubeDevice,
-    partials: &Handle,
-    count: usize,
-    keep: bool,
-) -> Handle {
-    if count == 0 {
-        return client.empty(size_of::<u32>());
+/// Reserves `u32` arrival counter buffers for decode attention launches, retaining them per
+/// device and submission stream when requested.
+///
+/// # Assumptions
+///
+/// `device` matches `client`.
+/// `partials.stream` is the submission stream of `client`.
+/// Every launch using retained counters leaves them at zero upon completion.
+/// Retaining counters during graph planning requires `burn-cubecl`'s matching runtime feature and
+/// default server type for `device`.
+pub struct ArrivalCounterReserver;
+
+impl ArrivalCounterReserver {
+    /// Reserves at least `count.max(1)` `u32` arrival counters on `client`.
+    ///
+    /// Returns an unzeroed 4-byte handle when `count == 0`. Otherwise returns zeroed counters,
+    /// retaining and reusing them per `(device, partials.stream)` when `keep` is `true` and the
+    /// stream is not recording a cache miss; falls back to launch-local GPU-zeroed counters
+    /// otherwise.
+    pub fn reserve(
+        client: &Client,
+        device: &CubeDevice,
+        partials: &Handle,
+        count: usize,
+        keep: bool,
+    ) -> Handle {
+        if count == 0 {
+            return client.empty(size_of::<u32>());
+        }
+        if keep && let Some(counters) = kept_arrivals(client, device, partials.stream, count) {
+            return counters.handle;
+        }
+        TensorHandle::zeros(client, [count], dtype_to_elem_type(DType::U32)).handle
     }
-    if keep && let Some(counters) = kept_arrivals(client, device, partials.stream, count) {
-        return counters.handle;
-    }
-    TensorHandle::zeros(client, [count], dtype_to_elem_type(DType::U32)).handle
 }
 
 /// A recording-only miss uses launch-local counters.
@@ -83,6 +114,13 @@ fn kept_arrivals(
     Some(counters)
 }
 
+#[cfg(any(
+    feature = "cpu",
+    feature = "cuda",
+    feature = "hip",
+    feature = "wgpu",
+    all(feature = "metal", target_vendor = "apple")
+))]
 fn is_planning(device: &CubeDevice, service: ServiceId, stream: StreamId) -> bool {
     match device {
         #[cfg(feature = "cpu")]
@@ -99,6 +137,24 @@ fn is_planning(device: &CubeDevice, service: ServiceId, stream: StreamId) -> boo
     }
 }
 
+#[cfg(not(any(
+    feature = "cpu",
+    feature = "cuda",
+    feature = "hip",
+    feature = "wgpu",
+    all(feature = "metal", target_vendor = "apple")
+)))]
+fn is_planning(_device: &CubeDevice, _service: ServiceId, _stream: StreamId) -> bool {
+    false
+}
+
+#[cfg(any(
+    feature = "cpu",
+    feature = "cuda",
+    feature = "hip",
+    feature = "wgpu",
+    all(feature = "metal", target_vendor = "apple")
+))]
 fn stream_is_planning<R: Runtime>(service: ServiceId, stream: StreamId) -> bool {
     if service != ServiceId::of::<R::Server>(service.device) {
         return false;
@@ -192,26 +248,36 @@ mod tests {
         .expect("the check should run to its end");
     }
 
+    fn has_retained_counters(stream: StreamId) -> bool {
+        ARRIVALS
+            .lock()
+            .kept
+            .iter()
+            .any(|(_, on_stream, _)| *on_stream == stream)
+    }
+
     #[cfg(feature = "cpu")]
-    fn pinned_cpu_client() -> (CubeDevice, Client, Handle) {
+    fn pinned_cpu_client() -> (impl Drop, CubeDevice, Client, Handle) {
+        static CAPTURE_LOCK: Mutex<()> = Mutex::new(());
+        let guard = CAPTURE_LOCK.lock();
         let device = CubeDevice::Cpu(Default::default());
         let mut client = device.client();
         // SAFETY: This client uses only its own scratch buffers on the capture stream.
         unsafe { client.set_stream(StreamId::allocate()) };
         let partials = client.empty(size_of::<u32>());
-        (device, client, partials)
+        (guard, device, client, partials)
     }
 
     #[test]
     #[cfg(feature = "cpu")]
     fn recording_reuses_counters_retained_during_planning() {
-        let (device, client, partials) = pinned_cpu_client();
+        let (_guard, device, client, partials) = pinned_cpu_client();
 
         client.graph_prepare().expect("start planning");
-        let planned = attention_arrivals(&client, &device, &partials, 2, true);
+        let planned = ArrivalCounterReserver::reserve(&client, &device, &partials, 2, true);
         client.graph_end_run().expect("finish planning");
         client.start_capture().expect("start recording");
-        let recorded = attention_arrivals(&client, &device, &partials, 2, true);
+        let recorded = ArrivalCounterReserver::reserve(&client, &device, &partials, 2, true);
         client.stop_capture().expect("finish recording");
 
         assert_eq!(
@@ -223,27 +289,25 @@ mod tests {
     #[test]
     #[cfg(feature = "cpu")]
     fn recording_a_cache_miss_leaves_eager_counters_unallocated() {
-        let (device, client, partials) = pinned_cpu_client();
+        let (_guard, device, client, partials) = pinned_cpu_client();
 
         client.graph_prepare().expect("start planning");
-        drop(attention_arrivals(&client, &device, &partials, 2, false));
+        drop(ArrivalCounterReserver::reserve(
+            &client, &device, &partials, 2, false,
+        ));
         client.graph_end_run().expect("finish planning");
         client.start_capture().expect("start recording");
-        drop(attention_arrivals(&client, &device, &partials, 2, true));
+        drop(ArrivalCounterReserver::reserve(
+            &client, &device, &partials, 2, true,
+        ));
         let recorded = client.stop_capture();
 
-        assert!(
-            ARRIVALS
-                .lock()
-                .kept
-                .iter()
-                .all(|(_, stream, _)| *stream != partials.stream)
-        );
+        assert!(!has_retained_counters(partials.stream));
         recorded.expect("launch-local counters fit the graph's plan");
     }
 
     #[test]
-    fn retained_counters_follow_the_submission_stream() {
+    fn retained_counters_are_isolated_by_submission_stream() {
         let device = CubeDevice::default();
         let mut first = device.client();
         let mut second = first.clone();
@@ -252,17 +316,32 @@ mod tests {
             first.set_stream(StreamId::allocate());
             second.set_stream(StreamId::allocate());
         }
-        let arrivals = |client: &Client| {
+        let reserve = |client: &Client| {
             let partials = client.empty(4);
-            attention_arrivals(client, &device, &partials, 2, true)
+            ArrivalCounterReserver::reserve(client, &device, &partials, 2, true)
                 .binding()
                 .memory
                 .id()
         };
-        let first_arrivals = arrivals(&first);
-        let second_arrivals = arrivals(&second);
-        assert_ne!(first_arrivals, second_arrivals);
-        assert_eq!(first_arrivals, arrivals(&first));
+        assert_ne!(reserve(&first), reserve(&second));
+    }
+
+    #[test]
+    fn retained_counters_are_reused_on_same_stream() {
+        let device = CubeDevice::default();
+        let mut client = device.client();
+        // SAFETY: This pinned client allocates and accesses only its own scratch buffers.
+        unsafe { client.set_stream(StreamId::allocate()) };
+        let partials = client.empty(4);
+        let first = ArrivalCounterReserver::reserve(&client, &device, &partials, 2, true)
+            .binding()
+            .memory
+            .id();
+        let second = ArrivalCounterReserver::reserve(&client, &device, &partials, 2, true)
+            .binding()
+            .memory
+            .id();
+        assert_eq!(first, second);
     }
 
     #[test]
@@ -271,14 +350,8 @@ mod tests {
             let device = CubeDevice::default();
             let client = device.client();
             let partials = client.empty(4);
-            attention_arrivals(&client, &device, &partials, 2, false);
-            assert!(
-                ARRIVALS
-                    .lock()
-                    .kept
-                    .iter()
-                    .all(|(_, stream, _)| *stream != partials.stream)
-            );
+            ArrivalCounterReserver::reserve(&client, &device, &partials, 2, false);
+            assert!(!has_retained_counters(partials.stream));
         });
     }
 
@@ -288,14 +361,8 @@ mod tests {
             let device = CubeDevice::default();
             let client = device.client();
             let partials = client.empty(4);
-            attention_arrivals(&client, &device, &partials, 0, true);
-            assert!(
-                ARRIVALS
-                    .lock()
-                    .kept
-                    .iter()
-                    .all(|(_, stream, _)| *stream != partials.stream)
-            );
+            ArrivalCounterReserver::reserve(&client, &device, &partials, 0, true);
+            assert!(!has_retained_counters(partials.stream));
         });
     }
 }
