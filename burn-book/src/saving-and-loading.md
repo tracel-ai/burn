@@ -38,6 +38,18 @@ saving `Head::Small(linear)` records `Small.weight`, while saving `linear` direc
 Load the first checkpoint into a `Head::Small` value and the second into a `Linear`. Loading the
 wrapped checkpoint directly into a `Linear` reports `weight` as missing.
 
+To load the wrapped checkpoint into a `Linear`, inspect its tensor names and strip the enum
+variant prefix. Prefix removal matches whole path segments and returns an error if the resulting
+names collide.
+
+```rust, ignore
+let record = ModuleRecord::load(model_path)?;
+for name in record.names() {
+    println!("{name}"); // e.g. Small.weight
+}
+let linear = linear.try_load_record(record.strip_path_prefix("Small")?)?;
+```
+
 The record is backend-independent: weights saved with one backend can be loaded on another. If you
 need to convert precision, call `model.cast(dtype)` before taking the record, or use
 `record.cast_to_module_dtype()` when loading.
