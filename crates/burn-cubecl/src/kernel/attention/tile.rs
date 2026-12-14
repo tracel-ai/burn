@@ -3,7 +3,7 @@
 
 use core::num::NonZeroUsize;
 
-use super::{kept_arrivals, launch_tuned};
+use super::launch_tuned;
 use crate::tune::GroupPriority;
 use crate::{
     CubeBackend,
@@ -15,11 +15,10 @@ use burn_backend::ops::{AttentionCache, AttentionModuleOptions, CausalAlignment}
 use burn_backend::{DType, Shape, cubecl::dtype_to_storage_type};
 use cubecl::features::TypeUsage;
 use cubecl::prelude::InputScalar;
-use cubek::attention::kernels::select::problem::QueryPositions;
-use cubek::attention::kernels::{
-    AttentionScoring, AttentionTensors, AttentionTuneInputs, AttentionVisibility, QueryPlacement,
-    ScoreScale,
+use cubek::attention::{
+    AttentionScoring, AttentionTensors, AttentionVisibility, QueryPlacement, ScoreScale,
 };
+use cubek::std::tensor::PlainTensor;
 
 /// Whether the tile routines take `query`, `key` and `value` as operands: one element, which they
 /// are verified on and the device runs, and query heads that split evenly over the key heads.
@@ -38,14 +37,14 @@ pub(crate) fn routines_take(query: &CubeTensor, key: &CubeTensor, value: &CubeTe
     elements && grouped
 }
 
-/// How `options` score an attention whose query heads are `head_dim` wide: the keys a query sees,
+/// How `options` score an attention: the keys a query sees,
 /// placed by their window and causal alignment, and the scale, standard where they give none.
-pub(crate) fn scoring(options: &AttentionModuleOptions, head_dim: usize) -> AttentionScoring {
+pub(crate) fn scoring(options: &AttentionModuleOptions) -> AttentionScoring {
     AttentionScoring {
         visibility: visibility(options),
         scale: match options.scale {
             Some(scale) => ScoreScale::Custom(scale as f32),
-            None => ScoreScale::standard(head_dim),
+            None => ScoreScale::Standard,
         },
     }
 }
@@ -107,8 +106,7 @@ pub fn forward_serves(
 
 /// Executes attention through the autotune over cubek's tile-DSL routines, over a key/value
 /// `cache` when one is given. Without one, every position of `key` and `value` is attended; with
-/// one, each sequence attends its first `lengths[b]` positions, a single query among the routines
-/// that serve one, counting in at counters kept for its device and stream.
+/// one, each sequence attends its first `lengths[b]` positions.
 ///
 /// # Panics
 ///
@@ -126,12 +124,17 @@ pub fn attention_autotune(
         "the tile-DSL attention takes no softcap"
     );
     let (client, device, dtype) = (query.client.clone(), query.device.clone(), query.dtype);
-    let [batch, heads, seq_q, head_dim] = query.meta.shape().dims::<4>();
+    let [batch, heads, seq_q, _] = query.meta.shape().dims::<4>();
     let seq_kv = key.meta.shape()[2];
-    let positions = QueryPositions::of(seq_q);
-    let scoring = scoring(&options, head_dim);
+    let value_dim = value.meta.shape()[3];
+    let scoring = scoring(&options);
+    let (out, out_view) = PlainTensor::empty_contiguous(
+        &client,
+        [batch, seq_q, heads, value_dim].into(),
+        dtype_to_storage_type(dtype),
+    );
     let (query, key, value) = (query.plain(), key.plain(), value.plain());
-    let inputs = match cache {
+    let (tensors, depth) = match cache {
         Some(AttentionCache {
             lengths,
             pages,
@@ -141,22 +144,26 @@ pub fn attention_autotune(
                 mask.is_none(),
                 "the tile-DSL attention takes no mask over a cache"
             );
-            let arrivals = matches!(positions, QueryPositions::One)
-                .then(|| kept_arrivals(&client, &device, batch * heads));
-            AttentionTuneInputs::new(
-                &client,
-                query,
-                key,
-                value,
-                pages.map(|pages| cast(pages, DType::U32).plain()),
-                cast(lengths, DType::U32).plain(),
-                depth,
-                arrivals.map(CubeTensor::plain),
-                scoring,
-            )
+            let lengths = cast(lengths, DType::U32).plain();
+            let tensors = match pages {
+                Some(pages) => AttentionTensors::paged(
+                    &client,
+                    query,
+                    key,
+                    value,
+                    cast(pages, DType::U32).plain(),
+                    lengths,
+                    scoring,
+                    out_view,
+                ),
+                None => {
+                    AttentionTensors::new(&client, query, key, value, lengths, scoring, out_view)
+                }
+            }
             .unwrap_or_else(|why| {
                 panic!("no tile-DSL attention routine serves this cache: {why:?}")
-            })
+            });
+            (tensors, depth)
         }
         None => {
             let lengths = full_device_dtype(
@@ -166,36 +173,34 @@ pub fn attention_autotune(
                 InputScalar::new(seq_kv as u32, dtype_to_storage_type(DType::U32)),
                 DType::U32,
             );
-            AttentionTuneInputs::new(
+            let tensors = AttentionTensors::new(
                 &client,
                 query,
                 key,
                 value,
-                None,
                 lengths.plain(),
-                // burn's key and value are the call's own, every position attended.
-                seq_kv,
-                None,
                 scoring,
+                out_view,
             )
             .unwrap_or_else(|why| {
                 panic!("no tile-DSL attention routine serves these operands: {why:?}")
-            })
+            });
+            (tensors, seq_kv)
         }
     };
     // A mask broadcast over the batch or the heads is read at stride zero there, never copied.
-    let inputs = match mask {
+    let tensors = match mask {
         Some(mask) => {
             let scores = Shape::new([batch, heads, seq_q, seq_kv]);
-            inputs
+            tensors
                 .with_mask(expand(mask, scores).plain())
                 .unwrap_or_else(|why| {
                     panic!("no tile-DSL attention routine serves this mask: {why:?}")
                 })
         }
-        None => inputs,
+        None => tensors,
     };
-    let out = launch_tuned(positions, &device, inputs, GroupPriority::DEFAULT);
+    launch_tuned(&device, tensors, depth, GroupPriority::DEFAULT);
     // The routines write `[b, q, h, dv]`, a token's heads adjacent; burn's attention is
     // `[b, h, q, dv]`, viewed without a copy.
     let out = CubeTensor::new(client, out.handle, *out.metadata, device, dtype);
