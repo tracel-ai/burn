@@ -604,8 +604,9 @@ Burn comes with built-in modules that you can use to build your own modules.
 | --------------- | ------------------ |
 | `Interpolate1d` | `nn.Upsample`      |
 | `Interpolate2d` | `nn.Upsample`      |
+| `Interpolate3d` | `nn.Upsample`      |
 
-Interpolation modules resize tensors using one of the available `InterpolateMode` options:
+The 1D and 2D modules use `InterpolateMode` to select the interpolation algorithm.
 
 | Mode      | Description                                        |
 | --------- | -------------------------------------------------- |
@@ -638,6 +639,32 @@ Interpolate2dConfig::new()
     })
     .init();
 ```
+
+#### 3D interpolation
+
+`Interpolate3d` resizes the spatial dimensions of a tensor shaped `[N, C, D, H, W]`.
+Set exactly one of `output_size` or `scale_factor` on `Interpolate3dConfig`, with three values
+in depth, height, width order. For example, this layer doubles the height and width while
+preserving the depth.
+
+```rust,ignore
+use burn::nn::interpolate::{Interpolate3dConfig, Interpolate3dMode};
+use burn::tensor::ops::CoordinateTransformMode;
+
+let layer = Interpolate3dConfig::new()
+    .with_scale_factor(Some([1.0, 2.0, 2.0]))
+    .with_mode(Interpolate3dMode::Trilinear {
+        coordinate_transform: CoordinateTransformMode::HalfPixel,
+    })
+    .init();
+```
+
+`Interpolate3dMode` supports `Nearest` (the default), `NearestExact` and `Trilinear`.
+Trilinear interpolation accepts `HalfPixel` or `AlignCorners`.
+
+Each scaled dimension is `floor(input_size * scale_factor)`. On CubeCL backends, each scale
+factor must equal the resulting output-to-input size ratio unless you use `AlignCorners`.
+To resize to a specific shape, use `with_output_size(Some([16, 32, 32]))` instead.
 
 ### RNNs
 

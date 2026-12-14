@@ -67,6 +67,8 @@ impl TensorCheck {
                 }
             }
             (None, Some(scale)) => {
+                // Unlike usize::MAX, the exclusive bound is exact in f64 on both 32- and 64-bit targets.
+                const USIZE_LIMIT: f64 = (1u128 << usize::BITS) as f64;
                 for i in 0..3 {
                     let size = input_size[i] as f64 * f64::from(scale[i]);
                     if !scale[i].is_finite() || scale[i] <= 0.0 {
@@ -78,7 +80,7 @@ impl TensorCheck {
                                     scale[i]
                                 )),
                         );
-                    } else if size < 1.0 || size >= usize::MAX as f64 {
+                    } else if !(1.0..USIZE_LIMIT).contains(&size) {
                         check = check.register(
                             "interpolate3d",
                             TensorError::new(

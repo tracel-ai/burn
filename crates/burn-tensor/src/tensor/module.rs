@@ -1820,11 +1820,22 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_pointer_width = "32")]
+    fn interpolate3d_accepts_max_scaled_size() {
+        let options = Interpolate3dOptions::new(Interpolate3dMode::Nearest)
+            .with_scale_factor([65_537.0, 1.0, 1.0]);
+        assert_eq!(
+            interpolate3d_output_size([65_535, 1, 1], &options),
+            [usize::MAX, 1, 1]
+        );
+    }
+
+    #[test]
     #[should_panic(expected = "Scaled spatial dimensions must be positive and fit in usize")]
     fn interpolate3d_rejects_size_overflow() {
         let options = Interpolate3dOptions::new(Interpolate3dMode::Nearest)
             .with_scale_factor([1.0, 2.0, 1.0]);
-        interpolate3d_output_size([2, usize::MAX, 4], &options);
+        interpolate3d_output_size([2, usize::MAX / 2 + 1, 4], &options);
     }
 
     #[test]

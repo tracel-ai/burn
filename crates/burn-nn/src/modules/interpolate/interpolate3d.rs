@@ -113,22 +113,26 @@ mod tests {
     use burn::tensor::ops::CoordinateTransformMode;
 
     #[test]
-    fn config_roundtrip_and_forward() {
+    fn config_roundtrip_preserves_align_corners() {
         let config = Interpolate3dConfig::new()
-            .with_output_size(Some([3, 3, 3]))
+            .with_output_size(Some([5, 1, 1]))
             .with_mode(Interpolate3dMode::Trilinear {
                 coordinate_transform: CoordinateTransformMode::AlignCorners,
             });
         let config = Interpolate3dConfig::load_binary(config_to_json(&config).as_bytes()).unwrap();
-        let input = Tensor::<5>::from_floats(
-            [[[[[0.0, 4.0], [8.0, 12.0]], [[16.0, 20.0], [24.0, 28.0]]]]],
-            &Default::default(),
+        let input = Tensor::<5>::from_floats([[[[[0.0]], [[16.0]]]]], &Default::default());
+
+        let output = config.init().forward(input);
+        assert_eq!(output.dims(), [1, 1, 5, 1, 1]);
+        assert_eq!(
+            output.into_data().as_slice::<f32>().unwrap(),
+            &[0.0, 4.0, 8.0, 12.0, 16.0]
         );
+    }
 
-        let output = config.init().forward(input.clone());
-        assert_eq!(output.dims(), [1, 1, 3, 3, 3]);
-        assert_eq!(output.into_data().as_slice::<f32>().unwrap()[13], 14.0);
-
+    #[test]
+    fn scale_factors_follow_depth_height_width_order() {
+        let input = Tensor::<5>::ones([1, 1, 2, 2, 2], &Default::default());
         let output = Interpolate3dConfig::new()
             .with_scale_factor(Some([2.0, 3.0, 4.0]))
             .init()
