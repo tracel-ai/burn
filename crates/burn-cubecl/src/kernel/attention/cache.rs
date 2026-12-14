@@ -15,12 +15,7 @@ use cubecl::{client::Client, server::Handle, std::tensor::TensorHandle};
 /// one stays kept, so a graph recorded over it still counts into memory no other buffer is given.
 /// A stream of its own keeps two decodes running at once from counting into the same buffer.
 ///
-/// They start at zero by a copy from the host, never by a launch: a launch made while the process
-/// discards launches — an environment build's walk, a capture's planning run — writes nothing, and
-/// counters kept from one would serve every later decode at whatever the memory held, where no
-/// box's last cube sees itself last and the output is never written. Counters for a decode's shape
-/// are first made in a capture's planning run, never inside its capture window, where a write from
-/// the host is not allowed.
+/// Retained counters start with a host copy because initialization launches may be discarded.
 struct ArrivalCounters {
     /// Every buffer of counters made, with its device and stream, never removed. Keyed Usage: looked
     /// up by device and stream. Arrival Usage: of a device and stream's buffers, the newest, the
@@ -37,22 +32,22 @@ pub(super) fn attention_arrivals(
     count: usize,
     keep: bool,
 ) -> Handle {
-    match (count, keep) {
-        // Routines that need no counters never bind this buffer.
-        (0, _) => client.empty(size_of::<u32>()),
-        (_, true) => kept_arrivals(client, device, partials.stream, count).handle,
-        (_, false) => TensorHandle::zeros(client, [count], dtype_to_elem_type(DType::U32)).handle,
+    if count == 0 {
+        return client.empty(size_of::<u32>());
     }
+    if keep && let Some(counters) = kept_arrivals(client, device, partials.stream, count) {
+        return counters.handle;
+    }
+    TensorHandle::zeros(client, [count], dtype_to_elem_type(DType::U32)).handle
 }
 
-/// At least `count` counters at zero on `device`, for the submission stream: the newest ones kept,
-/// unless they are too few, in which case `count` new ones are kept after them.
+/// Reuses or grows the stream's zeroed counters. A cache miss during capture uses launch-local counters.
 fn kept_arrivals(
     client: &Client,
     device: &CubeDevice,
     stream: StreamId,
     count: usize,
-) -> CubeTensor {
+) -> Option<CubeTensor> {
     let find = |arrivals: &ArrivalCounters| {
         arrivals
             .kept
@@ -63,19 +58,23 @@ fn kept_arrivals(
             .map(|(_, _, counters)| counters.clone())
     };
     if let Some(counters) = find(&ARRIVALS.lock()) {
-        return counters;
+        return Some(counters);
+    }
+    // A capture can fail without running the zeroing of a new buffer.
+    if client.is_capturing() {
+        return None;
     }
 
     // Submitting the allocation can wait for the device thread, which also uses this cache.
     let counters = zeroed_counters(client, device, count);
     let mut arrivals = ARRIVALS.lock();
     if let Some(cached) = find(&arrivals) {
-        return cached;
+        return Some(cached);
     }
     arrivals
         .kept
         .push((device.clone(), stream, counters.clone()));
-    counters
+    Some(counters)
 }
 
 /// `count` `u32` counters at zero on `device`, written by a copy from the host, which runs whatever
@@ -120,7 +119,8 @@ mod tests {
             drop(client.create(Bytes::from_elems(alloc::vec![u32::MAX; count])));
 
             let discarding = StreamModeOverride::new(StreamMode::Discard, &client);
-            let counters = kept_arrivals(&client, &device, StreamId::current(), count);
+            let counters = kept_arrivals(&client, &device, StreamId::current(), count)
+                .expect("discarding launches permits a host copy");
             drop(discarding);
 
             let bytes = client
@@ -144,8 +144,8 @@ mod tests {
             let device = CubeDevice::default();
             let client = device.client();
             let stream = StreamId::current();
-            kept_arrivals(&client, &device, stream, 8);
-            kept_arrivals(&client, &device, stream, 16);
+            kept_arrivals(&client, &device, stream, 8).expect("eager counters are retained");
+            kept_arrivals(&client, &device, stream, 16).expect("eager counters are retained");
 
             let kept: Vec<usize> = ARRIVALS
                 .lock()
@@ -158,6 +158,32 @@ mod tests {
         })
         .join()
         .expect("the check should run to its end");
+    }
+
+    #[test]
+    #[cfg(feature = "cpu")]
+    fn recording_a_cache_miss_leaves_eager_counters_unallocated() {
+        let device = CubeDevice::Cpu(Default::default());
+        let mut client = device.client();
+        // SAFETY: This client uses only its own scratch buffers on the capture stream.
+        unsafe { client.set_stream(StreamId::allocate()) };
+        let partials = client.empty(size_of::<u32>());
+
+        client.graph_prepare().expect("start planning");
+        drop(attention_arrivals(&client, &device, &partials, 2, false));
+        client.graph_end_run().expect("finish planning");
+        client.start_capture().expect("start recording");
+        drop(attention_arrivals(&client, &device, &partials, 2, true));
+        let recorded = client.stop_capture();
+
+        assert!(
+            ARRIVALS
+                .lock()
+                .kept
+                .iter()
+                .all(|(_, stream, _)| *stream != partials.stream)
+        );
+        recorded.expect("launch-local counters fit the graph's plan");
     }
 
     #[test]

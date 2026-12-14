@@ -40,6 +40,8 @@ impl AttentionAutotuneGroups {
     ///
     /// The caller supplies the attended depth for tuning.
     /// The KV cache uses float tensors.
+    /// The output and optional logsumexp buffers are disjoint from each other and from all inputs.
+    /// Any attached workspace satisfies the [`AttentionWorkspace`] assumptions.
     ///
     /// # Panics
     ///
@@ -115,7 +117,7 @@ impl AttentionTuneInputs {
     }
 
     fn with_workspace(self, bytes: AttentionWorkspaceBytes) -> AttentionTensors {
-        if bytes == AttentionWorkspaceBytes::ZERO {
+        if bytes.held_by(self.tensors.problem().workspace).is_ok() {
             return self.tensors;
         }
         let client = self.tensors.client();
@@ -398,6 +400,50 @@ mod tests {
                 assert_eq!(declined, last, "{}", cube.strategy());
             }
         }
+    }
+
+    #[test]
+    #[cfg(feature = "cpu")]
+    fn a_workspace_that_fits_is_reused() {
+        use cubek::attention::AttentionScoring;
+
+        let device = Device::Cpu(Default::default());
+        let client = device.client();
+        let tensor = || PlainTensor::zeros(&client, &[1, 1, 1, 4], [4, 4, 4, 1], F32);
+        let tensors = AttentionTensors::new(
+            &client,
+            tensor(),
+            tensor(),
+            tensor(),
+            PlainTensor::from_u32s(&client, &[1], &[1]),
+            AttentionScoring::standard(AttentionVisibility::Attended),
+            tensor(),
+        )
+        .expect("one query over one key");
+        let required = AttentionWorkspaceBytes {
+            partials_bytes: 256,
+            arrivals_bytes: 4,
+            query_bytes: 0,
+        };
+        let workspace = AttentionWorkspace::allocate(
+            &client,
+            required.covering(AttentionWorkspaceBytes {
+                arrivals_bytes: 4096,
+                ..AttentionWorkspaceBytes::ZERO
+            }),
+        );
+        let capacity = workspace.capacity();
+        let inputs = AttentionTuneInputs {
+            tensors: tensors.with_workspace(workspace),
+            device,
+            depth: 1,
+            keep_arrivals: false,
+        };
+
+        assert_eq!(
+            inputs.with_workspace(required).problem().workspace,
+            Some(capacity)
+        );
     }
 
     /// **A race runs on the call's buffers.** A prompt's and a decode step's autotunes hand their
