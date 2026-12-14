@@ -1,0 +1,39 @@
+name: WebGPU inference
+
+on:
+  push:
+    paths:
+      - ".github/workflows/test-webgpu.yml"
+      - "examples/mnist-inference-web/**"
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  mnist:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: examples/mnist-inference-web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - uses: taiki-e/install-action@wasm-pack
+      - name: Install software Vulkan adapter and Wasm target
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers
+          rustup target add wasm32-unknown-unknown
+      - name: Build Flex and WebGPU versions of the same model
+        run: |
+          for backend in flex wgpu; do
+            wasm-pack build --dev --target web --out-dir "pkg/$backend" \
+              --no-default-features --features "$backend" --locked
+          done
+      - name: Compare WebGPU inference with Flex
+        run: deno test --unstable-webgpu --allow-read=pkg webgpu_test.js
