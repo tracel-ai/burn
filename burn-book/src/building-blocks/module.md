@@ -625,6 +625,7 @@ The default mode is `Nearest`. **`Interpolate3d::forward` panics for `Cubic` and
 | `Interpolate2dConfig` | `Option<[usize; 2]>` | `Option<[f32; 2]>` |
 | `Interpolate3dConfig` | `Option<[usize; 3]>` | `Option<[f32; 3]>` |
 
+For 3D interpolation, specify output sizes or scale factors in depth, height, width order.
 Each scaled dimension is `floor(input_size * scale_factor)`. On CubeCL backends, each scale
 factor must equal the resulting output-to-input size ratio unless you use `AlignCorners`.
 
@@ -642,27 +643,6 @@ Interpolate2dConfig::new()
     })
     .init();
 ```
-
-#### 3D interpolation
-
-`Interpolate3d` resizes a tensor shaped `[N, C, D, H, W]`. Specify sizes or scale factors in
-depth, height, width order. This layer doubles the height and width while preserving the depth.
-
-```rust,ignore
-use burn::nn::interpolate::{Interpolate3dConfig, InterpolateMode};
-use burn::tensor::ops::CoordinateTransformMode;
-
-let layer = Interpolate3dConfig::new()
-    .with_scale_factor(Some([1.0, 2.0, 2.0]))
-    .with_mode(InterpolateMode::Linear {
-        coordinate_transform: CoordinateTransformMode::HalfPixel,
-    })
-    .init();
-```
-
-If you call `burn::tensor::module::interpolate3d` directly, select
-`burn::tensor::ops::InterpolateMode::Bilinear` for trilinear interpolation.
-The tensor API panics for `Bicubic` and `Lanczos3`.
 
 ### RNNs
 
