@@ -6,7 +6,13 @@ use crate::{CubeDevice, tensor::CubeTensor};
 use burn_backend::cubecl::dtype_to_elem_type;
 use burn_backend::{DType, Shape};
 use burn_std::{Bytes, Metadata, id::StreamId, sync::Mutex};
-use cubecl::{client::Client, server::Handle, std::tensor::TensorHandle};
+use cubecl::{
+    __private::Runtime,
+    client::Client,
+    server::{Handle, ServerUtilities},
+    std::tensor::TensorHandle,
+};
+use cubecl_common::{device::ServiceId, device_handle::DeviceHandle};
 
 /// The `u32` counters a decode's cubes count themselves in at, kept per device and stream.
 ///
@@ -41,7 +47,7 @@ pub(super) fn attention_arrivals(
     TensorHandle::zeros(client, [count], dtype_to_elem_type(DType::U32)).handle
 }
 
-/// Reuses or grows the stream's zeroed counters. A cache miss during capture uses launch-local counters.
+/// A recording-only miss uses launch-local counters.
 fn kept_arrivals(
     client: &Client,
     device: &CubeDevice,
@@ -61,7 +67,7 @@ fn kept_arrivals(
         return Some(counters);
     }
     // A capture can fail without running the zeroing of a new buffer.
-    if client.is_capturing() {
+    if client.is_capturing() && !is_planning(device, client.service_id(), stream) {
         return None;
     }
 
@@ -75,6 +81,32 @@ fn kept_arrivals(
         .kept
         .push((device.clone(), stream, counters.clone()));
     Some(counters)
+}
+
+fn is_planning(device: &CubeDevice, service: ServiceId, stream: StreamId) -> bool {
+    match device {
+        #[cfg(feature = "cpu")]
+        CubeDevice::Cpu(_) => stream_is_planning::<cubecl::cpu::CpuRuntime>(service, stream),
+        #[cfg(feature = "cuda")]
+        CubeDevice::Cuda(_) => stream_is_planning::<cubecl::cuda::CudaRuntime>(service, stream),
+        #[cfg(feature = "hip")]
+        CubeDevice::Hip(_) => stream_is_planning::<cubecl::hip::HipRuntime>(service, stream),
+        #[cfg(feature = "wgpu")]
+        CubeDevice::Wgpu(_) => stream_is_planning::<cubecl::wgpu::WgpuRuntime>(service, stream),
+        #[cfg(all(feature = "metal", target_vendor = "apple"))]
+        CubeDevice::Metal(_) => stream_is_planning::<cubecl::metal::MetalRuntime>(service, stream),
+        _ => false,
+    }
+}
+
+fn stream_is_planning<R: Runtime>(service: ServiceId, stream: StreamId) -> bool {
+    if service != ServiceId::of::<R::Server>(service.device) {
+        return false;
+    }
+    DeviceHandle::<R::Server>::new(service.device)
+        .utilities()
+        .downcast::<ServerUtilities>()
+        .is_ok_and(|utilities| utilities.captures.is_planning(stream))
 }
 
 /// `count` `u32` counters at zero on `device`, written by a copy from the host, which runs whatever
@@ -158,6 +190,28 @@ mod tests {
         })
         .join()
         .expect("the check should run to its end");
+    }
+
+    #[test]
+    #[cfg(feature = "cpu")]
+    fn recording_reuses_counters_retained_during_planning() {
+        let device = CubeDevice::Cpu(Default::default());
+        let mut client = device.client();
+        // SAFETY: This client uses only its own scratch buffers on the capture stream.
+        unsafe { client.set_stream(StreamId::allocate()) };
+        let partials = client.empty(size_of::<u32>());
+
+        client.graph_prepare().expect("start planning");
+        let planned = attention_arrivals(&client, &device, &partials, 2, true);
+        client.graph_end_run().expect("finish planning");
+        client.start_capture().expect("start recording");
+        let recorded = attention_arrivals(&client, &device, &partials, 2, true);
+        client.stop_capture().expect("finish recording");
+
+        assert_eq!(
+            planned.binding().memory.id(),
+            recorded.binding().memory.id()
+        );
     }
 
     #[test]
