@@ -560,6 +560,12 @@ Existing `BackendIr` implementations and imports continue to work.
 
 #### Matrix multiplication
 
+- Prevent a worker stack overflow during CubeCL matmul autotuning in debug builds, including
+  pipeline training. ([CubeK #1423](https://github.com/tracel-ai/cubek/pull/1423))
+
+- Fix a panic on GPUs using TMA when a matmul operand has leading batch dimensions of size one.
+  ([CubeK #1422](https://github.com/tracel-ai/cubek/pull/1422))
+
 - Flex matrix multiplication now preserves empty batch dimensions when broadcasting against a batch
   of size one.
 
@@ -1176,6 +1182,11 @@ positions when sequence lengths differ.
 [#5953](https://github.com/tracel-ai/burn/pull/5953))
 [@gzsombor](https://github.com/gzsombor) [@Andy2887](https://github.com/Andy2887)
 [@louisfd](https://github.com/louisfd)
+
+- On CubeCL backends, sliding-window attention skips tiles outside the window. Grouped-query
+  attention can reuse key and value tiles across query heads.
+  ([CubeK #1416](https://github.com/tracel-ai/cubek/pull/1416),
+  [CubeK #1417](https://github.com/tracel-ai/cubek/pull/1417))
 
 - Run attention's backward pass on CubeCL backends as CubeK kernels from the forward's saved
   logsumexp, rather than autodiff over the decomposed attention. The kernels take f32, f16 and
