@@ -976,6 +976,23 @@ mod autodiff_context_tests {
     }
 
     #[test]
+    fn mixed_matmul_with_quantized_output_detaches_the_product() {
+        let strategy = GradientCheckpointingStrategy::Balanced;
+        let float = float_2d([[1.0, 2.0], [3.0, 4.0]], &device(strategy));
+        let scheme = QuantScheme::default();
+        let weight = Dispatch::quantize_dynamic(float.clone(), &scheme);
+        let product = Dispatch::q_matmul(
+            TensorPrimitive::Float(Dispatch::float_set_require_grad(float, true)),
+            TensorPrimitive::QFloat(weight),
+            DType::QFloat(scheme),
+        );
+        assert_eq!(product.dtype(), DType::QFloat(scheme));
+        let result = product.tensor();
+        assert_enabled_float(&result, strategy);
+        assert!(!Dispatch::float_is_require_grad(&result));
+    }
+
+    #[test]
     fn inner_transitions_clear_and_restore_context() {
         let tensor = float([1.0, 2.0], &device(GradientCheckpointingStrategy::Balanced));
         let inner = <Dispatch as AutodiffBackend>::inner(tensor);
