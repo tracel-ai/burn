@@ -2,7 +2,7 @@ use burn_core as burn;
 
 use burn::{
     config::Config,
-    tensor::{Device, Tensor},
+    tensor::{Device, FloatDType, Tensor},
 };
 
 use crate::{LearningRate, RecordState, StateSink, StateSource, join_path};
@@ -22,7 +22,8 @@ use num_traits::Float as _;
 /// controlled entirely by an external scheduler.
 #[derive(Config, Debug)]
 pub struct AdafactorConfig {
-    /// Positive constant added to squared gradients for numerical stability.
+    /// Positive constant added to squared gradients, floored at the smallest positive
+    /// normal value of the update dtype.
     #[config(default = 1e-30)]
     epsilon_1: f32,
     /// Positive lower bound on the parameter RMS when scaling the step size.
@@ -51,8 +52,7 @@ pub struct AdafactorConfig {
 /// Matrices store only row and column second moments. Higher-rank tensors factor their
 /// last two dimensions independently for each leading index; vectors store a full second
 /// moment. Updates use the input dtype. For half-precision parameters, select F32 compute
-/// with [`ModuleOptimizer::with_precision`] to keep small squared gradients and the default
-/// `epsilon_1` representable.
+/// with [`ModuleOptimizer::with_precision`] to preserve small squared gradients.
 ///
 /// See [Adafactor: Adaptive Learning Rates with Sublinear Memory Cost](https://arxiv.org/abs/1804.04235).
 /// Configured by [`AdafactorConfig`].
@@ -190,7 +190,13 @@ impl Optimizer for Adafactor {
         grad: Tensor<D>,
         state: Option<Self::State<D>>,
     ) -> (Tensor<D>, Option<Self::State<D>>) {
-        let squared_grad = grad.clone().square().add_scalar(self.epsilon_1);
+        let squared_grad = grad.clone().square();
+        let finfo = squared_grad
+            .dtype()
+            .finfo()
+            .unwrap_or(FloatDType::F32.finfo());
+        let epsilon = f64::from(self.epsilon_1).max(finfo.min_positive);
+        let squared_grad = squared_grad.add_scalar(epsilon);
         let (second_moment, column_second_moment) = if D >= 2 {
             (
                 squared_grad.clone().mean_dim(D - 1),

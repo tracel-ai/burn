@@ -253,27 +253,27 @@ fn weight_decay_uses_supplied_learning_rate_and_original_parameter() {
 fn zero_gradients_remain_finite_in_both_state_representations() {
     let device = Device::default();
     let optimizer = AdafactorConfig::new().build();
-    let (vector, state) = optimizer.step(
-        0.1,
-        Tensor::<1>::zeros([3], &device),
-        Tensor::<1>::zeros([3], &device),
-        None,
-    );
-    let (vector, _) = optimizer.step(0.1, vector, Tensor::<1>::zeros([3], &device), state);
-    vector
-        .to_data()
-        .assert_eq(&TensorData::from([0.0f32, 0.0, 0.0]), true);
-
-    let (matrix, state) = optimizer.step(
-        0.1,
-        Tensor::<2>::zeros([2, 3], &device),
-        Tensor::<2>::zeros([2, 3], &device),
-        None,
-    );
-    let (matrix, _) = optimizer.step(0.1, matrix, Tensor::<2>::zeros([2, 3], &device), state);
-    matrix
-        .to_data()
-        .assert_eq(&TensorData::from([[0.0f32; 3]; 2]), true);
+    for dtype in [FloatDType::F32, FloatDType::F16] {
+        if !device.supports_dtype(dtype) {
+            continue;
+        }
+        let mut vector = Tensor::<1>::ones([3], &device).cast(dtype);
+        let mut matrix = Tensor::<2>::ones([2, 2], &device).cast(dtype);
+        let mut vector_state = None;
+        let mut matrix_state = None;
+        for _ in 0..2 {
+            let vector_grad = vector.zeros_like();
+            let matrix_grad = matrix.zeros_like();
+            (vector, vector_state) = optimizer.step(0.1, vector, vector_grad, vector_state);
+            (matrix, matrix_state) = optimizer.step(0.1, matrix, matrix_grad, matrix_state);
+        }
+        vector
+            .to_data()
+            .assert_eq(&TensorData::from([1.0f32; 3]), false);
+        matrix
+            .to_data()
+            .assert_eq(&TensorData::from([[1.0f32; 2]; 2]), false);
+    }
 }
 
 #[test]
