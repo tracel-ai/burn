@@ -114,7 +114,11 @@ impl<M: LearnerModel> Learner<M> {
             .optimize_multi(&mut self.optim, self.lr_module.clone(), grads);
     }
 
-    /// Load the module state from a [record](ModuleRecord).
+    /// Load the module state from a [record](ModuleRecord), preserving optimizer state.
+    ///
+    /// To resume training, load the matching optimizer checkpoint. Otherwise, an existing
+    /// master weight can overwrite the loaded weight on the next update. To start fresh,
+    /// call `learner.load_optim(OptimizerRecord::default())` to clear master weights and statistics.
     pub fn load_model(&mut self, record: ModuleRecord) {
         self.model = self.model.clone().load_record(record);
     }

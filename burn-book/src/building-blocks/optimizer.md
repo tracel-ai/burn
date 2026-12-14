@@ -157,7 +157,8 @@ with `with_group` for a specific group.
 
 `GlobalNorm` accepts floating-point gradients, including adapter gradients when fine-tuning a
 frozen quantized model. A manually supplied quantized gradient causes the step to panic.
-For `step_multi`, each parameter's running sum must fit in F32 (F64 for F64 gradients).
+With `GlobalNorm`, `step_multi` accumulates gradients in F32 (F64 for F64 gradients).
+Each parameter's running sum must fit in that dtype.
 
 Learning-rate schedulers support the same grouping model, so optimizer choice and learning-rate
 policy can be assigned independently. See [Learner](./learner.md#parameter-groups).
@@ -237,7 +238,8 @@ fuses these operations, they can allocate full-size temporary tensors.
 
 For a single parameter group, pass `OptimizerGroupSettings::with_precision(precision)` to
 `with_group`. The policy applies at the optimizer step. If gradients need F32 range across
-microbatches, cast them before accumulation.
+microbatches or devices, cast each contribution before summing. With `step_multi`, only
+`GlobalNorm` automatically widens F16 contributions before the sum.
 
 ## Optimizer State and Records
 
@@ -261,9 +263,17 @@ waiting for an update. The `Learner` handles checkpoints when checkpointers are 
 
 Resume from model and optimizer checkpoints saved at the same step, using the same parameter
 groups, optimizer, and precision policies. Master weights are saved in the optimizer checkpoint.
-`try_load_record`, `load`, and `from_bytes` check the record structure and preserve saved dtypes.
-Use `load_record` for partial imports of compatible state. Changing storage policies requires
-a separate conversion.
+Keep the parameter paths in the record so path-based selectors can route each parameter
+to its original group.
+
+`try_load_record`, `load`, and `from_bytes` validate the structure of recorded components and
+preserve saved dtypes. With an explicit precision policy, a parameter with no statistic
+fields starts with fresh statistics, even if a master weight is present. Use `load_record`
+for partial imports of compatible state. Changing storage policies requires a separate conversion.
+
+`Learner::load_model` preserves optimizer state. If you replace model weights independently,
+call `learner.load_optim(OptimizerRecord::default())` before the next update to clear old
+master weights and statistics. In a custom loop, call `optimizer.reset_state()` instead.
 
 See [Record](./record.md) for the common save, load, and in-memory byte APIs.
 

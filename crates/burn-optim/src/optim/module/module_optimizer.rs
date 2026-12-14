@@ -239,12 +239,15 @@ impl ModuleOptimizer {
 
     /// Like [`step`](Self::step), but accumulating gradients sourced from multiple devices.
     ///
-    /// With `GlobalNorm`, each parameter's running sum must fit the accumulation dtype (F64 for
-    /// F64 gradients, F32 otherwise). Clipping takes place after accumulation.
+    /// Without `GlobalNorm`, contributions are added in the incoming gradient dtype before
+    /// per-parameter clipping and the group's optimizer update. To accumulate F16 gradients
+    /// in F32, cast each contribution to F32 before registering it in [`GradientsParams`].
+    /// With `GlobalNorm`, the sum uses F32 (F64 for F64 gradients) before clipping.
     ///
     /// # Assumptions
     ///
-    /// The dtype requirement of [`step`](Self::step) applies to the device selected for each update.
+    /// Each parameter's running sum must fit the accumulation dtype. The dtype requirement of
+    /// [`step`](Self::step) applies to the device selected for each update.
     ///
     /// # Panics
     ///
@@ -324,6 +327,10 @@ impl ModuleOptimizer {
     /// Resume with the matching model checkpoint, parameter groups, optimizer, and precision
     /// policy for each group. The first update restores each parameter's state on its update
     /// device in the saved dtypes. The device and storage policy must support that representation.
+    ///
+    /// Validation checks the fields of each recorded component. The record does not identify
+    /// the optimizer. With an explicit precision policy, a parameter with no statistic fields
+    /// resumes with `None` for its statistics, even when a master weight is present.
     ///
     /// # Errors
     ///
