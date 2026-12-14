@@ -428,7 +428,7 @@ pub enum InterpolateMode {
     Nearest,
     /// Nearest neighbor with half-pixel coordinates and rounding ties upward.
     NearestExact,
-    /// Bilinear interpolation.
+    /// Bilinear interpolation in 2D. In 3D, two bilinear passes perform trilinear interpolation.
     Bilinear {
         /// Mapping from output coordinates to input coordinates.
         coordinate_transform: CoordinateTransformMode,
@@ -499,25 +499,12 @@ impl InterpolateOptions {
     }
 }
 
-/// Algorithm for interpolating three spatial dimensions.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
-pub enum Interpolate3dMode {
-    /// Nearest neighbor with asymmetric coordinates and floor rounding.
-    Nearest,
-    /// Nearest neighbor with half-pixel coordinates and rounding ties upward.
-    NearestExact,
-    /// Trilinear interpolation.
-    Trilinear {
-        /// Mapping from output coordinates to input coordinates.
-        coordinate_transform: CoordinateTransformMode,
-    },
-}
-
 /// Options for interpolating tensors with shape `[batch, channels, depth, height, width]`.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Interpolate3dOptions {
-    /// Algorithm used.
-    pub mode: Interpolate3dMode,
+    /// Supported modes are `Nearest`, `NearestExact` and `Bilinear` (trilinear in 3D).
+    /// The 3D tensor operations panic for `Bicubic` and `Lanczos3`.
+    pub mode: InterpolateMode,
     /// Output spatial size `[depth, height, width]`.
     /// Exactly one of `output_size` or `scale_factor` must be set.
     pub output_size: Option<[usize; 3]>,
@@ -531,7 +518,7 @@ pub struct Interpolate3dOptions {
 
 impl Interpolate3dOptions {
     /// Create options for the selected algorithm.
-    pub fn new(mode: Interpolate3dMode) -> Self {
+    pub fn new(mode: InterpolateMode) -> Self {
         Self {
             mode,
             output_size: None,

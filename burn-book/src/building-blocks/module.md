@@ -606,24 +606,27 @@ Burn comes with built-in modules that you can use to build your own modules.
 | `Interpolate2d` | `nn.Upsample`      |
 | `Interpolate3d` | `nn.Upsample`      |
 
-The 1D and 2D modules use `InterpolateMode` to select the interpolation algorithm.
+All three modules use `InterpolateMode` to select the interpolation algorithm.
 
 | Mode      | Description                                        |
 | --------- | -------------------------------------------------- |
 | `Nearest` | Nearest-neighbor interpolation                     |
 | `NearestExact` | Nearest-neighbor interpolation with half-pixel mapping |
-| `Linear`  | Linear interpolation (bilinear for 2D)             |
-| `Cubic`   | Cubic interpolation (bicubic for 2D)               |
-| `Lanczos` | Lanczos3 resampling (6-tap sinc-based filter, a=3) |
+| `Linear`  | Linear in 1D, bilinear in 2D and trilinear in 3D   |
+| `Cubic`   | Cubic in 1D and bicubic in 2D                      |
+| `Lanczos` | Lanczos3 resampling in 1D and 2D (6 taps per axis) |
 
-Configuration is done via `Interpolate1dConfig` / `Interpolate2dConfig` with these options. Exactly
-one of `output_size` or `scale_factor` must be set; `forward` panics otherwise.
+Set exactly one of `output_size` or `scale_factor` on the configuration for your input.
+The default mode is `Nearest`. **`Interpolate3d::forward` panics for `Cubic` and `Lanczos`.**
 
-| Option          | Type                                   | Default   | Description                                    |
-| --------------- | -------------------------------------- | --------- | ---------------------------------------------- |
-| `output_size`   | `Option<usize>` / `Option<[usize; 2]>` | `None`    | Target output size; set this or `scale_factor` |
-| `scale_factor`  | `Option<f32>` / `Option<[f32; 2]>`     | `None`    | Output is `floor(input * scale_factor)`        |
-| `mode`          | `InterpolateMode`                      | `Nearest` | Interpolation algorithm                        |
+| Configuration         | `output_size`        | `scale_factor`     |
+| --------------------- | -------------------- | ------------------ |
+| `Interpolate1dConfig` | `Option<usize>`      | `Option<f32>`      |
+| `Interpolate2dConfig` | `Option<[usize; 2]>` | `Option<[f32; 2]>` |
+| `Interpolate3dConfig` | `Option<[usize; 3]>` | `Option<[f32; 3]>` |
+
+Each scaled dimension is `floor(input_size * scale_factor)`. On CubeCL backends, each scale
+factor must equal the resulting output-to-input size ratio unless you use `AlignCorners`.
 
 Algorithm-specific settings belong to the `InterpolateMode` variants.
 `Linear`, `Cubic` and `Lanczos` accept `HalfPixel` or `AlignCorners` coordinate transforms.
@@ -642,29 +645,24 @@ Interpolate2dConfig::new()
 
 #### 3D interpolation
 
-`Interpolate3d` resizes the spatial dimensions of a tensor shaped `[N, C, D, H, W]`.
-Set exactly one of `output_size` or `scale_factor` on `Interpolate3dConfig`, with three values
-in depth, height, width order. For example, this layer doubles the height and width while
-preserving the depth.
+`Interpolate3d` resizes a tensor shaped `[N, C, D, H, W]`. Specify sizes or scale factors in
+depth, height, width order. This layer doubles the height and width while preserving the depth.
 
 ```rust,ignore
-use burn::nn::interpolate::{Interpolate3dConfig, Interpolate3dMode};
+use burn::nn::interpolate::{Interpolate3dConfig, InterpolateMode};
 use burn::tensor::ops::CoordinateTransformMode;
 
 let layer = Interpolate3dConfig::new()
     .with_scale_factor(Some([1.0, 2.0, 2.0]))
-    .with_mode(Interpolate3dMode::Trilinear {
+    .with_mode(InterpolateMode::Linear {
         coordinate_transform: CoordinateTransformMode::HalfPixel,
     })
     .init();
 ```
 
-`Interpolate3dMode` supports `Nearest` (the default), `NearestExact` and `Trilinear`.
-Trilinear interpolation accepts `HalfPixel` or `AlignCorners`.
-
-Each scaled dimension is `floor(input_size * scale_factor)`. On CubeCL backends, each scale
-factor must equal the resulting output-to-input size ratio unless you use `AlignCorners`.
-To resize to a specific shape, use `with_output_size(Some([16, 32, 32]))` instead.
+If you call `burn::tensor::module::interpolate3d` directly, select
+`burn::tensor::ops::InterpolateMode::Bilinear` for trilinear interpolation.
+The tensor API panics for `Bicubic` and `Lanczos3`.
 
 ### RNNs
 

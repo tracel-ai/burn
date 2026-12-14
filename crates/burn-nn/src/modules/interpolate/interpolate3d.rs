@@ -10,7 +10,7 @@ use burn::tensor::Tensor;
 use burn::tensor::module::{interpolate3d, interpolate3d_output_size};
 use burn::tensor::ops::Interpolate3dOptions;
 
-use super::Interpolate3dMode;
+use super::InterpolateMode;
 
 /// Configuration for resizing a tensor's depth, height and width.
 #[derive(Config, Debug)]
@@ -26,15 +26,15 @@ pub struct Interpolate3dConfig {
     #[config(default = "None")]
     pub scale_factor: Option<[f32; 3]>,
 
-    /// Interpolation algorithm and coordinate mapping.
-    #[config(default = "Interpolate3dMode::Nearest")]
-    pub mode: Interpolate3dMode,
+    /// `Linear` performs trilinear interpolation. The forward pass panics for `Cubic` and `Lanczos`.
+    #[config(default = "InterpolateMode::Nearest")]
+    pub mode: InterpolateMode,
 }
 
 /// Resizes tensors with shape `[N, C, D, H, W]`, preserving batch and channel dimensions.
 ///
-/// Create this module with [`Interpolate3dConfig`]. Its sampling semantics and backend
-/// restrictions are those of [`interpolate3d`].
+/// Create this module with [`Interpolate3dConfig`]. Supported modes are `Nearest`,
+/// `NearestExact` and `Linear` (trilinear). See [`interpolate3d`] for backend restrictions.
 #[derive(Module, Debug)]
 #[module(custom_display)]
 pub struct Interpolate3d {
@@ -46,7 +46,7 @@ pub struct Interpolate3d {
 
     /// Interpolation algorithm and coordinate mapping.
     #[module(skip)]
-    pub mode: Interpolate3dMode,
+    pub mode: InterpolateMode,
 }
 
 impl Interpolate3dConfig {
@@ -62,7 +62,7 @@ impl Interpolate3dConfig {
 
 impl Interpolate3d {
     fn options(&self) -> Interpolate3dOptions {
-        let mut options = Interpolate3dOptions::new(self.mode);
+        let mut options = Interpolate3dOptions::new(self.mode.clone().into());
         options.output_size = self.output_size;
         options.scale_factor = self.scale_factor;
         options
@@ -82,6 +82,7 @@ impl Interpolate3d {
     ///
     /// # Panics
     ///
+    /// Panics for [`InterpolateMode::Cubic`] and [`InterpolateMode::Lanczos`].
     /// Panics unless exactly one of `output_size` or `scale_factor` is set, or if the
     /// sizes, scales or selected backend do not satisfy [`interpolate3d`]'s requirements.
     #[compute(bounds = Self::bounds)]
@@ -116,7 +117,7 @@ mod tests {
     fn config_roundtrip_preserves_align_corners() {
         let config = Interpolate3dConfig::new()
             .with_output_size(Some([5, 1, 1]))
-            .with_mode(Interpolate3dMode::Trilinear {
+            .with_mode(InterpolateMode::Linear {
                 coordinate_transform: CoordinateTransformMode::AlignCorners,
             });
         let config = Interpolate3dConfig::load_binary(config_to_json(&config).as_bytes()).unwrap();
@@ -138,6 +139,19 @@ mod tests {
             .init()
             .forward(input);
         assert_eq!(output.dims(), [1, 1, 4, 6, 8]);
+    }
+
+    #[test]
+    #[should_panic(expected = "Unsupported 3D interpolation mode Lanczos3")]
+    fn rejects_lanczos_even_for_empty_batches() {
+        let layer = Interpolate3dConfig::new()
+            .with_output_size(Some([2, 3, 4]))
+            .with_mode(InterpolateMode::Lanczos {
+                coordinate_transform: CoordinateTransformMode::HalfPixel,
+            })
+            .init();
+        let input = Tensor::<5>::empty([0, 1, 2, 2, 2], &Default::default());
+        let _ = layer.forward(input);
     }
 
     #[test]

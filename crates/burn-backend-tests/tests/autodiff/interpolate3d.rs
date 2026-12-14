@@ -1,12 +1,12 @@
 use super::*;
 use burn_tensor::module::interpolate3d;
-use burn_tensor::ops::{CoordinateTransformMode, Interpolate3dMode, Interpolate3dOptions};
+use burn_tensor::ops::{CoordinateTransformMode, Interpolate3dOptions, InterpolateMode};
 use burn_tensor::{TensorData, Tolerance};
 
 // References: torch.nn.functional.interpolate with float64 inputs, followed by
 // (output * upstream).sum().backward(). Each fixture uses nonuniform upstream gradients.
 
-fn assert_nearest_backward(mode: Interpolate3dMode, expected: [f32; 8]) {
+fn assert_nearest_backward(mode: InterpolateMode, expected: [f32; 8]) {
     let device = AutodiffDevice::new();
     let input = TestTensor::<5>::from_data(
         TensorData::new(
@@ -34,7 +34,7 @@ fn assert_nearest_backward(mode: Interpolate3dMode, expected: [f32; 8]) {
 #[test]
 fn nearest_backward_scatter() {
     assert_nearest_backward(
-        Interpolate3dMode::Nearest,
+        InterpolateMode::Nearest,
         [1.0, 3.0, 0.0, 0.0, 3.0, 4.0, 0.0, 0.0],
     );
 }
@@ -42,7 +42,7 @@ fn nearest_backward_scatter() {
 #[test]
 fn nearest_exact_backward_scatter() {
     assert_nearest_backward(
-        Interpolate3dMode::NearestExact,
+        InterpolateMode::NearestExact,
         [0.0, 0.0, 2.0, 2.0, 0.0, 0.0, 5.0, 2.0],
     );
 }
@@ -60,7 +60,7 @@ fn assert_trilinear_backward(coordinate_transform: CoordinateTransformMode, expe
     .require_grad();
     let output = interpolate3d(
         input.clone().permute([0, 1, 2, 4, 3]),
-        Interpolate3dOptions::new(Interpolate3dMode::Trilinear {
+        Interpolate3dOptions::new(InterpolateMode::Bilinear {
             coordinate_transform,
         })
         .with_output_size([3, 1, 2]),
@@ -114,7 +114,7 @@ fn interpolate3d_empty_input_keeps_gradient_connected() {
     let input = TestTensor::<5>::empty([0, 2, 2, 3, 4], &device).require_grad();
     let output = interpolate3d(
         input.clone(),
-        Interpolate3dOptions::new(Interpolate3dMode::Nearest).with_output_size([3, 1, 2]),
+        Interpolate3dOptions::new(InterpolateMode::Nearest).with_output_size([3, 1, 2]),
     );
     let grads = output.backward();
     input.grad(&grads).unwrap().into_data().assert_eq(

@@ -2,7 +2,6 @@ mod interpolate1d;
 mod interpolate2d;
 mod interpolate3d;
 
-pub use burn_core::tensor::ops::Interpolate3dMode;
 pub use interpolate1d::*;
 pub use interpolate2d::*;
 pub use interpolate3d::*;
@@ -14,7 +13,8 @@ use burn::tensor::ops::{CoordinateTransformMode, InterpolateMode as OpsInterpola
 
 /// Algorithm used for downsampling and upsampling
 ///
-/// This enum defines different interpolation modes for resampling data.
+/// [`Interpolate3d`] supports `Nearest`, `NearestExact` and `Linear`.
+/// Its forward pass panics for `Cubic` and `Lanczos`.
 #[derive(Config, Debug)]
 pub enum InterpolateMode {
     /// Nearest-neighbor floor interpolation
@@ -29,12 +29,7 @@ pub enum InterpolateMode {
     /// It is applicable for both temporal and spatial data.
     NearestExact,
 
-    /// Linear interpolation
-    ///
-    /// This mode calculates the output value using linear
-    /// interpolation between nearby sample points.
-    ///
-    /// It is applicable for both temporal and spatial data.
+    /// Linear interpolation in 1D, bilinear in 2D and trilinear in 3D.
     Linear {
         /// Mapping from output coordinates to input coordinates.
         coordinate_transform: CoordinateTransformMode,

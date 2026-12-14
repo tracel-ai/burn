@@ -3,8 +3,7 @@ use burn_dispatch::Dispatch;
 use burn_std::{MatmulTransformAction, MatmulTransformAnalysis, MatmulTransformPolicy};
 
 pub use crate::ops::{
-    CoordinateTransformMode, Interpolate3dMode, Interpolate3dOptions, InterpolateMode,
-    InterpolateOptions,
+    CoordinateTransformMode, Interpolate3dOptions, InterpolateMode, InterpolateOptions,
 };
 use crate::{
     Bool, DType, Int, Shape, Tensor, check,
@@ -1138,13 +1137,13 @@ pub fn interpolate_output_size(input_size: [usize; 2], options: &InterpolateOpti
 
 /// Resizes the spatial dimensions of a tensor shaped `[batch, channels, depth, height, width]`.
 ///
-/// Uses nearest-neighbor or trilinear interpolation, preserving batch size, channels and floating
-/// dtype. Quantized inputs are dequantized. Trilinear interpolation composes two 2D passes, with
-/// an intermediate tensor stored in the input's floating dtype. Input gradients are supported
-/// through the existing 2D interpolation operations.
+/// Supports `Nearest`, `NearestExact` and [`InterpolateMode::Bilinear`], which performs trilinear
+/// interpolation in two 2D passes. Both passes preserve the input's floating dtype and support
+/// input gradients. Quantized inputs are dequantized before resizing.
 ///
 /// # Panics
 ///
+/// Panics for [`InterpolateMode::Bicubic`] and [`InterpolateMode::Lanczos3`].
 /// Panics unless exactly one of `output_size` or `scale_factor` is set. Input and output spatial
 /// dimensions must be positive; scale factors must be finite and positive, and their resulting
 /// sizes and intermediate/output element counts must fit in `usize`. Backend scale restrictions
@@ -1155,7 +1154,7 @@ pub fn interpolate_output_size(input_size: [usize; 2], options: &InterpolateOpti
 /// ```rust,ignore
 /// let output = interpolate3d(
 ///     input,
-///     Interpolate3dOptions::new(Interpolate3dMode::Nearest).with_output_size([16, 32, 32]),
+///     Interpolate3dOptions::new(InterpolateMode::Nearest).with_output_size([16, 32, 32]),
 /// );
 /// ```
 pub fn interpolate3d(x: Tensor<5>, options: Interpolate3dOptions) -> Tensor<5> {
@@ -1168,15 +1167,7 @@ pub fn interpolate3d(x: Tensor<5>, options: Interpolate3dOptions) -> Tensor<5> {
     if batch == 0 || channels == 0 {
         return x.reshape(Shape::new(output_shape));
     }
-    let mode = match options.mode {
-        Interpolate3dMode::Nearest => InterpolateMode::Nearest,
-        Interpolate3dMode::NearestExact => InterpolateMode::NearestExact,
-        Interpolate3dMode::Trilinear {
-            coordinate_transform,
-        } => InterpolateMode::Bilinear {
-            coordinate_transform,
-        },
-    };
+    let mode = options.mode;
     let (spatial_options, depth_options) = match options.scale_factor {
         Some([depth_scale, height_scale, width_scale]) => (
             InterpolateOptions::new(mode).with_scale_factor([height_scale, width_scale]),
@@ -1213,7 +1204,8 @@ pub fn interpolate3d(x: Tensor<5>, options: Interpolate3dOptions) -> Tensor<5> {
 ///
 /// # Panics
 ///
-/// Panics on invalid input sizes or sizing options, under the same conditions as [`interpolate3d`].
+/// Panics for [`InterpolateMode::Bicubic`] and [`InterpolateMode::Lanczos3`], or if the input
+/// spatial dimensions or sizing options violate the requirements of [`interpolate3d`].
 pub fn interpolate3d_output_size(
     input_size: [usize; 3],
     options: &Interpolate3dOptions,
@@ -1750,7 +1742,7 @@ mod tests {
 
     #[test]
     fn interpolate3d_output_size_and_builders() {
-        let options = Interpolate3dOptions::new(Interpolate3dMode::Nearest)
+        let options = Interpolate3dOptions::new(InterpolateMode::Nearest)
             .with_output_size([9, 8, 7])
             .with_scale_factor([0.5, 1.5, 2.0]);
         assert_eq!(interpolate3d_output_size([5, 3, 2], &options), [2, 4, 4]);
@@ -1759,11 +1751,22 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "Unsupported 3D interpolation mode Bicubic")]
+    fn interpolate3d_rejects_bicubic() {
+        let options = Interpolate3dOptions::new(InterpolateMode::Bicubic {
+            coordinate_transform: CoordinateTransformMode::HalfPixel,
+            a: -0.75,
+        })
+        .with_output_size([3, 4, 5]);
+        interpolate3d_output_size([2, 3, 4], &options);
+    }
+
+    #[test]
     #[should_panic(expected = "Exactly one of output_size or scale_factor")]
     fn interpolate3d_requires_sizing() {
         interpolate3d_output_size(
             [2, 3, 4],
-            &Interpolate3dOptions::new(Interpolate3dMode::Nearest),
+            &Interpolate3dOptions::new(InterpolateMode::Nearest),
         );
     }
 
@@ -1771,7 +1774,7 @@ mod tests {
     #[should_panic(expected = "Exactly one of output_size or scale_factor")]
     fn interpolate3d_rejects_conflicting_sizing() {
         let mut options =
-            Interpolate3dOptions::new(Interpolate3dMode::Nearest).with_output_size([2, 3, 4]);
+            Interpolate3dOptions::new(InterpolateMode::Nearest).with_output_size([2, 3, 4]);
         options.scale_factor = Some([1.0; 3]);
         interpolate3d_output_size([2, 3, 4], &options);
     }
@@ -1780,7 +1783,7 @@ mod tests {
     #[should_panic(expected = "Input spatial dimensions must be positive")]
     fn interpolate3d_rejects_empty_spatial_input() {
         let options =
-            Interpolate3dOptions::new(Interpolate3dMode::Nearest).with_output_size([2, 3, 4]);
+            Interpolate3dOptions::new(InterpolateMode::Nearest).with_output_size([2, 3, 4]);
         interpolate3d_output_size([2, 0, 4], &options);
     }
 
@@ -1788,14 +1791,14 @@ mod tests {
     #[should_panic(expected = "Output spatial dimensions must be positive")]
     fn interpolate3d_rejects_empty_spatial_output() {
         let options =
-            Interpolate3dOptions::new(Interpolate3dMode::Nearest).with_output_size([2, 3, 0]);
+            Interpolate3dOptions::new(InterpolateMode::Nearest).with_output_size([2, 3, 0]);
         interpolate3d_output_size([2, 3, 4], &options);
     }
 
     #[test]
     #[should_panic(expected = "Scale factors must be finite and strictly positive")]
     fn interpolate3d_rejects_nan_scale() {
-        let options = Interpolate3dOptions::new(Interpolate3dMode::Nearest).with_scale_factor([
+        let options = Interpolate3dOptions::new(InterpolateMode::Nearest).with_scale_factor([
             1.0,
             f32::NAN,
             1.0,
@@ -1806,23 +1809,23 @@ mod tests {
     #[test]
     #[should_panic(expected = "Scale factors must be finite and strictly positive")]
     fn interpolate3d_rejects_nonpositive_scale() {
-        let options = Interpolate3dOptions::new(Interpolate3dMode::Nearest)
-            .with_scale_factor([0.0, 1.0, 1.0]);
+        let options =
+            Interpolate3dOptions::new(InterpolateMode::Nearest).with_scale_factor([0.0, 1.0, 1.0]);
         interpolate3d_output_size([2, 3, 4], &options);
     }
 
     #[test]
     #[should_panic(expected = "Scaled spatial dimensions must be positive and fit in usize")]
     fn interpolate3d_rejects_scale_rounding_to_zero() {
-        let options = Interpolate3dOptions::new(Interpolate3dMode::Nearest)
-            .with_scale_factor([1.0, 0.25, 1.0]);
+        let options =
+            Interpolate3dOptions::new(InterpolateMode::Nearest).with_scale_factor([1.0, 0.25, 1.0]);
         interpolate3d_output_size([2, 3, 4], &options);
     }
 
     #[test]
     #[cfg(target_pointer_width = "32")]
     fn interpolate3d_accepts_max_scaled_size() {
-        let options = Interpolate3dOptions::new(Interpolate3dMode::Nearest)
+        let options = Interpolate3dOptions::new(InterpolateMode::Nearest)
             .with_scale_factor([65_537.0, 1.0, 1.0]);
         assert_eq!(
             interpolate3d_output_size([65_535, 1, 1], &options),
@@ -1833,8 +1836,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "Scaled spatial dimensions must be positive and fit in usize")]
     fn interpolate3d_rejects_size_overflow() {
-        let options = Interpolate3dOptions::new(Interpolate3dMode::Nearest)
-            .with_scale_factor([1.0, 2.0, 1.0]);
+        let options =
+            Interpolate3dOptions::new(InterpolateMode::Nearest).with_scale_factor([1.0, 2.0, 1.0]);
         interpolate3d_output_size([2, usize::MAX / 2 + 1, 4], &options);
     }
 
@@ -1844,7 +1847,7 @@ mod tests {
         let input = Tensor::<5>::ones([1, 1, 2, 1, 1], &Default::default());
         interpolate3d(
             input,
-            Interpolate3dOptions::new(Interpolate3dMode::Nearest).with_output_size([
+            Interpolate3dOptions::new(InterpolateMode::Nearest).with_output_size([
                 usize::MAX,
                 2,
                 1,
@@ -1858,7 +1861,7 @@ mod tests {
         let input = Tensor::<5>::ones([1, 1, 2, 1, 1], &Default::default());
         interpolate3d(
             input,
-            Interpolate3dOptions::new(Interpolate3dMode::Nearest).with_output_size([
+            Interpolate3dOptions::new(InterpolateMode::Nearest).with_output_size([
                 1,
                 usize::MAX,
                 1,

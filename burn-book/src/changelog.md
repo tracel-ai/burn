@@ -790,7 +790,8 @@ version 13).
 
 - Add `Interpolate3d` and `tensor::module::interpolate3d` for resizing `[N, C, D, H, W]`
   tensors with nearest, nearest-exact or trilinear interpolation, using an output size or scale
-  factors for all three spatial dimensions.
+  factors for all three spatial dimensions. For trilinear interpolation, select `Linear` in
+  `Interpolate3dConfig` or `Bilinear` in `Interpolate3dOptions`.
 
 **Breaking:** `InterpolateMode` variants now own their coordinate transform and cubic coefficient
 `a`. `Nearest` and `NearestExact` have fixed mappings and no overrides.

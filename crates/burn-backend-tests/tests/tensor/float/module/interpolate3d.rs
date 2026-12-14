@@ -1,6 +1,6 @@
 use super::*;
 use burn_tensor::module::interpolate3d;
-use burn_tensor::ops::{CoordinateTransformMode, Interpolate3dMode, Interpolate3dOptions};
+use burn_tensor::ops::{CoordinateTransformMode, Interpolate3dOptions, InterpolateMode};
 use burn_tensor::{DType, TensorData, Tolerance};
 
 // References use torch.nn.functional.interpolate with float64 inputs and the same sizes/scales.
@@ -20,7 +20,7 @@ fn trilinear_half_pixel_batched_channels_permuted() {
     .permute([0, 1, 2, 4, 3]);
     let output = interpolate3d(
         input,
-        Interpolate3dOptions::new(Interpolate3dMode::Trilinear {
+        Interpolate3dOptions::new(InterpolateMode::Bilinear {
             coordinate_transform: CoordinateTransformMode::HalfPixel,
         })
         .with_output_size([3, 1, 2]),
@@ -47,7 +47,7 @@ fn trilinear_align_corners_singleton_axes() {
     );
     let output = interpolate3d(
         input,
-        Interpolate3dOptions::new(Interpolate3dMode::Trilinear {
+        Interpolate3dOptions::new(InterpolateMode::Bilinear {
             coordinate_transform: CoordinateTransformMode::AlignCorners,
         })
         .with_output_size([2, 1, 4]),
@@ -72,7 +72,7 @@ fn trilinear_align_corners_singleton_axes() {
     );
 }
 
-fn assert_nearest(mode: Interpolate3dMode, expected: [f32; 6]) {
+fn assert_nearest(mode: InterpolateMode, expected: [f32; 6]) {
     let device = Default::default();
     let input = TestTensor::<5>::from_data(
         TensorData::new(
@@ -93,16 +93,13 @@ fn assert_nearest(mode: Interpolate3dMode, expected: [f32; 6]) {
 
 #[test]
 fn nearest_uses_asymmetric_floor() {
-    assert_nearest(
-        Interpolate3dMode::Nearest,
-        [2.0, 2.0, -3.0, -5.0, -5.0, 9.0],
-    );
+    assert_nearest(InterpolateMode::Nearest, [2.0, 2.0, -3.0, -5.0, -5.0, 9.0]);
 }
 
 #[test]
 fn nearest_exact_uses_half_pixel_ties() {
     assert_nearest(
-        Interpolate3dMode::NearestExact,
+        InterpolateMode::NearestExact,
         [7.0, 1.0, 1.0, 4.0, 11.0, 11.0],
     );
 }
@@ -121,7 +118,7 @@ fn trilinear_scale_factors() {
     );
     let output = interpolate3d(
         input,
-        Interpolate3dOptions::new(Interpolate3dMode::Trilinear {
+        Interpolate3dOptions::new(InterpolateMode::Bilinear {
             coordinate_transform: CoordinateTransformMode::HalfPixel,
         })
         .with_scale_factor([1.5, 0.5, 2.0]),
@@ -153,7 +150,7 @@ fn trilinear_preserves_fractional_scales() {
     // recompute_scale_factor=False: use the supplied scales, not rounded output/input ratios.
     let output = interpolate3d(
         input,
-        Interpolate3dOptions::new(Interpolate3dMode::Trilinear {
+        Interpolate3dOptions::new(InterpolateMode::Bilinear {
             coordinate_transform: CoordinateTransformMode::HalfPixel,
         })
         .with_scale_factor([1.75, 0.75, 1.6]),
@@ -219,7 +216,7 @@ fn trilinear_does_not_mix_neighboring_nan_columns() {
     );
     let output = interpolate3d(
         input,
-        Interpolate3dOptions::new(Interpolate3dMode::Trilinear {
+        Interpolate3dOptions::new(InterpolateMode::Bilinear {
             coordinate_transform: CoordinateTransformMode::HalfPixel,
         })
         .with_output_size([3, 1, 2]),
@@ -235,7 +232,7 @@ fn interpolate3d_empty_batch() {
     let input = TestTensor::<5>::empty([0, 2, 2, 3, 4], &Default::default());
     let output = interpolate3d(
         input,
-        Interpolate3dOptions::new(Interpolate3dMode::Nearest).with_output_size([3, 1, 2]),
+        Interpolate3dOptions::new(InterpolateMode::Nearest).with_output_size([3, 1, 2]),
     );
     output.into_data().assert_eq(
         &TensorData::new(Vec::<FloatElem>::new(), [0, 2, 3, 1, 2]),
@@ -248,7 +245,7 @@ fn interpolate3d_empty_channels() {
     let input = TestTensor::<5>::empty([2, 0, 2, 3, 4], &Default::default());
     let output = interpolate3d(
         input,
-        Interpolate3dOptions::new(Interpolate3dMode::Trilinear {
+        Interpolate3dOptions::new(InterpolateMode::Bilinear {
             coordinate_transform: CoordinateTransformMode::HalfPixel,
         })
         .with_scale_factor([1.5, 2.0, 0.5]),
@@ -268,7 +265,7 @@ fn interpolate3d_preserves_runtime_dtype() {
     .cast(DType::F32); // Differs from the device default in tensor_f16.
     let output = interpolate3d(
         input,
-        Interpolate3dOptions::new(Interpolate3dMode::Trilinear {
+        Interpolate3dOptions::new(InterpolateMode::Bilinear {
             coordinate_transform: CoordinateTransformMode::HalfPixel,
         })
         .with_output_size([3, 1, 2]),

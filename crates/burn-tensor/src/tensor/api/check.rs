@@ -1,5 +1,5 @@
 use crate::bridge::{BasicOps, Ordered};
-use crate::ops::{AttentionModuleOptions, CausalAlignment, Interpolate3dOptions};
+use crate::ops::{AttentionModuleOptions, CausalAlignment, Interpolate3dOptions, InterpolateMode};
 use crate::{Bool, DType, Device, Int, Shape, Slice, Tensor};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -48,7 +48,20 @@ fn dequantized_dtype<const D: usize, K: BasicOps>(tensor: &Tensor<D, K>) -> DTyp
 
 impl TensorCheck {
     pub(crate) fn interpolate3d(input_size: [usize; 3], options: &Interpolate3dOptions) -> Self {
-        let mut check = Self::Ok;
+        let mut check = match options.mode {
+            InterpolateMode::Nearest
+            | InterpolateMode::NearestExact
+            | InterpolateMode::Bilinear { .. } => Self::Ok,
+            InterpolateMode::Bicubic { .. } | InterpolateMode::Lanczos3 { .. } => Self::Ok
+                .register(
+                    "interpolate3d",
+                    TensorError::new(format!(
+                        "Unsupported 3D interpolation mode {:?}.",
+                        options.mode
+                    ))
+                    .details("Expected Nearest, NearestExact or Bilinear."),
+                ),
+        };
         if input_size.contains(&0) {
             check = check.register(
                 "interpolate3d",
