@@ -1242,7 +1242,9 @@ version 14).
 #### Convolution
 
 - Fix CubeCL `conv_transpose3d` skipping input contributions when a stride exceeds the dilated
-  kernel size.
+  kernel size. Prevent large padding or dilation from wrapping 32-bit coordinates in CubeCL
+  `conv_transpose2d` and `conv_transpose3d`.
+  ([#6882](https://github.com/tracel-ai/burn/pull/6882))
 
 - Avoid a full-sized gradient copy in CubeCL FP32 `conv2d` bias backward, while retaining
   single-pass accumulation for FP16/BF16 to avoid intermediate overflow.

@@ -231,6 +231,40 @@ fn test_conv_transpose3d_max_stride_excludes_padded_input() {
     output.into_data().assert_eq(&expected, false);
 }
 
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn test_conv_transpose3d_padded_position_exceeds_u32() {
+    let input = TestTensor::from([[[[[2.0]], [[3.0]], [[5.0]], [[7.0]], [[11.0]]]]]);
+    let weight = TestTensor::from([[[[[4.0]]]]]);
+    let options = ConvTransposeOptions::new(
+        [1 << 31, 1, 1],
+        [u32::MAX as usize, 0, 0],
+        [0; 3],
+        [1; 3],
+        1,
+    );
+
+    let output = conv_transpose3d(input, weight, None, options);
+
+    // Only the third input reaches padded position 2^32 at the center of the output.
+    let expected = TensorData::from([[[[[0.0]], [[20.0]], [[0.0]]]]]);
+    output.into_data().assert_eq(&expected, false);
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn test_conv_transpose3d_dilated_extent_exceeds_u32() {
+    let input = TestTensor::from([[[[[2.0]]]]]);
+    let weight = TestTensor::from([[[[[1.0]], [[4.0]], [[7.0]]]]]);
+    let options = ConvTransposeOptions::new([1; 3], [1 << 31, 0, 0], [0; 3], [1 << 31, 1, 1], 1);
+
+    let output = conv_transpose3d(input, weight, None, options);
+
+    // Padding leaves only the middle tap of a kernel spanning 2^32 + 1 positions.
+    let expected = TensorData::from([[[[[8.0]]]]]);
+    output.into_data().assert_eq(&expected, false);
+}
+
 #[test]
 fn test_conv_transpose3d_dilation_2() {
     let test = ConvTranspose3dTestCase {

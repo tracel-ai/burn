@@ -1,3 +1,4 @@
+use super::super::transpose::{TransposeAxis, needs_wide_coordinates};
 use crate::{
     kernel::{
         conv::batches_per_run,
@@ -199,6 +200,7 @@ fn col2im(
     let cube_count = calculate_cube_count_elemwise(&columns.client, num_elems, cube_dim);
 
     let shape = shape_divmod(&out);
+    let wide = needs_wide_coordinates(&out.meta.shape()[2..], &options.padding);
     unsafe {
         col2im_kernel::launch_unchecked(
             &columns.client.clone(),
@@ -221,6 +223,7 @@ fn col2im(
                 options.stride[0],
                 options.stride[1],
             ),
+            wide,
             [
                 dtype_to_storage_type(dtype),
                 dtype_to_storage_type(accumulation_dtype),
@@ -254,6 +257,7 @@ fn col2im_kernel<E: Numeric, A: Numeric>(
     mut image: LinearViewMut<'_, E>,
     image_shape: Sequence<FastDivmod<usize>>,
     args: &Col2ImArgs,
+    #[comptime] wide: bool,
     #[define(E, A)] _dtypes: [ElemType; 2],
 ) {
     if ABSOLUTE_POS >= image.shape() {
@@ -265,37 +269,32 @@ fn col2im_kernel<E: Numeric, A: Numeric>(
         unreachable!()
     };
 
-    let im_x = im_x + args.pad_w;
-    let im_y = im_y + args.pad_h;
-
-    let kernel_extent_w = (args.kernel_w - 1) * args.dilation_w + 1;
-    let kernel_extent_h = (args.kernel_h - 1) * args.dilation_h + 1;
+    let y = TransposeAxis::new(
+        im_y,
+        args.pad_h,
+        args.kernel_h,
+        args.dilation_h,
+        args.stride_h,
+        args.out_h,
+        wide,
+    );
+    let x = TransposeAxis::new(
+        im_x,
+        args.pad_w,
+        args.kernel_w,
+        args.dilation_w,
+        args.stride_w,
+        args.out_w,
+        wide,
+    );
 
     let mut val = A::zero();
 
-    let x_col_start = if im_x >= kernel_extent_w {
-        (im_x - kernel_extent_w) / args.stride_w + 1
-    } else {
-        0usize.runtime()
-    };
-    let x_col_end = clamp_max(im_x / args.stride_w + 1, args.out_w);
-    let y_col_start = if im_y >= kernel_extent_h {
-        (im_y - kernel_extent_h) / args.stride_h + 1
-    } else {
-        0usize.runtime()
-    };
-    let y_col_end = clamp_max(im_y / args.stride_h + 1, args.out_h);
-
-    for col_y in y_col_start..y_col_end {
-        let kernel_y = im_y - col_y * args.stride_h;
-        for col_x in x_col_start..x_col_end {
-            let kernel_x = im_x - col_x * args.stride_w;
-
-            if kernel_y.is_multiple_of(args.dilation_h) && kernel_x.is_multiple_of(args.dilation_w)
-            {
-                let kernel_y = kernel_y / args.dilation_h;
-                let kernel_x = kernel_x / args.dilation_w;
-
+    for col_y in y.start..y.end {
+        let (kernel_y, valid_y) = y.tap(col_y);
+        for col_x in x.start..x.end {
+            let (kernel_x, valid_x) = x.tap(col_x);
+            if valid_y && valid_x {
                 let col_k =
                     ch_im * args.kernel_h * args.kernel_w + kernel_y * args.kernel_w + kernel_x;
                 let col_n = batch * args.out_h * args.out_w + col_y * args.out_w + col_x;
