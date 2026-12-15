@@ -39,7 +39,7 @@ fn should_diff_grid_sample_2d_border_with_aligned_corners() {
     let options = GridSampleOptions::new(GridSampleMode::Bilinear)
         .with_padding_mode(GridSamplePaddingMode::Border)
         .with_align_corners(true);
-    let grads = input.grid_sample_2d(grid.clone(), options).sum().backward();
+    let grads = input.grid_sample_2d(grid.clone(), options).backward();
 
     grid.grad(&grads)
         .unwrap()
@@ -61,7 +61,7 @@ fn should_diff_grid_sample_2d_just_inside_reflection_border() {
     .require_grad();
     let options = GridSampleOptions::new(GridSampleMode::Bilinear)
         .with_padding_mode(GridSamplePaddingMode::Reflection);
-    let grads = input.grid_sample_2d(grid.clone(), options).sum().backward();
+    let grads = input.grid_sample_2d(grid.clone(), options).backward();
 
     grid.grad(&grads)
         .unwrap()
@@ -80,7 +80,7 @@ fn should_only_sample_first_column_in_reflected_half_pixel() {
     let options = GridSampleOptions::new(GridSampleMode::Bilinear)
         .with_padding_mode(GridSamplePaddingMode::Reflection);
     let output = input.grid_sample_2d(grid.clone(), options);
-    let grads = output.clone().sum().backward();
+    let grads = output.backward();
 
     output
         .into_data()
@@ -108,16 +108,16 @@ fn assert_boundary_grads(
     .require_grad();
     let options = GridSampleOptions::new(GridSampleMode::Bilinear).with_padding_mode(padding_mode);
     let output = input.clone().grid_sample_2d(grid.clone(), options);
-    let grads = output.sum().backward();
+    let grads = output.backward();
 
     // Reference gradients from PyTorch F.grid_sample(..., align_corners=False).sum().
     input
         .grad(&grads)
         .unwrap()
-        .to_data()
+        .into_data()
         .assert_approx_eq::<FloatElem>(&TensorData::from([[expected_input]]), Tolerance::default());
     grid.grad(&grads)
         .unwrap()
-        .to_data()
+        .into_data()
         .assert_approx_eq::<FloatElem>(&TensorData::from([[expected_grid]]), Tolerance::default());
 }
