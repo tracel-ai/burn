@@ -886,6 +886,9 @@ whose tensors are split over `devices` (crate `burn-shard`).
 
 #### Grid sampling
 
+- Fix coordinate gradients at the first and last pixel centers for bilinear `grid_sample_2d` with
+  border and reflection padding. Reflection also preserves coordinates just inside the border.
+
 - Fix bilinear `grid_sample_2d` on CubeCL backends reading the wrong y coordinates when the grid's
   last dimension is not contiguous, such as a `[N, 2, H, W]` flow field permuted to `[N, H, W, 2]`.
 
