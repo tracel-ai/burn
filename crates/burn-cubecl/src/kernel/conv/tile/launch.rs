@@ -122,3 +122,34 @@ pub(crate) fn wgrad_tile<const N: usize>(
     conv_tile_autotune(tensors)?;
     Ok(weight_grad)
 }
+
+/// The channels-last data gradient on the tile path.
+///
+/// # Errors
+///
+/// Whatever the tile path declines, in which case nothing was launched.
+pub(crate) fn dgrad_tile<const N: usize>(
+    out_grad: CubeTensor,
+    weights: CubeTensor,
+    input_shape: Shape,
+    options: ConvOptions<N>,
+) -> Result<CubeTensor, ConvSetupError> {
+    let in_grad = empty_device_dtype(
+        out_grad.client.clone(),
+        out_grad.device.clone(),
+        input_shape,
+        out_grad.dtype,
+    );
+    let client = out_grad.client.clone();
+    let dtypes = elems(&out_grad, &weights, &in_grad);
+    let tensors = ConvTensors::backward_data(
+        &client,
+        binding(out_grad),
+        binding(weights),
+        in_grad.clone().binding(),
+        &windows(&options).ok_or(ConvSetupError::Unknown)?,
+        dtypes,
+    )?;
+    conv_tile_autotune(tensors)?;
+    Ok(in_grad)
+}

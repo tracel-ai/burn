@@ -18,7 +18,7 @@ use super::conv_direct;
 #[cfg(feature = "autotune")]
 use super::forward::conv_autotune;
 #[cfg(feature = "autotune")]
-use super::{conv_tile, wgrad_tile};
+use super::{conv_tile, dgrad_tile, wgrad_tile};
 
 /// The strategy to be used when launching a convolution kernel.
 pub enum ConvStrategy {
@@ -173,6 +173,18 @@ pub fn conv_data_backward<const N: usize>(
     let weights = permute_nchw_to_nhwc(weights);
     let in_shape = permute_nchw_to_nhwc_shape(in_shape);
 
+    #[cfg(feature = "autotune")]
+    if !matches!(strategy, ConvStrategy::Direct) {
+        let tiled = dgrad_tile::<N>(
+            out_grad.clone(),
+            weights.clone(),
+            in_shape.clone(),
+            options.clone(),
+        );
+        if let Ok(in_grad) = tiled {
+            return Ok(permute_nhwc_to_nchw(in_grad));
+        }
+    }
     let weight_grad = match strategy {
         ConvStrategy::Direct => {
             conv_data_backward_fallback::<N>(out_grad, weights, in_shape, options)?

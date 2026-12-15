@@ -4,5 +4,5 @@
 mod launch;
 mod tune;
 
-pub(crate) use launch::{conv_tile, wgrad_tile};
+pub(crate) use launch::{conv_tile, dgrad_tile, wgrad_tile};
 pub use tune::*;
