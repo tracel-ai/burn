@@ -203,6 +203,10 @@ Burn supports the following environment variables to override configuration at r
   integer.
 - `BURN_REMOTE_LOG`: Sets remote-backend log verbosity. Accepts `disabled`, `basic`, or `full`;
   `off` and `0` disable logging, `1` selects `basic`, and `2` selects `full`.
+- `BURN_DETERMINISTIC_INDEX_UPDATES`: Set to `1` or `true` to keep float `Add` updates on CubeCL
+  backends on the serial index-update kernel instead of using device atomics. Accumulations at
+  duplicate indices, such as a tied-embedding backward pass, then use a fixed addition order and
+  become bit-reproducible. This trades away the throughput of parallel atomic updates.
 
 Log levels are case-insensitive. Enabling logging through these variables also enables stderr
 output. Configure autodiff logging in the file; there is no `BURN_AUTODIFF_LOG` override.
@@ -212,6 +216,7 @@ output. Configure autodiff logging in the file; there is no `BURN_AUTODIFF_LOG` 
 ```sh
 export BURN_FUSION_LOG=medium
 export BURN_FUSION_MAX_EXPLORATIONS=1000
+export BURN_DETERMINISTIC_INDEX_UPDATES=1
 ```
 
 CubeCL's `CUBECL_*` overrides also apply when its settings come from `[cubecl.*]` in `burn.toml`;

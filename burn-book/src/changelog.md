@@ -1049,6 +1049,11 @@ own a random generator.
   Larger indices are still rejected. Third-party backends must accept these shapes in
   `*_gather` and `*_scatter`. ([#6381](https://github.com/tracel-ai/burn/pull/6381))
 
+- On CubeCL backends, `BURN_DETERMINISTIC_INDEX_UPDATES=1` keeps float `Add` index updates on the
+  serial kernel instead of cross-thread atomics. Duplicate-index gradients such as a
+  tied-embedding backward pass become bit-reproducible at the cost of update throughput.
+  ([#6502](https://github.com/tracel-ai/burn/issues/6502))
+
 #### Tensor length
 
 - Use `tensor.len()` as shorthand for `tensor.dims()[0]` on rank-1 tensors.

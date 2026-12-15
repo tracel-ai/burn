@@ -159,6 +159,27 @@ fn scatter_add_atomic(
     tensor
 }
 
+/// Keep float index updates on the serial kernel when reproducibility is requested.
+///
+/// Atomic `Add` updates from duplicate indices land in an unspecified order, so their rounded
+/// f32 sum can differ between otherwise identical runs. The serial kernel walks the update axis
+/// in a fixed order and gives bit-identical results.
+const DETERMINISTIC_INDEX_UPDATES: &str = "BURN_DETERMINISTIC_INDEX_UPDATES";
+
+pub(super) fn deterministic_index_updates_requested() -> bool {
+    matches!(
+        std::env::var(DETERMINISTIC_INDEX_UPDATES).as_deref(),
+        Ok("1") | Ok("true")
+    )
+}
+
+pub(super) fn prefer_atomic_add(client: &Client, dtype: DType) -> bool {
+    if dtype.is_float() && deterministic_index_updates_requested() {
+        return false;
+    }
+    adds_atomically(client, dtype)
+}
+
 pub(super) fn adds_atomically(client: &Client, dtype: DType) -> bool {
     let properties = client.properties();
     // CPU indexing updates keep one unit per row, avoiding contended atomics.
@@ -223,7 +244,7 @@ pub(crate) fn scatter(
 ) -> CubeTensor {
     match is_bool {
         true => scatter_op::<OrOp>(dim, tensor, indices, value),
-        false if adds_atomically(&tensor.client, tensor.dtype) => {
+        false if prefer_atomic_add(&tensor.client, tensor.dtype) => {
             scatter_add_atomic(dim, tensor, indices, value)
         }
         false => scatter_op::<AddOp>(dim, tensor, indices, value),
