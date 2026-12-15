@@ -26,6 +26,7 @@ mod dropout;
 mod embedding;
 mod fold;
 mod linear;
+mod lora;
 mod noise;
 #[cfg(feature = "linalg")]
 mod pairwise_distance;
@@ -46,6 +47,7 @@ pub use embedding::*;
 pub use fold::*;
 pub use identity::*;
 pub use linear::*;
+pub use lora::*;
 pub use noise::*;
 #[cfg(feature = "linalg")]
 pub use pairwise_distance::*;
