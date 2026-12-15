@@ -1040,6 +1040,9 @@ own a random generator.
 
 #### Tensor gathering and scattering
 
+- Fix lost updates for repeated indices in CubeCL `scatter_nd` with `Add` and in the backward pass
+  of `gather_nd`.
+
 - Allow `gather` and `scatter` indices smaller than the tensor on dimensions other than `dim`
   (`indices.shape[d] <= tensor.shape[d]`), like PyTorch; `scatter` updates only the covered
   positions. CubeCL also fuses these gathers with compatible element-wise operations.

@@ -1,6 +1,7 @@
+use super::scatter::adds_atomically;
 use crate::{
     kernel::{
-        AddOp, AssignOp, BinaryMaxOp, BinaryMinOp, BinaryOp, BinaryOpFamily, MulOp,
+        AssignOp, BinaryMaxOp, BinaryMinOp, BinaryOp, BinaryOpFamily, MulOp,
         utils::{address_type, shape_divmod, shape_divmod_range},
     },
     ops::numeric::zeros_client,
@@ -111,6 +112,68 @@ fn scatter_nd_kernel<T: Numeric, I: Int, Op: BinaryOpFamily>(
         Vector::cast_from(values[val_offset]),
     );
     data[data_idx] = result.extract(0usize);
+}
+
+#[cube(launch_unchecked, address_type = "dynamic")]
+fn scatter_nd_add_atomic_kernel<T: Numeric, I: Int>(
+    data: &mut Tensor<Atomic<T>>,
+    indices: LinearView<'_, I>,
+    values: &Tensor<T>,
+    data_slice_shape: Sequence<FastDivmod<usize>>,
+    values_shape: Sequence<FastDivmod<usize>>,
+    slice_size: usize,
+    k: usize,
+    working_units: usize,
+    #[define(T, I)] _dtypes: [ElemType; 2],
+) {
+    if ABSOLUTE_POS >= working_units {
+        terminate!();
+    }
+
+    let (data_idx, val_offset) = scatter_nd_offsets(
+        ABSOLUTE_POS,
+        data,
+        &indices,
+        values,
+        &data_slice_shape,
+        &values_shape,
+        slice_size,
+        k,
+    );
+    data[data_idx].fetch_add(values[val_offset]);
+}
+
+/// Without atomic addition, one unit owns a fixed offset across all slices.
+/// Only updates at the same offset can collide, since the output is non-overlapping.
+#[cube(launch_unchecked, address_type = "dynamic")]
+fn scatter_nd_add_serial_kernel<T: Numeric, I: Int>(
+    data: &mut Tensor<T>,
+    indices: LinearView<'_, I>,
+    values: &Tensor<T>,
+    data_slice_shape: Sequence<FastDivmod<usize>>,
+    values_shape: Sequence<FastDivmod<usize>>,
+    slice_size: usize,
+    k: usize,
+    working_units: usize,
+    #[define(T, I)] _dtypes: [ElemType; 2],
+) {
+    if ABSOLUTE_POS >= slice_size {
+        terminate!();
+    }
+
+    for update in 0..working_units / slice_size {
+        let (data_idx, val_offset) = scatter_nd_offsets(
+            update * slice_size + ABSOLUTE_POS,
+            data,
+            &indices,
+            values,
+            &data_slice_shape,
+            &values_shape,
+            slice_size,
+            k,
+        );
+        data[data_idx] += values[val_offset];
+    }
 }
 
 /// Bool or/and scatter_nd: for each update equal to `absorbing` (true for or, false for
@@ -228,19 +291,28 @@ pub(crate) fn scatter_nd(
     let tensor = writable(tensor);
     let layout = ScatterNdLayout::new(&tensor, &indices);
 
-    let cube_dim = CubeDim::new(&indices.client, layout.working_units);
-    let cube_count = calculate_cube_count_elemwise(&indices.client, layout.working_units, cube_dim);
+    if layout.working_units == 0 {
+        return tensor;
+    }
 
     let (tensor_dtype, indices_dtype) = (tensor.dtype, indices.dtype);
-
+    let mut units = layout.working_units;
     let launch = match reduction {
         IndexingUpdateOp::Assign => scatter_nd_kernel::launch_unchecked::<AssignOp>,
-        IndexingUpdateOp::Add => scatter_nd_kernel::launch_unchecked::<AddOp>,
+        IndexingUpdateOp::Add if adds_atomically(&tensor.client, tensor_dtype) => {
+            scatter_nd_add_atomic_kernel::launch_unchecked
+        }
+        IndexingUpdateOp::Add => {
+            units = layout.slice_size;
+            scatter_nd_add_serial_kernel::launch_unchecked
+        }
         IndexingUpdateOp::Mul => scatter_nd_kernel::launch_unchecked::<MulOp>,
         IndexingUpdateOp::Min => scatter_nd_kernel::launch_unchecked::<BinaryMinOp>,
         IndexingUpdateOp::Max => scatter_nd_kernel::launch_unchecked::<BinaryMaxOp>,
     };
 
+    let cube_dim = CubeDim::new(&indices.client, units);
+    let cube_count = calculate_cube_count_elemwise(&indices.client, units, cube_dim);
     let data_slice_shape = shape_divmod_range(&tensor, layout.k..tensor.meta.shape.num_dims());
     let values_shape = shape_divmod_range(&values, 0..values.meta.shape.num_dims());
 
