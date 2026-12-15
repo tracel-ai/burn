@@ -473,6 +473,10 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
 
 #### Fusion
 
+- Dynamic quantization computes symmetric scales with a single maximum-magnitude reduction per
+  block axis. CubeCL can fuse row-wise calibration with elementwise updates to compressed
+  optimizer states.
+
 - CubeCL generates `arange` and `arange_step` by index and can fuse them with elementwise
   operations. Both reject emitted values outside the output dtype before dispatch.
   Remote replay supports 64-bit steps on 32-bit hosts. Upgrade clients and servers together to

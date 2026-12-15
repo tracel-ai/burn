@@ -10,8 +10,8 @@ use crate::{Backend, TensorData, TensorMetadata, TensorPrimitive, get_or_init_de
 use crate::{
     Scalar,
     quantization::{
-        Calibration, QuantConversion, QuantJoin, QuantizationParametersPrimitive, compute_q_params,
-        compute_range, join, relevel,
+        QuantConversion, QuantJoin, QuantizationParametersPrimitive, compute_dynamic_q_params,
+        join, relevel,
     },
     tensor::{BoolTensor, Device, FloatTensor, IntTensor, QuantizedTensor},
 };
@@ -145,9 +145,7 @@ pub trait QTensorOps<B: Backend> {
 
     /// Dynamically convert the tensor to a lower precision data type based on the quantization scheme.
     fn quantize_dynamic(tensor: FloatTensor<B>, scheme: &QuantScheme) -> QuantizedTensor<B> {
-        // Dynamically compute min/max tensor range and qparams before quantizing
-        let (min, max) = compute_range::<B>(scheme, tensor.clone(), &Calibration::MinMax);
-        let qparams = compute_q_params(scheme, min, max);
+        let qparams = compute_dynamic_q_params::<B>(scheme, tensor.clone());
         Self::quantize(tensor, scheme, qparams)
     }
 
