@@ -76,17 +76,24 @@ The previous-Rust Linux job checks workspace and opt-in feature compatibility, t
 no-std target configurations. Stable Rust runs the no-std builds and execution tests separately.
 The macOS and GPU suites keep their existing optimized profiles.
 
-The GCP CUDA, Vulkan, and WGPU suites run nightly on `main`. Each backend runs the shared tensor,
-linear algebra, and signal tests together, once with fusion and once without. WGPU also runs
-CPU/WGSL boolean transfer tests in both modes. Use the `ci:test-gpu` label to request the same
-suites on a pull request. These PR runs use the first viable candidate on a cache miss
-(`CUBECL_AUTOTUNE_RACE=0`) and continue after test failures.
+The GCP CUDA, Vulkan, and WGPU suites run nightly on `main`. Each job uses two Cargo invocations,
+one with fusion and one without. Both run the backend, linear algebra, and signal suites. WGPU
+also includes CPU/WGSL boolean transfers in both builds. The GPU jobs select unit tests and the
+backend integration targets explicitly. The documentation job runs doctests.
+
+Keep the CubeCL and CubeK dependencies aligned between builds so Cargo can reuse them. Both WGPU
+and Vulkan include core and vision in each build for their transitive dependencies. The fused build
+runs the `burn-cubecl` unit tests, including autotuning. The other build runs the standalone
+`burn-cubecl-fusion` unit tests. Both crates enable CubeCL's test runtime, and the standalone tests
+leave fusion disabled on the backend.
+
+Use the `ci:test-gpu` label to request the same suites on a pull request. These PR runs use the
+first viable candidate on a cache miss (`CUBECL_AUTOTUNE_RACE=0`) and continue after test failures.
 
 Scheduled GPU and Metal jobs start with a fresh CubeCL environment per run attempt, backend,
 and fusion mode. Within each group, test binaries reuse matching autotune results and throughput
-measurements. CUDA backend tests also cache compiled kernels by source. The dedicated autotune,
-gather tuning, and execution mode tests still tune independently. Nightlies use the default autotune
-settings.
+measurements. CUDA backend tests also cache compiled kernels by source. The gather tuning and
+execution mode binaries disable the autotune cache. Nightlies use the default autotune settings.
 
 To reproduce the scheduled behavior locally, give `BURN_TEST_ENVIRONMENT` a fresh prefix. On a CUDA
 machine, run

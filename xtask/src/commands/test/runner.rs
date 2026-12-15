@@ -14,10 +14,6 @@ impl TestRunner {
         }
     }
 
-    pub(super) fn keep_going(&self) -> bool {
-        self.keep_going
-    }
-
     pub(super) fn test_crate(
         &mut self,
         package: &str,
@@ -34,6 +30,7 @@ impl TestRunner {
         &mut self,
         packages: &[&str],
         features: &[&str],
+        targets: &[&str],
         release: bool,
         description: &str,
         environment: Option<String>,
@@ -51,6 +48,8 @@ impl TestRunner {
             args.extend(["-p", package]);
         }
 
+        args.extend_from_slice(targets);
+
         // One invocation lets Cargo unify dependency features across these packages.
         self.run_cargo_test(&args, release, description, environment.as_deref())
     }
@@ -67,7 +66,7 @@ impl TestRunner {
 }
 
 impl TestRunner {
-    pub(super) fn run_cargo_test(
+    fn run_cargo_test(
         &mut self,
         args: &[&str],
         release: bool,

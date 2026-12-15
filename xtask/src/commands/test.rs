@@ -5,6 +5,7 @@ use tracel_xtask::{
 
 use crate::NO_STD_CRATES;
 
+mod gpu;
 mod runner;
 
 use runner::TestRunner;
@@ -116,6 +117,7 @@ fn run_backend_tests(
         return runner.test_group(
             &["burn-linalg", "burn-signal"],
             &[&linalg_backend, &signal_backend, "burn-signal/autodiff"],
+            &[],
             args.release,
             "extension backend tests",
             None,
@@ -148,6 +150,7 @@ fn run_backend_tests(
         runner.test_group(
             &packages,
             &fusion_features,
+            &[],
             args.release,
             &format!("{backend_name} backend and extension tests with fusion"),
             test_environment(&backend_name, true),
@@ -178,6 +181,7 @@ fn run_backend_tests(
     runner.test_group(
         &packages,
         &features,
+        &[],
         args.release,
         &format!("{backend_name} backend and extension tests"),
         test_environment(&backend_name, false),
@@ -240,62 +244,6 @@ fn run_backend_tests(
         result?;
     }
     Ok(())
-}
-
-fn run_crate_unit_tests(
-    packages: &[&str],
-    args: &TestCmdArgs,
-    runner: &mut TestRunner,
-) -> anyhow::Result<()> {
-    let mut selected = args.clone();
-    selected.only = packages
-        .iter()
-        .filter(|package| args.only.is_empty() || args.only.iter().any(|only| only == *package))
-        .filter(|package| !args.exclude.iter().any(|excluded| excluded == **package))
-        .map(|package| (*package).to_owned())
-        .collect();
-    // An empty selection means all crates to xtask, so skip an empty intersection.
-    if selected.only.is_empty() {
-        return Ok(());
-    }
-    if !runner.keep_going() {
-        return base_commands::test::run_unit(&Target::Crates, &selected);
-    }
-
-    // Each group shares a feature selection. Cargo's --no-fail-fast continues across packages.
-    let mut cargo_args = Vec::new();
-    for package in &selected.only {
-        cargo_args.extend(["-p", package.as_str()]);
-    }
-    cargo_args.extend(["--lib", "--bins", "--examples"]);
-    let features = args.features.as_deref().unwrap_or_default().join(",");
-    if !features.is_empty() {
-        cargo_args.extend(["--features", &features]);
-    }
-    if args.no_default_features {
-        cargo_args.push("--no-default-features");
-    }
-    let jobs = args.jobs.map(|jobs| jobs.to_string());
-    if let Some(jobs) = jobs.as_deref() {
-        cargo_args.extend(["--jobs", jobs]);
-    }
-    if let Some(filter) = args.test.as_deref().filter(|filter| !filter.is_empty()) {
-        cargo_args.push(filter);
-    }
-    cargo_args.extend(["--", "--color=always"]);
-    let threads = args.threads.map(|threads| threads.to_string());
-    if let Some(threads) = threads.as_deref() {
-        cargo_args.extend(["--test-threads", threads]);
-    }
-    if args.no_capture {
-        cargo_args.push("--nocapture");
-    }
-    runner.run_cargo_test(
-        &cargo_args,
-        args.release,
-        &format!("{} unit tests", selected.only.join(", ")),
-        None,
-    )
 }
 
 fn run_gpu_autotune_tests(
@@ -408,6 +356,7 @@ fn handle_macos_tests(
         return runner.test_group(
             &packages,
             &features,
+            &[],
             release,
             "Metal without fusion",
             test_environment("wgpu-msl", false),
@@ -433,6 +382,7 @@ fn handle_macos_tests(
     runner.test_group(
         &packages,
         &features,
+        &[],
         release,
         "Metal with fusion",
         test_environment("wgpu-msl", true),
@@ -445,7 +395,7 @@ fn run_test_group(
     release: bool,
     description: &str,
 ) -> anyhow::Result<()> {
-    TestRunner::default().test_group(packages, features, release, description, None)
+    TestRunner::default().test_group(packages, features, &[], release, description, None)
 }
 
 const EXCLUDE_CRATES: &[&str] = &[
@@ -744,78 +694,9 @@ pub(crate) fn handle_command(
                     run_gpu_autotune_tests("wgpu-msl", args.release, &mut runner)?;
                     handle_macos_tests(args.release, MacosTestSuite::NoFusion, &mut runner)?;
                 }
-                CiTestType::GcpCudaRunner => {
-                    run_gpu_autotune_tests("cuda", args.release, &mut runner)?;
-                    run_backend_tests(
-                        args.clone().try_into().unwrap(),
-                        TestBackend::Cuda,
-                        context,
-                        &mut runner,
-                    )?;
-                }
-                CiTestType::GcpVulkanRunner => {
-                    run_gpu_autotune_tests("vulkan", args.release, &mut runner)?;
-                    run_backend_tests(
-                        args.clone().try_into().unwrap(),
-                        TestBackend::Vulkan,
-                        context,
-                        &mut runner,
-                    )?;
-
-                    let mut args_vulkan = args.clone();
-                    args_vulkan
-                        .features
-                        .get_or_insert_with(Vec::new)
-                        .push("vulkan".to_string());
-
-                    let args_vulkan = args_vulkan.try_into().unwrap();
-                    run_crate_unit_tests(
-                        &["burn-wgpu", "burn-core", "burn-vision"],
-                        &args_vulkan,
-                        &mut runner,
-                    )?;
-
-                    // Enable burn-core/vulkan
-                    args.features
-                        .get_or_insert_with(Vec::new)
-                        .push("burn-core/vulkan".to_string());
-                    let args_vulkan = args.clone().try_into().unwrap();
-                    run_crate_unit_tests(&["burn-optim", "burn-nn"], &args_vulkan, &mut runner)?;
-                }
-                CiTestType::GcpWgpuRunner => {
-                    run_gpu_autotune_tests("wgpu", args.release, &mut runner)?;
-                    run_backend_tests(
-                        args.clone().try_into().unwrap(),
-                        TestBackend::Wgpu,
-                        context,
-                        &mut runner,
-                    )?;
-                    run_crate_unit_tests(
-                        &["burn-cubecl-fusion"],
-                        &args.clone().try_into().unwrap(),
-                        &mut runner,
-                    )?;
-
-                    let mut args_wgpu = args.clone();
-                    args_wgpu
-                        .features
-                        .get_or_insert_with(Vec::new)
-                        .push("webgpu".to_string());
-
-                    let args_wgpu = args_wgpu.try_into().unwrap();
-                    run_crate_unit_tests(
-                        &["burn-wgpu", "burn-core", "burn-vision"],
-                        &args_wgpu,
-                        &mut runner,
-                    )?;
-
-                    // Enable burn-core/webgpu
-                    args.features
-                        .get_or_insert_with(Vec::new)
-                        .push("burn-core/webgpu".to_string());
-                    let args_wgpu = args.clone().try_into().unwrap();
-                    run_crate_unit_tests(&["burn-optim", "burn-nn"], &args_wgpu, &mut runner)?;
-                }
+                CiTestType::GcpCudaRunner => gpu::run(TestBackend::Cuda, &args, &mut runner)?,
+                CiTestType::GcpVulkanRunner => gpu::run(TestBackend::Vulkan, &args, &mut runner)?,
+                CiTestType::GcpWgpuRunner => gpu::run(TestBackend::Wgpu, &args, &mut runner)?,
             }
 
             runner.finish()
