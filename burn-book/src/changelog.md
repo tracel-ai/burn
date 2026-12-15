@@ -1341,6 +1341,13 @@ enabled. `CosineSimilarity`, `PairwiseDistance`, `CosineEmbeddingLoss`, `Triplet
 `Initializer::Orthogonal` are now behind it. Add `linalg` to your `burn` features (or `burn-nn`
 features) to keep using them. ([#6327](https://github.com/tracel-ai/burn/pull/6327))
 
+#### LoRA on linear layers
+
+`Linear` applies LoRA and QLoRA adapters as `x @ base + scale * ((x @ a) @ b)`, avoiding the
+weight-sized adapter update and its gradient. QLoRA passes the packed base to quantized matmul.
+The new multiplication order can change rounding and overflow in low precision.
+([#6465](https://github.com/tracel-ai/burn/pull/6465))
+
 #### Module derivation
 
 `#[derive(Module)]` now supports generic fields, associated types, and recursive modules. Trait
