@@ -78,8 +78,9 @@ The macOS and GPU suites keep their existing optimized profiles.
 
 CUDA, Vulkan, and WGPU run nightly on `main`. Each job runs the backend, linear algebra, and
 signal tests twice, once per fusion mode. WGPU also runs CPU/WGSL boolean transfers in both modes.
-The `ci:test-gpu` label requests the same suites on a PR. PR runs skip candidate benchmarks
-(`CUBECL_AUTOTUNE_RACE=0`). Scheduled runs keep normal autotuning.
+The `ci:test-gpu` label requests the same suites on a PR. Both nightly and PR runs set
+`CUBECL_AUTOTUNE_RACE=0` to test the first viable ranked candidate without benchmarking alternatives.
+Dispatch the GPU workflow without a PR number to run with normal autotuning.
 
 Keep CubeCL and CubeK features aligned across the two builds so Cargo can reuse their artifacts.
 The fused build includes `burn-cubecl` unit tests. The other includes `burn-cubecl-fusion` unit
@@ -94,7 +95,8 @@ kernel artifacts. The gather tuning and execution mode tests bypass the autotune
 To reproduce a nightly CUDA run locally, use a fresh environment prefix.
 
 ```sh
-BURN_TEST_ENVIRONMENT=local-$(date +%s) cargo xtask-llvm test --release --ci gcp-cuda-runner --keep-going
+CUBECL_AUTOTUNE_RACE=0 BURN_TEST_ENVIRONMENT=local-$(date +%s) \
+  cargo xtask-llvm test --release --ci gcp-cuda-runner --keep-going
 ```
 
 Coverage is collected by the three Linux test shards on pushes to `main`; PR tests run without

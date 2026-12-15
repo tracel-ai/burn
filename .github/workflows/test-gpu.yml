@@ -65,8 +65,8 @@ env:
   TEST_RELEASE_FLAG: "--release"
   BURN_TEST_ENVIRONMENT: ${{ github.event_name == 'schedule' && format('nightly-{0}-{1}', github.run_id, github.run_attempt) || '' }}
   TEST_KEEP_GOING_FLAG: ${{ (github.event_name == 'schedule' || inputs.pr_number) && '--keep-going' || '' }}
-  # PRs exercise the first viable candidate. Scheduled runs retain normal autotuning.
-  CUBECL_AUTOTUNE_RACE: ${{ inputs.pr_number && '0' || '' }}
+  # Correctness tests use the first viable candidate. Manual runs without a PR keep races.
+  CUBECL_AUTOTUNE_RACE: ${{ (github.event_name == 'schedule' || inputs.pr_number) && '0' || '' }}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
