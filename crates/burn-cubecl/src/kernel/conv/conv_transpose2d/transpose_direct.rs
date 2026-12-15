@@ -1,4 +1,4 @@
-use super::super::transpose::{TransposeAxis, needs_wide_coordinates};
+use super::super::transpose::contributing_range;
 use crate::{
     kernel::{
         into_contiguous_aligned,
@@ -84,7 +84,6 @@ fn conv_transpose2d_direct_nhwc_kernel<E: Numeric, N: Size>(
     mut output: LinearViewMut<'_, Vector<E, N>>,
     out_shape: Sequence<FastDivmod<usize>>,
     args: ConvArgs,
-    #[comptime] wide: bool,
     #[define(E)] _dtype: ElemType,
 ) {
     if ABSOLUTE_POS >= output.shape() {
@@ -112,24 +111,25 @@ fn conv_transpose2d_direct_nhwc_kernel<E: Numeric, N: Size>(
     let in_c_start = group * in_c_per_group;
     let in_c_end = in_c_start + in_c_per_group;
 
-    let y = TransposeAxis::new(
+    let (y_start, y_end) = contributing_range(
         out_y,
         args.padding_0,
         kernel_h,
         args.dilation_0,
         args.conv_stride_0,
         input.shape(1),
-        wide,
     );
-    let x = TransposeAxis::new(
+    let (x_start, x_end) = contributing_range(
         out_x,
         args.padding_1,
         kernel_w,
         args.dilation_1,
         args.conv_stride_1,
         input.shape(2),
-        wide,
     );
+
+    let numerator_h_base = out_y + args.padding_0;
+    let numerator_w_base = out_x + args.padding_1;
 
     let idx_input_batch = batch * input.stride(0);
     let idx_weight_oc = oc_out % out_c_per_group;
@@ -137,17 +137,22 @@ fn conv_transpose2d_direct_nhwc_kernel<E: Numeric, N: Size>(
     let bias: ComptimeOption<Vector<E, N>> = bias.as_ref().map(|bias| bias[oc_out / line]);
     let mut sum = bias.unwrap_or(Vector::broadcast(E::from_int(0)));
 
-    for in_y in y.start..y.end {
-        let (kernel_y, valid) = y.tap(in_y);
-        if valid {
-            let idx_y = in_y * input.stride(1);
-            let idx_ky = kernel_y * weight.stride(1);
+    for in_y in y_start..y_end {
+        // The range already bounds `in_y * stride` by the numerator, so only `kernel_y`'s
+        // divisibility is left to test.
+        let numerator_h = numerator_h_base - in_y * args.conv_stride_0;
 
-            for in_x in x.start..x.end {
-                let (kernel_x, valid) = x.tap(in_x);
-                if valid {
+        if numerator_h.is_multiple_of(args.dilation_0) {
+            let idx_y = in_y * input.stride(1);
+            let idx_ky = (numerator_h / args.dilation_0) * weight.stride(1);
+
+            for in_x in x_start..x_end {
+                let numerator_w = numerator_w_base - in_x * args.conv_stride_1;
+
+                if numerator_w.is_multiple_of(args.dilation_1) {
                     let idx_input = idx_input_batch + idx_y + in_x * input.stride(2);
-                    let idx_weight = idx_weight_oc + idx_ky + kernel_x * weight.stride(2);
+                    let idx_weight =
+                        idx_weight_oc + idx_ky + (numerator_w / args.dilation_1) * weight.stride(2);
 
                     for in_c in in_c_start..in_c_end {
                         // One input element feeds all `line` output channels: loaded once into
@@ -270,7 +275,6 @@ pub fn conv_transpose2d_direct_nhwc(
             options.padding[1],
             options.groups,
         ),
-        needs_wide_coordinates(&[out_0, out_1], &options.padding),
         dtype_to_storage_type(dtype),
     );
 
