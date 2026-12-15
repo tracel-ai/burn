@@ -687,9 +687,15 @@ fn should_quantize_each_block_of_a_grid_under_its_own_scale() {
         ),
         coarser: None,
     };
+    // Native quantization needs byte conversions. WGSL stores four codes per word.
+    let store = if device.supports_dtype(DType::I8) {
+        QuantStore::Native
+    } else {
+        QuantStore::PackedU32(0)
+    };
     let scheme = QuantScheme::default()
         .with_value(QuantValue::E4M3)
-        .with_store(QuantStore::Native)
+        .with_store(store)
         .with_levels([BlockScale::per_block([2, 4], ScaleDtype::F32)]);
 
     let actual = tensor.clone().quantize(&scheme, qparams).dequantize();
@@ -791,7 +797,12 @@ fn should_read_back_the_data_of_a_tensor_under_a_coarser_scale_for_each_row() {
 /// three below the first: every value is exact under the factored scales.
 #[test]
 fn should_round_trip_mxfp4_factored_by_row() {
-    let device = Default::default();
+    let device = Device::default();
+    let scheme = QuantScheme::mxfp4_row_factored();
+    // MXFP4 needs scalar UE8M0 scale storage.
+    if !device.supports_dtype(DType::QFloat(scheme)) {
+        return;
+    }
     let codes = [0.0f32, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
     // Keep each product of a row scale and an FP4 code exact in the f16 suite too.
     let rows = [0.375f32, 5.0, 9.0 / 4096.0, 1.0];
@@ -805,9 +816,7 @@ fn should_round_trip_mxfp4_factored_by_row() {
         .collect();
     let input = TestTensor::<2>::from_data(TensorData::new(values, [4, 64]), &device);
 
-    let output = input
-        .clone()
-        .quantize_dynamic(&QuantScheme::mxfp4_row_factored());
+    let output = input.clone().quantize_dynamic(&scheme);
 
     output
         .dequantize()
