@@ -1069,6 +1069,9 @@ own a random generator.
 - Correct scalar powers with integer exponents.
   ([#6058](https://github.com/tracel-ai/burn/pull/6058))
 
+- Fix NaN and infinite `powf` gradients at a zero base. As in PyTorch, a zero exponent gives a zero
+  base gradient, and a zero base with a non-negative exponent gives a zero exponent gradient.
+
 #### Tensor reductions
 
 - Integer `argmax`, `argmin`, `argtopk`, `max_dim_with_indices`, `min_dim_with_indices`, and
