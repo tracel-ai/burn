@@ -150,11 +150,10 @@ pub fn conv_im2col<const N: usize>(
     let rows = split_m.iter().product::<usize>();
     let cols = taps * input.meta.shape()[dim_c];
 
-    // Spatial sizes are bucketed in the tune key. A cached selection must
-    // still work when a larger shape crosses this workspace limit, so run
-    // direct convolution instead of declining on that cache hit.
+    // The forward convolution tune key separates shapes that cross this limit. Decline this
+    // candidate for oversized workspaces so the tuner can select and cache a suitable kernel.
     let Some(columns) = forward_columns(&input, rows, cols) else {
-        return super::conv_direct(input, weight, bias, options);
+        return Err(ConvSetupError::Unknown);
     };
 
     let out_channels = weight.meta.shape()[0];
@@ -175,9 +174,7 @@ pub fn conv_im2col<const N: usize>(
 }
 
 fn forward_columns(input: &CubeTensor, rows: usize, cols: usize) -> Option<CubeTensor> {
-    const MAX_WORKSPACE_BYTES: usize = 128 * 1024 * 1024;
-    let bytes = rows.checked_mul(cols)?.checked_mul(input.dtype.size())?;
-    if bytes > MAX_WORKSPACE_BYTES {
+    if im2col_workspace_too_large(rows, cols, input.dtype.size()) {
         return None;
     }
     // The budget counts dense rows. A pitched allocator can double the size
@@ -188,6 +185,27 @@ fn forward_columns(input: &CubeTensor, rows: usize, cols: usize) -> Option<CubeT
         Shape::new([rows, cols]),
         input.dtype,
     ))
+}
+
+pub(crate) fn im2col_workspace_too_large(rows: usize, cols: usize, element_size: usize) -> bool {
+    const MAX_WORKSPACE_BYTES: usize = 128 * 1024 * 1024;
+    rows.checked_mul(cols)
+        .and_then(|elements| elements.checked_mul(element_size))
+        .is_none_or(|bytes| bytes > MAX_WORKSPACE_BYTES)
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::im2col_workspace_too_large;
+
+    #[test]
+    fn workspace_limit_includes_boundary_and_overflow() {
+        const LIMIT: usize = 128 * 1024 * 1024;
+
+        assert!(!im2col_workspace_too_large(LIMIT / 4, 1, 4));
+        assert!(im2col_workspace_too_large(LIMIT / 4 + 1, 1, 4));
+        assert!(im2col_workspace_too_large(usize::MAX, 2, 4));
+    }
 }
 
 /// Reshapes NHWC input to [(N, H, W), C]

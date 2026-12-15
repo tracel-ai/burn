@@ -279,6 +279,7 @@ fn create_key<const N: usize>(
         in_shape,
         batch_size,
         false,
+        false,
         dtype,
         lhs_shape_align,
         lhs_stride_align,

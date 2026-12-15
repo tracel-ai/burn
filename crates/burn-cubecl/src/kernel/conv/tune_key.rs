@@ -17,6 +17,12 @@ pub struct ConvAutotuneKey {
     pub shape: Vec<usize>,
     #[autotune(anchor)]
     pub batch_size: usize,
+    /// Whether this shape exceeds the workspace available to the im2col forward kernel.
+    ///
+    /// Keep this unanchored so shapes on opposite sides of the workspace limit cannot share a
+    /// cached kernel choice. The serde default keeps older autotune cache entries readable.
+    #[serde(default)]
+    pub im2col_workspace_too_large: bool,
     pub has_bias: bool,
     pub dtype: DType,
 
@@ -89,6 +95,7 @@ mod tests {
             out_channels: 8,
             shape: vec![16, 16],
             batch_size: 2,
+            im2col_workspace_too_large: false,
             has_bias: false,
             dtype: DType::F32,
             lhs_shape_align: 1,
@@ -101,5 +108,16 @@ mod tests {
     #[test]
     fn convolution_key_distinguishes_end_padding() {
         assert_ne!(key(vec![(0, 1), (0, 0)]), key(vec![(0, 2), (0, 0)]));
+    }
+
+    #[test]
+    fn convolution_key_distinguishes_im2col_workspace_limit() {
+        let fits = key(vec![(0, 1), (0, 0)]);
+        let too_large = ConvAutotuneKey {
+            im2col_workspace_too_large: true,
+            ..fits.clone()
+        };
+
+        assert_ne!(fits, too_large);
     }
 }

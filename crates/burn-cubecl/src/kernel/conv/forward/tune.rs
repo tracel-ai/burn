@@ -1,6 +1,6 @@
 use burn_backend::cubecl::autotune::{RACED_PRIORITY, raced_group};
 use burn_backend::cubecl::dtype_to_storage_type;
-use burn_backend::ops::ConvOptions;
+use burn_backend::ops::{ConvOptions, conv::calculate_conv_output_sizes};
 use cubecl::{
     ir::ElemType,
     tune::{Anchor, LocalTuner, Tunable, TunableSet, local_tuner},
@@ -13,7 +13,8 @@ use crate::{
     CubeAutotuneKey, CubeTuneId,
     kernel::conv::{
         ConvAutotuneKey, conv_direct, conv_im2col, conv_im2col_1x1,
-        forward::depthwise::conv_depthwise, forward::implicit_gemm::*, unit::conv_unit,
+        forward::depthwise::conv_depthwise, forward::implicit_gemm::*, im2col_workspace_too_large,
+        unit::conv_unit,
     },
     tensor::CubeTensor,
 };
@@ -289,6 +290,31 @@ fn create_key<const N: usize>(
     };
     let rhs_shape_align = pow2_factor(in_channels).min(rhs_stride_align);
 
+    let out_shape = calculate_conv_output_sizes(
+        &kernel_size,
+        &options.stride,
+        &options.padding,
+        &options.dilation,
+        &input.meta.shape()[1..dim_c],
+    );
+    let rows = out_shape
+        .iter()
+        .try_fold(batch_size, |rows, size| rows.checked_mul(*size));
+    let taps = kernel_size
+        .iter()
+        .try_fold(1usize, |taps, size| taps.checked_mul(*size));
+    let cols = kernel_size
+        .iter()
+        .try_fold(in_channels, |cols, size| cols.checked_mul(*size));
+    let im2col_workspace_too_large = match (rows, cols, taps) {
+        (Some(rows), Some(cols), Some(taps))
+            if dtype == burn_backend::DType::F32 && groups == 1 && (2..=49).contains(&taps) =>
+        {
+            im2col_workspace_too_large(rows, cols, dtype.size())
+        }
+        _ => false,
+    };
+
     CubeAutotuneKey::Conv(ConvAutotuneKey::new(
         kernel_size,
         stride.to_vec(),
@@ -299,6 +325,7 @@ fn create_key<const N: usize>(
         out_channels,
         in_shape,
         batch_size,
+        im2col_workspace_too_large,
         bias.is_some(),
         dtype,
         lhs_shape_align,

@@ -207,6 +207,12 @@ and saved on any device that reaches its storage, a remote server's included.
   ([#6667](https://github.com/tracel-ai/burn/pull/6667),
   [CubeCL #2351](https://github.com/tracel-ai/cubecl/pull/2351))
 
+#### Convolution
+
+- CubeCL forward convolution autotuning no longer reuses an im2col kernel choice for shapes that
+  exceed its workspace limit, avoiding a large performance regression on larger batches.
+  ([#6870](https://github.com/tracel-ai/burn/issues/6870))
+
 #### CubeK tile kernels
 
 - Run matmul, fused matmul and attention on CubeCL backends through CubeK's tile routines, chosen
