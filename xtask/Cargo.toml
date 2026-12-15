@@ -19,8 +19,4 @@ tracel-xtask = { version = "=5.3.0", features = ["bump", "check", "compile", "co
 # ### For local development. ###
 # tracel-xtask = { path = "../xtask/crates/tracel-xtask", default-features = false }
 
-# Install LLVM while building xtask. Otherwise the bundler creates its watched
-# marker during the first test build and Cargo rebuilds CubeCL and CubeK on the second.
-tracel-llvm-bundler = { version = "23.1.0-4", optional = true }
-
 [dev-dependencies]

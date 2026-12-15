@@ -4,8 +4,6 @@ mod commands;
 extern crate log;
 
 use std::time::Instant;
-#[cfg(feature = "tracel-llvm-bundler")]
-use tracel_llvm_bundler as _;
 use tracel_xtask::prelude::*;
 
 // no-std

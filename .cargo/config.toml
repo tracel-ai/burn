@@ -1,4 +1,3 @@
 [alias]
 xtask = "run --target-dir target/xtask --color always --package xtask --bin xtask --"
-xtask-llvm = "run --target-dir target/xtask --color always --package xtask --bin xtask --features tracel-llvm-bundler --"
 run-checks = "xtask validate"

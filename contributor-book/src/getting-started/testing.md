@@ -84,9 +84,7 @@ Dispatch the GPU workflow without a PR number to run with normal autotuning.
 
 Keep CubeCL and CubeK features aligned across the two builds so Cargo can reuse their artifacts.
 The fused build includes `burn-cubecl` unit tests. The other includes `burn-cubecl-fusion` unit
-tests, which enable the same CubeCL test runtime while leaving backend fusion off. CUDA and WGPU
-use `cargo xtask-llvm` to install LLVM before the first build so its installation marker stays
-unchanged between builds.
+tests, which enable the same CubeCL test runtime while leaving backend fusion off.
 
 Scheduled GPU and Metal jobs share a fresh CubeCL environment across binaries for each run attempt,
 backend, and fusion mode. This reuses matching autotune results, throughput measurements, and CUDA
@@ -96,7 +94,7 @@ To reproduce a nightly CUDA run locally, use a fresh environment prefix.
 
 ```sh
 CUBECL_AUTOTUNE_RACE=0 BURN_TEST_ENVIRONMENT=local-$(date +%s) \
-  cargo xtask-llvm test --release --ci gcp-cuda-runner --keep-going
+  cargo xtask test --release --ci gcp-cuda-runner --keep-going
 ```
 
 Coverage is collected by the three Linux test shards on pushes to `main`; PR tests run without
