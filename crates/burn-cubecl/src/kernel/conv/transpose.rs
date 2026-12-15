@@ -1,8 +1,8 @@
 use cubecl::prelude::*;
 
-/// The `start..end` of input positions that reach `out_pos` along one axis: those `i` with
-/// `i * stride + k * dilation == out_pos + padding` for some `0 <= k < kernel`. Already clipped
-/// to `size`, so a caller only has to test `k`'s divisibility.
+/// Candidate input positions along one axis for a positive kernel size, dilation and stride.
+/// Within `start..end`, `out_pos + padding - i * stride` lies in the dilated kernel extent.
+/// The caller still checks that this offset is divisible by `dilation`.
 #[cube]
 pub(super) fn contributing_range(
     out_pos: usize,
@@ -16,7 +16,8 @@ pub(super) fn contributing_range(
     let extent = (kernel - 1) * dilation;
     // `k <= kernel - 1` bounds `i` from below, `k >= 0` from above.
     let start = if numerator > extent {
-        (numerator - extent).div_ceil(stride)
+        // CubeCL's div_ceil adds stride before dividing, which can overflow a 32-bit index.
+        (numerator - extent - 1) / stride + 1
     } else {
         0usize.runtime()
     };

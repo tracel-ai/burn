@@ -232,7 +232,16 @@ pub fn conv_transpose3d_direct(
     Ok(output)
 }
 
-#[cfg(test)]
+#[cfg(all(
+    test,
+    any(
+        feature = "wgpu",
+        feature = "metal",
+        feature = "cpu",
+        feature = "cuda",
+        feature = "hip"
+    )
+))]
 mod tests {
     use super::*;
     use crate::{
@@ -255,5 +264,25 @@ mod tests {
             &TensorData::new(vec![9.0f32, 1.0, 13.0], [1, 1, 3, 1, 1]),
             true,
         );
+    }
+
+    #[test]
+    fn conv_transpose3d_direct_max_stride_excludes_padded_input() {
+        let device = CubeDevice::default();
+        let input = from_data(TensorData::new(vec![2.0f32], [1; 5]), &device);
+        let weight = from_data(TensorData::new(vec![4.0f32, 7.0], [1, 2, 1, 1, 1]), &device);
+        let options = ConvTransposeOptions::new(
+            [u32::MAX as usize, 1, 1],
+            [2, 0, 0],
+            [4, 0, 0],
+            [2, 1, 1],
+            1,
+        );
+
+        let output = conv_transpose3d_direct(input, weight, None, options).unwrap();
+
+        // Padding crops the only contribution. A wrapped lower bound reads the next channel's weight.
+        into_data_sync(output)
+            .assert_eq(&TensorData::new(vec![0.0f32, 0.0], [1, 2, 1, 1, 1]), true);
     }
 }
