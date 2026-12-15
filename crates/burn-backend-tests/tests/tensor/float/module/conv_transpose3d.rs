@@ -1,8 +1,7 @@
 use super::*;
-use burn_tensor::Shape;
-use burn_tensor::Tolerance;
 use burn_tensor::module::conv_transpose3d;
 use burn_tensor::ops::ConvTransposeOptions;
+use burn_tensor::{Shape, TensorData, Tolerance};
 
 #[test]
 fn test_conv_transpose3d_simple_1() {
@@ -198,6 +197,38 @@ fn test_conv_transpose3d_stride_2() {
             [36., 42., 42., 49.],
         ],
     ]]]));
+}
+
+#[test]
+fn test_conv_transpose3d_stride_larger_than_kernel() {
+    let input = TestTensor::from([[[[[2.0]], [[3.0]]]]]);
+    let weight = TestTensor::from([[[[[4.0]]]]]);
+    let bias = TestTensor::from([1.0]);
+    let options = ConvTransposeOptions::new([2, 1, 1], [0; 3], [0; 3], [1; 3], 1);
+
+    let output = conv_transpose3d(input, weight, Some(bias), options);
+
+    let expected = TensorData::from([[[[[9.0]], [[1.0]], [[13.0]]]]]);
+    output.into_data().assert_eq(&expected, false);
+}
+
+#[test]
+fn test_conv_transpose3d_max_stride_excludes_padded_input() {
+    let input = TestTensor::from([[[[[2.0]]]]]);
+    let weight = TestTensor::from([[[[[4.0]]], [[[7.0]]]]]);
+    let options = ConvTransposeOptions::new(
+        [u32::MAX as usize, 1, 1],
+        [2, 0, 0],
+        [4, 0, 0],
+        [2, 1, 1],
+        1,
+    );
+
+    let output = conv_transpose3d(input, weight, None, options);
+
+    // Padding crops the only contribution. Output padding leaves one voxel per channel.
+    let expected = TensorData::from([[[[[0.0]]], [[[0.0]]]]]);
+    output.into_data().assert_eq(&expected, false);
 }
 
 #[test]
