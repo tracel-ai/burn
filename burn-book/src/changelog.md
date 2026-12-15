@@ -974,7 +974,8 @@ data from codes and scales already in their stored encoding, without decoding th
   `DataError` needs an arm for it.
 
 - On Flex, `transpose`, `swap_dims` and `permute` now preserve the original values and scales
-  of block-quantized tensors. `quantize` and `quantize_dynamic` also use both scales when
+  of block-quantized tensors. `reshape` preserves them when adding or removing leading singleton
+  dimensions or regrouping whole blocks. `quantize` and `quantize_dynamic` use both scales when
   both levels cover the whole tensor.
 
 - Autodiff keeps frozen quantized weights packed between forward and backward for mixed
@@ -1341,6 +1342,13 @@ enabled. `CosineSimilarity`, `PairwiseDistance`, `CosineEmbeddingLoss`, `Triplet
 `Initializer::Orthogonal` are now behind it. Add `linalg` to your `burn` features (or `burn-nn`
 features) to keep using them. ([#6327](https://github.com/tracel-ai/burn/pull/6327))
 
+#### LoRA on linear layers
+
+`Linear` applies LoRA and QLoRA adapters as `x @ base + scale * ((x @ a) @ b)`, avoiding the
+weight-sized adapter update and its gradient. QLoRA passes the packed base to quantized matmul.
+The new multiplication order can change rounding and overflow in low precision.
+([#6465](https://github.com/tracel-ai/burn/pull/6465))
+
 #### Module derivation
 
 `#[derive(Module)]` now supports generic fields, associated types, and recursive modules. Trait
@@ -1526,6 +1534,18 @@ For example, update custom progress logger implementations:
 - Reject incomplete LPIPS pretrained weights instead of silently using random parameters, and
   correct the AlexNet checkpoint. Use `try_init_pretrained` or `try_load_pretrained_weights` to
   handle loading failures without panicking. ([#6067](https://github.com/tracel-ai/burn/pull/6067))
+
+#### Optimizer precision
+
+- Use `ModuleOptimizer::with_precision(optimizer, policy)` to choose the update dtype, keep
+  master weights, and store optimizer statistics in lower precision. Pass a policy directly to
+  `with_group(selector, optimizer, policy)` for a specific parameter group.
+  See [Optimizer precision](./building-blocks/optimizer.md#optimizer-precision) and the [BF16 AG News example](https://github.com/tracel-ai/burn/tree/main/examples/text-classification#bf16-training-on-ag-news).
+- **Breaking:** Adafactor now uses the input dtype and floors `epsilon_1` at its smallest positive normal value. For F16 or BF16 models, use
+  `ModuleOptimizer::with_precision(config.build(), OptimizerPrecision::new(FloatDType::F32))`
+  for F32 update and moment precision, including when resuming an older checkpoint.
+- Centered RMSProp treats negative variance estimates caused by rounding as zero to avoid NaN updates.
+- Optimizer checkpoints preserve saved tensor dtypes and check record structure on resume. Use `load_record` for partial imports.
 
 #### Optimizer-step metrics
 

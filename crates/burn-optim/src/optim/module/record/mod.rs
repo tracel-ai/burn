@@ -24,7 +24,7 @@ pub(crate) struct RecordTensor {
 /// Obtain one from a [`ModuleOptimizer`](crate::optim::ModuleOptimizer) with
 /// [`to_record`](crate::optim::ModuleOptimizer::to_record), then save it
 /// ([`save`](Self::save) / [`into_bytes`](Self::into_bytes)) or apply it back with
-/// [`load_record`](crate::optim::ModuleOptimizer::load_record).
+/// [`try_load_record`](crate::optim::ModuleOptimizer::try_load_record).
 #[derive(Default)]
 pub struct OptimizerRecord {
     pub(crate) tensors: Vec<RecordTensor>,

@@ -460,9 +460,10 @@ Materialization does not change training mode and cannot be undone; keep the ori
 need its adapters. Parameters without reparameterizations remain lazy. For QLoRA, materialization
 produces dense weights. Requantization is separate and can change the model's outputs.
 
-QLoRA forward passes can still materialize dense effective weights. Autodiff may retain them for
-backward and compute full weight-shaped gradients. Fusion can avoid a separate dequantized base
-allocation, but does not eliminate all dense intermediates.
+`Linear` applies LoRA and QLoRA adapters directly to the input, avoiding a dense weight update and
+its gradient. For QLoRA, the backend may still dequantize the base during matrix multiplication.
+Layers that read the weight through `Param::val()` compose a dense effective weight that autodiff
+may retain for backward.
 
 ## Module Display
 
