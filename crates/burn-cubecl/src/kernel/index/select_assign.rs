@@ -1,4 +1,4 @@
-use super::scatter::adds_atomically;
+use super::scatter::{adds_atomically, deterministic_index_updates_requested, prefer_atomic_add};
 use crate::kernel::{
     AddOp, AssignOp, BinaryMaxOp, BinaryMinOp, BinaryOp, BinaryOpFamily, MulOp, OrOp,
     utils::{address_type, shape_divmod},
@@ -213,10 +213,15 @@ pub(crate) fn select_assign(
         {
             let orig_dtype = tensor.dtype;
             let tensor_f32 = crate::kernel::cast(tensor, DType::F32);
-            let out_f32 = select_assign_add_atomic(tensor_f32, dim, indices, value);
+            let out_f32 = if deterministic_index_updates_requested() {
+                let value_f32 = crate::kernel::cast(value, DType::F32);
+                select_assign_op::<AddOp>(tensor_f32, dim, indices, value_f32)
+            } else {
+                select_assign_add_atomic(tensor_f32, dim, indices, value)
+            };
             crate::kernel::cast(out_f32, orig_dtype)
         }
-        false if adds_atomically(&tensor.client, atomic_storage_dtype(tensor.dtype)) => {
+        false if prefer_atomic_add(&tensor.client, atomic_storage_dtype(tensor.dtype)) => {
             select_assign_add_atomic(tensor, dim, indices, value)
         }
         false => select_assign_op::<AddOp>(tensor, dim, indices, value),
