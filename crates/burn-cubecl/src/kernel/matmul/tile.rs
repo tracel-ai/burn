@@ -1,8 +1,11 @@
-//! Matmul over cubek's tile-DSL routines ([`cubek::matmul::kernels`]). cubek's selection plans the
-//! product: under autotune, the few-rows or the many-rows autotune its rows go to; by rule otherwise.
+//! Matmul over cubek's tile-DSL routines ([`cubek::matmul::kernels`]). Under autotune, this
+//! crate's few-rows, many-rows, block-scaled, or few-rows-block-scaled autotune runs the race
+//! [`MatmulRace::from_key`] chooses ([`MatmulAutotuneGroups`]); otherwise cubek's heuristic
+//! executes directly.
 //! A quantized input is read as stored by the routines listed for it or decoded first, and a scheme
 //! none reads is dequantized here first.
 
+use super::{MatmulAutotuneGroups, MatmulStrategy, MatmulTuneCall, launch_tuned};
 use crate::{
     CubeTuneId,
     kernel::{quantization::dequantize, untile},
@@ -11,38 +14,62 @@ use crate::{
 };
 use burn_backend::DType;
 use burn_backend::cubecl::dtype_to_storage_type;
+use cubecl::ir::ElemType;
 use cubecl::std::tensor::TensorHandle;
-use cubecl::tile::{Axis, launch::Refusal};
+use cubecl::tile::{Dimension, launch::Decline};
 use cubek::matmul::{
+    Matmul, MatmulStrategy as CubekMatmulStrategy,
     definition::MatmulSetupError,
     kernels::{
-        MatmulOpStrategy,
-        plan::{FrameworkDequantize, MatmulCall, MatmulCallInput},
-        select::{problem::MatmulProblem, selector::select},
-        tensor::StoredTensor,
-        tune::MatmulAutotuneGroups,
+        MatmulKey, MatmulRace, MatmulWorkspace, NO_FRAMEWORK_DEQUANTIZE, TensorDequantizer,
+        tensor::{PlainTensor, StoredRead, StoredTensor},
     },
 };
+use cubek::microkernel::matmul::MatmulOperand;
 use cubek::std::{
     Hardware,
-    matmul_axes::{K, M, N},
-    plan::Plan,
+    matmul_dimensions::{K, M, N},
 };
 use std::sync::Arc;
 
 type Inputs = (CubeTensor, CubeTensor, CubeTensor);
+type DequantizeFn = Arc<dyn Fn() -> PlainTensor + Send + Sync>;
 
-/// Writes `lhs · rhs` into `out`, through the plan cubek's selection gives under `strategy`.
+/// Framework dequantizer holding optional Burn dequantize callbacks for `lhs` and `rhs`.
+struct BurnDequantizer {
+    lhs: Option<DequantizeFn>,
+    rhs: Option<DequantizeFn>,
+}
+
+impl TensorDequantizer for BurnDequantizer {
+    fn dequantize(
+        &self,
+        operand: MatmulOperand,
+        _out_elem: ElemType,
+    ) -> Result<PlainTensor, Decline> {
+        let cb = match operand {
+            MatmulOperand::Lhs => self.lhs.as_ref(),
+            MatmulOperand::Rhs => self.rhs.as_ref(),
+            MatmulOperand::Out => None,
+        };
+        match cb {
+            Some(f) => Ok(f()),
+            None => Err(NO_FRAMEWORK_DEQUANTIZE),
+        }
+    }
+}
+
+/// Writes `lhs · rhs` into `out`, under `strategy`.
 ///
 /// # Errors
 ///
-/// A product cubek's selection refuses or no routine of its plan serves.
+/// A product cubek refuses or no routine serves.
 pub(crate) fn launch(
     lhs: CubeTensor,
     rhs: CubeTensor,
     out: CubeTensor,
     out_dtype: DType,
-    strategy: MatmulOpStrategy,
+    strategy: MatmulStrategy,
 ) -> Result<(), MatmulSetupError> {
     if lhs.meta.shape().iter().any(|&d| d == 0) || rhs.meta.shape().iter().any(|&d| d == 0) {
         return Ok(());
@@ -54,25 +81,82 @@ pub(crate) fn launch(
         lhs.client.clone(),
         CubeTuneId::new(&lhs.client, &lhs.device),
     );
-    let (lhs_shape, rhs_shape) = (lhs.meta.shape().clone(), rhs.meta.shape().clone());
-    let lhs = call_input(lhs, [M, K], out_dtype).map_err(invalid)?;
-    let rhs = call_input(rhs, [K, N], out_dtype).map_err(invalid)?;
-    let problem = MatmulProblem::new(
-        (&lhs_shape, lhs.tensor.kind()),
-        (&rhs_shape, rhs.tensor.kind()),
-    );
-    let plan = select(strategy, &problem, &hw, MatmulAutotuneGroups::default()).map_err(invalid)?;
-    let call = MatmulCall {
-        hw,
-        client,
-        tune_id,
-        lhs,
-        rhs,
-        out: dtype_to_storage_type(out_dtype),
-        destination: Some(handle_of(out)),
-    };
-    plan.launch(&call).map_err(invalid)?;
-    Ok(())
+    let (lhs, lhs_deq) = call_input(lhs, [M, K], out_dtype).map_err(invalid)?;
+    let (rhs, rhs_deq) = call_input(rhs, [K, N], out_dtype).map_err(invalid)?;
+    let out_elem = dtype_to_storage_type(out_dtype);
+    let out_handle = handle_of(out);
+    let dequantizer: Arc<dyn TensorDequantizer + Send + Sync> = Arc::new(BurnDequantizer {
+        lhs: lhs_deq,
+        rhs: rhs_deq,
+    });
+
+    match strategy {
+        #[cfg(feature = "autotune")]
+        MatmulStrategy::Autotune => {
+            let call = MatmulTuneCall {
+                hw: hw.clone(),
+                client: client.clone(),
+                tune_id,
+                lhs,
+                rhs,
+                out: out_elem,
+                destination: out_handle,
+                dequantizer: dequantizer.clone(),
+                workspace: None,
+            };
+            let key = call.key();
+            if let Some(race) = MatmulRace::from_key(&hw, &key) {
+                launch_tuned(race, call, MatmulAutotuneGroups::default());
+                Ok(())
+            } else {
+                // One or both operands use a quantized scheme no tiled kernel streams directly:
+                // dequantize them via Burn and run the float matmul through cubek's heuristic.
+                let mut op = Matmul::new(CubekMatmulStrategy::Heuristic);
+                if let Some(bytes) = Matmul::workspace_bytes(&hw, &key) {
+                    op = op.with_workspace(MatmulWorkspace::allocate(&client, bytes));
+                }
+                op.execute_with_dequantizer(
+                    &client,
+                    call.lhs,
+                    call.rhs,
+                    PlainTensor::from_handle(call.destination),
+                    dequantizer.as_ref(),
+                )
+                .map_err(invalid)
+            }
+        }
+        MatmulStrategy::Cube => {
+            let out_plain = PlainTensor::from_handle(out_handle);
+            let mut op = Matmul::new(CubekMatmulStrategy::Heuristic);
+            let key = MatmulKey::from_metadata(
+                out_elem,
+                cubek::matmul::kernels::OperandMetadata {
+                    meta: &lhs.logical_meta([M, K]),
+                    kind: lhs.kind(),
+                    elem: lhs.logical_elem(),
+                    start_bytes: lhs.values().start_bytes(),
+                },
+                cubek::matmul::kernels::OperandMetadata {
+                    meta: &rhs.logical_meta([K, N]),
+                    kind: rhs.kind(),
+                    elem: rhs.logical_elem(),
+                    start_bytes: rhs.values().start_bytes(),
+                },
+                cubek::matmul::kernels::OperandLayout::Along(N),
+                None,
+                out_plain.start_bytes(),
+                cubek::microkernel::matmul::MatmulDestination::Buffer,
+                cubek::matmul::kernels::MatmulReading::AsStored,
+                false,
+                None,
+            );
+            if let Some(bytes) = Matmul::workspace_bytes(&hw, &key) {
+                op = op.with_workspace(MatmulWorkspace::allocate(&client, bytes));
+            }
+            op.execute_with_dequantizer(&client, lhs, rhs, out_plain, dequantizer.as_ref())
+                .map_err(invalid)
+        }
+    }
 }
 
 /// What cubek answered, as the error burn's matmul reports.
@@ -101,33 +185,33 @@ fn run_as((lhs, rhs, out): Inputs) -> Inputs {
     (transposed(rhs), transposed(lhs), transposed(out))
 }
 
-/// `tensor`, the input stated over `axes`, as cubek's plan reads it: as stored, and dequantized
-/// into `out` by burn's dequantize where a plan reaches for it. A quantized input the routines
-/// cannot state as stored is dequantized here first, and the plan reads a float input; a float
-/// one stored in tiles no routine reads is laid back in rows.
+/// `tensor`, the input stated over `dimensions`, as stored, together with a Burn dequantize
+/// callback when quantized. A quantized input the routines cannot state as stored is dequantized
+/// here first; a float one stored in tiles no routine reads is laid back in rows.
 ///
 /// # Errors
 ///
 /// A float input stored in a way the routines cannot state.
-fn call_input(tensor: CubeTensor, axes: [Axis; 2], out: DType) -> Result<MatmulCallInput, Refusal> {
+fn call_input(
+    tensor: CubeTensor,
+    dimensions: [Dimension; 2],
+    out: DType,
+) -> Result<(StoredTensor, Option<DequantizeFn>), Decline> {
     let quantized = tensor.try_scheme().is_some();
     let framework_dequantize = quantized.then(|| {
         let packed = tensor.clone();
-        Arc::new(move || Ok(dequantize(packed.clone(), out).plain())) as FrameworkDequantize
+        Arc::new(move || dequantize(packed.clone(), out).plain()) as DequantizeFn
     });
-    let meta = (*tensor.meta).clone();
-    match tensor.clone().stored(axes) {
+    match tensor.clone().stored(dimensions) {
         // No routine reads tiles stored a column at a time, as a transposed weight's are: such
         // an input is read as rows.
-        Ok(StoredTensor::Plain(plain)) if plain.is_tiled_column_first() => {
-            Ok(MatmulCallInput::plain(untile(tensor).plain()))
+        Ok(stored)
+            if stored.read() == StoredRead::Float && stored.values().is_tiled_column_first() =>
+        {
+            Ok((StoredTensor::plain(untile(tensor).plain()), None))
         }
-        Ok(stored) => Ok(MatmulCallInput {
-            tensor: stored,
-            meta,
-            framework_dequantize,
-        }),
-        Err(_) if quantized => Ok(MatmulCallInput::plain(dequantize(tensor, out).plain())),
+        Ok(stored) => Ok((stored, framework_dequantize)),
+        Err(_) if quantized => Ok((StoredTensor::plain(dequantize(tensor, out).plain()), None)),
         Err(why) => Err(why),
     }
 }
@@ -142,4 +226,54 @@ fn handle_of(tensor: CubeTensor) -> TensorHandle {
         strides,
         dtype_to_storage_type(tensor.dtype),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use burn_std::Metadata;
+    use cubecl::ir::FloatKind;
+    use cubecl::zspace::Tiling;
+    use cubek::matmul::kernels::{MatmulReading, OperandKind, OperandLayout, OperandMetadata};
+    use cubek::microkernel::matmul::MatmulDestination;
+    use cubek::std::devices;
+
+    /// Both autotunes compute a decode product alike, so only its routing shows the weight's
+    /// logical shape reached cubek.
+    #[test]
+    fn a_decode_product_against_a_tiled_weight_goes_to_the_few_rows_autotune() {
+        let input = Metadata::new([1, 256], [256, 1]);
+        // `[256, 512]` in `[32, 64]` tiles.
+        let weight = Metadata::new([8, 8, 32, 64], [16384, 2048, 64, 1])
+            .with_tiling(Tiling::new(&[2, 2]).unwrap())
+            .unwrap();
+        let f16 = ElemType::Float(FloatKind::F16);
+        let key = MatmulKey::from_metadata(
+            f16,
+            OperandMetadata {
+                meta: &input,
+                kind: OperandKind::Float,
+                elem: f16,
+                start_bytes: 0,
+            },
+            OperandMetadata {
+                meta: &weight,
+                kind: OperandKind::Float,
+                elem: f16,
+                start_bytes: 0,
+            },
+            OperandLayout::Along(N),
+            None,
+            0,
+            MatmulDestination::Buffer,
+            MatmulReading::AsStored,
+            false,
+            None,
+        );
+        assert_eq!(key.streamed_rows(), Some(1));
+        assert_eq!(
+            MatmulRace::from_key(&devices::h100(), &key),
+            Some(MatmulRace::FewRows)
+        );
+    }
 }

@@ -19,13 +19,6 @@ default = ["std", "autotune", "fusion", "burn-cubecl/default", "cubecl/default"]
 doc = ["burn-cubecl/doc"]
 std = ["burn-cubecl/std", "cubecl/std"]
 
-tracing = [
-    "cubecl/tracing",
-    "burn-backend/tracing",
-    "burn-fusion?/tracing",
-    "burn-cubecl/tracing",
-]
-
 fusion = ["burn-fusion", "burn-cubecl/fusion"]
 persistence = ["burn-cubecl/persistence"]
 autotune = ["burn-cubecl/autotune"]
@@ -42,12 +35,11 @@ webgpu = ["cubecl/webgpu", "burn-backend/cubecl-webgpu"]
 [dependencies]
 cubecl = { workspace = true, features = ["wgpu"] }
 
-burn-cubecl = { workspace = true }
+burn-cubecl = { workspace = true, features = ["wgpu"] }
 burn-fusion = { workspace = true, optional = true, features = ["default"] }
 burn-backend = { workspace = true, features = [
     "cubecl-wgpu",
 ] }
-
 
 [package.metadata.docs.rs]
 features = ["default"]

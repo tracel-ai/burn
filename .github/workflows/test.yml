@@ -15,7 +15,7 @@ on:
       - "!LICENSE-APACHE"
       - "!LICENSE-MIT"
   pull_request:
-    types: [opened, synchronize, reopened, closed]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, closed]
     branches:
       - main
     paths:
@@ -33,7 +33,7 @@ env:
   # Note: It is not possible to define top level env vars and pass them to composite actions.
   # To work around this issue we use inputs and define all the env vars here.
 
-  RUST_PREVIOUS_VERSION: 1.95.0
+  RUST_PREVIOUS_VERSION: 1.96.0
 
   # Dependency versioning
   # from wgpu repo: https://github.com/gfx-rs/wgpu/blob/trunk/.github/workflows/ci.yml
@@ -50,8 +50,8 @@ concurrency:
 
 jobs:
   prepare-checks:
-    # Closing a PR only cancels its previous run. All other jobs depend on this one.
-    if: github.event.action != 'closed'
+    # Draft and closed PR events can still cancel previous runs through concurrency.
+    if: github.event_name != 'pull_request' || (github.event.action != 'closed' && !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     outputs:
       rust-prev-version: ${{ env.RUST_PREVIOUS_VERSION }}
@@ -86,8 +86,7 @@ jobs:
         run: cargo xtask check format
       # --------------------------------------------------------------------------------
       - name: Lint
-        # Cover opt-in backend instrumentation; regular tests exercise tracing-disabled builds.
-        run: cargo xtask check --features burn/tracing lint
+        run: cargo xtask check lint
       # --------------------------------------------------------------------------------
       - name: Typos
         uses: tracel-ai/github-actions/check-typos@v12
@@ -145,17 +144,19 @@ jobs:
           cargo xtask coverage install
       # --------------------------------------------------------------------------------
       - name: Tests
-        run: cargo xtask ${{ env.COLLECT_COVERAGE == 'true' && '--enable-coverage' || '' }} test --ci ${{ matrix.ci_type }}
+        env:
+          RUSTC_WORKSPACE_WRAPPER: ${{ env.COLLECT_COVERAGE == 'true' && format('{0}/.github/scripts/coverage-rustc.sh', github.workspace) || '' }}
+          LLVM_PROFILE_FILE: ${{ github.workspace }}/target/coverage/profiles/burn-%p-%m.profraw
+        run: cargo xtask test --ci ${{ matrix.ci_type }}
       # --------------------------------------------------------------------------------
       - name: Generate lcov.info
         if: env.COLLECT_COVERAGE == 'true'
         shell: bash
         run: |
-          # Killed remote-test children leave empty profiles that llvm-profdata cannot merge.
-          find . -type f -name 'burn-*.profraw' -empty -delete
-          # Exclude incremental objects and build-script binaries from LLVM export.
-          grcov . --binary-path ./target/debug/deps/ -s . -t lcov -o lcov.info \
-            --branch --ignore-not-existing --keep-only "crates/*"
+          # Interrupted processes can leave empty profiles that LLVM cannot merge.
+          find ./target/coverage/profiles -type f -name '*.profraw' -empty -delete
+          grcov ./target/coverage/profiles --binary-path ./target/debug/ \
+            -s . -t lcov -o lcov.info --branch --ignore-not-existing --keep-only "crates/*"
           # grcov can exit successfully even when profile merging fails.
           if ! grep -q '^SF:crates/' lcov.info; then
             echo '::error::Coverage report contains no workspace crate sources.'
@@ -267,20 +268,15 @@ jobs:
   macos-std-tests:
     runs-on: blaze/macos-15
     needs: [prepare-checks, code-quality]
-    timeout-minutes: 60
+    timeout-minutes: 65
     steps:
       - name: checkout
         uses: actions/checkout@v7
-      # --------------------------------------------------------------------------------
       - name: Setup Rust
         uses: tracel-ai/github-actions/install-rust@v12
         with:
           rust-toolchain: stable
           cache-key: stable-macos
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # --------------------------------------------------------------------------------
-      - name: Device check
-        run: system_profiler SPHardwareDataType
-      # --------------------------------------------------------------------------------
-      - name: Tests
+      - name: Metal tensor and autodiff tests
         run: cargo xtask test --release --ci github-mac-runner

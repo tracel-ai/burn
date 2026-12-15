@@ -34,6 +34,28 @@ fn test_argsort_1d_int() {
 }
 
 #[test]
+fn integer_sort_uses_the_configured_index_dtype() {
+    let device = burn_tensor::Device::default();
+    let input_dtype = burn_tensor::DType::I8;
+    if !device.supports_dtype(input_dtype) {
+        return;
+    }
+
+    let input = TestTensorInt::<1>::from_data([4i8, -2, 3], (&device, input_dtype));
+    let expected = TensorData::from([1i32, 2, 0]).convert_dtype(device.settings().int_dtype.into());
+    input
+        .clone()
+        .argsort(0)
+        .into_data()
+        .assert_eq(&expected, true);
+    let (values, indices) = input.sort_with_indices(0);
+    values
+        .into_data()
+        .assert_eq(&TensorData::from([-2i8, 3, 4]), true);
+    indices.into_data().assert_eq(&expected, true);
+}
+
+#[test]
 fn test_sort_with_indices_descending_int() {
     // Skip with u8
     if (IntElem::MAX as u32) >= 1000u32 {

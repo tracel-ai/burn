@@ -107,6 +107,7 @@ impl PositionWiseFeedForward {
             read: instrument::tensor_bytes(input) + bounds::parameters(self),
             write: instrument::tensor_bytes(input),
             flops: 2 * self.linear_inner.bounds(input).flops,
+            fp4_flops: 0,
         }
     }
 

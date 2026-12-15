@@ -7,10 +7,10 @@ use crate::{
         launch::FuseTraceLauncher,
         trace::{FuseTrace, TuneOutput},
     },
-    optim::{FusedOperation, elemwise::ElemwiseRunner, matmul::args::MatmulArg},
+    optim::{FusedOperation, elemwise::ElemwiseRunner},
 };
 use burn_fusion::stream::Context;
-use burn_ir::BinaryOpIr;
+use burn_ir::{BinaryOpIr, TensorIr};
 use cubecl::client::Client;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -22,7 +22,13 @@ pub struct MatmulOptimization {
 
 pub struct MatmulOptimizationTuneArg {
     pub(crate) info: Arc<MatmulOptimizationInfo>,
-    pub(crate) fallback: Box<dyn FallbackOperation>,
+    /// The operations the fallback runs before the tail's trace: the matmul, then the reshapes of
+    /// its product the fused run writes through.
+    pub(crate) fallbacks: Vec<Box<dyn FallbackOperation>>,
+    /// The routine the plain matmul's race elected for this call, read once before the fused race
+    /// and keyed and launched from here; `None` while that race has not settled.
+    #[cfg(feature = "autotune")]
+    pub(crate) routine: Option<cubek::matmul::kernels::MatmulRoutineSettings>,
 }
 
 #[cfg(feature = "autotune")]
@@ -65,7 +71,9 @@ impl MatmulOptimizationInfo {
 
 impl MatmulOptimizationTuneArg {
     pub fn execute_fallback(&self, context: &mut Context<CubeFusionHandle>) -> TuneOutput {
-        self.fallback.run(context);
+        for fallback in &self.fallbacks {
+            fallback.run(context);
+        }
 
         #[cfg(feature = "autotune-checks")]
         let mut output = TuneOutput::Checked {
@@ -76,13 +84,13 @@ impl MatmulOptimizationTuneArg {
 
         #[cfg(feature = "autotune-checks")]
         if let TuneOutput::Checked { handles } = &mut output {
-            let out_desc = context.tensors.get(&self.info.matmul.op.out.id).unwrap();
+            let out_desc = context.tensors.get(&self.info.matmul.output.id).unwrap();
             let handle_out = context
                 .handles
                 .get_handle(&out_desc.id, &burn_ir::TensorStatus::ReadOnly);
 
             handles.insert(
-                self.info.matmul.op.out.id,
+                self.info.matmul.output.id,
                 (out_desc.shape.clone(), handle_out.clone()),
             );
         }
@@ -122,28 +130,24 @@ impl MatmulOptimization {
     pub fn execute(
         &mut self,
         context: &mut Context<CubeFusionHandle>,
-        fallback: impl FnOnce(usize) -> Box<dyn FallbackOperation>,
+        fallback: impl Fn(usize) -> Box<dyn FallbackOperation>,
     ) {
-        // The index of the fallback matmul is always 0.
-        let fallback = fallback(0);
+        // The matmul and the reshapes of its product the fuser absorbed, at their positions in
+        // the segment.
+        let fallbacks = self
+            .info
+            .matmul
+            .replayed
+            .iter()
+            .copied()
+            .map(fallback)
+            .collect();
         let arg = MatmulOptimizationTuneArg {
             info: self.info.clone(),
-            fallback,
+            fallbacks,
+            #[cfg(feature = "autotune")]
+            routine: None,
         };
-
-        // A storage-tiled operand is read through its binding by the eager matmul, which stages
-        // to its tiles; the fused product is not verified on them.
-        let op = &arg.info.matmul.op;
-        let stored = [op.lhs.id, op.rhs.id].iter().any(|id| {
-            context
-                .handles
-                .get_handle_ref(id)
-                .is_some_and(|handle| handle.tiles.is_some())
-        });
-        if stored {
-            arg.execute_fallback(context);
-            return;
-        }
 
         // The fused product runs the routine the unfused one measured fastest, and races the
         // fallback; without autotune nothing is measured, so the fallback runs.
@@ -188,10 +192,14 @@ impl MatmulOptimization {
 
 #[derive(new, Clone, Serialize, Deserialize, Debug)]
 pub struct FusedMatmul {
-    pub(crate) lhs: MatmulArg,
-    pub(crate) rhs: MatmulArg,
-    pub(crate) out: FuseArg,
-    pub(crate) op: BinaryOpIr,
+    pub out: FuseArg,
+    pub op: BinaryOpIr,
+    /// The tensor the routine writes: the matmul's output, or the last reshape of it the fuser
+    /// absorbed.
+    pub output: TensorIr,
+    /// Positions in the segment of the operations the fallback runs before the tail's trace: the
+    /// matmul, then each reshape of its product the fuser absorbed (Arrival Usage).
+    pub replayed: Vec<usize>,
 }
 
 /// Name of the matmul fusion optimization.

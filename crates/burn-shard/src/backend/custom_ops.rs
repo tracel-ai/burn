@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use burn_ir::{BackendIr, CustomOpIr};
+use burn_ir::{CustomOpIr, IrBackend};
 use burn_router::CustomOpRegistry;
 
 use super::{CollectiveOpRegistry, ShardError};
@@ -25,13 +25,13 @@ pub type CustomOpRuleMap = HashMap<String, Arc<dyn CustomOpRule>>;
 
 impl ShardCustomOps {
     /// Every member runs `registry`'s handlers, which are the members' backend's.
-    pub fn with_handlers<B: BackendIr>(mut self, registry: CustomOpRegistry<B>) -> Self {
+    pub fn with_handlers<B: IrBackend>(mut self, registry: CustomOpRegistry<B>) -> Self {
         self.handlers = Some(ErasedRegistry::new::<B, _>(registry));
         self
     }
 
     /// The handlers a [`CustomOpPlan::Collective`] runs, which are the members' backend's.
-    pub fn with_collectives<B: BackendIr>(mut self, registry: CollectiveOpRegistry<B>) -> Self {
+    pub fn with_collectives<B: IrBackend>(mut self, registry: CollectiveOpRegistry<B>) -> Self {
         self.collectives = Some(ErasedRegistry::new::<B, _>(registry));
         self
     }
@@ -44,7 +44,7 @@ impl ShardCustomOps {
     }
 }
 
-impl<B: BackendIr> From<CustomOpRegistry<B>> for ShardCustomOps {
+impl<B: IrBackend> From<CustomOpRegistry<B>> for ShardCustomOps {
     fn from(registry: CustomOpRegistry<B>) -> Self {
         Self::default().with_handlers(registry)
     }
@@ -63,7 +63,7 @@ impl fmt::Debug for ShardCustomOps {
 }
 
 /// The custom operations of members that run `B`.
-pub struct MemberCustomOps<B: BackendIr> {
+pub struct MemberCustomOps<B: IrBackend> {
     /// What each member runs for an operation of its own.
     pub handlers: CustomOpRegistry<B>,
     /// What runs once over every member for a collective operation.
@@ -73,7 +73,7 @@ pub struct MemberCustomOps<B: BackendIr> {
 }
 
 /// Refused with [`ShardError::CustomOpsBackend`] when the handlers are another backend's.
-impl<B: BackendIr> TryFrom<ShardCustomOps> for MemberCustomOps<B> {
+impl<B: IrBackend> TryFrom<ShardCustomOps> for MemberCustomOps<B> {
     type Error = ShardError;
 
     fn try_from(custom_ops: ShardCustomOps) -> Result<Self, ShardError> {
@@ -114,6 +114,17 @@ pub enum CustomOpPlan<'a> {
         inputs: Vec<Sharding>,
         outputs: Vec<Sharding>,
     },
+    /// Each member running the operation by its own handler on its own shards, each input
+    /// sharded as `inputs` says and each output landing as `outputs` says: for an operation
+    /// whose members need nothing from each other once their inputs are placed, such as one
+    /// that runs per head, with several outputs or with a split no [`OpKind`] states. The
+    /// tensors take the shards' shapes, and the scalars stay whole. When a tensor cannot take
+    /// its sharding, the outputs fail on every member; another number of shardings than the
+    /// operation has tensors panics.
+    Sharded {
+        inputs: Vec<Sharding>,
+        outputs: Vec<Sharding>,
+    },
 }
 
 /// A registry of one backend, its type erased and its backend kept by name.
@@ -124,7 +135,7 @@ struct ErasedRegistry {
 }
 
 impl ErasedRegistry {
-    fn new<B: BackendIr, R: Any + Send + Sync>(registry: R) -> Self {
+    fn new<B: IrBackend, R: Any + Send + Sync>(registry: R) -> Self {
         Self {
             backend: type_name::<B>(),
             registry: Arc::new(registry),
@@ -132,7 +143,7 @@ impl ErasedRegistry {
     }
 
     /// The registry of `B` in `erased`, or an empty one when there is none.
-    fn get<B: BackendIr, R: Any + Clone + Default>(erased: Option<&Self>) -> Result<R, ShardError> {
+    fn get<B: IrBackend, R: Any + Clone + Default>(erased: Option<&Self>) -> Result<R, ShardError> {
         let Some(erased) = erased else {
             return Ok(R::default());
         };

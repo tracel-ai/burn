@@ -12,28 +12,38 @@ pub struct TensorHandle<H: Clone> {
     pub shape: Shape,
 }
 
-/// Backend extension trait that allows an existing [backend](Backend) to use the Burn tensor
-/// intermediate representation for compilation purpose or other...
-pub trait BackendIr: Backend {
+/// A backend whose native tensor primitives can be stored and recovered by an IR interpreter.
+///
+/// Derive this trait to store whole primitives in [`HandleKind`]. Implement it manually when the
+/// backend reconstructs a primitive from a lower-level handle and [`TensorHandle::shape`].
+///
+/// # Assumptions
+///
+/// A handle is recovered with the tensor kind and logical shape under which it was stored.
+///
+/// # Guarantees
+///
+/// Recovering a stored tensor preserves its value, dtype and device.
+pub trait IrBackend: Backend {
     /// The type that can be used to point to a tensor of any kind.
     type Handle: Sync + Send + Clone;
 
-    /// Convert a [handle](BackendIr::Handle) to a [float tensor](burn_backend::BackendTypes::FloatTensorPrimitive).
+    /// Convert a [handle](IrBackend::Handle) to a [float tensor](burn_backend::BackendTypes::FloatTensorPrimitive).
     fn float_tensor(handle: TensorHandle<Self::Handle>) -> FloatTensor<Self>;
-    /// Convert a [handle](BackendIr::Handle) to an [int tensor](burn_backend::BackendTypes::IntTensorPrimitive).
+    /// Convert a [handle](IrBackend::Handle) to an [int tensor](burn_backend::BackendTypes::IntTensorPrimitive).
     fn int_tensor(handle: TensorHandle<Self::Handle>) -> IntTensor<Self>;
-    /// Convert a [handle](BackendIr::Handle) to a [bool tensor](burn_backend::BackendTypes::BoolTensorPrimitive).
+    /// Convert a [handle](IrBackend::Handle) to a [bool tensor](burn_backend::BackendTypes::BoolTensorPrimitive).
     fn bool_tensor(handle: TensorHandle<Self::Handle>) -> BoolTensor<Self>;
-    /// Convert a [handle](BackendIr::Handle) to a [quantized tensor](burn_backend::BackendTypes::QuantizedTensorPrimitive).
+    /// Convert a [handle](IrBackend::Handle) to a [quantized tensor](burn_backend::BackendTypes::QuantizedTensorPrimitive).
     fn quantized_tensor(handle: TensorHandle<Self::Handle>) -> QuantizedTensor<Self>;
 
-    /// Convert a [float tensor](burn_backend::BackendTypes::FloatTensorPrimitive) to a [handle](BackendIr::Handle).
+    /// Convert a [float tensor](burn_backend::BackendTypes::FloatTensorPrimitive) to a [handle](IrBackend::Handle).
     fn float_tensor_handle(tensor: FloatTensor<Self>) -> Self::Handle;
-    /// Convert an [int tensor](burn_backend::BackendTypes::IntTensorPrimitive) to a [handle](BackendIr::Handle).
+    /// Convert an [int tensor](burn_backend::BackendTypes::IntTensorPrimitive) to a [handle](IrBackend::Handle).
     fn int_tensor_handle(tensor: IntTensor<Self>) -> Self::Handle;
-    /// Convert a [bool tensor](burn_backend::BackendTypes::BoolTensorPrimitive) to a [handle](BackendIr::Handle).
+    /// Convert a [bool tensor](burn_backend::BackendTypes::BoolTensorPrimitive) to a [handle](IrBackend::Handle).
     fn bool_tensor_handle(tensor: BoolTensor<Self>) -> Self::Handle;
-    /// Convert a [quantized tensor](burn_backend::BackendTypes::QuantizedTensorPrimitive) to a [handle](BackendIr::Handle).
+    /// Convert a [quantized tensor](burn_backend::BackendTypes::QuantizedTensorPrimitive) to a [handle](IrBackend::Handle).
     fn quantized_tensor_handle(tensor: QuantizedTensor<Self>) -> Self::Handle;
 }
 

@@ -18,15 +18,14 @@ workspace = true
 default = ["std"]
 std = ["burn-backend/std", "burn-std/std"]
 doc = ["default"]
-tracing = [
-    "burn-backend/tracing",
-]
 
 [dependencies]
 serde = { workspace = true }
+strum_macros = { workspace = true }
 hashbrown = { workspace = true } # no_std compatible
 
 burn-backend = { workspace = true }
+burn-derive = { workspace = true }
 # `Arc`, on targets without pointer-width atomics too (`burn_std::sync::Arc`):
 # `alloc::sync` does not exist on thumbv6m, and an errored handle's cause is
 # shared behind one.

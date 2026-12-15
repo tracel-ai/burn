@@ -1,10 +1,11 @@
 use crate::bridge::{BasicOps, Ordered};
-use crate::ops::{AttentionModuleOptions, CausalAlignment};
+use crate::ops::{AttentionModuleOptions, CausalAlignment, Interpolate3dOptions, InterpolateMode};
 use crate::{Bool, DType, Device, Int, Shape, Slice, Tensor};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
+use burn_std::{IntDType, IntRange};
 
 /// The struct should always be used with the [check](crate::check) macro.
 ///
@@ -47,6 +48,93 @@ fn dequantized_dtype<const D: usize, K: BasicOps>(tensor: &Tensor<D, K>) -> DTyp
 }
 
 impl TensorCheck {
+    pub(crate) fn interpolate3d(input_size: [usize; 3], options: &Interpolate3dOptions) -> Self {
+        let mut check = match options.mode {
+            InterpolateMode::Nearest
+            | InterpolateMode::NearestExact
+            | InterpolateMode::Bilinear { .. } => Self::Ok,
+            InterpolateMode::Bicubic { .. } | InterpolateMode::Lanczos3 { .. } => Self::Ok
+                .register(
+                    "interpolate3d",
+                    TensorError::new(format!(
+                        "Unsupported 3D interpolation mode {:?}.",
+                        options.mode
+                    ))
+                    .details("Expected Nearest, NearestExact or Bilinear."),
+                ),
+        };
+        if input_size.contains(&0) {
+            check = check.register(
+                "interpolate3d",
+                TensorError::new("Input spatial dimensions must be positive.")
+                    .details(format!("Input size: {input_size:?}.")),
+            );
+        }
+        match (options.output_size, options.scale_factor) {
+            (Some(size), None) => {
+                if size.contains(&0) {
+                    check = check.register(
+                        "interpolate3d",
+                        TensorError::new("Output spatial dimensions must be positive.")
+                            .details(format!("Output size: {size:?}.")),
+                    );
+                }
+            }
+            (None, Some(scale)) => {
+                // Unlike usize::MAX, the exclusive bound is exact in f64 on both 32- and 64-bit targets.
+                const USIZE_LIMIT: f64 = (1u128 << usize::BITS) as f64;
+                for i in 0..3 {
+                    let size = input_size[i] as f64 * f64::from(scale[i]);
+                    if !scale[i].is_finite() || scale[i] <= 0.0 {
+                        check = check.register(
+                            "interpolate3d",
+                            TensorError::new("Scale factors must be finite and strictly positive.")
+                                .details(format!(
+                                    "Scale factor at spatial dimension {i}: {}.",
+                                    scale[i]
+                                )),
+                        );
+                    } else if !(1.0..USIZE_LIMIT).contains(&size) {
+                        check = check.register(
+                            "interpolate3d",
+                            TensorError::new(
+                                "Scaled spatial dimensions must be positive and fit in usize.",
+                            )
+                            .details(format!(
+                                "Input size: {input_size:?}, scale factors: {scale:?}."
+                            )),
+                        );
+                    }
+                }
+            }
+            _ => {
+                check = check.register(
+                    "interpolate3d",
+                    TensorError::new("Exactly one of output_size or scale_factor must be set."),
+                );
+            }
+        }
+        check
+    }
+
+    pub(crate) fn interpolate3d_shapes(input: [usize; 5], output: [usize; 5]) -> Self {
+        let intermediate = [input[0], input[1], input[2], output[3], output[4]];
+        for shape in [intermediate, output] {
+            if shape
+                .into_iter()
+                .try_fold(1usize, usize::checked_mul)
+                .is_none()
+            {
+                return Self::Ok.register(
+                    "interpolate3d",
+                    TensorError::new("Intermediate and output element counts must fit in usize.")
+                        .details(format!("Input shape: {input:?}, output shape: {output:?}.")),
+                );
+            }
+        }
+        Self::Ok
+    }
+
     /// Checks device and shape compatibility for element wise binary operations.
     pub(crate) fn binary_ops_ew<const D: usize, K: BasicOps>(
         ops: &str,
@@ -1119,6 +1207,25 @@ impl TensorCheck {
         check
     }
 
+    pub(crate) fn mask_where(input: &Shape, mask: &Shape, replacement: &Shape) -> Self {
+        let mut check = Self::Ok;
+        for dim in 0..input.num_dims() {
+            let (input, mask, replacement) = (input[dim], mask[dim], replacement[dim]);
+            let mut sizes = [input, mask, replacement].into_iter().filter(|&n| n != 1);
+            if let Some(first) = sizes.next()
+                && sizes.any(|size| size != first)
+            {
+                check = check.register(
+                    "Mask Where",
+                    TensorError::new(format!(
+                        "Incompatible sizes at dimension {dim} (input={input}, mask={mask}, replacement={replacement})."
+                    )),
+                );
+            }
+        }
+        check
+    }
+
     pub(crate) fn mask_select(shape: &Shape, shape_mask: &Shape) -> Self {
         let mut check = Self::Ok;
 
@@ -1816,6 +1923,39 @@ impl TensorCheck {
         check
     }
 
+    pub(crate) fn arange_dtype(op: &str, range: &IntRange, dtype: IntDType) -> Self {
+        if range.fits_dtype(dtype) {
+            return Self::Ok;
+        }
+
+        let first = range.start();
+        let last = range
+            .iter()
+            .next_back()
+            .expect("a range that fails the dtype check emits values");
+        Self::Ok.register(
+            op,
+            TensorError::new(format!(
+                "{dtype:?} cannot represent emitted values {first}..={last}."
+            )),
+        )
+    }
+
+    pub(crate) fn index_dtype(
+        op: &str,
+        dim: usize,
+        axis_len: usize,
+        dtype: burn_std::IntDType,
+    ) -> Self {
+        let max_index = axis_len.saturating_sub(1) as u64;
+        if max_index > dtype.max_value() {
+            return Self::Ok.register(op, TensorError::new(format!(
+                "Index dtype {dtype:?} cannot represent index {max_index} along dimension {dim} of length {axis_len}."
+            )));
+        }
+        Self::Ok
+    }
+
     pub(crate) fn topk(op: &str, k: usize, dim: usize, shape: &Shape) -> Self {
         let mut check = Self::Ok;
 
@@ -1899,12 +2039,14 @@ pub(crate) mod macros {
 }
 
 #[track_caller]
-pub(crate) fn unwrap_dim_index<E>(result: Result<usize, E>, op: &str) -> usize
-where
-    E: core::fmt::Display,
-{
+pub(crate) fn unwrap_dim_index<E: core::fmt::Display>(result: Result<usize, E>, op: &str) -> usize {
+    unwrap_checked(result, op)
+}
+
+#[track_caller]
+pub(crate) fn unwrap_checked<T, E: core::fmt::Display>(result: Result<T, E>, op: &str) -> T {
     match result {
-        Ok(dim) => dim,
+        Ok(value) => value,
         Err(error) => {
             macros::check!({ TensorCheck::Ok.register(op, TensorError::new(error.to_string())) });
             unreachable!()

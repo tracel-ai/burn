@@ -96,7 +96,10 @@ impl<'r, 'a> ComponentTable<'r, 'a> {
             // scored against a floor no kernel could meet.
             (None, None) => (
                 "—".to_string(),
-                String::new(),
+                match fused {
+                    Some(FusedShare::Part) => "partly fused ↓".to_string(),
+                    Some(FusedShare::All) | None => String::new(),
+                },
                 "—".to_string(),
                 "—".to_string(),
             ),
@@ -320,10 +323,10 @@ const KERNEL_INDENT: usize = 4;
 fn launched(reading: &KernelReading<'_>) -> String {
     let (name, kernel): (&str, &Kernel) = (&reading.name, reading.kernel);
     match kernel.fuses.as_slice() {
-        [] => format!("{name} ×{}", kernel.launches),
+        [] => format!("{name} ×{}", reading.launches),
         fuses => format!(
             "{name} ×{} · fuses ↑ {}",
-            kernel.launches,
+            reading.launches,
             fuses
                 .iter()
                 .map(ToString::to_string)

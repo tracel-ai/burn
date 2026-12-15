@@ -21,6 +21,11 @@ pub trait RouterChannel: Clone + Send + Sync + 'static + Sized {
     /// Name of the channel.
     fn name(device: &Self::Device) -> String;
 
+    /// The client serving this device. A device that owns its client can return it directly.
+    fn client(device: &Self::Device) -> Self::Client {
+        crate::client::CLIENTS.client::<Self>(device)
+    }
+
     /// Initialize a new unscoped client for the given device.
     ///
     /// [`get_client`] calls this on a cache miss and retains the result in the global client
@@ -60,6 +65,8 @@ pub trait RouterChannel: Clone + Send + Sync + 'static + Sized {
         } else if desc.dtype.is_bool() {
             handle =
                 Self::Bridge::change_backend_bool(handle, desc.shape.clone(), device, dtype.into());
+        } else if matches!(desc.dtype, DType::QFloat(_)) {
+            handle = Self::Bridge::change_backend_quantized(handle, desc.shape.clone(), device);
         } else {
             unimplemented!("moving a {:?} tensor to another router client", desc.dtype)
         }

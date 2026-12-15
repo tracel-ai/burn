@@ -42,9 +42,7 @@ An Iroh server's relays must match the client's:
 `.with_address(address)` gives each address the server listens on.
 
 An application that already runs an Iroh endpoint, for its own identity, address lookup or other
-protocols, dials from it with `IrohHost::with_endpoint`. That endpoint keeps its own settings; the
-ones Burn binds send no segmentation-offloaded (GSO) batches because of
-[iroh#4555](https://github.com/n0-computer/iroh/issues/4555).
+protocols, dials from it with `IrohHost::with_endpoint`.
 
 A device whose session ended, as when its server restarted, is replaced by a new device on the next
 connect, without its tensors. Drop every device of a server once one fails.

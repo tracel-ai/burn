@@ -139,6 +139,7 @@ impl<const N: usize> Windowing<N> {
             read: self.read(input),
             write: leading * elements(&self.output_size) * input.dtype().size() as u64,
             flops: 0,
+            fp4_flops: 0,
         }
     }
 
@@ -160,6 +161,7 @@ impl<const N: usize> Windowing<N> {
             read: self.read(input) + instrument::tensor_bytes(weight) + optional_parameter(bias),
             write: outputs * input.dtype().size() as u64,
             flops: 2 * outputs * kernel,
+            fp4_flops: 0,
         }
     }
 
@@ -200,6 +202,7 @@ pub(crate) fn transposed_convolution<const D: usize, const N: usize>(
             + optional_parameter(bias),
         write: outputs * input.dtype().size() as u64,
         flops: 2 * inputs * kernel,
+        fp4_flops: 0,
     }
 }
 
@@ -245,6 +248,7 @@ pub(crate) fn attention(query: &Tensor<4>, key: &Tensor<4>, value: &Tensor<4>) -
             + instrument::tensor_bytes(value),
         write: attention.query_rows * attention.value_width * query.dtype().size() as u64,
         flops: attention.flops(),
+        fp4_flops: 0,
     }
 }
 

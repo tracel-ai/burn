@@ -163,6 +163,7 @@ impl TextClassificationModel {
             read: inputs + (embeddings + parameters) * width,
             write: batch_size * n_classes * width,
             flops: 2 * multiply_adds,
+            fp4_flops: 0,
         }
     }
 

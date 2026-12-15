@@ -1,7 +1,12 @@
+use alloc::boxed::Box;
 use alloc::vec::Vec;
-use burn_backend::{Scalar, TensorData, ops::TransactionPrimitive};
+use burn_backend::{
+    Scalar, TensorData,
+    ops::{ReadFuture, TransactionPrimitive},
+};
 use burn_dispatch::Dispatch;
-use burn_std::{DType, ExecutionError, IndexingUpdateOp, Shape, Slice};
+use burn_std::{DType, IndexingUpdateOp, Shape, Slice};
+use core::pin::Pin;
 
 use crate::{
     Device,
@@ -488,9 +493,7 @@ pub(crate) trait BasicOps: TensorKind {
     /// For extracting the data of a tensor, users should prefer the [`Tensor::into_data`](crate::Tensor::into_data)
     /// function, which is more high-level and designed for public use.
     #[allow(clippy::wrong_self_convention)]
-    fn into_data_async(
-        tensor: BridgeTensor,
-    ) -> impl Future<Output = Result<TensorData, ExecutionError>> + Send;
+    fn into_data_async(tensor: BridgeTensor) -> Pin<Box<dyn ReadFuture<TensorData>>>;
 
     /// Creates a tensor from the given data enforcing the provided data type.
     ///

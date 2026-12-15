@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use burn_ir::BackendIr;
+use burn_ir::IrBackend;
 use iroh::{Endpoint, EndpointId, endpoint::BindOpts, protocol::Router};
 
 use super::{
@@ -106,7 +106,7 @@ pub(crate) struct IrohListener {
 impl IrohListener {
     /// Serve until `setup`'s shutdown is cancelled, the endpoint closes, or the returned future is
     /// dropped.
-    pub(crate) async fn serve<B: BackendIr>(
+    pub(crate) async fn serve<B: IrBackend>(
         self,
         setup: SessionSetup<B>,
     ) -> Result<(), ServeError> {

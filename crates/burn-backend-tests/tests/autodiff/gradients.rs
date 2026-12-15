@@ -21,3 +21,11 @@ fn should_update_tensor_when_grad_replace() {
     assert_ne!(grad_1_new.to_data(), grad_1.into_data());
     assert_eq!(grad_1_new.into_data(), grad_1_updated.into_data());
 }
+
+#[test]
+#[should_panic(expected = "Gradient must use the tensor's inner backend")]
+fn grad_replace_rejects_tracked_replacement() {
+    let tensor = TestTensor::<1>::from_data([2.0f32], &AutodiffDevice::new()).require_grad();
+    let mut grads = tensor.clone().mul(tensor.clone()).backward();
+    tensor.grad_replace(&mut grads, tensor.clone());
+}

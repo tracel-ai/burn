@@ -2,7 +2,10 @@
 
 mod common;
 
-use burn_backend::{distributed::ReduceOperation, ops::CollectiveOps};
+use burn_backend::{
+    Backend, EnvironmentError, EnvironmentId, PruneOptions, distributed::ReduceOperation,
+    ops::CollectiveOps,
+};
 use burn_dispatch::{Dispatch, DispatchDevice};
 use burn_flex::Flex;
 use burn_remote::{
@@ -17,7 +20,7 @@ use burn_std::id::ParamId;
 use burn_tensor::{
     Bool, DType, Device, DeviceType, Distribution, Int, Tensor, TensorData, Tolerance, Transaction,
     distributed::{DistributedConfig, DistributedContext},
-    quantization::ScaleDtype,
+    quantization::{BlockScale, ScaleDtype},
     remote::RemoteHost,
     server::RemoteServer,
 };
@@ -446,6 +449,90 @@ fn random_requests_keep_their_seeds_across_remote_reseeding() {
 }
 
 #[test]
+fn a_link_between_two_servers_is_timed_at_each_size_asked() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_io()
+        .build()
+        .unwrap();
+    let host_1 = serve(&rt, BackendServer::<Flex>::new(vec![Default::default()]));
+    let host_2 = serve(&rt, BackendServer::<Flex>::new(vec![Default::default()]));
+    let device_1 = Device::remote_options(&host_1).init().unwrap();
+    let device_2 = Device::remote_options(&host_2).init().unwrap();
+
+    let sizes = [1 << 20, 4096];
+
+    let peaks = device_1.measure_link(&device_2, &sizes);
+
+    assert_eq!(peaks.len(), sizes.len());
+    assert!(
+        peaks
+            .iter()
+            .all(|peak| peak.is_ok_and(|peak| peak.per_second > 0.0)),
+        "{peaks:?}"
+    );
+    let reversed = device_1.measure_link(&device_2, &[4096, 1 << 20]);
+    assert_eq!(reversed, [peaks[1], peaks[0]]);
+    // A size no server serves does not keep an uncached one from being measured.
+    let with_empty = device_1.measure_link(&device_2, &[0, 16 << 10]);
+    assert_eq!(with_empty[0], Err(burn_tensor::PeakError::Unsupported));
+    assert!(with_empty[1].is_ok(), "{with_empty:?}");
+
+    rt.shutdown_background();
+}
+
+#[test]
+fn a_remote_devices_host_link_is_timed_by_its_client() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_io()
+        .build()
+        .unwrap();
+    let host = serve(&rt, BackendServer::<Flex>::new(vec![Default::default()]));
+    let device = Device::remote_options(&host).init().unwrap();
+
+    let uploads =
+        device.measure_host_link(burn_tensor::HostTransfer::Upload, &[1 << 20, 0, u64::MAX]);
+    let downloads = device.measure_host_link(burn_tensor::HostTransfer::Download, &[4096]);
+
+    assert!(
+        uploads[0].is_ok_and(|peak| peak.per_second > 0.0),
+        "{uploads:?}"
+    );
+    assert_eq!(uploads[1], Err(burn_tensor::PeakError::Unsupported));
+    assert_eq!(uploads[2], Err(burn_tensor::PeakError::Unsupported));
+    assert!(
+        downloads[0].is_ok_and(|peak| peak.per_second > 0.0),
+        "{downloads:?}"
+    );
+
+    rt.shutdown_background();
+}
+
+#[test]
+fn a_link_within_a_server_is_its_backends_to_answer() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_io()
+        .build()
+        .unwrap();
+    let host = serve(
+        &rt,
+        BackendServer::<Flex>::new(vec![Default::default(), Default::default()]),
+    );
+    let device_0 = Device::remote_options(&host).init().unwrap();
+    let device_1 = Device::remote_options(&host)
+        .device_index(1)
+        .init()
+        .unwrap();
+
+    // Flex runs no link probe.
+    assert_eq!(
+        device_0.measure_link(&device_1, &[4096]),
+        [Err(burn_tensor::PeakError::Unsupported)]
+    );
+
+    rt.shutdown_background();
+}
+
+#[test]
 fn test_to_device_over_websocket() {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_io()
@@ -861,7 +948,7 @@ fn ddp_releases_no_device_until_every_backward_ended() {
     let _context = DistributedContext::init(devices.clone(), config);
     let param = ParamId::new();
 
-    let gradients = with_deadlock_watchdog(HANG_LIMIT, move || {
+    let gradients = with_deadlock_watchdog(CONCURRENT_LIMIT, move || {
         std::thread::scope(|scope| {
             let peers: Vec<_> = devices
                 .iter()
@@ -991,6 +1078,60 @@ fn a_backward_without_distributed_params_on_a_ddp_device_does_not_wait() {
     let gradient = lone_backward_beside_a_ddp_group(0, None);
 
     gradient.assert_eq(&TensorData::from([1.0f32, -2.0]), false);
+}
+
+/// Both directions cross the same DDP group boundary. Reusing the parameter ID in the
+/// final round also detects a gradient left queued by the outside loss.
+#[test]
+#[serial]
+fn ddp_backward_across_the_group_boundary_keeps_local_gradients() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let host = serve(&rt, BackendServer::<Flex>::new(vec![Default::default(); 3]));
+    let device = |index| {
+        Device::remote_options(&host)
+            .device_index(index)
+            .init()
+            .unwrap()
+            .autodiff()
+    };
+    let member = device(0);
+    let peer = device(1);
+    let outside = device(2);
+    let _context = DistributedContext::init(
+        vec![member.clone(), peer.clone()],
+        DistributedConfig {
+            all_reduce_op: ReduceOperation::Mean,
+        },
+    );
+
+    with_deadlock_watchdog(HANG_LIMIT, move || {
+        let param = ParamId::new();
+        let check_gradient = |source: &Device, loss_device: &Device, value: f32, expected: f32| {
+            let x = Tensor::<1>::from_floats([value], source)
+                .require_grad()
+                .set_distributed(param);
+            let loss = (x.clone() * x.clone()).to_device(loss_device);
+            let grad = x.grad(&loss.backward()).expect("parameter gradient");
+            assert_eq!(&grad.device(), source);
+            grad.into_data()
+                .assert_eq(&TensorData::from([expected]), true);
+        };
+        check_gradient(&member, &outside, 2.0, 4.0);
+        std::thread::scope(|scope| {
+            // One participating rank has only an outside parameter. Its peer reduces alone.
+            scope.spawn(|| check_gradient(&outside, &member, 3.0, 6.0));
+            check_gradient(&peer, &peer, 5.0, 10.0);
+        });
+        std::thread::scope(|scope| {
+            // Both ranks now contribute to the same parameter. The mean of 4 and 10 is 7.
+            scope.spawn(|| check_gradient(&member, &member, 2.0, 7.0));
+            check_gradient(&peer, &peer, 5.0, 7.0);
+        });
+    });
+    rt.shutdown_background();
 }
 
 /// Rounds enough for parts sent to several sessions to interleave between concurrent calls.
@@ -1155,7 +1296,7 @@ fn a_block_quantized_transpose_reads_and_moves_as_it_does_locally() {
     let host_2 = serve(&rt, BackendServer::<Flex>::new(vec![Default::default()]));
     let device_1 = Device::remote_options(&host_1).init().unwrap();
     let device_2 = Device::remote_options(&host_2).init().unwrap();
-    let scheme = int8_scheme(&device_1).per_block([32], ScaleDtype::F32);
+    let scheme = int8_scheme(&device_1).with_levels([BlockScale::per_block([32], ScaleDtype::F32)]);
 
     let expected = Tensor::<2>::from_data(wire_floats(), &Device::flex())
         .quantize_dynamic(&scheme)
@@ -1206,6 +1347,64 @@ fn a_device_query_is_answered_by_its_handler() {
     let doubled = Tensor::<1>::from_floats([1.0, 2.0], &device) * 2.0;
     assert_eq!(doubled.try_into_vec_as::<f32>().unwrap(), vec![2.0, 4.0]);
 
+    rt.shutdown_background();
+}
+
+/// A prune is answered by the server's backend: one that keeps no environment
+/// says so in its own words, which only the round trip to it can carry back.
+#[test]
+fn a_prune_is_answered_by_the_servers_backend() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_io()
+        .build()
+        .unwrap();
+    let host = serve(&rt, BackendServer::<Flex>::new(vec![Default::default()]));
+    let device = Device::remote_options(&host).init().unwrap();
+    let id = EnvironmentId {
+        storage: 0,
+        name: "pruned".into(),
+        location: String::new(),
+    };
+
+    let answer =
+        Dispatch::environment_prune(device.as_dispatch(), id.clone(), PruneOptions::default());
+
+    // The server's backend's answer, not the client's own default.
+    let backends_own =
+        <Flex as Backend>::environment_prune(&Default::default(), id, PruneOptions::default());
+    assert_eq!(format!("{answer:?}"), format!("{backends_own:?}"));
+    assert!(
+        matches!(answer, Err(EnvironmentError::Unsupported { .. })),
+        "{answer:?}"
+    );
+    rt.shutdown_background();
+}
+
+/// A summary is answered by the server's backend, as a prune is: one that
+/// keeps no environment says so in its own words.
+#[test]
+fn a_summary_is_answered_by_the_servers_backend() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_io()
+        .build()
+        .unwrap();
+    let host = serve(&rt, BackendServer::<Flex>::new(vec![Default::default()]));
+    let device = Device::remote_options(&host).init().unwrap();
+    let id = EnvironmentId {
+        storage: 0,
+        name: "counted".into(),
+        location: String::new(),
+    };
+
+    let answer = Dispatch::environment_summary(device.as_dispatch(), id.clone());
+
+    // The server's backend's answer, not the client's own default.
+    let backends_own = <Flex as Backend>::environment_summary(&Default::default(), id);
+    assert_eq!(format!("{answer:?}"), format!("{backends_own:?}"));
+    assert!(
+        matches!(answer, Err(EnvironmentError::Unsupported { .. })),
+        "{answer:?}"
+    );
     rt.shutdown_background();
 }
 

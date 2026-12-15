@@ -8,6 +8,7 @@
 
 Use these through `burn`, which re-exports them; this crate is not meant to be a direct dependency.
 
+- `#[derive(IrBackend)]`, re-exported by `burn-ir`, stores native tensor primitives in typed IR handles.
 - `#[derive(Module)]` implements `Module` for a struct or enum of modules, parameters and constants.
   `#[module(skip)]` excludes a field.
 - `#[derive(Config)]` makes a struct a serializable configuration with a generated `new`
