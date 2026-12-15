@@ -87,6 +87,10 @@ runs the `burn-cubecl` unit tests, including autotuning. The other build runs th
 `burn-cubecl-fusion` unit tests. Both crates enable CubeCL's test runtime, and the standalone tests
 leave fusion disabled on the backend.
 
+CUDA and WGPU use `cargo xtask-llvm` to install LLVM while building `xtask`. Otherwise the
+installer creates a file that Cargo watches during the first test build, forcing the second
+build to recompile CubeCL and CubeK. Vulkan does not need LLVM.
+
 Use the `ci:test-gpu` label to request the same suites on a pull request. These PR runs use the
 first viable candidate on a cache miss (`CUBECL_AUTOTUNE_RACE=0`) and continue after test failures.
 
@@ -99,7 +103,7 @@ To reproduce the scheduled behavior locally, give `BURN_TEST_ENVIRONMENT` a fres
 machine, run
 
 ```sh
-BURN_TEST_ENVIRONMENT=local-$(date +%s) cargo xtask test --release --ci gcp-cuda-runner --keep-going
+BURN_TEST_ENVIRONMENT=local-$(date +%s) cargo xtask-llvm test --release --ci gcp-cuda-runner --keep-going
 ```
 
 Coverage is collected by the three Linux test shards on pushes to `main`; PR tests run without

@@ -12718,6 +12718,7 @@ dependencies = [
  "log",
  "regex",
  "strum 0.28.0",
+ "tracel-llvm-bundler",
  "tracel-xtask",
 ]
 
