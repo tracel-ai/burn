@@ -58,7 +58,7 @@ Linux and Windows standard tests use four shards:
 | --- | --- |
 | `backends` | Flex backend and extension tests, CPU transfer integration tests, dispatch and router unit tests, and Flex FFT kernels |
 | `crates` | Workspace tests with Flex, backend-free feature checks, and graph capture tests |
-| `crates-features` | Dataset features, vision and training features, and remote FFT tests on Linux |
+| `crates-features` | Dataset features, vision and training features, and remote FFT and boolean transfer tests on Linux |
 | `examples` | Compilation checks for the example packages |
 
 Run a shard from the repository root, for example:
@@ -76,8 +76,26 @@ The previous-Rust Linux job checks workspace and opt-in feature compatibility, t
 no-std target configurations. Stable Rust runs the no-std builds and execution tests separately.
 The macOS and GPU suites keep their existing optimized profiles.
 
-The GCP CUDA, Vulkan, and WGPU suites run nightly on `main`. Use the `ci:test-gpu` label to
-request the same suites on a pull request.
+CUDA, Vulkan, and WGPU run nightly on `main`. Each job runs the backend, linear algebra, and
+signal tests twice, once per fusion mode. WGPU also runs CPU/WGSL boolean transfers in both modes.
+The `ci:test-gpu` label requests the same suites on a PR. Both nightly and PR runs set
+`CUBECL_AUTOTUNE_RACE=0` to test the first viable ranked candidate without benchmarking alternatives.
+Dispatch the GPU workflow without a PR number to run with normal autotuning.
+
+Keep CubeCL and CubeK features aligned across the two builds so Cargo can reuse their artifacts.
+The fused build includes `burn-cubecl` unit tests. The other includes `burn-cubecl-fusion` unit
+tests, which enable the same CubeCL test runtime while leaving backend fusion off.
+
+Scheduled GPU and Metal jobs share a fresh CubeCL environment across binaries for each run attempt,
+backend, and fusion mode. This reuses matching autotune results, throughput measurements, and CUDA
+kernel artifacts. The gather tuning and execution mode tests bypass the autotune cache.
+
+To reproduce a nightly CUDA run locally, use a fresh environment prefix.
+
+```sh
+CUBECL_AUTOTUNE_RACE=0 BURN_TEST_ENVIRONMENT=local-$(date +%s) \
+  cargo xtask test --release --ci gcp-cuda-runner --keep-going
+```
 
 Coverage is collected by the three Linux test shards on pushes to `main`; PR tests run without
 instrumentation. Each shard must produce a report containing workspace crate sources before it
