@@ -10,12 +10,12 @@ use burn_backend::{
     DType, ExecutionError, FloatDType, TensorData, TensorMetadata,
     ops::{IntTensorOps, QTensorOps},
     quantization::{
-        BlockExtent, BlockLayout, BlockSize, QuantScheme, QuantizationParametersPrimitive,
-        QuantizedBytes, ScaleDtype, coarser_shape, params_shape, scale_to_dtype,
+        BlockLayout, BlockSize, QuantScheme, QuantizationParametersPrimitive, QuantizedBytes,
+        ScaleDtype, coarser_shape, params_shape, scale_to_dtype,
     },
     tensor::{Device, FloatTensor, IntTensor, QuantizedTensor},
 };
-use burn_std::{Bytes, Shape, Slice, bf16, f16};
+use burn_std::{Bytes, Shape, Slice, SmallVec, bf16, f16};
 
 use super::float_storage_as_f32;
 use crate::{
@@ -193,24 +193,7 @@ impl QTensorOps<Flex> for Flex {
     }
 
     fn q_reshape(tensor: QuantizedTensor<Flex>, shape: Shape) -> QuantizedTensor<Flex> {
-        let current = tensor.tensor.layout().shape();
-        if current == &shape {
-            return tensor;
-        }
-        let mut scheme = tensor.scheme;
-        scheme.reshape_packing_dim(shape.num_dims());
-        if scheme
-            .levels()
-            .all(|level| preserves_blocks(current, &shape, level.size))
-        {
-            return FlexQTensor::new(
-                tensor.tensor.reshape(shape),
-                scheme,
-                tensor.scales,
-                tensor.coarser,
-            );
-        }
-        block_safe_layout_op(tensor, scheme, |t| t.reshape(shape))
+        reshape(tensor, shape)
     }
 
     async fn q_into_data(tensor: QuantizedTensor<Flex>) -> Result<TensorData, ExecutionError> {
@@ -458,28 +441,61 @@ fn permute_scales(scales: Vec<f32>, grid: Shape, axes: &[usize]) -> Vec<f32> {
         .collect()
 }
 
-/// A reshape can regroup whole blocks along the first axis that changes from the
-/// right, provided no block spans multiple positions on an outer axis.
+fn reshape(tensor: FlexQTensor, shape: Shape) -> FlexQTensor {
+    let current = tensor.tensor.layout().shape();
+    if current == &shape {
+        return tensor;
+    }
+    let mut scheme = tensor.scheme;
+    scheme.reshape_packing_dim(shape.num_dims());
+    if scheme
+        .levels()
+        .all(|level| preserves_blocks(current, &shape, level.size))
+    {
+        return FlexQTensor::new(
+            tensor.tensor.reshape(shape),
+            scheme,
+            tensor.scales,
+            tensor.coarser,
+        );
+    }
+    block_safe_layout_op(tensor, scheme, |t| t.reshape(shape))
+}
+
+/// The shapes must have the same element count. Reuse scales only if each flat
+/// index still selects the same block in the row-major grid.
 fn preserves_blocks(from: &Shape, to: &Shape, block: BlockSize) -> bool {
     if block == BlockSize::TENSOR {
         return true;
     }
+    if from.contains(&0) {
+        // An empty row still has a scale, even though it has no values.
+        let count = |shape: &Shape| block.num_blocks(shape).into_iter().product::<usize>();
+        return count(from) == count(to);
+    }
+    block_axes(from, &block) == block_axes(to, &block)
+}
 
-    let mut extents = block
-        .extents_in_rank(from.num_dims().max(to.num_dims()))
-        .rev();
-    for (&old, &new) in from.iter().rev().zip(to.iter().rev()) {
-        let extent = extents.next().unwrap();
-        if old != new {
-            let width = extent.values_of_axis(old);
-            return width == extent.values_of_axis(new)
-                && old.is_multiple_of(width)
-                && new.is_multiple_of(width)
-                && extents.all(|outer| outer == BlockExtent::VALUE);
+/// Reduce a nonempty shape to (axis length, block width) pairs. Adjacent axes
+/// flatten together when the inner axis shares one scale, or when each outer
+/// position starts a new block and the inner axis ends on a block boundary.
+fn block_axes(shape: &Shape, block: &BlockSize) -> SmallVec<[(usize, usize); 5]> {
+    let mut axes = SmallVec::new();
+    for (&len, extent) in shape
+        .iter()
+        .zip(block.extents_in_rank(shape.num_dims()))
+        .filter(|&(&len, _)| len > 1)
+    {
+        let width = extent.values_of_axis(len).min(len);
+        if let Some((outer_len, outer_width)) = axes.last_mut()
+            && (width == len || (*outer_width == 1 && len.is_multiple_of(width)))
+        {
+            (*outer_len, *outer_width) = (*outer_len * len, *outer_width * width);
+        } else {
+            axes.push((len, width));
         }
     }
-    // Only leading singleton dimensions were added or removed.
-    true
+    axes
 }
 
 /// Apply a layout operation to a quantized tensor, which takes `scheme`, already rewritten by the
@@ -613,6 +629,56 @@ mod tests {
             assert_eq!(reshaped.shape(), shape);
             assert_eq!(data_of(reshaped).as_bytes(), data.as_bytes());
         }
+    }
+
+    #[test]
+    fn reshape_rebuilds_scales_when_the_number_of_empty_rows_changes() {
+        let scheme = QuantScheme::new(QuantValue::Q8S, QuantStore::Native)
+            .with_levels([BlockScale::per_block(BlockSize::ROW, ScaleDtype::F32)]);
+        let data = TensorData::quantized(Vec::<i8>::new(), [2, 0], scheme, &[1., 2.], None);
+        let tensor = Flex::q_from_data(data, &Default::default());
+
+        let reshaped = Flex::q_reshape(tensor, Shape::new([3, 0]));
+
+        let reloaded = Flex::q_from_data(data_of(reshaped), &Default::default());
+        assert_eq!(reloaded.scales.len(), 3);
+    }
+
+    #[test]
+    fn reshape_preserves_blocks_spanning_an_unchanged_outer_axis() {
+        let scheme = packed_q4().with_levels([BlockScale::per_block([2, 1, 8], ScaleDtype::F32)]);
+        let mut codes = vec![0i8; 32];
+        codes[0] = 2;
+        codes[1] = 3;
+        codes[8] = 1;
+        let data = TensorData::quantized(codes, [2, 2, 8], scheme, &[1., 4.], None);
+        let tensor = Flex::q_from_data(data.clone(), &Default::default());
+
+        let reshaped = Flex::q_reshape(tensor, Shape::new([2, 1, 16]));
+
+        assert_eq!(data_of(reshaped).as_bytes(), data.as_bytes());
+    }
+
+    #[test]
+    fn reshape_regroups_rectangular_blocks_even_when_their_count_is_unchanged() {
+        let scheme = QuantScheme::new(QuantValue::Q8S, QuantStore::Native)
+            .with_levels([BlockScale::per_block([2, 2], ScaleDtype::F32)]);
+        let data = TensorData::quantized(
+            vec![126i8, 0, 127, 0, 127, 0, 0, 0],
+            [2, 4],
+            scheme,
+            &[1., 2.],
+            None,
+        );
+        let tensor = Flex::q_from_data(data, &Default::default());
+
+        let reshaped = Flex::q_reshape(tensor, Shape::new([4, 2]));
+
+        let result = Flex::dequantize(reshaped, FloatDType::F32);
+        assert_eq!(
+            result.storage::<f32>(),
+            &[126., 0., 254., 0., 127., 0., 0., 0.]
+        );
     }
 
     #[test]
