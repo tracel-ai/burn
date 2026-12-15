@@ -156,25 +156,21 @@ impl Reparameterizer for Lora {
     }
 }
 
-/// A [`Reparameterizer`] implementing QLoRA: it quantizes the (frozen) base weights and
-/// attaches full-precision trainable LoRA adapters to 2-D weights.
+/// A [`Reparameterizer`] that implements QLoRA.
 ///
-/// It is applied via [`Module::apply_qlora`](crate::module::Module::apply_qlora).
-///
-/// The quantized base is kept at rest in its low-bit representation; the adapter contribution is
-/// added on top during the forward pass (the base is dequantized on the fly when composed).
+/// [`Module::apply_qlora`](crate::module::Module::apply_qlora) stores the frozen base weights
+/// in quantized form and attaches LoRA adapters to 2-D weights. Only the adapter factors are trained.
 /// Module-owned control flags are left unchanged, as with [`Lora`].
 ///
 /// # Memory limitations
 ///
-/// QLoRA reduces stored base-weight memory and trains only the adapter factors. `burn_nn::Linear`
-/// applies the adapter in factored form, `x @ base + scale * ((x @ a) @ b)`, so the packed base
-/// stays inside the matmul and only rank-sized intermediates are added. Code that reads the
-/// effective weight through [`Param::val`] instead composes a dense
-/// `dequantize(base) + scale * (a @ b)`: for a projection whose input requires gradients, autodiff
-/// retains that dense weight for backward and computes a full weight-shaped gradient before
-/// propagating into the factors, so peak training memory can be much higher than the packed
-/// weights and adapters suggest.
+/// `burn_nn::Linear` computes `x @ base + scale * ((x @ a) @ b)`, avoiding a weight-sized
+/// adapter update and its gradient. It passes the packed base to quantized matmul. Depending
+/// on the backend and fusion, the projection may still allocate a dequantized base or an
+/// output-sized adapter result.
+///
+/// Layers that read the weight through [`Param::val`] compose a dense effective weight.
+/// Autodiff may retain it for backward and compute a full weight-shaped gradient.
 ///
 /// [`Module::valid`](crate::module::Module::valid) preserves the packed base and adapters.
 /// Explicitly calling [`Module::materialize`](crate::module::Module::materialize) merges them

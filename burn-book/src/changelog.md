@@ -748,10 +748,9 @@ features) to keep using them. ([#6327](https://github.com/tracel-ai/burn/pull/63
 
 #### LoRA on linear layers
 
-`Linear` applies a LoRA or QLoRA adapter as `x @ base + scale * ((x @ a) @ b)` instead of composing
-the dense weight `base + scale * (a @ b)` on every forward pass. Training no longer holds a
-weight-sized delta and gradient per adapted projection, and a QLoRA base stays packed inside
-`linear`. Outputs and adapter gradients are unchanged up to float rounding.
+`Linear` applies LoRA and QLoRA adapters as `x @ base + scale * ((x @ a) @ b)`, avoiding the
+weight-sized adapter update and its gradient. QLoRA passes the packed base to quantized matmul.
+The new multiplication order can change rounding and overflow in low precision.
 ([#6465](https://github.com/tracel-ai/burn/pull/6465))
 
 #### Module derivation
