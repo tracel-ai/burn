@@ -595,31 +595,31 @@ fn should_round_trip_packed_along_the_first_axis_through_bytes() {
     direct.assert_approx_eq(&input.into_data(), Tolerance::<f32>::rel_abs(1e-1, 1e-1));
 }
 
-fn per_block_32_scheme(device: &Device) -> QuantScheme {
-    device
-        .settings()
-        .quantization
-        .scheme
-        .with_value(QuantValue::Q8S)
-        .with_levels([BlockScale::per_block([32], ScaleDtype::F32)])
-}
-
 #[test]
-fn should_reshape_per_block_along_block_boundaries() {
-    let device = Default::default();
-    let tensor = TestTensorInt::arange(0..64, &device)
-        .float()
-        .div_scalar(64.);
-    let expected = tensor.clone().reshape([2, 32]).into_data();
+fn should_preserve_codes_and_scales_when_reshaping_whole_blocks() {
+    let device = Device::default();
+    let scheme = QuantScheme::new(QuantValue::Q4S, QuantStore::PackedU32(0))
+        .with_levels([BlockScale::per_block([8], ScaleDtype::F32)]);
+    if !device.supports_dtype(DType::QFloat(scheme)) {
+        return;
+    }
 
-    let output = tensor
-        .quantize_dynamic(&per_block_32_scheme(&device))
-        .reshape([2, 32]);
+    // Use scales that recalibration would change.
+    let data = TensorData::quantized(
+        vec![2i8, 3, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0],
+        [2, 8],
+        scheme,
+        &[1., 4.],
+        None,
+    );
+    let tensor = TestTensor::<2>::from_data(data.clone(), &device);
 
-    output
-        .dequantize()
-        .into_data()
-        .assert_approx_eq::<FloatElem>(&expected, Tolerance::rel_abs(2e-2, 1e-2));
+    let expanded = tensor.unsqueeze::<2>().unsqueeze::<3>();
+    assert_eq!(expanded.dims(), [1, 2, 8]);
+    let flat = expanded.reshape([16]).into_data();
+    assert_eq!(flat.shape().as_slice(), &[16]);
+    assert_eq!(flat.dtype(), DType::QFloat(scheme));
+    assert_eq!(flat.as_bytes(), data.as_bytes());
 }
 
 // A single [32] block cannot tile [2, 16]: it would have to span both rows.
@@ -630,10 +630,16 @@ fn should_panic_when_reshape_splits_a_block_across_rows() {
     let tensor = TestTensorInt::arange(0..32, &device)
         .float()
         .div_scalar(32.);
+    let scheme = device
+        .settings()
+        .quantization
+        .scheme
+        .with_value(QuantValue::Q8S)
+        .with_levels([BlockScale::per_block([32], ScaleDtype::F32)]);
 
     // Read back so a lazy backend executes the reshape.
     let _ = tensor
-        .quantize_dynamic(&per_block_32_scheme(&device))
+        .quantize_dynamic(&scheme)
         .reshape([2, 16])
         .dequantize()
         .into_data();

@@ -414,6 +414,7 @@ mod tests {
             ScoreScale::Standard,
             None,
             false,
+            false,
             QueryLayout::Dense {
                 dimension: QueryDimension::new(seq, visibility),
             },

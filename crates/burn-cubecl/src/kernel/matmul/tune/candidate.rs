@@ -1,7 +1,7 @@
 //! The candidate the many-rows and few-rows autotunes race a float routine as
 //! ([`MatmulTuneCandidate`]).
 
-use super::base::{MatmulProduct, MatmulTuneCall};
+use super::base::{MatmulProduct, MatmulTuneCall, tensors_for_setting};
 use crate::tune::{Arithmetic, CandidatePriority, Predictor, TuneCandidate};
 use cubek::matmul::kernels::{
     CandidateGroup, MatmulCandidate, MatmulKey, MatmulPrepared, MatmulRoutine,
@@ -51,7 +51,8 @@ where
     where
         R: MatmulRoutine<M, SM>,
     {
-        let tensors = call.tensors(R::ROWS_KIND).map_err(|why| why.to_string())?;
+        let tensors = tensors_for_setting(&call, R::ROWS_KIND, self.settings.into())
+            .map_err(|why| why.to_string())?;
         self.candidate
             .launch(&tensors)
             .map_err(|why| why.to_string())?;
