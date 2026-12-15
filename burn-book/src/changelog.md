@@ -974,7 +974,8 @@ data from codes and scales already in their stored encoding, without decoding th
   `DataError` needs an arm for it.
 
 - On Flex, `transpose`, `swap_dims` and `permute` now preserve the original values and scales
-  of block-quantized tensors. `quantize` and `quantize_dynamic` also use both scales when
+  of block-quantized tensors. `reshape` preserves them when adding or removing leading singleton
+  dimensions or regrouping whole blocks. `quantize` and `quantize_dynamic` use both scales when
   both levels cover the whole tensor.
 
 - Autodiff keeps frozen quantized weights packed between forward and backward for mixed

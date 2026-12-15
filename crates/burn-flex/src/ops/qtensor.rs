@@ -10,8 +10,8 @@ use burn_backend::{
     DType, ExecutionError, FloatDType, TensorData, TensorMetadata,
     ops::{IntTensorOps, QTensorOps},
     quantization::{
-        BlockLayout, BlockSize, QuantScheme, QuantizationParametersPrimitive, QuantizedBytes,
-        ScaleDtype, coarser_shape, params_shape, scale_to_dtype,
+        BlockExtent, BlockLayout, BlockSize, QuantScheme, QuantizationParametersPrimitive,
+        QuantizedBytes, ScaleDtype, coarser_shape, params_shape, scale_to_dtype,
     },
     tensor::{Device, FloatTensor, IntTensor, QuantizedTensor},
 };
@@ -193,8 +193,23 @@ impl QTensorOps<Flex> for Flex {
     }
 
     fn q_reshape(tensor: QuantizedTensor<Flex>, shape: Shape) -> QuantizedTensor<Flex> {
+        let current = tensor.tensor.layout().shape();
+        if current == &shape {
+            return tensor;
+        }
         let mut scheme = tensor.scheme;
         scheme.reshape_packing_dim(shape.num_dims());
+        if scheme
+            .levels()
+            .all(|level| preserves_blocks(current, &shape, level.size))
+        {
+            return FlexQTensor::new(
+                tensor.tensor.reshape(shape),
+                scheme,
+                tensor.scales,
+                tensor.coarser,
+            );
+        }
         block_safe_layout_op(tensor, scheme, |t| t.reshape(shape))
     }
 
@@ -443,6 +458,30 @@ fn permute_scales(scales: Vec<f32>, grid: Shape, axes: &[usize]) -> Vec<f32> {
         .collect()
 }
 
+/// A reshape can regroup whole blocks along the first axis that changes from the
+/// right, provided no block spans multiple positions on an outer axis.
+fn preserves_blocks(from: &Shape, to: &Shape, block: BlockSize) -> bool {
+    if block == BlockSize::TENSOR {
+        return true;
+    }
+
+    let mut extents = block
+        .extents_in_rank(from.num_dims().max(to.num_dims()))
+        .rev();
+    for (&old, &new) in from.iter().rev().zip(to.iter().rev()) {
+        let extent = extents.next().unwrap();
+        if old != new {
+            let width = extent.values_of_axis(old);
+            return width == extent.values_of_axis(new)
+                && old.is_multiple_of(width)
+                && new.is_multiple_of(width)
+                && extents.all(|outer| outer == BlockExtent::VALUE);
+        }
+    }
+    // Only leading singleton dimensions were added or removed.
+    true
+}
+
 /// Apply a layout operation to a quantized tensor, which takes `scheme`, already rewritten by the
 /// caller to follow the move as every other backend does. A block-quantized tensor is dequantized,
 /// moved and requantized, since its blocks would no longer line up with its scales.
@@ -555,6 +594,49 @@ mod tests {
                 "{scheme:?}"
             );
         }
+    }
+
+    #[test]
+    fn reshape_preserves_explicit_block_scales() {
+        // Recalibrating the first block changes the scale from 1 to 3/7.
+        let data = TensorData::quantized(
+            vec![2i8, 3, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0],
+            [2, 8],
+            packed_q4(),
+            &[1., 4.],
+            None,
+        );
+        let tensor = Flex::q_from_data(data.clone(), &Default::default());
+
+        for shape in [Shape::new([2, 8]), Shape::new([1, 2, 8]), Shape::new([16])] {
+            let reshaped = Flex::q_reshape(tensor.clone(), shape.clone());
+            assert_eq!(reshaped.shape(), shape);
+            assert_eq!(data_of(reshaped).as_bytes(), data.as_bytes());
+        }
+    }
+
+    #[test]
+    fn reshape_regroups_row_scales_even_when_inner_blocks_still_fit() {
+        let scheme = QuantScheme::new(QuantValue::Q8S, QuantStore::Native).with_levels([
+            BlockScale::per_block([2], ScaleDtype::F32),
+            BlockScale::per_block(BlockSize::ROW, ScaleDtype::F32),
+        ]);
+        let data = TensorData::quantized(
+            vec![1i8, 127, 2, 127, 3, 127, 4, 127],
+            [2, 4],
+            scheme,
+            &[1., 2., 3., 4.],
+            Some(&[2., 5.]),
+        );
+        let tensor = Flex::q_from_data(data, &Default::default());
+
+        let reshaped = Flex::q_reshape(tensor, Shape::new([4, 2]));
+
+        let result = Flex::dequantize(reshaped, FloatDType::F32);
+        assert_eq!(
+            result.storage::<f32>(),
+            &[2., 254., 8., 508., 45., 1905., 80., 2540.]
+        );
     }
 
     #[test]
