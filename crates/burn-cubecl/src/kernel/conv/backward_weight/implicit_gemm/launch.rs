@@ -35,48 +35,6 @@ pub(crate) fn wgrad_gemm_simple_sync<const N: usize>(
     )
 }
 
-pub(crate) fn wgrad_gemm_simple_async<const N: usize>(
-    input: CubeTensor,
-    out_grad: CubeTensor,
-    weight_shape: Shape,
-    options: ConvOptions<N>,
-    tile_kind: AcceleratedTileKind,
-) -> Result<CubeTensor, ConvSetupError> {
-    let algorithm = match tile_kind {
-        AcceleratedTileKind::Cmma => ConvAlgorithm::SimpleAsyncCyclic,
-        AcceleratedTileKind::Mma => ConvAlgorithm::SimpleAsyncStrided,
-    };
-    launch_backwards_weight::<N>(
-        &Strategy::Inferred {
-            algorithm,
-            tile_kind,
-        },
-        input,
-        out_grad,
-        weight_shape,
-        options,
-    )
-}
-
-pub(crate) fn wgrad_gemm_simple_tma<const N: usize>(
-    input: CubeTensor,
-    out_grad: CubeTensor,
-    weight_shape: Shape,
-    options: ConvOptions<N>,
-    tile_kind: AcceleratedTileKind,
-) -> Result<CubeTensor, ConvSetupError> {
-    launch_backwards_weight::<N>(
-        &Strategy::Inferred {
-            algorithm: ConvAlgorithm::SimpleAsyncTma,
-            tile_kind,
-        },
-        input,
-        out_grad,
-        weight_shape,
-        options,
-    )
-}
-
 /// Perform a convolution backwards weight pass using the implicit GEMM (im2col) algorithm, using
 /// cubecl tiling matmul components.
 ///
