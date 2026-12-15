@@ -1,32 +1,21 @@
 //! Choosing an attention's routine by measurement, in one of two autotunes: a call of many query
 //! positions, and a call of one.
-//!
-//! The routines serve GQA natively, each key head read once per box. They attend the first
-//! `len` positions of a cache with the queries bottom-right aligned, so a call is raced at the
-//! depth its caller states ([`AttentionKey`]), never at how many positions a cache holds.
 
+use super::super::ArrivalCounterReserver;
 use crate::tune::{
     Arithmetic, Autotune, CandidatePriority, Ceiling, GroupPriority, Predictor, Roofline,
     TuneCandidate,
 };
-use cubecl::std::tensor::TensorHandle;
+use alloc::{vec, vec::Vec};
 use cubecl::throughput::MemoryAccess;
 use cubecl::tune::{LocalTuner, Tunable, TunableSet, local_tuner};
 use cubecl::{CubeTuneId, Device};
-use cubek::attention::kernels::plan::{AttentionCall, AttentionPlan};
-use cubek::attention::kernels::select::problem::QueryPositions;
-use cubek::attention::kernels::{
-    AttentionBlueprint, AttentionKey, AttentionLaunch, AttentionRoutine, AttentionRoutineCandidate,
-    AttentionRoutinePrepared, AttentionRoutineProblem, AttentionTuneInputs,
-    CubeShuffleAttentionRoutine, CubeStagedAttentionRoutine, DirectAttention,
-    HypercubeFragmentPartialAttentionRoutine, HypercubeLastArrivalShuffleAttentionRoutine,
-    HypercubeShufflePartialAttentionRoutine, HypercubeStreamFragmentAttentionRoutine,
-    PartialAttentionRoutine, UnitAttentionRoutine,
+use cubek::attention::{
+    Attention, AttentionCandidate, AttentionKernel, AttentionKey, AttentionPrepared, AttentionRace,
+    AttentionRoutineSettings, AttentionStrategy, AttentionTensors, AttentionWorkspace,
+    AttentionWorkspaceBytes,
 };
-use cubek::microkernel::attention::AttentionMicrokernel;
-use cubek::std::Hardware;
-use cubek::std::plan::Fastest;
-use cubek::std::routine::Routine;
+use cubek::std::tensor::PlainTensor;
 
 /// The priority each autotune's routines ship at: a caller's to set, as in the matmul family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,38 +27,17 @@ pub struct AttentionAutotuneGroups {
 }
 
 impl AttentionAutotuneGroups {
-    /// The priority of the autotune of calls of `positions` query positions.
-    pub fn of(self, positions: QueryPositions) -> GroupPriority {
-        match positions {
-            QueryPositions::One => self.decode,
-            QueryPositions::Many => self.prefill,
+    /// Selects the group priority for `race`.
+    ///
+    /// # Guarantees
+    ///
+    /// Returns `self.decode` for [`AttentionRace::OneQuery`] and `self.prefill` for
+    /// [`AttentionRace::ManyQueries`].
+    pub fn of(self, race: AttentionRace) -> GroupPriority {
+        match race {
+            AttentionRace::OneQuery => self.decode,
+            AttentionRace::ManyQueries => self.prefill,
         }
-    }
-
-    /// The autotune of calls of `positions` query positions as a plan, its routines' group at the
-    /// priority [`of`](Self::of) gives `positions`: the decode autotune at one position, the
-    /// prefill one at many. What a caller of cubek's
-    /// [`select`](cubek::attention::kernels::select::selector::select) hands it as the measured
-    /// choice. It measures a float call; a packed cache is rebuilt before it.
-    pub fn fastest(self, positions: QueryPositions) -> AttentionPlan {
-        let routines = self.of(positions);
-        let autotune = match positions {
-            QueryPositions::One => "decode",
-            QueryPositions::Many => "prefill",
-        };
-        Box::new(Fastest::new(
-            autotune,
-            move |call: &AttentionCall| match call {
-                AttentionCall::Float(float) => {
-                    launch_tuned(positions, &float.device, float.inputs.clone(), routines)
-                }
-                AttentionCall::Packed(_) => {
-                    unreachable!(
-                        "an autotune is planned over a float call, the packed cache rebuilt first"
-                    )
-                }
-            },
-        ))
     }
 }
 
@@ -82,332 +50,321 @@ impl Default for AttentionAutotuneGroups {
     }
 }
 
-/// The attention of `query` over `key` and `value`, `[b, q, h, dv]`, through whichever routine
-/// and setting measures fastest for this problem on `device`: among the routines that serve many
-/// query positions, or those that serve one, as `positions` says. `routines` is the priority of
-/// the routines' group; under it sits the unit routine's lead, which serves any problem on any
-/// device.
-pub(crate) fn launch_tuned(
-    positions: QueryPositions,
+/// Runs forward attention through the fastest measured routine for each race on a device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AttentionAutotune {
+    groups: AttentionAutotuneGroups,
+}
+
+impl AttentionAutotune {
+    /// Configures forward attention autotuning with `groups`.
+    pub fn new(groups: AttentionAutotuneGroups) -> Self {
+        Self { groups }
+    }
+
+    /// Writes the attention of `tensors` through the fastest measured routine on `device`.
+    ///
+    /// # Assumptions
+    ///
+    /// `device` matches `tensors.client()`.
+    /// The KV cache uses float tensors.
+    /// `tensors.problem()` has non-zero batch, query, head, and value extents, and
+    /// `depth.min(key_count) <= u32::MAX`.
+    /// Every operand element type is supported by `device` for arithmetic and buffer usage.
+    /// The output and optional logsumexp buffers are disjoint from each other and from all inputs.
+    /// Any attached workspace satisfies the [`AttentionWorkspace`] assumptions.
+    ///
+    /// # Guarantees
+    ///
+    /// Measures on `device` when no winner is settled for the call's race and writes the output,
+    /// and logsumexp when bound, into `tensors`' caller-allocated buffers.
+    ///
+    /// # Panics
+    ///
+    /// Panics for packed KV caches (use CubeK's [`AttentionStrategy::Heuristic`] for them), zero
+    /// problem extents, or operand element types unsupported by `device`.
+    pub fn execute(&self, device: &Device, tensors: AttentionTensors, depth: usize) {
+        launch_tuned_race(self.groups, device, tensors, depth);
+    }
+}
+
+static PREFILL_TUNER: LocalTuner<AttentionKey, CubeTuneId> = local_tuner!("prefill");
+static DECODE_TUNER: LocalTuner<AttentionKey, CubeTuneId> = local_tuner!("decode");
+
+fn launch_tuned_race(
+    groups: AttentionAutotuneGroups,
     device: &Device,
-    inputs: AttentionTuneInputs,
-    routines: GroupPriority,
-) -> TensorHandle {
-    let client = inputs.client().clone();
+    tensors: AttentionTensors,
+    depth_count: usize,
+) {
+    let race = AttentionRace::from_problem(tensors.problem());
+    let client = tensors.client().clone();
     let id = CubeTuneId::new(&client, device);
     let predictor = Predictor::on_device(&client);
-    match positions {
-        QueryPositions::Many => {
-            // Named rather than `module_path!()`, so the cached winners stay this autotune's
-            // wherever the code lives; a cached winner is an index into the candidate list.
-            static TUNER: LocalTuner<AttentionKey, CubeTuneId> = local_tuner!("prefill");
-            let tunables = TUNER.init(&id, move || many_queries(&predictor, routines));
-            TUNER.execute(&id, &client, tunables, inputs.clone());
-        }
-        QueryPositions::One => {
-            static TUNER: LocalTuner<AttentionKey, CubeTuneId> = local_tuner!("decode");
-            let tunables = TUNER.init(&id, move || one_query(&predictor, routines));
-            TUNER.execute(&id, &client, tunables, inputs.clone());
-        }
+    let routines = groups.of(race);
+    let inputs = AttentionTuneInputs {
+        tensors,
+        device: device.clone(),
+        depth_count,
+        keep_arrivals: race == AttentionRace::OneQuery,
+    };
+    let tuner = match race {
+        AttentionRace::ManyQueries => &PREFILL_TUNER,
+        AttentionRace::OneQuery => &DECODE_TUNER,
+    };
+    let tunables = tuner.init(&id, move || tunables(race, &predictor, routines));
+    tuner.execute(&id, &client, tunables, inputs);
+}
+
+#[derive(Clone)]
+struct AttentionTuneInputs {
+    pub tensors: AttentionTensors,
+    pub device: Device,
+    pub depth_count: usize,
+    pub keep_arrivals: bool,
+}
+
+impl AttentionTuneInputs {
+    fn key(&self) -> AttentionKey {
+        let mut key = self
+            .tensors
+            .key_at_depth(self.depth_count)
+            .expect("Burn tunes attention over a float cache");
+        // A candidate can request workspace when it launches.
+        key.has_workspace = true;
+        key
     }
-    inputs.tensors().clone().into_out()
+
+    fn depth_read(&self) -> usize {
+        self.depth_count.min(self.tensors.problem().key_count)
+    }
 }
 
-type AttentionAutotune = Autotune<AttentionKey, AttentionTuneInputs, ()>;
-
-/// The call's inputs as its candidates are measured on: every sequence attending the depth its key
-/// holds, not the few keys a bucket's first call may have cached, over which the candidates tie
-/// where the bucket's depth tells them apart.
-fn raced_at_depth(_key: &AttentionKey, inputs: &AttentionTuneInputs) -> AttentionTuneInputs {
-    inputs.raced_at_depth()
+fn attach_workspace(
+    inputs: AttentionTuneInputs,
+    bytes: AttentionWorkspaceBytes,
+) -> Result<AttentionTensors, String> {
+    if bytes.held_by(inputs.tensors.problem().workspace).is_ok() {
+        return Ok(inputs.tensors);
+    }
+    let partials_bytes = usize::try_from(bytes.partials_bytes.max(4)).map_err(|_| {
+        format!(
+            "workspace partials size {} exceeds usize",
+            bytes.partials_bytes
+        )
+    })?;
+    let words =
+        usize::try_from(bytes.arrivals_bytes.div_ceil(size_of::<u32>() as u64)).map_err(|_| {
+            format!(
+                "workspace arrivals size {} exceeds usize",
+                bytes.arrivals_bytes
+            )
+        })?;
+    let query_bytes = usize::try_from(bytes.query_bytes.max(4))
+        .map_err(|_| format!("workspace query size {} exceeds usize", bytes.query_bytes))?;
+    let client = inputs.tensors.client();
+    let partials = client.empty(partials_bytes);
+    let arrivals = ArrivalCounterReserver::reserve(
+        client,
+        &inputs.device,
+        &partials,
+        words,
+        inputs.keep_arrivals,
+    );
+    let workspace = AttentionWorkspace {
+        partials,
+        arrivals,
+        query: client.empty(query_bytes),
+    };
+    Ok(inputs.tensors.with_workspace(workspace))
 }
 
-/// The routines that serve many query positions: the cube routines, and the hypercube routines for
-/// a prompt's or a chunk's few boxes over many keys, a partial one merged by a second launch. The
-/// unit routine is listed only where none of them can run, for want of a plane width the device
-/// commits to: elsewhere measuring its candidates takes longer than the rest of the autotune. The
-/// plane routine is not listed.
-///
-/// Its candidates are timed as the cache leaves them, unlike one query's: a prompt's queries, keys
-/// and values are the activations the layer before it just wrote, so production reads them warm,
-/// and a round timing them cold ranks the candidates on a read they never meet (an f32 head dim
-/// of 128 on an L4: a winner 14% behind the multi-level kernels warm, against 28% chosen cold).
-fn many_queries(
+type ForwardAutotune = Autotune<AttentionKey, AttentionTuneInputs, ()>;
+
+/// Measures at the attended depth even if the cache holds fewer keys when tuning begins,
+/// pre-attaching one workspace covering every candidate so no timed candidate allocates.
+fn raced_at_depth(
+    inputs: &AttentionTuneInputs,
+    candidates: &[AttentionCandidate],
+) -> AttentionTuneInputs {
+    let tensors = &inputs.tensors;
+    let lengths = PlainTensor::from_u32s(tensors.client(), &[1], &[inputs.depth_read() as u32]);
+    let raced = AttentionTuneInputs {
+        tensors: tensors
+            .clone()
+            .with_lengths(lengths)
+            .expect("one u32 length serves every sequence"),
+        ..inputs.clone()
+    };
+    let required = candidates
+        .iter()
+        .filter_map(|candidate| candidate.workspace_bytes(&raced.tensors).ok().flatten())
+        .fold(
+            Attention::new(AttentionStrategy::Specific(AttentionKernel::Unit))
+                .workspace_bytes(&raced.tensors),
+            AttentionWorkspaceBytes::covering,
+        );
+    match attach_workspace(raced.clone(), required) {
+        Ok(tensors) => AttentionTuneInputs { tensors, ..raced },
+        Err(_) => raced,
+    }
+}
+
+fn kernels_for_race(race: AttentionRace, predictor: &Predictor) -> Vec<AttentionKernel> {
+    use AttentionKernel::*;
+    let mut kernels = match race {
+        AttentionRace::ManyQueries => vec![
+            CubeStaged,
+            CubeShuffle,
+            HypercubeLastArrivalShuffle,
+            HypercubeShufflePartial,
+            HypercubeFragmentPartial,
+            HypercubeStreamFragment,
+        ],
+        AttentionRace::OneQuery => vec![
+            HypercubeLastArrivalShuffle,
+            HypercubeShufflePartial,
+            CubeShuffle,
+        ],
+    };
+    if predictor.hardware().plane_dim().is_err() {
+        kernels.push(Unit);
+    }
+    kernels
+}
+
+fn tunables(
+    race: AttentionRace,
     predictor: &Predictor,
     priority: GroupPriority,
 ) -> TunableSet<AttentionKey, AttentionTuneInputs, ()> {
-    let mut autotune = AttentionAutotune::measured_on(
-        AttentionTuneInputs::many_queries_key,
+    let kernels = kernels_for_race(race, predictor);
+    let launchers = AttentionCandidateLauncher::list(&kernels, predictor);
+    let race_candidates: Vec<_> = launchers
+        .iter()
+        .map(|launcher| launcher.candidate.clone())
+        .collect();
+    let mut autotune = ForwardAutotune::measured_on(
+        AttentionTuneInputs::key,
         "at-depth",
-        raced_at_depth,
+        move |_key: &AttentionKey, inputs: &AttentionTuneInputs| {
+            raced_at_depth(inputs, &race_candidates)
+        },
     );
     let routines = autotune.group("microkernel", priority);
-    autotune = autotune
-        .prioritized(
-            &routines,
-            AttentionTuneCandidate::list(CubeStagedAttentionRoutine, predictor),
-            AttentionTuneCandidate::launch,
-        )
-        .prioritized(
-            &routines,
-            AttentionTuneCandidate::list(CubeShuffleAttentionRoutine, predictor),
-            AttentionTuneCandidate::launch,
-        )
-        .prioritized(
-            &routines,
-            AttentionTuneCandidate::list(
-                HypercubeLastArrivalShuffleAttentionRoutine::new(),
-                predictor,
-            ),
-            AttentionTuneCandidate::launch,
-        )
-        .prioritized(
-            &routines,
-            AttentionTuneCandidate::list_split_keys(
-                HypercubeShufflePartialAttentionRoutine::new(),
-                predictor,
-            ),
-            AttentionTuneCandidate::launch_split_keys,
-        )
-        .prioritized(
-            &routines,
-            AttentionTuneCandidate::list_split_keys(
-                HypercubeFragmentPartialAttentionRoutine,
-                predictor,
-            ),
-            AttentionTuneCandidate::launch_split_keys,
-        )
-        .prioritized(
-            &routines,
-            AttentionTuneCandidate::list(HypercubeStreamFragmentAttentionRoutine, predictor),
-            AttentionTuneCandidate::launch,
-        );
-    if predictor.hardware().plane_dim().is_err() {
-        autotune = autotune.prioritized(
-            &routines,
-            AttentionTuneCandidate::list(UnitAttentionRoutine, predictor),
-            AttentionTuneCandidate::launch,
-        );
+    if race == AttentionRace::OneQuery {
+        autotune = autotune.read_cold(one_query_roofline);
     }
-    autotune.floor(unit_lead(predictor.hardware())).finish()
+    autotune
+        .prioritized(&routines, launchers, AttentionCandidateLauncher::launch)
+        .floor(unit_lead())
+        .finish()
 }
 
-/// The routines that serve a single position, reading its group of heads as rows. The
-/// hypercube's cubes of plane shuffles share each key head's cache, merged on the last arrival or
-/// by a second launch after the partial routine; the cube's plane shuffles split a cube's keys. No
-/// routine whose cubes stage is listed: a cube staging a step for a decode step's few rows measured
-/// twelve times the hypercube's time. As for many positions, the unit routine is listed only where
-/// neither can run, and the plane routine not at all.
-fn one_query(
-    predictor: &Predictor,
-    priority: GroupPriority,
-) -> TunableSet<AttentionKey, AttentionTuneInputs, ()> {
-    let mut autotune = AttentionAutotune::measured_on(
-        AttentionTuneInputs::one_query_key,
-        "at-depth",
-        raced_at_depth,
-    );
-    let routines = autotune.group("microkernel", priority);
-    autotune = autotune
-        .read_cold(one_query_roofline)
-        .prioritized(
-            &routines,
-            AttentionTuneCandidate::list(
-                HypercubeLastArrivalShuffleAttentionRoutine::new(),
-                predictor,
-            ),
-            AttentionTuneCandidate::launch,
-        )
-        .prioritized(
-            &routines,
-            AttentionTuneCandidate::list_split_keys(
-                HypercubeShufflePartialAttentionRoutine::new(),
-                predictor,
-            ),
-            AttentionTuneCandidate::launch_split_keys,
-        )
-        .prioritized(
-            &routines,
-            AttentionTuneCandidate::list(CubeShuffleAttentionRoutine, predictor),
-            AttentionTuneCandidate::launch,
-        );
-    if predictor.hardware().plane_dim().is_err() {
-        autotune = autotune.prioritized(
-            &routines,
-            AttentionTuneCandidate::list(UnitAttentionRoutine, predictor),
-            AttentionTuneCandidate::launch,
-        );
-    }
-    autotune.floor(unit_lead(predictor.hardware())).finish()
-}
-
-/// The one-position roofline: the bus, in the direction the traffic goes. One query against the
-/// whole cache reuses nothing — every key and value byte is read once and the write is a single
-/// row — so the ceiling is the **read** bandwidth.
 fn one_query_roofline(_key: &AttentionKey, inputs: &AttentionTuneInputs) -> Roofline {
     Roofline {
-        client: inputs.client().clone(),
+        client: inputs.tensors.client().clone(),
         ceiling: Ceiling::Memory(MemoryAccess::Read),
-        work: inputs.one_query_work(),
+        work: inputs
+            .tensors
+            .one_query_work_at_depth(inputs.depth_read())
+            .expect("Burn tunes attention over a float cache"),
     }
 }
 
-/// Both autotunes' floor: the unit routine's lead, which asks nothing of the hardware. Nobody
-/// wants it to win, but a plan cubecl cannot fill is a panic, and a configuration may take every
-/// group out of the autotune.
-fn unit_lead(hw: &Hardware) -> Tunable<AttentionKey, AttentionTuneInputs, ()> {
-    let hw = hw.clone();
-    Tunable::new("unit-attention-lead", move |inputs: AttentionTuneInputs| {
-        DirectAttention(UnitAttentionRoutine)
-            .launch_lead_on(&hw, inputs.tensors().clone())
-            .map(|_| ())
+/// Both autotunes' floor: the unit kernel's lead.
+fn unit_lead() -> Tunable<AttentionKey, AttentionTuneInputs, ()> {
+    Tunable::new("unit-attention-lead", |inputs: AttentionTuneInputs| {
+        let attention = Attention::new(AttentionStrategy::Specific(AttentionKernel::Unit));
+        let bytes = attention.workspace_bytes(&inputs.tensors);
+        let tensors = attach_workspace(inputs, bytes)?;
+        attention
+            .execute(&tensors)
             .map_err(|why| format!("the unit routine's lead does not serve this problem: {why:?}"))
     })
 }
 
-/// Launch mode for a single-launch attention routine.
-#[derive(Debug, Clone, Copy)]
-struct DirectLaunch;
-
-/// Launch mode for a partial attention routine followed by the split-keys merge launch.
-#[derive(Debug, Clone, Copy)]
-struct SplitKeysLaunch;
-
-/// One routine at one of its settings, as an attention autotune races it, on the device it was
-/// listed for.
-///
-/// Its priority is its routine's estimate timed at the device's peaks, against the attention's
-/// roofline ([`Predictor::predict_priority`], or [`Predictor::priority_of_launches`] for
-/// [`SplitKeysLaunch`]).
+/// One attention kernel and setting, with its estimates timed at the device's peaks.
 #[derive(Debug, Clone)]
-struct AttentionTuneCandidate<R: Routine, Mode = DirectLaunch> {
-    candidate: AttentionRoutineCandidate<R>,
+struct AttentionCandidateLauncher {
+    candidate: AttentionCandidate,
     predictor: Predictor,
-    mode: core::marker::PhantomData<Mode>,
 }
 
-impl<R: Routine + Copy> AttentionTuneCandidate<R, DirectLaunch> {
-    /// Every setting `routine` lists on `predictor`'s device, its default first.
-    fn list(routine: R, predictor: &Predictor) -> Vec<Self> {
-        Self::list_with_mode(routine, predictor)
-    }
-}
-
-impl<R: Routine + Copy> AttentionTuneCandidate<R, SplitKeysLaunch> {
-    /// Every setting `routine` lists on `predictor`'s device for split-keys launch, its default
-    /// first.
-    fn list_split_keys(routine: R, predictor: &Predictor) -> Vec<Self> {
-        Self::list_with_mode(routine, predictor)
-    }
-}
-
-impl<R: Routine + Copy, Mode> AttentionTuneCandidate<R, Mode> {
-    fn list_with_mode(routine: R, predictor: &Predictor) -> Vec<Self> {
-        AttentionRoutineCandidate::list(routine, predictor.hardware())
-            .into_iter()
+impl AttentionCandidateLauncher {
+    fn list(kernels: &[AttentionKernel], predictor: &Predictor) -> Vec<Self> {
+        let available = AttentionCandidate::list(predictor.hardware());
+        kernels
+            .iter()
+            .flat_map(|kernel| {
+                available
+                    .iter()
+                    .filter(move |candidate| candidate.settings().kernel() == *kernel)
+            })
+            .cloned()
             .map(|candidate| Self {
                 candidate,
                 predictor: predictor.clone(),
-                mode: core::marker::PhantomData,
             })
             .collect()
     }
-}
 
-impl<R, M: AttentionMicrokernel, SM> AttentionTuneCandidate<R, DirectLaunch>
-where
-    R: AttentionRoutine<M, SM> + Routine<Microkernel = M, Blueprint = AttentionBlueprint<M, SM>>,
-{
-    /// The attention `inputs` state, written by the routine at its setting
-    /// ([`AttentionRoutineCandidate::launch`]).
     fn launch(&self, inputs: AttentionTuneInputs) -> Result<(), String> {
-        self.candidate.launch(inputs)
+        let declined = |why| format!("{} does not serve this attention: {why:?}", self.strategy());
+        let bytes = self
+            .candidate
+            .workspace_bytes(&inputs.tensors)
+            .map_err(declined)?
+            .unwrap_or_default();
+        let tensors = attach_workspace(inputs, bytes)?;
+        self.candidate.launch(&tensors).map_err(declined)
+    }
+
+    fn warn_estimate_failed(&self, why: impl core::fmt::Debug) -> CandidatePriority {
+        log::warn!("could not estimate {}: {why:?}", self.strategy());
+        CandidatePriority::LAST
+    }
+
+    fn warn_prepare_failed(&self, why: impl core::fmt::Debug) -> Option<AttentionPrepared> {
+        log::warn!("could not prepare {}: {why:?}", self.strategy());
+        None
     }
 }
 
-impl<R, M: AttentionMicrokernel, SM> AttentionTuneCandidate<R, SplitKeysLaunch>
-where
-    R: PartialAttentionRoutine<M, SM>
-        + Routine<Microkernel = M, Blueprint = AttentionBlueprint<M, SM>>
-        + Copy,
-{
-    /// The attention `inputs` state, written by the partial routine at its setting and merged
-    /// ([`AttentionRoutineCandidate::launch_split_keys`]).
-    fn launch_split_keys(&self, inputs: AttentionTuneInputs) -> Result<(), String> {
-        self.candidate.launch_split_keys(inputs)
-    }
-}
-
-impl<R, M: AttentionMicrokernel, SM: PartialEq> TuneCandidate
-    for AttentionTuneCandidate<R, SplitKeysLaunch>
-where
-    R: PartialAttentionRoutine<M, SM>
-        + Routine<
-            Problem = AttentionRoutineProblem,
-            Microkernel = M,
-            Blueprint = AttentionBlueprint<M, SM>,
-        > + Copy,
-{
-    type Strategy = R::Settings;
+impl TuneCandidate for AttentionCandidateLauncher {
+    type Strategy = AttentionRoutineSettings;
     type Key = AttentionKey;
-    type Blueprint = AttentionRoutinePrepared<M, SM>;
+    type Blueprint = AttentionPrepared;
 
-    fn strategy(&self) -> &R::Settings {
+    fn strategy(&self) -> &Self::Strategy {
         self.candidate.settings()
     }
 
-    /// Both launches' estimates timed at the device's peaks, against the attention's roofline;
-    /// last where either launch declines the problem.
     fn priority(&self, key: &AttentionKey) -> CandidatePriority {
-        let Ok(problem) = AttentionRoutineProblem::try_from(key) else {
-            return CandidatePriority::LAST;
+        let estimate = match self.candidate.estimate(key) {
+            Ok(Some(estimate)) => estimate,
+            Ok(None) => return CandidatePriority::LAST,
+            Err(why) => return self.warn_estimate_failed(why),
         };
-        let Some(estimates) = self.candidate.estimates_split_keys(key) else {
-            return CandidatePriority::LAST;
+        let arithmetic = Arithmetic::product(self.predictor.hardware(), key.elements.query);
+        let Some(demand) = estimate.attention.demand else {
+            return CandidatePriority::UNPREDICTED;
         };
-        let arithmetic = Arithmetic::product(self.predictor.hardware(), problem.elements.query);
-        self.predictor.priority_of_launches(
-            &estimates,
-            cubek::std::routine::EstimatedProblem::demand(&problem),
-            arithmetic,
-        )
+        let launches: Vec<_> = estimate
+            .query
+            .into_iter()
+            .chain(core::iter::once(estimate.attention))
+            .chain(estimate.merge)
+            .collect();
+        self.predictor
+            .priority_of_launches(&launches, demand, arithmetic)
     }
 
-    fn blueprint(&self, key: &AttentionKey) -> Option<AttentionRoutinePrepared<M, SM>> {
-        self.candidate.prepared(key)
-    }
-}
-
-impl<R, M: AttentionMicrokernel, SM: PartialEq> TuneCandidate
-    for AttentionTuneCandidate<R, DirectLaunch>
-where
-    R: Routine<
-            Problem = AttentionRoutineProblem,
-            Microkernel = M,
-            Blueprint = AttentionBlueprint<M, SM>,
-        >,
-{
-    type Strategy = R::Settings;
-    type Key = AttentionKey;
-    type Blueprint = AttentionRoutinePrepared<M, SM>;
-
-    fn strategy(&self) -> &R::Settings {
-        self.candidate.settings()
-    }
-
-    /// Its estimate timed at the device's peaks, its products on the largest matrix instruction
-    /// the device offers the query's element; last where the key states no problem a routine
-    /// serves.
-    fn priority(&self, key: &AttentionKey) -> CandidatePriority {
-        let Some(estimate) = self.candidate.estimate(key) else {
-            return CandidatePriority::LAST;
-        };
-        let arithmetic = Arithmetic::product(self.predictor.hardware(), key.elements().query);
-        self.predictor.priority_of(Some(estimate), arithmetic)
-    }
-
-    fn blueprint(&self, key: &AttentionKey) -> Option<AttentionRoutinePrepared<M, SM>> {
-        self.candidate.prepared(key)
+    fn blueprint(&self, key: &AttentionKey) -> Option<AttentionPrepared> {
+        match self.candidate.prepare(key) {
+            Ok(prepared) => prepared,
+            Err(why) => self.warn_prepare_failed(why),
+        }
     }
 }
 
@@ -416,10 +373,11 @@ mod tests {
     use super::*;
     use cubecl::features::MmaConfig;
     use cubecl::ir::{ElemType, FloatKind};
-    use cubek::attention::kernels::{
-        AttentionKeyElements, AttentionVisibility, QueryPlacement, ScoreScale,
+    use cubek::attention::{
+        AttentionKeyElements, AttentionVisibility, QueryDimension, QueryLayout, QueryPlacement,
+        ScoreScale,
     };
-    use cubek::std::devices;
+    use cubek::std::{Hardware, devices};
 
     const F16: ElemType = ElemType::Float(FloatKind::F16);
     const F32: ElemType = ElemType::Float(FloatKind::F32);
@@ -440,22 +398,54 @@ mod tests {
     /// A causal `f16` prompt of `seq` positions, `heads` query heads over `kv_heads` key heads of
     /// dim 128, one batch.
     fn key(heads: usize, kv_heads: usize, seq: usize) -> AttentionKey {
+        let visibility = AttentionVisibility::Causal {
+            queries: QueryPlacement::Last,
+        };
         AttentionKey::new(
             AttentionKeyElements::one(F16),
             heads,
             kv_heads,
             128,
+            128,
             seq,
             seq,
             1,
-            AttentionVisibility::Causal {
-                queries: QueryPlacement::Last,
-            },
-            ScoreScale::standard(128),
+            visibility,
+            ScoreScale::Standard,
             None,
             false,
-            false,
+            QueryLayout::Dense {
+                dimension: QueryDimension::new(seq, visibility),
+            },
+            true,
         )
+    }
+
+    #[test]
+    fn groups_of_selects_race_priority() {
+        let groups = AttentionAutotuneGroups {
+            prefill: GroupPriority::ABOVE_DEFAULT,
+            decode: GroupPriority::OFF,
+        };
+        assert_eq!(
+            groups.of(AttentionRace::ManyQueries),
+            GroupPriority::ABOVE_DEFAULT
+        );
+        assert_eq!(groups.of(AttentionRace::OneQuery), GroupPriority::OFF);
+    }
+
+    #[test]
+    fn kernels_for_race_includes_unit_only_without_plane_dim() {
+        let with_planes = Predictor::described(devices::h100());
+        let without_planes = Predictor::described(devices::wgpu_no_subgroups());
+        assert!(
+            !kernels_for_race(AttentionRace::OneQuery, &with_planes)
+                .contains(&AttentionKernel::Unit)
+        );
+        assert!(
+            kernels_for_race(AttentionRace::OneQuery, &without_planes)
+                .contains(&AttentionKernel::Unit)
+        );
     }
 
     /// A key whose query heads do not split over its key heads is declined by every candidate:
@@ -463,8 +453,8 @@ mod tests {
     #[test]
     fn an_uneven_group_is_tried_last_and_claims_no_launch() {
         let uneven = key(6, 4, 2048);
-        for candidate in AttentionTuneCandidate::list(
-            UnitAttentionRoutine,
+        for candidate in AttentionCandidateLauncher::list(
+            &[AttentionKernel::Unit],
             &Predictor::described(devices::m2_pro()),
         ) {
             let settings = candidate.strategy();
@@ -483,7 +473,8 @@ mod tests {
     #[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
     fn a_setting_that_prepares_is_placed_above_the_declines() {
         let predictor = Predictor::on_device(&crate::CubeDevice::default().client());
-        let lead = AttentionTuneCandidate::list(UnitAttentionRoutine, &predictor).swap_remove(0);
+        let lead =
+            AttentionCandidateLauncher::list(&[AttentionKernel::Unit], &predictor).swap_remove(0);
         for key in [key(32, 8, 1), key(32, 8, 4096)] {
             assert!(lead.blueprint(&key).is_some());
             assert!(lead.priority(&key) > CandidatePriority::LAST);
@@ -502,14 +493,114 @@ mod tests {
             devices::wgpu_no_subgroups(),
             devices::cpu_12(),
         ] {
-            for cube in
-                AttentionTuneCandidate::list(CubeStagedAttentionRoutine, &Predictor::described(hw))
-            {
+            for cube in AttentionCandidateLauncher::list(
+                &[AttentionKernel::CubeStaged],
+                &Predictor::described(hw),
+            ) {
                 let declined = cube.blueprint(&key).is_none();
                 let last = cube.priority(&key) == CandidatePriority::LAST;
                 assert_eq!(declined, last, "{}", cube.strategy());
             }
         }
+    }
+
+    #[cfg(feature = "cpu")]
+    fn cpu_single_query_tensors() -> (Device, AttentionTensors) {
+        use cubek::attention::AttentionScoring;
+
+        let device = Device::Cpu(Default::default());
+        let client = device.client();
+        let tensor = || PlainTensor::zeros(&client, &[1, 1, 1, 4], [4, 4, 4, 1], F32);
+        let tensors = AttentionTensors::new(
+            &client,
+            tensor(),
+            tensor(),
+            tensor(),
+            PlainTensor::from_u32s(&client, &[1], &[1]),
+            AttentionScoring::standard(AttentionVisibility::Attended),
+            tensor(),
+        )
+        .expect("one query over one key");
+        (device, tensors)
+    }
+
+    #[test]
+    #[cfg(feature = "cpu")]
+    fn a_workspace_that_fits_is_reused() {
+        let (device, tensors) = cpu_single_query_tensors();
+        let required = AttentionWorkspaceBytes {
+            partials_bytes: 256,
+            arrivals_bytes: 4,
+            query_bytes: 0,
+        };
+        let workspace = AttentionWorkspace::allocate(
+            tensors.client(),
+            required.covering(AttentionWorkspaceBytes {
+                arrivals_bytes: 4096,
+                ..AttentionWorkspaceBytes::ZERO
+            }),
+        );
+        let capacity = workspace.capacity();
+        let inputs = AttentionTuneInputs {
+            tensors: tensors.with_workspace(workspace),
+            device,
+            depth_count: 1,
+            keep_arrivals: false,
+        };
+
+        assert_eq!(
+            attach_workspace(inputs, required)
+                .expect("workspace fits")
+                .problem()
+                .workspace,
+            Some(capacity)
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "cpu")]
+    fn attach_workspace_allocates_when_missing() {
+        let (device, tensors) = cpu_single_query_tensors();
+        let required = AttentionWorkspaceBytes {
+            partials_bytes: 256,
+            arrivals_bytes: 8,
+            query_bytes: 16,
+        };
+        let inputs = AttentionTuneInputs {
+            tensors,
+            device,
+            depth_count: 1,
+            keep_arrivals: false,
+        };
+
+        let attached = attach_workspace(inputs, required).expect("workspace allocates");
+        assert!(required.held_by(attached.problem().workspace).is_ok());
+    }
+
+    #[test]
+    #[cfg(feature = "cpu")]
+    fn attach_workspace_replaces_undersized_workspace() {
+        let (device, tensors) = cpu_single_query_tensors();
+        let small = AttentionWorkspaceBytes {
+            partials_bytes: 16,
+            arrivals_bytes: 4,
+            query_bytes: 0,
+        };
+        let large = AttentionWorkspaceBytes {
+            partials_bytes: 512,
+            arrivals_bytes: 16,
+            query_bytes: 32,
+        };
+        let workspace = AttentionWorkspace::allocate(tensors.client(), small);
+        let inputs = AttentionTuneInputs {
+            tensors: tensors.with_workspace(workspace),
+            device,
+            depth_count: 1,
+            keep_arrivals: false,
+        };
+
+        let attached = attach_workspace(inputs, large).expect("workspace grows");
+        assert!(large.held_by(attached.problem().workspace).is_ok());
     }
 
     /// **A race runs on the call's buffers.** A prompt's and a decode step's autotunes hand their
@@ -519,11 +610,12 @@ mod tests {
     #[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
     fn a_race_runs_on_the_calls_buffers() {
         use crate::CubeDevice;
-        use cubecl::server::Overlap;
+        use cubecl::std::tensor::TensorHandle;
         use cubecl::zspace::striding::row_major_contiguous_strides;
-        use cubek::attention::kernels::AttentionScoring;
-        use cubek::matmul::kernels::tensor::PlainTensor;
-        let client = CubeDevice::default().client();
+        use cubek::attention::AttentionScoring;
+
+        let device = CubeDevice::default();
+        let client = device.client();
         let (heads, kv_heads, head_dim) = (8, 2, 64);
         let zeros = |shape: [usize; 4]| {
             PlainTensor::zeros(&client, &shape, row_major_contiguous_strides(shape), F32)
@@ -532,27 +624,39 @@ mod tests {
         for queries in [1, 37] {
             let cache = [1, kv_heads, 256, head_dim];
             let visibility = AttentionVisibility::new(queries > 1, None, QueryPlacement::Last);
-            let call = AttentionTuneInputs::new(
+            let out = TensorHandle::new_contiguous(
+                [1, queries, heads, head_dim],
+                client.create_from_slice(&vec![0xff; queries * heads * head_dim * F32.size()]),
+                F32,
+            );
+            let tensors = AttentionTensors::new(
                 &client,
                 zeros([1, heads, queries, head_dim]),
                 zeros(cache),
                 zeros(cache),
-                None,
                 PlainTensor::from_u32s(&client, &[1], &[queries as u32]),
-                queries,
-                None,
-                AttentionScoring::standard(visibility, head_dim),
+                AttentionScoring::standard(visibility),
+                PlainTensor::from_handle(out.clone()),
             )
             .expect("an even group of a float element");
-            let raced = match queries {
-                1 => one_query(&predictor, GroupPriority::DEFAULT)
-                    .generate_inputs(&call.one_query_key(), &call),
-                _ => many_queries(&predictor, GroupPriority::DEFAULT)
-                    .generate_inputs(&call.many_queries_key(), &call),
+            let race = AttentionRace::from_problem(tensors.problem());
+            let call = AttentionTuneInputs {
+                tensors,
+                device: device.clone(),
+                depth_count: queries,
+                keep_arrivals: false,
             };
-            let out = |inputs: &AttentionTuneInputs| inputs.tensors().clone().into_out().handle;
+            let raced = tunables(race, &predictor, GroupPriority::DEFAULT)
+                .generate_inputs(&call.key(), &call);
+            let unit = Attention::new(AttentionStrategy::Specific(AttentionKernel::Unit));
+            unit.execute(&raced.tensors)
+                .expect("the unit kernel serves this attention");
+            let bytes = client
+                .read_one(out.handle)
+                .expect("the output should read back");
+            let (words, _) = bytes.as_chunks::<4>();
             assert!(
-                matches!(out(&raced).overlap(&out(&call)), Overlap::Same),
+                words.iter().all(|word| f32::from_ne_bytes(*word) == 0.0),
                 "{queries} queries"
             );
         }

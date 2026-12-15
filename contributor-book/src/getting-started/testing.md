@@ -58,7 +58,7 @@ Linux and Windows standard tests use four shards:
 | --- | --- |
 | `backends` | Flex backend and extension tests, CPU transfer integration tests, dispatch and router unit tests, and Flex FFT kernels |
 | `crates` | Workspace tests with Flex, backend-free feature checks, and graph capture tests |
-| `crates-features` | Dataset features, vision and training features, and remote FFT tests on Linux |
+| `crates-features` | Dataset features, vision and training features, and remote FFT and boolean transfer tests on Linux |
 | `examples` | Compilation checks for the example packages |
 
 Run a shard from the repository root, for example:
@@ -76,8 +76,24 @@ The previous-Rust Linux job checks workspace and opt-in feature compatibility, t
 no-std target configurations. Stable Rust runs the no-std builds and execution tests separately.
 The macOS and GPU suites keep their existing optimized profiles.
 
-The GCP CUDA, Vulkan, and WGPU suites run nightly on `main`. Use the `ci:test-gpu` label to
-request the same suites on a pull request.
+The GCP CUDA, Vulkan, and WGPU suites run nightly on `main`. Each backend runs the shared tensor,
+linear algebra, and signal tests together, once with fusion and once without. WGPU also runs
+CPU/WGSL boolean transfer tests in both modes. Use the `ci:test-gpu` label to request the same
+suites on a pull request. These PR runs use the first viable candidate on a cache miss
+(`CUBECL_AUTOTUNE_RACE=0`) and continue after test failures.
+
+Scheduled GPU and Metal jobs start with a fresh CubeCL environment per run attempt, backend,
+and fusion mode. Within each group, test binaries reuse matching autotune results and throughput
+measurements. CUDA backend tests also cache compiled kernels by source. The dedicated autotune,
+gather tuning, and execution mode tests still tune independently. Nightlies use the default autotune
+settings.
+
+To reproduce the scheduled behavior locally, give `BURN_TEST_ENVIRONMENT` a fresh prefix. On a CUDA
+machine, run
+
+```sh
+BURN_TEST_ENVIRONMENT=local-$(date +%s) cargo xtask test --release --ci gcp-cuda-runner --keep-going
+```
 
 Coverage is collected by the three Linux test shards on pushes to `main`; PR tests run without
 instrumentation. Each shard must produce a report containing workspace crate sources before it

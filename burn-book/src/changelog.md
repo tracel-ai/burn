@@ -227,6 +227,14 @@ and saved on any device that reaches its storage, a remote server's included.
   first, also through a transposed view, as a tied embedding reaches the vocabulary head. The fused matmul runs a matmul's element-wise tail in the product's kernel when the
   product is reshaped before the tail reads it, as a projection that flattens its batches into
   rows does, and when an operand is stored in tiles. ([#6440](https://github.com/tracel-ai/burn/pull/6440)) [@louisfd](https://github.com/louisfd)
+- **Breaking:** `AttentionAutotuneGroups::fastest(positions)` is replaced by
+  `AttentionAutotune::new(groups).execute(&device, tensors, depth)`. Allocate
+  `[batch, queries, heads, value_dim]` with `PlainTensor::empty_contiguous` and keep the returned
+  output handle. Bind the returned view with
+  `AttentionTensors::new(&client, query, key, value, lengths, scoring, out_view)` and pass the
+  attended key depth for tuning. `execute` selects the race from `tensors` and writes to the output.
+  For `groups.of(...)`, replace `QueryPositions::One` and `QueryPositions::Many` with
+  `AttentionRace::OneQuery` and `AttentionRace::ManyQueries`, respectively. ([#6863](https://github.com/tracel-ai/burn/pull/6863), [#6869](https://github.com/tracel-ai/burn/pull/6869)) [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
 #### Device descriptions and measurements
 
@@ -479,8 +487,10 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
 - Speed up fused concatenation on CubeCL backends by selecting inputs from precomputed segment
-  boundaries and reading aligned output vectors from a single input.
-  ([#6618](https://github.com/tracel-ai/burn/pull/6618)) [@laggui](https://github.com/laggui),
+  boundaries and reading aligned output vectors from a single input. On CUDA, threads avoid
+  loading shapes and strides for inputs they skip.
+  ([#6618](https://github.com/tracel-ai/burn/pull/6618),
+  [#6770](https://github.com/tracel-ai/burn/pull/6770)) [@laggui](https://github.com/laggui),
   [@EthanAlmloff](https://github.com/EthanAlmloff).
 
 - Reduce fusion's CPU overhead by skipping unnecessary reduction-fuser resets.
@@ -549,6 +559,12 @@ Backend authors can now derive `burn_ir::IrBackend` when their tensor primitives
 Existing `BackendIr` implementations and imports continue to work.
 
 #### Matrix multiplication
+
+- Prevent a worker stack overflow during CubeCL matmul autotuning in debug builds, including
+  pipeline training. ([CubeK #1423](https://github.com/tracel-ai/cubek/pull/1423))
+
+- Fix a panic on GPUs using TMA when a matmul operand has leading batch dimensions of size one.
+  ([CubeK #1422](https://github.com/tracel-ai/cubek/pull/1422))
 
 - Flex matrix multiplication now preserves empty batch dimensions when broadcasting against a batch
   of size one.
@@ -908,6 +924,9 @@ whose tensors are split over `devices` (crate `burn-shard`).
 
 #### Quantization
 
+- CubeCL backends preserve row padding when reshaping block-quantized tensors without changing
+  their row width.
+
 - **Breaking:** Remove `burn_std::quantization::pack_i8s_to_u32s`. For manual word packing, pad bytes
   to groups of four and use `u32::from_le_bytes`.
   ([#6118](https://github.com/tracel-ai/burn/pull/6118)) [@onenewcode](https://github.com/onenewcode)
@@ -957,6 +976,10 @@ data from codes and scales already in their stored encoding, without decoding th
 - On Flex, `transpose`, `swap_dims` and `permute` now preserve the original values and scales
   of block-quantized tensors. `quantize` and `quantize_dynamic` also use both scales when
   both levels cover the whole tensor.
+
+- Autodiff keeps frozen quantized weights packed between forward and backward for mixed
+  float and quantized `matmul` operations. Both passes use the backend's quantized matmul.
+  ([#6503](https://github.com/tracel-ai/burn/pull/6503))
 
 #### Random operation keys
 
@@ -1162,6 +1185,11 @@ positions when sequence lengths differ.
 [#5953](https://github.com/tracel-ai/burn/pull/5953))
 [@gzsombor](https://github.com/gzsombor) [@Andy2887](https://github.com/Andy2887)
 [@louisfd](https://github.com/louisfd)
+
+- On CubeCL backends, sliding-window attention skips tiles outside the window. Grouped-query
+  attention can reuse key and value tiles across query heads.
+  ([CubeK #1416](https://github.com/tracel-ai/cubek/pull/1416),
+  [CubeK #1417](https://github.com/tracel-ai/cubek/pull/1417))
 
 - Run attention's backward pass on CubeCL backends as CubeK kernels from the forward's saved
   logsumexp, rather than autodiff over the decomposed attention. The kernels take f32, f16 and

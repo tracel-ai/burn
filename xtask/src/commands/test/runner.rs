@@ -27,7 +27,7 @@ impl TestRunner {
     ) -> anyhow::Result<()> {
         let mut cargo_args = vec!["-p", package];
         cargo_args.extend_from_slice(args);
-        self.run_cargo_test(&cargo_args, release, description)
+        self.run_cargo_test(&cargo_args, release, description, None)
     }
 
     pub(super) fn test_group(
@@ -36,19 +36,23 @@ impl TestRunner {
         features: &[&str],
         release: bool,
         description: &str,
+        environment: Option<String>,
     ) -> anyhow::Result<()> {
         // An empty discovered group must not turn into an implicit workspace test.
         if packages.is_empty() {
             return Ok(());
         }
-        let features = features.join(",");
+        let mut features = features.join(",");
+        if environment.is_some() {
+            features.push_str(",burn-backend-tests/shared-environment");
+        }
         let mut args = vec!["--no-default-features", "--features", &features];
         for package in packages {
             args.extend(["-p", package]);
         }
 
         // One invocation lets Cargo unify dependency features across these packages.
-        self.run_cargo_test(&args, release, description)
+        self.run_cargo_test(&args, release, description, environment.as_deref())
     }
 
     pub(super) fn finish(self) -> anyhow::Result<()> {
@@ -63,11 +67,12 @@ impl TestRunner {
 }
 
 impl TestRunner {
-    fn run_cargo_test(
+    pub(super) fn run_cargo_test(
         &mut self,
         args: &[&str],
         release: bool,
         description: &str,
+        environment: Option<&str>,
     ) -> anyhow::Result<()> {
         let mut cargo_args = vec!["test", "--color", "always"];
         if release {
@@ -79,7 +84,11 @@ impl TestRunner {
         cargo_args.extend_from_slice(args);
 
         group!("Tests: {}", description);
-        let result = run_process("cargo", &cargo_args, None, None, description);
+        let envs = environment.map(|name| {
+            println!("CubeCL environment: {name}");
+            [("CUBECL_ENVIRONMENT", name)].into()
+        });
+        let result = run_process("cargo", &cargo_args, envs, None, description);
         endgroup!();
         self.record_failure(description, result)
     }

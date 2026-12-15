@@ -76,6 +76,16 @@ fn set_burn_device(device: &str) {
     }
 }
 
+// Warm only the binaries in one backend group. Both fusion modes start cold on every attempt.
+fn test_environment(backend: &str, fusion: bool) -> Option<String> {
+    if backend == "flex" {
+        return None;
+    }
+    let prefix = std::env::var("BURN_TEST_ENVIRONMENT").ok()?;
+    let mode = if fusion { "fusion" } else { "no-fusion" };
+    (!prefix.is_empty()).then(|| format!("{prefix}-{backend}-{mode}"))
+}
+
 pub(crate) fn handle_backend_tests(
     args: TestCmdArgs,
     backend: TestBackend,
@@ -93,61 +103,62 @@ fn run_backend_tests(
     let backend_name = backend.to_string();
     set_burn_device(&backend_name); // default device
 
-    let mut test_args = vec!["--no-default-features", "--features", &backend_name];
-    if !matches!(context, Context::NoStd) {
-        test_args.extend(["--features", "std"])
-    }
-
     let linalg_backend = format!("burn-linalg/{backend_name}");
     let signal_backend = format!("burn-signal/{backend_name}");
-    let extension_packages = vec!["burn-linalg", "burn-signal"];
-    let mut extension_features = vec![linalg_backend.as_str()];
-    if !matches!(context, Context::NoStd) {
-        extension_features.extend(["burn-linalg/std", "burn-linalg/autotune"]);
-    }
-    extension_features.extend([signal_backend.as_str(), "burn-signal/autodiff"]);
-    if !matches!(context, Context::NoStd) {
-        extension_features.extend(["burn-signal/std", "burn-signal/autotune"]);
-    }
-
-    // TODO: Re-enable collective (all-reduce) tests once NCCL is installed and loadable on
-    // the CUDA CI runners. The documented runner image setup does not install NCCL.
-    // if matches!(backend, TestBackend::Cuda) {
-    //     // Collective (all-reduce) tests require a CUDA build with NCCL, which the CI runner
-    //     // provides. Kept behind its own feature so plain `--features cuda` still works without it.
-    //     test_args.extend(["--features", "distributed"]);
-    // }
-
-    if !matches!(backend, TestBackend::Flex) {
-        // Fusion enabled tests first
-        let mut fusion_args = test_args.clone();
-        fusion_args.extend(["--features", "fusion"]);
-
+    if matches!(context, Context::NoStd) {
+        // Keep the portable suites independent of each other's dependency features.
         runner.test_crate(
             "burn-backend-tests",
-            &fusion_args,
+            &["--no-default-features", "--features", &backend_name],
             args.release,
-            "fusion backend tests",
+            "backend tests",
         )?;
-
-        let mut extension_fusion_features = extension_features.clone();
-        extension_fusion_features.extend(["burn-linalg/fusion", "burn-signal/fusion"]);
-        runner.test_group(
-            &extension_packages,
-            &extension_fusion_features,
+        return runner.test_group(
+            &["burn-linalg", "burn-signal"],
+            &[&linalg_backend, &signal_backend, "burn-signal/autodiff"],
             args.release,
-            "linalg and signal fusion backend tests",
+            "extension backend tests",
+            None,
+        );
+    }
+
+    // Build the shared backend and extensions together, once per fusion mode.
+    // TODO: Enable burn-backend-tests/distributed for CUDA once the runners provide NCCL.
+    let packages = ["burn-backend-tests", "burn-linalg", "burn-signal"];
+    let backend_feature = format!("burn-backend-tests/{backend_name}");
+    let features = [
+        backend_feature.as_str(),
+        "burn-backend-tests/std",
+        &linalg_backend,
+        "burn-linalg/std",
+        "burn-linalg/autotune",
+        &signal_backend,
+        "burn-signal/std",
+        "burn-signal/autodiff",
+        "burn-signal/autotune",
+    ];
+
+    if !matches!(backend, TestBackend::Flex) {
+        let mut fusion_features = features.to_vec();
+        fusion_features.extend([
+            "burn-backend-tests/fusion",
+            "burn-linalg/fusion",
+            "burn-signal/fusion",
+        ]);
+        runner.test_group(
+            &packages,
+            &fusion_features,
+            args.release,
+            &format!("{backend_name} backend and extension tests with fusion"),
+            test_environment(&backend_name, true),
         )?;
     }
 
-    if matches!(backend, TestBackend::Wgpu) && matches!(context, Context::Std) {
-        for (suite, features, remote_features) in [
-            (
-                "fusion",
-                "std,cpu,wgpu,fusion",
-                "client,server,websocket,fusion",
-            ),
-            ("no fusion", "std,cpu,wgpu", "client,server,websocket"),
+    if matches!(backend, TestBackend::Wgpu) {
+        // Only the transfer tests need both CPU and WGSL in the same binary.
+        for (suite, features) in [
+            ("fusion", "std,cpu,wgpu,fusion"),
+            ("no fusion", "std,cpu,wgpu"),
         ] {
             runner.test_crate(
                 "burn-backend-tests",
@@ -161,47 +172,18 @@ fn run_backend_tests(
                 args.release,
                 &format!("CPU/WGSL bool transfer tests ({suite})"),
             )?;
-            runner.test_crate(
-                "burn-remote",
-                &[
-                    "--no-default-features",
-                    "--features",
-                    remote_features,
-                    "--test",
-                    "websocket",
-                    "bool_transfer::",
-                ],
-                args.release,
-                &format!("remote bool transfer tests ({suite})"),
-            )?;
         }
     }
 
-    let group_cpu_tests = matches!(backend, TestBackend::Flex) && matches!(context, Context::Std);
-    if group_cpu_tests {
-        // Keep each backend separate, and leave SIMD/threading defaults to the
-        // standalone backend crate tests. The extension suites request autotuning.
-        let mut packages = vec!["burn-backend-tests"];
-        packages.extend_from_slice(&extension_packages);
-        let backend_feature = format!("burn-backend-tests/{backend_name}");
-        let mut features = extension_features.clone();
-        features.extend([backend_feature.as_str(), "burn-backend-tests/std"]);
-        runner.test_group(
-            &packages,
-            &features,
-            args.release,
-            &format!("{backend_name} backend and extension tests"),
-        )?;
-    } else {
-        runner.test_crate(
-            "burn-backend-tests",
-            &test_args,
-            args.release,
-            "backend tests",
-        )?;
-    }
+    runner.test_group(
+        &packages,
+        &features,
+        args.release,
+        &format!("{backend_name} backend and extension tests"),
+        test_environment(&backend_name, false),
+    )?;
 
-    if matches!(backend, TestBackend::Flex) && matches!(context, Context::Std) {
+    if matches!(backend, TestBackend::Flex) {
         // These targets need two concrete backends. Keep CPU runtime dependencies out of
         // the portable/no-std suites and run the shared suites with only Flex selected.
         let features = [
@@ -257,15 +239,6 @@ fn run_backend_tests(
         endgroup!();
         result?;
     }
-
-    if !group_cpu_tests {
-        runner.test_group(
-            &extension_packages,
-            &extension_features,
-            args.release,
-            "extension backend tests",
-        )?;
-    }
     Ok(())
 }
 
@@ -278,6 +251,7 @@ fn run_crate_unit_tests(
     selected.only = packages
         .iter()
         .filter(|package| args.only.is_empty() || args.only.iter().any(|only| only == *package))
+        .filter(|package| !args.exclude.iter().any(|excluded| excluded == **package))
         .map(|package| (*package).to_owned())
         .collect();
     // An empty selection means all crates to xtask, so skip an empty intersection.
@@ -288,9 +262,12 @@ fn run_crate_unit_tests(
         return base_commands::test::run_unit(&Target::Crates, &selected);
     }
 
-    // The base unit runner stops at the first failed crate. Keep the same Cargo targets and
-    // run each selected crate through the nightly runner so failures are recorded separately.
-    let mut cargo_args = vec!["--lib", "--bins", "--examples"];
+    // Each group shares a feature selection. Cargo's --no-fail-fast continues across packages.
+    let mut cargo_args = Vec::new();
+    for package in &selected.only {
+        cargo_args.extend(["-p", package.as_str()]);
+    }
+    cargo_args.extend(["--lib", "--bins", "--examples"]);
     let features = args.features.as_deref().unwrap_or_default().join(",");
     if !features.is_empty() {
         cargo_args.extend(["--features", &features]);
@@ -313,15 +290,12 @@ fn run_crate_unit_tests(
     if args.no_capture {
         cargo_args.push("--nocapture");
     }
-    for package in selected.only.iter().filter(|p| !args.exclude.contains(p)) {
-        runner.test_crate(
-            package,
-            &cargo_args,
-            args.release,
-            &format!("{package} unit tests"),
-        )?;
-    }
-    Ok(())
+    runner.run_cargo_test(
+        &cargo_args,
+        args.release,
+        &format!("{} unit tests", selected.only.join(", ")),
+        None,
+    )
 }
 
 fn run_gpu_autotune_tests(
@@ -431,7 +405,13 @@ fn handle_macos_tests(
     ];
 
     if matches!(suite, MacosTestSuite::NoFusion) {
-        return runner.test_group(&packages, &features, release, "Metal without fusion");
+        return runner.test_group(
+            &packages,
+            &features,
+            release,
+            "Metal without fusion",
+            test_environment("wgpu-msl", false),
+        );
     }
 
     packages.extend(["burn-wgpu", "burn-core", "burn-vision"]);
@@ -450,7 +430,13 @@ fn handle_macos_tests(
         "burn-vision/default",
         "burn-vision/wgpu-msl",
     ]);
-    runner.test_group(&packages, &features, release, "Metal with fusion")
+    runner.test_group(
+        &packages,
+        &features,
+        release,
+        "Metal with fusion",
+        test_environment("wgpu-msl", true),
+    )
 }
 
 fn run_test_group(
@@ -459,7 +445,7 @@ fn run_test_group(
     release: bool,
     description: &str,
 ) -> anyhow::Result<()> {
-    TestRunner::default().test_group(packages, features, release, description)
+    TestRunner::default().test_group(packages, features, release, description, None)
 }
 
 const EXCLUDE_CRATES: &[&str] = &[
@@ -585,6 +571,30 @@ fn handle_crate_tests(
             "std with graph capture",
         )?;
     } else {
+        // Both websocket endpoints use Flex, including when remote fusion is enabled.
+        #[cfg(target_os = "linux")]
+        if !args.exclude.iter().any(|name| name == "burn-remote") {
+            for features in ["client,server,websocket", "client,server,websocket,fusion"] {
+                build_helpers::custom_crates_tests(
+                    vec!["burn-remote"],
+                    handle_test_args(
+                        &[
+                            "--no-default-features",
+                            "--features",
+                            features,
+                            "--test",
+                            "websocket",
+                            "bool_transfer::",
+                        ],
+                        args.release,
+                    ),
+                    None,
+                    None,
+                    "remote bool transfer tests",
+                )?;
+            }
+        }
+
         // The relocated websocket FFT test requires explicit server features.
         #[cfg(target_os = "linux")]
         if !args.exclude.iter().any(|name| name == "burn-signal") {

@@ -954,7 +954,8 @@ mod autodiff_context_tests {
         let strategy = GradientCheckpointingStrategy::Balanced;
         let float = float_2d([[1.0, 2.0], [3.0, 4.0]], &device(strategy));
         let quantized = Dispatch::quantize_dynamic(float.clone(), &QuantScheme::default());
-        let float = TensorPrimitive::Float(float);
+        let input = Dispatch::float_set_require_grad(float, true);
+        let float = TensorPrimitive::Float(input.clone());
         let quantized = TensorPrimitive::QFloat(quantized);
         for (lhs, rhs) in [(float.clone(), quantized.clone()), (quantized, float)] {
             let TensorPrimitive::Float(result) = Dispatch::q_matmul(lhs, rhs, DType::F64) else {
@@ -962,11 +963,33 @@ mod autodiff_context_tests {
             };
             assert_enabled_float(&result, strategy);
             assert_eq!(result.dtype(), DType::F64);
+            let gradients = Dispatch::backward(result.clone());
+            assert_eq!(
+                Dispatch::grad(&input, &gradients).unwrap().dtype(),
+                input.dtype()
+            );
             assert_eq!(
                 Dispatch::inner(result).autodiff,
                 DispatchAutodiffContext::Disabled
             );
         }
+    }
+
+    #[test]
+    fn mixed_matmul_with_quantized_output_detaches_the_product() {
+        let strategy = GradientCheckpointingStrategy::Balanced;
+        let float = float_2d([[1.0, 2.0], [3.0, 4.0]], &device(strategy));
+        let scheme = QuantScheme::default();
+        let weight = Dispatch::quantize_dynamic(float.clone(), &scheme);
+        let product = Dispatch::q_matmul(
+            TensorPrimitive::Float(Dispatch::float_set_require_grad(float, true)),
+            TensorPrimitive::QFloat(weight),
+            DType::QFloat(scheme),
+        );
+        assert_eq!(product.dtype(), DType::QFloat(scheme));
+        let result = product.tensor();
+        assert_enabled_float(&result, strategy);
+        assert!(!Dispatch::is_tracked(&result));
     }
 
     #[test]
