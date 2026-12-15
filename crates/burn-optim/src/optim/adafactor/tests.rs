@@ -285,6 +285,24 @@ fn zero_gradients_preserve_f16_matrix() {
     check_zero_gradients([2, 2], FloatDType::F16);
 }
 
+#[test]
+fn f16_zero_gradient_row_stays_finite_beside_large_gradients() {
+    let device = Device::default();
+    if !device.supports_dtype(FloatDType::F16) {
+        return;
+    }
+    let optimizer = AdafactorConfig::new().build();
+    let tensor = Tensor::<2>::ones([2, 2], &device).cast(FloatDType::F16);
+    // The first row's normalized second moment rounds to zero in F16, but its root fits.
+    let grad =
+        Tensor::<2>::from_floats([[0.0, 0.0], [128.0, 128.0]], &device).cast(FloatDType::F16);
+    let (updated, _) = optimizer.step(0.1, tensor, grad, None);
+    updated.into_data().assert_approx_eq::<f32>(
+        &TensorData::from([[1.0, 1.0], [0.9, 0.9]]),
+        Tolerance::absolute(1e-3),
+    );
+}
+
 fn check_native_factored_moments(dtype: FloatDType) {
     let device = Device::default();
     if !device.supports_dtype(dtype) {

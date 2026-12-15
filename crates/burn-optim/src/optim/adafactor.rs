@@ -235,9 +235,8 @@ impl Optimizer for Adafactor {
         let mut update = match &state.column_second_moment {
             Some(column) => {
                 let row = state.second_moment.clone();
-                // Normalize the row factor first to avoid underflow from the product of
-                // small moments. Broadcasting avoids storing a full second moment.
-                let row_scale = row.clone().div(row.mean_dim(D - 2)).sqrt();
+                // In F16, row / mean can underflow even when its square root is representable.
+                let row_scale = row.clone().sqrt().div(row.mean_dim(D - 2).sqrt());
                 grad.div(row_scale).div(column.clone().sqrt())
             }
             None => grad.div(state.second_moment.clone().sqrt()),
