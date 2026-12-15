@@ -123,3 +123,23 @@ fn should_diff_div_f16_where_the_denominator_squared_overflows() {
         Tolerance::relative(1e-2),
     );
 }
+
+#[test]
+fn should_diff_div_f16_where_grad_over_the_denominator_overflows() {
+    let device = AutodiffDevice::new();
+    if !device.supports_dtype(DType::F16) {
+        return;
+    }
+    let options = (&device, DType::F16);
+    // 1000 / rhs overflows F16 for |rhs| < 0.0153, but the gradient -1000 * lhs / rhs² does not.
+    let lhs = TestTensor::<1>::from_data([1e-4, -1e-4], options);
+    let rhs = TestTensor::<1>::from_data([0.01, -0.01], options).require_grad();
+    let grads = (lhs.div(rhs.clone()) * 1000.0).sum().backward();
+
+    let grad = rhs.grad(&grads).unwrap();
+    assert_eq!(grad.dtype(), DType::F16);
+    grad.cast(DType::F32).into_data().assert_approx_eq::<f32>(
+        &TensorData::from([-1000.0, 1000.0]),
+        Tolerance::relative(1e-2),
+    );
+}

@@ -456,10 +456,11 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
                     |grad| {
                         let rhs = rhs_4rhs.unwrap();
                         let lhs = lhs.unwrap();
-                        // -(grad / rhs) * (lhs / rhs): squaring `rhs` overflows half
-                        // precision long before the gradient does.
+                        // -(grad * (lhs / rhs)) / rhs: squaring `rhs` overflows half
+                        // precision long before the gradient does, and dividing `grad`
+                        // by a small `rhs` first can overflow on its own.
                         let output = B::float_div(lhs, rhs.clone());
-                        let grad = B::float_neg(B::float_mul(B::float_div(grad, rhs), output));
+                        let grad = B::float_neg(B::float_div(B::float_mul(grad, output), rhs));
 
                         broadcast.backward_rhs::<B>(grad)
                     },
