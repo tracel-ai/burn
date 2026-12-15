@@ -7,6 +7,7 @@ use crate::{
 };
 
 /// Optional precision and gradient clipping for [`ModuleOptimizer::with_group`](crate::ModuleOptimizer::with_group).
+/// Pass an [`OptimizerPrecision`] directly when the group needs no clipping of its own.
 /// Pass `None` or `Some(clipping)` directly to keep the optimizer's native precision.
 pub struct OptimizerGroupSettings<O> {
     compute_dtype: Option<FloatDType>,
@@ -41,6 +42,14 @@ impl<O> OptimizerGroupSettings<O> {
             compute_dtype: self.compute_dtype,
             grad_clipping: self.grad_clipping,
         }
+    }
+}
+
+impl<O: Optimizer, S: OptimizerStateStorage<O>, W: WeightStorage> From<OptimizerPrecision<S, W>>
+    for OptimizerGroupSettings<O>
+{
+    fn from(precision: OptimizerPrecision<S, W>) -> Self {
+        Self::with_precision(precision)
     }
 }
 

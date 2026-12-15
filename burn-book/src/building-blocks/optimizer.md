@@ -236,8 +236,12 @@ to choose a representation for each moment separately. The portable update resto
 statistics to the compute dtype and encodes them again after the step. Unless the backend
 fuses these operations, they can allocate full-size temporary tensors.
 
-For a single parameter group, pass `OptimizerGroupSettings::with_precision(precision)` to
-`with_group`. The policy applies at the optimizer step. If gradients need F32 range across
+For a single parameter group, pass the policy directly to
+`optimizer.with_group(selector, config.build(), precision)`. To also clip that group's gradients,
+pass `OptimizerGroupSettings::with_precision(precision).with_grad_clipping(clipping)` as the
+third argument.
+
+The policy applies at the optimizer step. If gradients need F32 range across
 microbatches or devices, cast each contribution before summing. With `step_multi`, only
 `GlobalNorm` automatically widens F16 contributions before the sum.
 

@@ -1453,7 +1453,9 @@ For example, update custom progress logger implementations:
 #### Optimizer precision
 
 - Use `ModuleOptimizer::with_precision(optimizer, policy)` to choose the update dtype, keep
-  master weights, and store optimizer statistics in lower precision per parameter group. See [Optimizer precision](./building-blocks/optimizer.md#optimizer-precision) and the [BF16 AG News example](https://github.com/tracel-ai/burn/tree/main/examples/text-classification#bf16-training-on-ag-news).
+  master weights, and store optimizer statistics in lower precision. Pass a policy directly to
+  `with_group(selector, optimizer, policy)` for a specific parameter group.
+  See [Optimizer precision](./building-blocks/optimizer.md#optimizer-precision) and the [BF16 AG News example](https://github.com/tracel-ai/burn/tree/main/examples/text-classification#bf16-training-on-ag-news).
 - **Breaking:** Adafactor now uses the input dtype and floors `epsilon_1` at its smallest positive normal value. For F16 or BF16 models, use
   `ModuleOptimizer::with_precision(config.build(), OptimizerPrecision::new(FloatDType::F32))`
   for F32 update and moment precision, including when resuming an older checkpoint.

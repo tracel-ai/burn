@@ -169,9 +169,9 @@ impl ModuleOptimizer {
 
     /// Adds an optimizer specific to a parameter group.
     ///
-    /// Parameters matching this group will be optimized using the provided optimizer
-    /// and settings. Pass `None` or `Some(clipping)` for native precision, or use
-    /// [`OptimizerGroupSettings::with_precision`] to supply a precision policy.
+    /// Pass an [`OptimizerPrecision`] directly, or use [`OptimizerGroupSettings::with_precision`]
+    /// followed by [`OptimizerGroupSettings::with_grad_clipping`] to also clip this group's
+    /// gradients. Pass `None` or `Some(clipping)` for native precision.
     ///
     /// ### Matching Rules
     /// * **Precedence:** If a parameter matches multiple groups, the *last* group added takes precedence.
@@ -1036,7 +1036,7 @@ mod tests {
             .with_group(
                 ParamGroup::from_ids(vec![model[1].id]),
                 SgdConfig::new().build(),
-                OptimizerGroupSettings::with_precision(OptimizerPrecision::new(FloatDType::F32)),
+                OptimizerPrecision::new(FloatDType::F32),
             );
         let grads = scalar_grads(&model, [3.0, 4.0]);
         let [bare, wrapped] = optim.step(32768.0, model, grads);
@@ -1096,7 +1096,7 @@ mod tests {
             .with_group(
                 ParamGroup::from_path("1"),
                 SgdConfig::new().build(),
-                OptimizerGroupSettings::with_precision(OptimizerPrecision::new(FloatDType::F64)),
+                OptimizerPrecision::new(FloatDType::F64),
             );
         let grads = scalar_grads(&model, [2.0_f32.powi(100); 2]);
         let clipped = optim.step(1.0, model, grads);
