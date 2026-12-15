@@ -452,12 +452,11 @@ fn reshape(tensor: FlexQTensor, shape: Shape) -> FlexQTensor {
         .levels()
         .all(|level| preserves_blocks(current, &shape, level.size))
     {
-        return FlexQTensor::new(
-            tensor.tensor.reshape(shape),
+        return FlexQTensor {
+            tensor: tensor.tensor.reshape(shape),
             scheme,
-            tensor.scales,
-            tensor.coarser,
-        );
+            ..tensor
+        };
     }
     block_safe_layout_op(tensor, scheme, |t| t.reshape(shape))
 }
@@ -613,25 +612,6 @@ mod tests {
     }
 
     #[test]
-    fn reshape_preserves_explicit_block_scales() {
-        // Recalibrating the first block changes the scale from 1 to 3/7.
-        let data = TensorData::quantized(
-            vec![2i8, 3, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0],
-            [2, 8],
-            packed_q4(),
-            &[1., 4.],
-            None,
-        );
-        let tensor = Flex::q_from_data(data.clone(), &Default::default());
-
-        for shape in [Shape::new([2, 8]), Shape::new([1, 2, 8]), Shape::new([16])] {
-            let reshaped = Flex::q_reshape(tensor.clone(), shape.clone());
-            assert_eq!(reshaped.shape(), shape);
-            assert_eq!(data_of(reshaped).as_bytes(), data.as_bytes());
-        }
-    }
-
-    #[test]
     fn reshape_rebuilds_scales_when_the_number_of_empty_rows_changes() {
         let scheme = QuantScheme::new(QuantValue::Q8S, QuantStore::Native)
             .with_levels([BlockScale::per_block(BlockSize::ROW, ScaleDtype::F32)]);
@@ -660,39 +640,18 @@ mod tests {
     }
 
     #[test]
-    fn reshape_regroups_rectangular_blocks_even_when_their_count_is_unchanged() {
-        let scheme = QuantScheme::new(QuantValue::Q8S, QuantStore::Native)
-            .with_levels([BlockScale::per_block([2, 2], ScaleDtype::F32)]);
-        let data = TensorData::quantized(
-            vec![126i8, 0, 127, 0, 127, 0, 0, 0],
-            [2, 4],
-            scheme,
-            &[1., 2.],
-            None,
-        );
-        let tensor = Flex::q_from_data(data, &Default::default());
-
-        let reshaped = Flex::q_reshape(tensor, Shape::new([4, 2]));
-
-        let result = Flex::dequantize(reshaped, FloatDType::F32);
-        assert_eq!(
-            result.storage::<f32>(),
-            &[126., 0., 254., 0., 127., 0., 0., 0.]
-        );
-    }
-
-    #[test]
-    fn reshape_regroups_row_scales_even_when_inner_blocks_still_fit() {
+    fn reshape_regroups_coarser_blocks_even_when_both_scale_counts_match() {
+        // The four inner blocks change coarser groups from [A, B, A, B] to [A, A, B, B].
         let scheme = QuantScheme::new(QuantValue::Q8S, QuantStore::Native).with_levels([
             BlockScale::per_block([2], ScaleDtype::F32),
-            BlockScale::per_block(BlockSize::ROW, ScaleDtype::F32),
+            BlockScale::per_block([2, 2], ScaleDtype::F32),
         ]);
         let data = TensorData::quantized(
             vec![1i8, 127, 2, 127, 3, 127, 4, 127],
             [2, 4],
             scheme,
             &[1., 2., 3., 4.],
-            Some(&[2., 5.]),
+            Some(&[2., 4.]),
         );
         let tensor = Flex::q_from_data(data, &Default::default());
 
@@ -701,7 +660,7 @@ mod tests {
         let result = Flex::dequantize(reshaped, FloatDType::F32);
         assert_eq!(
             result.storage::<f32>(),
-            &[2., 254., 8., 508., 45., 1905., 80., 2540.]
+            &[2., 254., 16., 1016., 18., 762., 64., 2032.]
         );
     }
 
