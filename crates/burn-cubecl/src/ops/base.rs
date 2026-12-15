@@ -362,24 +362,6 @@ pub fn reshape(mut tensor: CubeTensor, shape: Shape) -> CubeTensor {
     out
 }
 
-// Flattening or splitting whole rows preserves the padding between them. Each buffer
-// (packed values and each scale grid) can have a different pitch.
-fn reshape_rows(meta: &Metadata, target: &Shape) -> ReshapeAction {
-    let shape = meta.shape();
-    let strides = meta.strides();
-    if shape.len() >= 2
-        && shape.last() == target.last()
-        && cubecl::zspace::striding::has_pitched_row_major_strides(shape, strides)
-    {
-        let mut physical = target.clone();
-        *physical.last_mut().unwrap() = strides[shape.len() - 2];
-        return ReshapeAction::UpdateStrides {
-            strides: contiguous_strides(&physical),
-        };
-    }
-    reshape_action(shape, strides, target)
-}
-
 /// Reshape a jit tensor to a new shape
 pub fn q_reshape(tensor: CubeTensor, shape: Shape) -> CubeTensor {
     let mut tensor = crate::kernel::untile(tensor);
@@ -490,17 +472,7 @@ pub fn q_reshape(tensor: CubeTensor, shape: Shape) -> CubeTensor {
         }
     };
 
-    let (action_values, action_scales) = if lined && curr_shape.last() == shape.last() {
-        (
-            reshape_rows(&values.meta, &shape_values),
-            reshape_rows(&scales.meta, &shape_scales),
-        )
-    } else {
-        (
-            action_values,
-            reshape_action(scales.meta.shape(), scales.meta.strides(), &shape_scales),
-        )
-    };
+    let action_scales = reshape_action(scales.meta.shape(), scales.meta.strides(), &shape_scales);
 
     match (action_values, action_scales) {
         (
@@ -566,7 +538,7 @@ pub fn q_reshape(tensor: CubeTensor, shape: Shape) -> CubeTensor {
             .as_mut()
             .and_then(|qparams| qparams.coarser.as_mut()))
         .expect("a two-level tensor holds its coarser scales");
-        match reshape_rows(&coarser.metadata, &grid) {
+        match reshape_action(coarser.metadata.shape(), coarser.metadata.strides(), &grid) {
             ReshapeAction::UpdateStrides { strides } => {
                 coarser.metadata = Metadata::new(grid, strides)
             }
