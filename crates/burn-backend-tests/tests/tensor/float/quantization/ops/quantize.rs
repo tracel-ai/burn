@@ -604,7 +604,7 @@ fn should_preserve_codes_and_scales_when_reshaping_whole_blocks() {
         return;
     }
 
-    // Recalibrating the first block changes its scale from 1 to 3/7.
+    // Use scales that recalibration would change.
     let data = TensorData::quantized(
         vec![2i8, 3, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0],
         [2, 8],
