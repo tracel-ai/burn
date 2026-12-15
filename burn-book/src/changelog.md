@@ -924,6 +924,9 @@ whose tensors are split over `devices` (crate `burn-shard`).
 
 #### Quantization
 
+- CubeCL backends preserve row padding when reshaping block-quantized tensors without changing
+  their row width.
+
 - **Breaking:** Remove `burn_std::quantization::pack_i8s_to_u32s`. For manual word packing, pad bytes
   to groups of four and use `u32::from_le_bytes`.
   ([#6118](https://github.com/tracel-ai/burn/pull/6118)) [@onenewcode](https://github.com/onenewcode)
