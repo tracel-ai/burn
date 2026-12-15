@@ -121,7 +121,7 @@ impl<'a> VectorizationPlanner<'a> {
             })
             .collect::<Vec<_>>();
 
-        let vector_sizes = match quants_vector_sizes {
+        let mut vector_sizes = match quants_vector_sizes {
             // Quantization normally triggers higher vectorization than anything else, no need to
             // compare to ref elem.
             Some(vector_sizes) => vector_sizes,
@@ -129,6 +129,7 @@ impl<'a> VectorizationPlanner<'a> {
                 .io_optimized_vector_sizes(ref_elem.0.size())
                 .collect::<Vec<_>>(),
         };
+        vector_sizes.retain(|&size| size <= runner.max_width());
         let (vectorization_axis, refusals) =
             VectorAxes::resolve(runner, self.resources, context, plan).split();
 

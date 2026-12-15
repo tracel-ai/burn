@@ -59,7 +59,7 @@ impl<'a> LaunchPlanExecutor<'a> {
         #[cfg(not(feature = "autotune-checks"))]
         let mut tune_output = TuneOutput::UnChecked;
 
-        if num_writes == 0 {
+        if num_writes == 0 && !runner.has_external_writes() {
             // Nothing to write, can skip execution.
             self.drop_unused_handles(context);
             return Ok(tune_output);
@@ -188,6 +188,10 @@ impl<'a> LaunchPlanExecutor<'a> {
             )
         })?;
 
+        #[cfg(feature = "test-util")]
+        if runner.has_external_writes() {
+            crate::inspect::record_external_writes(num_writes);
+        }
         self.drop_unused_handles(context);
         Ok(tune_output)
     }

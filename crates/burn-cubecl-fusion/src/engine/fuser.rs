@@ -226,6 +226,22 @@ impl TraceOperationFuser {
         }
     }
 
+    /// Consume a value produced by this block directly in a runner's epilogue. The
+    /// input's last-use status determines whether the trace also writes it to memory.
+    /// Reserve the bindings used by the entire epilogue before committing the change.
+    pub fn local_output(&mut self, tensor: &TensorIr, extra_bindings: u32) -> Option<FuseArg> {
+        if tensor.shape != self.current_output_shape {
+            return None;
+        }
+        let mut trace = self.fuser.fuser.clone();
+        let local = trace.local_output(tensor)?;
+        if trace.estimate_bindings() + extra_bindings > self.max_bindings {
+            return None;
+        }
+        self.fuser.fuser = trace;
+        Some(local)
+    }
+
     /// Closes the fuser.
     pub fn close(&mut self) {
         self.status = FuserStatus::Closed;

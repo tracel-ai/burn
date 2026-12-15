@@ -474,8 +474,9 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
 #### Fusion
 
 - Dynamic quantization computes symmetric scales with a single maximum-magnitude reduction per
-  block axis. CubeCL can fuse row-wise calibration with elementwise updates to compressed
-  optimizer states.
+  block axis. CubeCL can fuse F32 optimizer updates with calibration and packing of Q8S or Q8F
+  moments, avoiding full-size floating-point moment buffers. This applies to aligned last-axis
+  blocks and small tensors with a single level of F32 scales.
 
 - CubeCL generates `arange` and `arange_step` by index and can fuse them with elementwise
   operations. Both reject emitted values outside the output dtype before dispatch.

@@ -1,8 +1,11 @@
 use super::*;
+use burn_cubecl_fusion::inspect::inspect_external_writes;
+use burn_fusion::inspect::FusionInspector;
+use burn_ir::{FloatOperationIr, OperationIr};
 use burn_tensor::quantization::{
     BlockScale, BlockSize, QuantScheme, QuantStore, QuantValue, ScaleDtype,
 };
-use burn_tensor::{TensorData, Tolerance};
+use burn_tensor::{DType, FloatDType, TensorData, Tolerance};
 
 const VALUES: [f32; 12] = [
     1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0,
@@ -48,12 +51,42 @@ fn dequantize_is_unchanged_by_input_drop() {
     });
 }
 
+fn check_moment_launch(
+    device: &burn_tensor::Device,
+    inspector: FusionInspector,
+    writes: Vec<usize>,
+    moments: usize,
+) {
+    // Each moment binds old and new codes and scales. The gradient, old and new
+    // weights, and metadata take four more bindings. Still test values on smaller devices.
+    if let Some(caps) = device.capabilities() {
+        let hw = &caps.properties.hardware;
+        if hw.max_bindings < 4 * moments as u32 + 4
+            || (moments == 2 && hw.max_units_per_cube.min(hw.max_cube_dim.0) < 4)
+        {
+            return;
+        }
+    }
+    let reports = inspector.drain();
+    assert_eq!(reports.len(), 1, "{reports:#?}");
+    let block = reports[0].assert_single_fused_block();
+    assert_eq!(block.fuser_name(), Some("Quantize"), "{reports:#?}");
+    let mut reads = 0;
+    let mut stores = 0;
+    for op in &block.operations {
+        match op {
+            OperationIr::Float(_, FloatOperationIr::Dequantize(_)) => reads += 1,
+            OperationIr::Float(_, FloatOperationIr::Quantize(_)) => stores += 1,
+            _ => (),
+        }
+    }
+    assert_eq!((reads, stores), (moments, moments));
+    // Weights are the sole ordinary output. No floating-point moment leaves the kernel.
+    assert_eq!(writes, [1], "{reports:#?}");
+}
+
 #[test]
 fn compressed_moment_update_fuses_with_row_calibration() {
-    use burn_fusion::inspect::FusionInspector;
-    use burn_ir::{FloatOperationIr, NumericOperationIr, OperationIr};
-    use burn_tensor::{DType, FloatDType};
-
     let stream = test_stream();
     stream.executes(|| {
         let device = burn_tensor::Device::default();
@@ -70,29 +103,13 @@ fn compressed_moment_update_fuses_with_row_calibration() {
         device.sync().unwrap();
 
         let inspector = FusionInspector::install(stream);
+        let writes = inspect_external_writes(stream);
         let updated = moment.cast(FloatDType::F32).mul_scalar(0.5) + grad.mul_scalar(0.5);
         let weights = weights - updated.clone().mul_scalar(0.5);
         let stored = updated.quantize_dynamic(&scheme);
         device.sync().unwrap();
 
-        let reports = inspector.drain();
-        let decode =
-            |op: &OperationIr| matches!(op, OperationIr::Float(_, FloatOperationIr::Dequantize(_)));
-        let calibrate = |op: &OperationIr| {
-            matches!(
-                op,
-                OperationIr::NumericFloat(_, NumericOperationIr::MaxAbsDim(_))
-            )
-        };
-        assert!(
-            reports
-                .iter()
-                .flat_map(|report| report.fused_blocks())
-                .any(|block| {
-                    block.operations.iter().any(decode) && block.operations.iter().any(calibrate)
-                }),
-            "{reports:#?}"
-        );
+        check_moment_launch(&device, inspector, writes(), 1);
 
         // The weight update uses 7.25 before the stored moment rounds to 8.
         weights.into_data().assert_approx_eq::<f32>(
@@ -105,5 +122,143 @@ fn compressed_moment_update_fuses_with_row_calibration() {
             .dequantize()
             .into_data()
             .assert_approx_eq::<FloatElem>(&expected, Tolerance::default());
+    });
+}
+
+#[test]
+fn two_moments_share_one_launch_with_independent_block_scales() {
+    let stream = test_stream();
+    stream.executes(|| {
+        let device = burn_tensor::Device::default();
+        let options = (&device, DType::F32);
+        let scheme = row_scheme().with_levels([BlockScale::per_block([12], ScaleDtype::F32)]);
+        // Distinct scales per moment and block, including one all-zero block.
+        let first_scale = [1., 4., 0., 2.];
+        let second_scale = [4., 2., 0., 1.];
+        let samples = |value: fn(f32, f32, f32) -> f32| {
+            let data = (0..48)
+                .map(|i| {
+                    let x = [-127.0f32, 4., -3., 10.][i % 4];
+                    let m = x * first_scale[i / 12];
+                    let v = x.abs() * second_scale[i / 12];
+                    let g = m / 2.;
+                    value(m, v, g)
+                })
+                .collect();
+            TestTensor::<2>::from_data(TensorData::new(data, [2, 24]), options)
+        };
+        let first = samples(|m, _, _| m).quantize_dynamic(&scheme);
+        let second = samples(|_, v, _| v).quantize_dynamic(&scheme);
+        let grad = samples(|_, _, g| g);
+        let weights = TestTensor::<2>::ones([2, 24], options);
+        device.sync().unwrap();
+        let inspector = FusionInspector::install(stream);
+        let writes = inspect_external_writes(stream);
+        let m = first.cast(FloatDType::F32).mul_scalar(0.5) + grad.clone().mul_scalar(0.5);
+        let v = second.cast(FloatDType::F32).mul_scalar(0.75) + grad.square().mul_scalar(0.25);
+        let weights = weights - m.clone() / v.clone().sqrt().add_scalar(1.);
+        let m = m.quantize_dynamic(&scheme);
+        let v = v.quantize_dynamic(&scheme);
+        device.sync().unwrap();
+        check_moment_launch(&device, inspector, writes(), 2);
+
+        let expected_weights =
+            samples(|m, v, g| 1. - (m * 0.5 + g * 0.5) / ((v * 0.75 + g * g * 0.25).sqrt() + 1.));
+        weights
+            .into_data()
+            .assert_approx_eq::<f32>(&expected_weights.into_data(), Tolerance::default());
+        for (moment, expected) in [
+            (m, samples(|m, _, g| m * 0.5 + g * 0.5)),
+            (v, samples(|_, v, g| v * 0.75 + g * g * 0.25)),
+        ] {
+            let reference = expected.quantize_dynamic(&scheme).into_data();
+            assert_eq!(moment.into_data().as_bytes(), reference.as_bytes());
+        }
+    });
+}
+
+#[test]
+fn quantize_without_float_outputs_respects_runtime_scale_arithmetic() {
+    use burn_tensor::quantization::QuantizationParameters;
+    let stream = test_stream();
+    stream.executes(|| {
+        let device = burn_tensor::Device::default();
+        let scheme = row_scheme().with_levels([BlockScale::per_tensor(ScaleDtype::F32)]);
+        for (factor, expected) in [(2., 1.), (4., 0.)] {
+            let input = TestTensor::<1>::from_data([-127., 0.75, 8., 2.], (&device, DType::F32));
+            device.sync().unwrap();
+            let writes = inspect_external_writes(stream);
+            let moment = input.mul_scalar(1.0);
+            let scales = moment.clone().max_abs().mul_scalar(factor).div_scalar(254.);
+            let stored = moment.quantize(
+                &scheme,
+                QuantizationParameters {
+                    scales,
+                    coarser: None,
+                },
+            );
+            let data = stored.dequantize().into_data();
+            assert_eq!(data.iter::<f32>().nth(1).unwrap(), expected);
+            // On replay the second graph carries a different scalar under the same relative id.
+            if factor == 2. {
+                assert_eq!(writes(), [0]);
+            } else {
+                assert!(writes().is_empty());
+            }
+        }
+    });
+}
+
+#[test]
+fn packed_update_spans_multiple_words_per_unit() {
+    let stream = test_stream();
+    stream.executes(|| {
+        let device = burn_tensor::Device::default();
+
+        let input = |sign: f32| {
+            let data = (0..2056)
+                .map(|i| {
+                    let x = if i % 1028 == 1027 {
+                        -255.0
+                    } else {
+                        (i % 193) as f32 - 96.
+                    };
+                    sign * x * if i < 1028 { 1.0 } else { 4.0 }
+                })
+                .collect();
+            TestTensor::<2>::from_data(TensorData::new(data, [2, 1028]), (&device, DType::F32))
+        };
+        for store in [QuantStore::PackedU32(0), QuantStore::Native] {
+            let scheme = row_scheme().with_value(QuantValue::Q8F).with_store(store);
+            if store == QuantStore::Native && !device.supports_dtype(DType::QFloat(scheme)) {
+                continue;
+            }
+            let expected = input(-1.).quantize_dynamic(&scheme).into_data();
+            let writes = inspect_external_writes(stream);
+            let packed = input(1.).neg().quantize_dynamic(&scheme).into_data();
+            let launches = writes();
+            if let Some(caps) = device.capabilities() {
+                let hw = &caps.properties.hardware;
+                if hw.max_units_per_cube.min(hw.max_cube_dim.0) >= 256 {
+                    assert_eq!(launches, [0]);
+                }
+            }
+            assert_eq!(packed.as_bytes(), expected.as_bytes());
+        }
+    });
+}
+
+#[test]
+fn quantization_preserves_a_retained_float_moment() {
+    test_stream().executes(|| {
+        let device = burn_tensor::Device::default();
+        let input = TestTensor::<2>::from_data([[254., 7.25, -6., 3.]], (&device, DType::F32));
+        let moment = input.mul_scalar(0.5);
+        let packed = moment.clone().quantize_dynamic(&row_scheme());
+        assert_eq!(
+            packed.dequantize().into_data().iter::<f32>().nth(1),
+            Some(4.)
+        );
+        assert_eq!(moment.into_data().iter::<f32>().nth(1), Some(3.625));
     });
 }

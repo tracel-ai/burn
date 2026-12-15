@@ -1,4 +1,5 @@
 use super::elector::ELECTOR;
+use super::quantize::{QuantizeFuser, QuantizeOptimization};
 use crate::CubeDevice;
 use burn_cubecl_fusion::RoutineElector;
 use burn_cubecl_fusion::optim::elemwise::{self, ElementWiseFuser, ElemwiseOptimization};
@@ -78,6 +79,7 @@ impl<P: OptimizationProvider> DynProvider for P {
 /// The built-in optimizations: providers registered by default for every
 /// runtime, so removal and plan restoration treat them exactly like
 /// user-provided ones.
+struct QuantizeProvider;
 struct ElemwiseProvider;
 struct MatmulProvider;
 struct ReduceProvider;
@@ -124,14 +126,23 @@ impl OptimizationProvider for NHWCRelayoutProvider {
     }
 }
 
+impl OptimizationProvider for QuantizeProvider {
+    type Operation = QuantizeOptimization;
+
+    fn fuser(&self, device: &CubeDevice) -> CubeFuser {
+        CubeFuser::new(QuantizeFuser::new(device.clone()))
+    }
+}
+
 /// Names of the built-in fusion optimizations, in the order streams try them —
 /// the values [`remove`] accepts besides registered provider names.
-pub const BUILTIN_NAMES: [&str; 5] = [
+pub const BUILTIN_NAMES: [&str; 6] = [
     elemwise::NAME,
     matmul::NAME,
     reduce::NAME,
     reduce_broadcasted::NAME,
     nhwc_relayout::NAME,
+    QuantizeOptimization::NAME,
 ];
 
 /// The default providers seeding a runtime's registry entry.
@@ -142,6 +153,7 @@ fn builtins() -> Vec<(String, Slot)> {
         slot(ReduceProvider),
         slot(ReduceBroadcastedProvider),
         slot(NHWCRelayoutProvider),
+        slot(QuantizeProvider),
     ]
 }
 

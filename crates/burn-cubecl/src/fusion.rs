@@ -9,6 +9,7 @@ use burn_fusion::{
 use burn_ir::{IrBackend, TensorHandle};
 
 mod elector;
+mod quantize;
 mod registry;
 pub use burn_cubecl_fusion::optim::{CubeOptimization, CubeOptimizationState, FusedOperation};
 pub use registry::{
