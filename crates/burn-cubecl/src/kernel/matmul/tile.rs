@@ -93,7 +93,7 @@ pub(crate) fn launch(
     match strategy {
         #[cfg(feature = "autotune")]
         MatmulStrategy::Autotune => {
-            let mut call = MatmulTuneCall {
+            let call = MatmulTuneCall {
                 hw: hw.clone(),
                 client: client.clone(),
                 tune_id,
@@ -106,9 +106,6 @@ pub(crate) fn launch(
             };
             let key = call.key();
             if let Some(race) = MatmulRace::from_key(&hw, &key) {
-                if let Some(bytes) = Matmul::workspace_bytes(&hw, &key) {
-                    call.workspace = Some(MatmulWorkspace::allocate(&client, bytes));
-                }
                 launch_tuned(race, call, MatmulAutotuneGroups::default());
                 Ok(())
             } else {

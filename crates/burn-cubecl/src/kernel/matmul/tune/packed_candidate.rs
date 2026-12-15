@@ -1,7 +1,7 @@
 //! The candidate the autotunes race a routine as at the settings it lists for a packed input
 //! ([`MatmulPackedTuneCandidate`]).
 
-use super::base::{MatmulProduct, MatmulTuneCall, RoutineIdentity};
+use super::base::{MatmulProduct, MatmulTuneCall, RoutineIdentity, tensors_for_setting};
 use super::roofline;
 use crate::tune::{Arithmetic, CandidateIdentity, CandidatePriority, Predictor, TuneCandidate};
 use cubek::matmul::kernels::{
@@ -59,7 +59,8 @@ where
     where
         R: MatmulRoutine<M, SM>,
     {
-        let tensors = call.tensors(R::ROWS_KIND).map_err(|why| why.to_string())?;
+        let tensors = tensors_for_setting(&call, R::ROWS_KIND, self.settings.into())
+            .map_err(|why| why.to_string())?;
         self.candidate
             .launch(&tensors)
             .map_err(|why| why.to_string())?;
