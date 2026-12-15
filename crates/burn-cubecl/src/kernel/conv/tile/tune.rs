@@ -2,6 +2,7 @@
 //! ([`CubeStagedConvCandidate::list`]), raced per problem, over the first of them that serves and
 //! the plane window routine as the floor.
 
+use crate::CubeTuneId;
 use crate::tune::{
     Arithmetic, Autotune, CandidateIdentity, CandidatePriority, Ceiling, GroupPriority, Identity,
     MatrixLists, Predictor, Roofline, TuneCandidate,
@@ -10,7 +11,6 @@ use cubecl::client::Client;
 use cubecl::throughput::{CmmaDims, MemoryAccess, ThroughputKey};
 use cubecl::tile::launch::Decline;
 use cubecl::tune::{LocalTuner, TunableSet, local_tuner};
-use cubecl_common::device::ServiceId;
 use cubek::convolution::kernels::tiled::{
     ConvRoutineKind, ConvTensors, CubeStagedConvCandidate, CubeStagedConvPrepared,
     CubeStagedConvSettings, CubeStagedConvTuneKey,
@@ -32,11 +32,11 @@ type TileConvAutotune = Autotune<CubeStagedConvTuneKey, ConvTensors, (), TileCon
 /// The autotune's candidates.
 type TileConvTunables = TunableSet<CubeStagedConvTuneKey, ConvTensors, (), TileConvIdentity>;
 
-static TUNER: LocalTuner<CubeStagedConvTuneKey, ServiceId> = local_tuner!("tile-conv");
+static TUNER: LocalTuner<CubeStagedConvTuneKey, CubeTuneId> = local_tuner!("tile-conv");
 
 /// The list each device races, built once so every launch and the autotune share the launches its
 /// candidates prepared.
-static LISTS: LazyLock<Mutex<HashMap<ServiceId, Arc<[CubeStagedConvCandidate]>>>> =
+static LISTS: LazyLock<Mutex<HashMap<CubeTuneId, Arc<[CubeStagedConvCandidate]>>>> =
     LazyLock::new(Mutex::default);
 
 /// The convolution `tensors` state, at the setting the autotune finds fastest for it among the
@@ -51,13 +51,12 @@ static LISTS: LazyLock<Mutex<HashMap<ServiceId, Arc<[CubeStagedConvCandidate]>>>
 /// # Errors
 ///
 /// The plane window routine's refusal where nothing serves the problem.
-pub fn conv_tile_autotune(tensors: ConvTensors) -> Result<(), Decline> {
+pub fn conv_tile_autotune(id: CubeTuneId, tensors: ConvTensors) -> Result<(), Decline> {
     if tensors.is_empty() {
         return Ok(());
     }
     let client = tensors.client().clone();
     let hw = Hardware::from_client(&client);
-    let id = client.service_id();
     let list = listed(&id, &hw);
     let tunables = TUNER.init(&id, {
         let (list, predictor) = (list.clone(), Predictor::on_device(&client));
@@ -82,18 +81,18 @@ pub fn conv_tile_autotune(tensors: ConvTensors) -> Result<(), Decline> {
 }
 
 /// The list the device `id` names races, listed on `hw` on first touch.
-fn listed(id: &ServiceId, hw: &Hardware) -> Arc<[CubeStagedConvCandidate]> {
+fn listed(id: &CubeTuneId, hw: &Hardware) -> Arc<[CubeStagedConvCandidate]> {
     LISTS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .entry(*id)
+        .entry(id.clone())
         .or_insert_with(|| CubeStagedConvCandidate::list(hw).into())
         .clone()
 }
 
 /// `tensors` launched at the setting the autotune picks among `tunables`.
 fn run_tuned(
-    id: &ServiceId,
+    id: &CubeTuneId,
     client: &Client,
     tunables: Arc<TileConvTunables>,
     tensors: ConvTensors,

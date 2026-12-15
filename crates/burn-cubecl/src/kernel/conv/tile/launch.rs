@@ -1,5 +1,5 @@
 use super::conv_tile_autotune;
-use crate::{ops::numeric::empty_device_dtype, tensor::CubeTensor};
+use crate::{CubeTuneId, ops::numeric::empty_device_dtype, tensor::CubeTensor};
 use burn_backend::cubecl::dtype_to_storage_type;
 use burn_backend::ops::{ConvOptions, conv::calculate_conv_output_sizes};
 use burn_std::Shape;
@@ -78,6 +78,7 @@ pub(crate) fn conv_tile<const N: usize>(
         input.dtype,
     );
     let client = input.client.clone();
+    let tune_id = CubeTuneId::new(&client, &input.device);
     let dtypes = elems(&input, &weight, &out);
     let tensors = ConvTensors::forward(
         &client,
@@ -88,7 +89,7 @@ pub(crate) fn conv_tile<const N: usize>(
         &windows(&options).ok_or(ConvSetupError::Unknown)?,
         dtypes,
     )?;
-    conv_tile_autotune(tensors)?;
+    conv_tile_autotune(tune_id, tensors)?;
     Ok(out)
 }
 
@@ -110,6 +111,7 @@ pub(crate) fn wgrad_tile<const N: usize>(
         out_grad.dtype,
     );
     let client = input.client.clone();
+    let tune_id = CubeTuneId::new(&client, &input.device);
     let dtypes = elems(&input, &out_grad, &weight_grad);
     let tensors = ConvTensors::backward_weight(
         &client,
@@ -119,7 +121,7 @@ pub(crate) fn wgrad_tile<const N: usize>(
         &windows(&options).ok_or(ConvSetupError::Unknown)?,
         dtypes,
     )?;
-    conv_tile_autotune(tensors)?;
+    conv_tile_autotune(tune_id, tensors)?;
     Ok(weight_grad)
 }
 
@@ -141,6 +143,7 @@ pub(crate) fn dgrad_tile<const N: usize>(
         out_grad.dtype,
     );
     let client = out_grad.client.clone();
+    let tune_id = CubeTuneId::new(&client, &out_grad.device);
     let dtypes = elems(&out_grad, &weights, &in_grad);
     let tensors = ConvTensors::backward_data(
         &client,
@@ -150,6 +153,6 @@ pub(crate) fn dgrad_tile<const N: usize>(
         &windows(&options).ok_or(ConvSetupError::Unknown)?,
         dtypes,
     )?;
-    conv_tile_autotune(tensors)?;
+    conv_tile_autotune(tune_id, tensors)?;
     Ok(in_grad)
 }
