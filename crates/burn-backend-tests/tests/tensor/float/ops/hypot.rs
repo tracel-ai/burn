@@ -32,6 +32,23 @@ fn should_support_hypot_basic() {
 }
 
 #[test]
+fn should_support_hypot_infinite() {
+    let device = Default::default();
+    let inf = f64::INFINITY;
+    let neg_inf = f64::NEG_INFINITY;
+
+    let lhs = TestTensor::<2>::from_data(TensorData::from([[inf, 3.0], [neg_inf, 3.0]]), &device);
+    let rhs = TestTensor::<2>::from_data(TensorData::from([[inf, inf], [3.0, neg_inf]]), &device);
+
+    let result = lhs.hypot(rhs);
+    let expected = TensorData::from([[inf, inf], [inf, inf]]);
+
+    result
+        .into_data()
+        .assert_approx_eq::<FloatElem>(&expected, Tolerance::default());
+}
+
+#[test]
 fn should_support_hypot_broadcast() {
     let data_a = TensorData::from([[3.0, 4.0, 5.0]]);
     let data_b = TensorData::from([[4.0], [3.0]]);

@@ -1223,18 +1223,33 @@ pub trait FloatTensorOps<B: Backend> {
         let abs_lhs = B::float_abs(lhs);
         let abs_rhs = B::float_abs(rhs);
 
-        let diff = B::float_clamp_min(B::float_sub(abs_rhs.clone(), abs_lhs.clone()), 0.0.into());
-        let max = B::float_add(abs_lhs.clone(), diff.clone());
-        let min = B::float_sub(abs_rhs, diff);
+        // Clamp inputs to the finite maximum for the dtype before
+        // subtracting to avoid inf - inf = NaN when both inputs are
+        // infinite. The excess over the clamp (0 for finite inputs,
+        // inf for infinite inputs) is added back to the clamped max.
+        let finite_max = abs_lhs.dtype().finfo().unwrap().max;
+        let abs_lhs_clamped = B::float_clamp_max(abs_lhs.clone(), finite_max.into());
+        let abs_rhs_clamped = B::float_clamp_max(abs_rhs.clone(), finite_max.into());
+
+        let diff = B::float_clamp_min(
+            B::float_sub(abs_rhs_clamped.clone(), abs_lhs_clamped.clone()),
+            0.0.into(),
+        );
+        let max_clamped = B::float_add(abs_lhs_clamped.clone(), diff.clone());
+        let min_clamped = B::float_sub(abs_rhs_clamped.clone(), diff);
+
+        let excess_lhs = B::float_sub(abs_lhs.clone(), abs_lhs_clamped);
+        let excess_rhs = B::float_sub(abs_rhs.clone(), abs_rhs_clamped);
+        let max = B::float_add(max_clamped.clone(), B::float_add(excess_lhs, excess_rhs));
 
         // Clamp max to at least epsilon to avoid 0/0; result will be 0 anyway
         // since min <= max, so (min/clamped_max)^2 won't blow up meaningfully.
         let max_safe = B::float_clamp_min(
-            max.clone(),
-            max.dtype().finfo().unwrap().min_positive.into(),
+            max_clamped.clone(),
+            max_clamped.dtype().finfo().unwrap().min_positive.into(),
         );
 
-        let ratio = B::float_div(min, max_safe);
+        let ratio = B::float_clamp_max(B::float_div(min_clamped, max_safe), 1.0.into());
         let ratio_sq = B::float_mul(ratio.clone(), ratio);
 
         let inner = B::float_add_scalar(ratio_sq, 1.0.into());
