@@ -173,8 +173,9 @@ pub fn conv_data_backward<const N: usize>(
     let weights = permute_nchw_to_nhwc(weights);
     let in_shape = permute_nchw_to_nhwc_shape(in_shape);
 
+    // The tile path panics on some strided data gradients over three or more spatial dims.
     #[cfg(feature = "autotune")]
-    if !matches!(strategy, ConvStrategy::Direct) {
+    if !matches!(strategy, ConvStrategy::Direct) && (N < 3 || options.stride == [1; N]) {
         let tiled = dgrad_tile::<N>(
             out_grad.clone(),
             weights.clone(),
