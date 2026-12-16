@@ -52,6 +52,21 @@ static LISTS: LazyLock<Mutex<HashMap<ServiceId, Arc<[CubeStagedConvCandidate]>>>
 ///
 /// The plane window routine's refusal where nothing serves the problem.
 pub fn conv_tile_autotune(tensors: ConvTensors) -> Result<(), Decline> {
+    autotune(tensors, Fallback::PlaneWindow)
+}
+
+/// Burn already has forward and weight-gradient autotuners. Give them the problem when
+/// the staged routines cannot serve it, before launching the standalone tile fallback.
+pub(super) fn try_staged(tensors: ConvTensors) -> Result<(), Decline> {
+    autotune(tensors, Fallback::Decline)
+}
+
+enum Fallback {
+    PlaneWindow,
+    Decline,
+}
+
+fn autotune(tensors: ConvTensors, fallback: Fallback) -> Result<(), Decline> {
     if tensors.is_empty() {
         return Ok(());
     }
@@ -66,18 +81,20 @@ pub fn conv_tile_autotune(tensors: ConvTensors) -> Result<(), Decline> {
     let key = CubeStagedConvTuneKey::of(&tensors, &hw);
     let serves = |candidates: &mut dyn Iterator<Item = &CubeStagedConvCandidate>| {
         let attempts = candidates.map(|candidate| candidate.serves(&tensors));
-        first_served(attempts, ROUTINE_LISTS_NO_SETTING).is_ok()
+        first_served(attempts, ROUTINE_LISTS_NO_SETTING)
     };
-    let tuned = match TUNER.winner_identity(&id, &tunables, &key) {
+    let staged = match TUNER.winner_identity(&id, &tunables, &key) {
         None => serves(&mut list.iter()),
         Some(winner) => match winner.routine() {
             Some(settings) => serves(&mut list.iter().filter(|c| c.settings() == &settings)),
-            None => true,
+            // A cached floor is not a staged winner.
+            None => Err(ROUTINE_LISTS_NO_SETTING),
         },
     };
-    match tuned {
-        true => run_tuned(&id, &client, tunables, tensors),
-        false => launch_floor(&list, &hw, tensors),
+    match (staged, fallback) {
+        (Ok(()), _) => run_tuned(&id, &client, tunables, tensors),
+        (Err(_), Fallback::PlaneWindow) => launch_floor(&list, &hw, tensors),
+        (Err(why), Fallback::Decline) => Err(why),
     }
 }
 
