@@ -152,6 +152,7 @@ use crate::{DispatchDevice, DispatchTensor, backends::*};
 /// let t = Tensor::<Dispatch, 2>::zeros([128, 128], &device);
 /// ```
 #[derive(Debug, Default, Clone)]
+#[cfg_attr(all(feature = "capture", feature = "std"), derive(burn_ir::IrBackend))]
 pub struct Dispatch;
 
 #[cfg(feature = "autodiff")]

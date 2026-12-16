@@ -45,6 +45,9 @@ mod macros;
 pub mod backend;
 /// Dispatch device module.
 pub mod device;
+#[cfg(all(feature = "capture", feature = "std"))]
+#[doc(hidden)]
+pub mod inference;
 mod ops;
 #[cfg(feature = "shard")]
 mod shard;

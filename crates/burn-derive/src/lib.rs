@@ -26,6 +26,7 @@ use proc_macro::TokenStream;
 pub(crate) mod autodiff_signal;
 pub(crate) mod config;
 pub(crate) mod einsum;
+mod graph_value;
 mod ir_backend;
 pub(crate) mod module;
 pub(crate) mod record_state;
@@ -39,6 +40,14 @@ pub(crate) mod shared;
 pub fn ir_backend_derive(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);
     ir_backend::expand(input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Derive `GraphValue` for a named or tuple struct of graph values.
+#[proc_macro_derive(GraphValue)]
+pub fn graph_value(input: TokenStream) -> TokenStream {
+    graph_value::expand(syn::parse_macro_input!(input as syn::DeriveInput))
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
