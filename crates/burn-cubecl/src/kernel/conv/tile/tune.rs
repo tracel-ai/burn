@@ -6,7 +6,6 @@ use crate::tune::{
     Arithmetic, Autotune, CandidateIdentity, CandidatePriority, Ceiling, GroupPriority, Identity,
     MatrixLists, Predictor, Roofline, TuneCandidate,
 };
-use cubecl::client::Client;
 use cubecl::throughput::{CmmaDims, MemoryAccess, ThroughputKey};
 use cubecl::tile::launch::Decline;
 use cubecl::tune::{LocalTuner, TunableSet, local_tuner};
@@ -50,23 +49,20 @@ static LISTS: LazyLock<Mutex<HashMap<ServiceId, Arc<[CubeStagedConvCandidate]>>>
 ///
 /// # Errors
 ///
-/// The plane window routine's refusal where nothing serves the problem.
+/// A broken launch, or the plane window routine's refusal where nothing serves the problem.
 pub fn conv_tile_autotune(tensors: ConvTensors) -> Result<(), Decline> {
-    autotune(tensors, Fallback::PlaneWindow)
+    match try_staged(tensors.clone()) {
+        Ok(()) => return Ok(()),
+        Err(why) if why.is_broken() => return Err(why),
+        Err(_) => {}
+    }
+    let hw = Hardware::from_client(tensors.client());
+    let list = listed(&tensors.client().service_id(), &hw);
+    launch_floor(&list, &hw, tensors)
 }
 
-/// Burn already has forward and weight-gradient autotuners. Give them the problem when
-/// the staged routines cannot serve it, before launching the standalone tile fallback.
+/// Return a staged decline to Burn so the forward or weight-gradient strategy can take over.
 pub(super) fn try_staged(tensors: ConvTensors) -> Result<(), Decline> {
-    autotune(tensors, Fallback::Decline)
-}
-
-enum Fallback {
-    PlaneWindow,
-    Decline,
-}
-
-fn autotune(tensors: ConvTensors, fallback: Fallback) -> Result<(), Decline> {
     if tensors.is_empty() {
         return Ok(());
     }
@@ -83,19 +79,17 @@ fn autotune(tensors: ConvTensors, fallback: Fallback) -> Result<(), Decline> {
         let attempts = candidates.map(|candidate| candidate.serves(&tensors));
         first_served(attempts, ROUTINE_LISTS_NO_SETTING)
     };
-    let staged = match TUNER.winner_identity(&id, &tunables, &key) {
+    match TUNER.winner_identity(&id, &tunables, &key) {
         None => serves(&mut list.iter()),
-        Some(winner) => match winner.routine() {
-            Some(settings) => serves(&mut list.iter().filter(|c| c.settings() == &settings)),
-            // A cached floor is not a staged winner.
-            None => Err(ROUTINE_LISTS_NO_SETTING),
-        },
-    };
-    match (staged, fallback) {
-        (Ok(()), _) => run_tuned(&id, &client, tunables, tensors),
-        (Err(_), Fallback::PlaneWindow) => launch_floor(&list, &hw, tensors),
-        (Err(why), Fallback::Decline) => Err(why),
-    }
+        Some(CandidateIdentity::Routine(settings)) => {
+            serves(&mut list.iter().filter(|c| c.settings() == &settings))
+        }
+        Some(CandidateIdentity::Named(_)) => Err(Decline::Unserved {
+            why: "the cached convolution winner is the tile floor",
+        }),
+    }?;
+    TUNER.execute(&id, &client, tunables, tensors);
+    Ok(())
 }
 
 /// The list the device `id` names races, listed on `hw` on first touch.
@@ -106,17 +100,6 @@ fn listed(id: &ServiceId, hw: &Hardware) -> Arc<[CubeStagedConvCandidate]> {
         .entry(*id)
         .or_insert_with(|| CubeStagedConvCandidate::list(hw).into())
         .clone()
-}
-
-/// `tensors` launched at the setting the autotune picks among `tunables`.
-fn run_tuned(
-    id: &ServiceId,
-    client: &Client,
-    tunables: Arc<TileConvTunables>,
-    tensors: ConvTensors,
-) -> Result<(), Decline> {
-    TUNER.execute(id, client, tunables, tensors);
-    Ok(())
 }
 
 /// `tensors` at the first of `list` that serves them, or on the plane window routine where none
