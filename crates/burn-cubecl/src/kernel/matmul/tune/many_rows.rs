@@ -3,10 +3,33 @@ use super::candidate::MatmulTuneCandidate;
 use super::packed_candidate::MatmulPackedTuneCandidate;
 use super::{floor, roofline};
 use crate::tune::Predictor;
+use cubecl::tile::stage::Pipelining;
 use cubek::matmul::kernels::{
-    CubeStagedFillerMatmulRoutine, CubeStagedMatmulRoutine, CubeStagedTmaStoredMatmulRoutine,
-    CubeStagedWgmmaMatmulRoutine, HypercubeLastArrivalMatmulRoutine, UnitRegistersMatmulRoutine,
+    CubeStagedFillerMatmulRoutine, CubeStagedMatmulRoutine, CubeStagedMatmulRoutineSettings,
+    CubeStagedTmaStoredMatmulRoutine, CubeStagedWgmmaMatmulRoutine,
+    HypercubeLastArrivalMatmulRoutine, UnitRegistersMatmulRoutine,
 };
+use cubek::microkernel::matmul::cube::CubeStagedMatmulMicrokernelSettings;
+use cubek::microkernel::matmul::plane::PlaneFragmentMatmulMicrokernelSettings;
+use cubek::std::Hardware;
+use cubek::std::microkernel::StageLayout;
+use cubek::std::routine::Routine;
+
+/// A narrower output tile gives short projections more cubes. With TF32 instructions,
+/// four planes share a 16 × 32 output tile and each takes two steps along K.
+pub(super) fn staged_settings(hw: &Hardware) -> Vec<CubeStagedMatmulRoutineSettings> {
+    let mut settings = CubeStagedMatmulRoutine::settings(hw);
+    if roofline::supports_tf32(hw) {
+        let tile = CubeStagedMatmulMicrokernelSettings {
+            plane: PlaneFragmentMatmulMicrokernelSettings::grid(1, 2, 2),
+            stage_layout: StageLayout::PaddedRows,
+            pipelining: Pipelining::DOUBLE,
+            ..CubeStagedMatmulMicrokernelSettings::SPLIT_ALONG_K
+        };
+        settings.push(CubeStagedMatmulRoutineSettings::on_grid(tile));
+    }
+    settings
+}
 
 /// The many-rows autotune's candidates on `hw`: the cube staged routine, the last-arrival hypercube
 /// routine and the unit routine, in that order; against a packed input the staged routine reading
@@ -26,7 +49,10 @@ pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> 
         .bounded(roofline::many_rows)
         .identified(
             &microkernel,
-            MatmulTuneCandidate::list(CubeStagedMatmulRoutine, &predictor),
+            MatmulTuneCandidate::<CubeStagedMatmulRoutine>::from_settings(
+                staged_settings(&hw),
+                &predictor,
+            ),
             RoutineIdentity::new,
             MatmulTuneCandidate::launch,
         )

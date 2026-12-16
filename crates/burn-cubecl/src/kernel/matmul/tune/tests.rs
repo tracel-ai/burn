@@ -71,6 +71,47 @@ fn a_decline_claims_nothing_on_every_device() {
     }
 }
 
+/// The narrow staged tile serves both a contiguous weight and a transposed view.
+#[test]
+fn short_tf32_projections_have_a_narrow_split_k_tile() {
+    use cubek::matmul::kernels::MatmulReading;
+    use cubek::std::microkernel::StageLayout;
+    use cubek::std::routine::Routine;
+
+    let tf32 = ElemType::Float(FloatKind::TF32);
+    let hw = devices::offering_cmma(
+        devices::h100(),
+        [MmaConfig {
+            a_type: tf32,
+            b_type: tf32,
+            cd_type: F32,
+            m: 16,
+            n: 16,
+            k: 8,
+        }],
+    );
+    let settings = many_rows::staged_settings(&hw);
+    let tile = settings
+        .iter()
+        .find(|setting| setting.microkernel.stage_layout == StageLayout::PaddedRows)
+        .expect("a padded projection tile");
+    for rhs in [N, K] {
+        let mut key = MatmulKey::dense(
+            F32,
+            32,
+            512,
+            3136,
+            1,
+            OperandKey::float(Some(K), MatmulBatching::Shared),
+            OperandKey::float(Some(rhs), MatmulBatching::Shared),
+        );
+        key.reading = MatmulReading::RoundedTf32;
+        let problem = key.to_problem(&hw).unwrap();
+        let (_, grid) = CubeStagedMatmulRoutine::prepare(&hw, &problem, tile).unwrap();
+        assert_eq!(grid.cubes(), Some(32));
+    }
+}
+
 /// The few-rows autotune's candidates: the shuffle routines, every packed rhs launched as
 /// stored.
 mod few_rows_candidates {

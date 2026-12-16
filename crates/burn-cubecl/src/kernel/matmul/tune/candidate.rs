@@ -4,11 +4,12 @@
 use super::base::{MatmulProduct, MatmulTuneCall, tensors_for_setting};
 use crate::tune::{CandidatePriority, Predictor, TuneCandidate};
 use cubek::matmul::kernels::{
-    CandidateGroup, MatmulCandidate, MatmulKey, MatmulPrepared, MatmulRoutine,
+    CandidateGroup, MatmulCandidate, MatmulKey, MatmulPrepared, MatmulReading, MatmulRoutine,
     MatmulRoutineProblem, MatmulRoutineSettings,
 };
 use cubek::microkernel::matmul::MatmulMicrokernel;
-use cubek::std::routine::{EstimatedProblem, Routine};
+use cubek::std::routine::{EstimatedProblem, PreparedLaunches, Routine};
+use std::sync::Arc;
 
 /// One candidate of a matmul autotune: a float routine at one of its settings, prepared for the
 /// device the autotune is built for.
@@ -20,6 +21,7 @@ pub(super) struct MatmulTuneCandidate<R: Routine> {
     settings: R::Settings,
     candidate: MatmulCandidate,
     predictor: Predictor,
+    prepared: Arc<PreparedLaunches<R>>,
 }
 
 impl<R: Routine + Copy> MatmulTuneCandidate<R>
@@ -28,8 +30,12 @@ where
 {
     /// Every setting `routine` lists on `predictor`'s device, its default first.
     pub(super) fn list(_routine: R, predictor: &Predictor) -> Vec<Self> {
+        Self::from_settings(R::settings(predictor.hardware()), predictor)
+    }
+
+    pub(super) fn from_settings(settings: Vec<R::Settings>, predictor: &Predictor) -> Vec<Self> {
         let hw = predictor.hardware();
-        R::settings(hw)
+        settings
             .into_iter()
             .map(|settings| Self {
                 settings,
@@ -39,11 +45,12 @@ where
                     CandidateGroup::Float,
                 ),
                 predictor: predictor.clone(),
+                prepared: Arc::default(),
             })
             .collect()
     }
 
-    /// `call`'s product by the routine at its setting ([`MatmulCandidate::launch`]).
+    /// Launch this setting into the call's destination.
     pub(super) fn launch<M: MatmulMicrokernel, SM>(
         &self,
         call: MatmulTuneCall,
@@ -53,9 +60,18 @@ where
     {
         let tensors = tensors_for_setting(&call, R::ROWS_KIND, self.settings.into())
             .map_err(|why| why.to_string())?;
-        self.candidate
-            .launch(&tensors)
-            .map_err(|why| why.to_string())?;
+        if tensors.reading() == MatmulReading::RoundedTf32 {
+            // Only plain F32 inputs can request rounding. A tune key buckets shapes, so
+            // reuse the plan by exact problem and bind the current buffers each time.
+            let (blueprint, grid) = self
+                .prepared
+                .prepare(&call.hw, &tensors.problem(), &self.settings)
+                .map_err(|why| why.to_string())?;
+            R::dispatch_into_buffer(&tensors, blueprint, grid)
+        } else {
+            self.candidate.launch(&tensors)
+        }
+        .map_err(|why| why.to_string())?;
         Ok(MatmulProduct {
             client: call.client,
             handle: call.destination,

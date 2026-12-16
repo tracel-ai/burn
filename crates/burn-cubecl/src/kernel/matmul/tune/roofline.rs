@@ -146,14 +146,16 @@ pub(super) fn float_arithmetic(hw: &Hardware, key: &MatmulKey) -> Arithmetic {
     arithmetic
 }
 
+pub(super) fn supports_tf32(hw: &Hardware) -> bool {
+    let tf32 = ElemType::Float(FloatKind::TF32);
+    cmma_instruction(hw, tf32, tf32).is_some()
+}
+
 /// Price a rounded product at the cooperative TF32 rate only when the device offers it.
 fn pricing_element(hw: &Hardware, key: &MatmulKey) -> ElemType {
     if !key.is_packed() {
         let tf32 = ElemType::Float(FloatKind::TF32);
-        if key.reading == MatmulReading::RoundedTf32
-            && key.index.is_none()
-            && cmma_instruction(hw, tf32, tf32).is_some()
-        {
+        if key.reading == MatmulReading::RoundedTf32 && key.index.is_none() && supports_tf32(hw) {
             return tf32;
         }
         return key.elements.out;

@@ -600,7 +600,9 @@ quantized, the right operand supplies the output scheme.
 Matrix multiplication precision is now configurable through `[cubek.matmul].allow_tf32` in
 `burn.toml`. Set it to `false` to disable automatic F32-to-TF32 conversion. The default is `true`,
 which lets fused and standalone tiled matmuls use TF32 matrix instructions for F32 inputs on
-supported GPUs. Each setting uses separate autotune entries for these products.
+supported GPUs. Each setting uses separate autotune entries for these products. On GPUs with
+cooperative TF32 instructions, autotuning also tries a narrower tile for projections with few
+output rows and a long reduction dimension.
 ([#6170](https://github.com/tracel-ai/burn/pull/6170))
 
 ```toml
