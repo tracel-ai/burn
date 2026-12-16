@@ -33,9 +33,6 @@ pub fn dgrad_autotune<const N: usize>(
 
     static TUNER: LocalTuner<CubeAutotuneKey, CubeTuneId> = local_tuner!();
 
-    // Note: TMA isn't currently implemented properly, and will always error.
-    // It's kept here so it gets automatically enabled as soon as cubek updates.
-    // No CMMA for TMA because swizzling will be mandatory for good performance on dgrad.
     let tune_id = CubeTuneId::new(&out_grad.client, &out_grad.device);
     let tunables = TUNER.init(&tune_id, || {
         let raced = raced_group("kernels");
@@ -196,21 +193,6 @@ pub fn dgrad_autotune<const N: usize>(
                     "simple_async_mma",
                     |(out_grad, weights, input_shape, options)| {
                         dgrad_gemm_simple_async(
-                            out_grad,
-                            weights,
-                            input_shape,
-                            options,
-                            AcceleratedTileKind::Mma,
-                        )
-                    },
-                )
-                .group(&raced, |_| RACED_PRIORITY),
-            )
-            .with(
-                Tunable::new(
-                    "simple_tma_mma",
-                    |(out_grad, weights, input_shape, options)| {
-                        dgrad_gemm_simple_tma(
                             out_grad,
                             weights,
                             input_shape,
