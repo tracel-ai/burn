@@ -24,6 +24,18 @@ fn init_device_settings() {
             config.compilation.cache = true;
         }
         CubeClRuntimeConfig::set(config);
+
+        // Keep even a cache-only session, and identify the suite in its batch timings.
+        use cubek::cubecl::records::{self, MarkRecord, RecordEffect};
+        let suite = env!("CARGO_CRATE_NAME");
+        records::label(suite);
+        let _ = records::write(
+            RecordEffect::Changed,
+            &MarkRecord {
+                label: suite.into(),
+                wall: Default::default(),
+            },
+        );
     }
 
     let mut device = burn_tensor::Device::default();

@@ -63,10 +63,11 @@ env:
 
   # Test in release mode (make it an empty string to test in debug mode)
   TEST_RELEASE_FLAG: "--release"
-  BURN_TEST_ENVIRONMENT: ${{ github.event_name == 'schedule' && format('nightly-{0}-{1}', github.run_id, github.run_attempt) || '' }}
-  TEST_KEEP_GOING_FLAG: ${{ (github.event_name == 'schedule' || inputs.pr_number) && '--keep-going' || '' }}
-  # Correctness tests use the first viable candidate. Manual runs without a PR keep races.
-  CUBECL_AUTOTUNE_RACE: ${{ (github.event_name == 'schedule' || inputs.pr_number) && '0' || '' }}
+  # Mirror scheduled runs for this one manual timing comparison.
+  BURN_TEST_ENVIRONMENT: nightly-${{ github.run_id }}-${{ github.run_attempt }}
+  TEST_KEEP_GOING_FLAG: "--keep-going"
+  CUBECL_AUTOTUNE_RACE: "0"
+  CUBECL_ENVIRONMENT_RECORDS: basic
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
@@ -123,8 +124,24 @@ jobs:
           rust-toolchain: stable
           enable-cache: false
       # --------------------------------------------------------------------------------
+      - name: Record GPU and CPU configuration
+        continue-on-error: true
+        run: |
+          nvidia-smi --query-gpu=name,driver_version --format=csv
+          nproc
+          lscpu | grep 'Model name'
       - name: Tests (burn-cuda)
         run: cargo xtask test ${{ env.TEST_RELEASE_FLAG }} --ci gcp-cuda-runner ${{ env.TEST_KEEP_GOING_FLAG }}
+      - name: Collect CubeCL timing records
+        if: always()
+        run: python3 .github/workflows/collect-jit.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: jit-${{ github.job }}
+          path: jit-records/*.db
+          retention-days: 7
+          if-no-files-found: warn
 
   linux-std-vulkan-tests:
     needs: [prepare-checks]
@@ -159,8 +176,24 @@ jobs:
           rust-toolchain: stable
           enable-cache: false
       # --------------------------------------------------------------------------------
+      - name: Record GPU and CPU configuration
+        continue-on-error: true
+        run: |
+          nvidia-smi --query-gpu=name,driver_version --format=csv
+          nproc
+          lscpu | grep 'Model name'
       - name: Tests (burn-vulkan)
         run: cargo xtask test ${{ env.TEST_RELEASE_FLAG }} --ci gcp-vulkan-runner ${{ env.TEST_KEEP_GOING_FLAG }}
+      - name: Collect CubeCL timing records
+        if: always()
+        run: python3 .github/workflows/collect-jit.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: jit-${{ github.job }}
+          path: jit-records/*.db
+          retention-days: 7
+          if-no-files-found: warn
 
   linux-std-wgpu-tests:
     needs: [prepare-checks]
@@ -195,5 +228,21 @@ jobs:
           rust-toolchain: stable
           enable-cache: false
       # --------------------------------------------------------------------------------
+      - name: Record GPU and CPU configuration
+        continue-on-error: true
+        run: |
+          nvidia-smi --query-gpu=name,driver_version --format=csv
+          nproc
+          lscpu | grep 'Model name'
       - name: Tests (burn-wgpu)
         run: cargo xtask test ${{ env.TEST_RELEASE_FLAG }} --ci gcp-wgpu-runner ${{ env.TEST_KEEP_GOING_FLAG }}
+      - name: Collect CubeCL timing records
+        if: always()
+        run: python3 .github/workflows/collect-jit.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: jit-${{ github.job }}
+          path: jit-records/*.db
+          retention-days: 7
+          if-no-files-found: warn
