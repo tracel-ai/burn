@@ -862,16 +862,12 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
                 grads: &mut Gradients,
                 checkpointer: &mut Checkpointer,
             ) {
-                let tensor = checkpointer.retrieve_node_output(ops.state);
+                let tensor: B::FloatTensorPrimitive = checkpointer.retrieve_node_output(ops.state);
                 unary::<B, _>(ops.parents, ops.node, grads, |grad| {
-                    // -(grad * y) * y with y = 1 / x: squaring `x` overflows half
-                    // precision long before the gradient does, and `grad * y` lies
-                    // between `grad` and the result, so it can't overflow or
-                    // underflow on its own.
-                    let output = B::float_recip(tensor);
-                    let tmp = B::float_mul(B::float_mul(grad, output.clone()), output);
-
-                    B::float_neg(tmp)
+                    // Squaring x can overflow in f16. Divide by x last because a fused
+                    // shader can regroup (grad * y) * y and underflow y² for y = 1/x.
+                    let output = B::float_recip(tensor.clone());
+                    B::float_neg(B::float_div(B::float_mul(grad, output), tensor))
                 });
             }
         }

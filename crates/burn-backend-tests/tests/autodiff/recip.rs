@@ -27,16 +27,18 @@ fn should_diff_recip_f16_where_the_square_overflows() {
     if !device.supports_dtype(DType::F16) {
         return;
     }
-    // x² overflows F16 for |x| > 255.9, but the gradient -1000 / x² does not.
+    let options = (&device, DType::F16);
+    // In f16, x² overflows for every input. Squaring 1/x first also loses
+    // precision at 4000 and rounds to zero at 8192, despite a normal gradient.
     let tensor =
-        TestTensor::<1>::from_data([-4000.0, -300.0, 300.0, 4000.0], (&device, DType::F16))
-            .require_grad();
-    let grads = (tensor.clone().recip() * 1000.0).sum().backward();
+        TestTensor::<1>::from_data([-8192.0, -4000.0, 300.0, 4000.0], options).require_grad();
+    let upstream = TestTensor::<1>::from_data([8192.0, 1000.0, 1000.0, 1000.0], options);
+    let grads = (tensor.clone().recip() * upstream).sum().backward();
 
     let grad = tensor.grad(&grads).unwrap();
     assert_eq!(grad.dtype(), DType::F16);
-    grad.cast(DType::F32).into_data().assert_approx_eq::<f32>(
-        &TensorData::from([-6.25e-5, -1.1111111e-2, -1.1111111e-2, -6.25e-5]),
+    grad.into_data().assert_approx_eq::<f32>(
+        &TensorData::from([-1.0 / 8192.0, -6.25e-5, -1.1111111e-2, -6.25e-5]),
         Tolerance::relative(1e-2),
     );
 }
