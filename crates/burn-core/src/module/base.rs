@@ -1,4 +1,4 @@
-use crate::module::{Lora, ParamGroup, QLora};
+use crate::module::{Dora, Lora, ParamGroup, QDora, QLora};
 
 use super::{ApplyReparameterization, Flag, Param, ParamId, Quantizer, Reparameterizer};
 use alloc::{
@@ -487,6 +487,24 @@ pub trait Module: Clone + Send + core::fmt::Debug {
         Self: Sized,
     {
         self.apply_reparameterization(qlora)
+    }
+
+    /// Attach DoRA (Weight-Decomposed LoRA) adapters to the module's 2-D weights, freezing all
+    /// base tensor parameters.
+    fn apply_dora(self, dora: Dora) -> Self
+    where
+        Self: Sized,
+    {
+        self.apply_reparameterization(dora)
+    }
+
+    /// Apply QDoRA to the module: quantize the (frozen) base tensor parameters and attach trainable
+    /// DoRA adapters to 2-D weights.
+    fn apply_qdora(self, qdora: QDora) -> Self
+    where
+        Self: Sized,
+    {
+        self.apply_reparameterization(qdora)
     }
 
     /// Collect this module's tensor parameters into a [`ModuleRecord`](crate::store::ModuleRecord).

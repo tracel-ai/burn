@@ -1281,6 +1281,12 @@ version 14).
 - Reject unsupported asymmetric deformable-convolution padding.
   ([#6101](https://github.com/tracel-ai/burn/pull/6101))
 
+#### DoRA and rsLoRA reparameterization
+
+- `Lora::set_rslora` enables Rank-Stabilized LoRA scaling (`alpha / sqrt(rank)`).
+- Added `Dora`, `QDora`, `DoraAdapter`, `Module::apply_dora`, and `Module::apply_qdora` for
+  Weight-Decomposed Low-Rank Adaptation (`DoRA` and `QDoRA`) via parameter reparameterization.
+
 #### GELU and sigmoid
 
 - Run GELU and sigmoid forward and backward operations in single CubeCL kernels.
