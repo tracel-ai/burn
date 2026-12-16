@@ -453,15 +453,16 @@ mod tests {
 
     #[test]
     fn ordinary_checkpoint_preserves_quantized_tensor_data() {
-        use burn_core::tensor::quantization::{
-            BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype,
-        };
-        let scheme = QuantScheme::default()
+        use burn_core::tensor::quantization::{BlockScale, QuantValue, ScaleDtype};
+        let scheme = Device::default()
+            .settings()
+            .quantization
+            .scheme
             .with_value(QuantValue::Q8S)
-            .with_store(QuantStore::Native)
             .with_levels([BlockScale::per_tensor(ScaleDtype::F32)]);
+        // Four Q8S values fill one word on devices with packed storage.
         let state = Inner {
-            weight: tensor(&[1e-10, -2e-10]).quantize_dynamic(&scheme),
+            weight: tensor(&[1e-10, -2e-10, 3e-10, -4e-10]).quantize_dynamic(&scheme),
             step: 1,
         };
         let expected = state.weight.to_data();

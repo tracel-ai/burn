@@ -491,7 +491,8 @@ mod tests {
             .scheme
             .with_value(QuantValue::Q8S);
         let quantizer = Quantizer::new(Calibration::MinMax, scheme);
-        LinearConfig::new(32, 6)
+        // Each weight row must fit whole words when four Q8S values share a u32.
+        LinearConfig::new(32, 8)
             .init(device)
             .apply_qlora(QLora::new(Lora::new(2, 4.0), quantizer))
     }
@@ -562,8 +563,8 @@ mod tests {
         let declared = recorded.declared("linear").unwrap();
         let base = instrument::tensor_bytes(&linear.weight.base());
         let bias = instrument::tensor_bytes(linear.bias.as_ref().unwrap());
-        assert_eq!(declared.read, base + bias + (3 * 32 + 32 * 2 + 2 * 6) * 4);
-        assert_eq!(declared.flops, 2 * 3 * (32 * 6 + 32 * 2 + 2 * 6));
+        assert_eq!(declared.read, base + bias + (3 * 32 + 32 * 2 + 2 * 8) * 4);
+        assert_eq!(declared.flops, 2 * 3 * (32 * 8 + 32 * 2 + 2 * 8));
     }
 
     #[cfg(feature = "std")]

@@ -67,10 +67,16 @@ mod tests {
         grad_clipping::GradientClipping,
     };
     use crate::{OptimizerGroupSettings, OptimizerPrecision};
+    use burn_core::backend::{Backend, DTypeUsage, Dispatch};
     use burn_core::module::{Param, ParamGroup};
     use burn_core::tensor::{DType, FloatDType};
 
     const DIRECT: OptimizerPrecision = OptimizerPrecision::new(FloatDType::F32);
+
+    // The optimizer computes in F32. Vulkan can store BF16 without supporting BF16 arithmetic.
+    fn supports_bf16_storage(device: &Device) -> bool {
+        Dispatch::dtype_usage(device.as_dispatch(), DType::BF16).contains(DTypeUsage::Storage)
+    }
 
     fn parameter(value: f32, dtype: FloatDType) -> Param<Tensor<1>> {
         let device = Device::default().autodiff();
@@ -155,6 +161,10 @@ mod tests {
 
     #[test]
     fn centered_rmsprop_clamps_negative_variance_from_bf16_moments() {
+        if !supports_bf16_storage(&Device::default()) {
+            return;
+        }
+
         let rmsprop = crate::RmsPropConfig::new()
             .with_centered(true)
             .with_alpha(0.5)
@@ -175,6 +185,10 @@ mod tests {
 
     #[test]
     fn next_update_uses_rounded_statistics_with_f32_parameters() {
+        if !supports_bf16_storage(&Device::default()) {
+            return;
+        }
+
         let lion = LionConfig::new().with_beta_1(0.5).with_beta_2(0.5).build();
         let policy = DIRECT.with_state_storage(FloatDType::BF16);
         let mut optim = ModuleOptimizer::with_precision(lion.clone(), policy);
@@ -202,6 +216,10 @@ mod tests {
         use crate::{DynOptimizer, StateSink, StateSource};
 
         let device = Device::default();
+        if !supports_bf16_storage(&device) {
+            return;
+        }
+
         let saved = Tensor::<1>::from_floats([0.5], &device)
             .cast(FloatDType::BF16)
             .into_data();
