@@ -2057,8 +2057,8 @@ where
     /// For booleans, `Add` and `Max` are logical or, and `Mul` and `Min` are logical and.
     ///
     /// When `indices` contains duplicate entries, behavior varies by operation:
-    /// - For `Add`, accumulation is supported, though results may be non-deterministic on GPU
-    ///   backends.
+    /// - For `Add`, every update contributes to the result. On GPUs the order of addition
+    ///   may vary, which can affect floating-point rounding.
     /// - For other operations (`Assign`, `Mul`, `Min`, `Max`), duplicate indices result in
     ///   undefined behavior for both the forward result and the backward gradients.
     ///
