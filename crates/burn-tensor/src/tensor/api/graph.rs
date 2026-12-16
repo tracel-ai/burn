@@ -12,8 +12,8 @@ use burn_dispatch::{Dispatch, DispatchDevice};
 ///
 /// The recorded graph replays against the exact device buffers used during
 /// capture, so the closure must read its inputs from, and write its outputs to,
-/// **stable** buffers held across the loop. Refresh those inputs in place with
-/// [`Tensor::inplace`](crate::Tensor::inplace)-style writes before each replay.
+/// **stable** buffers held across the loop. Refresh inputs in place before replay.
+/// [`Tensor::inplace`](crate::Tensor::inplace) alone cannot guarantee address stability.
 ///
 /// # Safety
 ///
@@ -139,6 +139,12 @@ impl<T, F> Graph<T, F>
 where
     F: FnMut() -> T,
 {
+    /// Release the recording closure once its caller owns every binding used in the graph.
+    #[cfg(all(feature = "capture", feature = "std"))]
+    pub(crate) fn into_recording(self) -> (Result<BackendGraph<Dispatch>, ExecutionError>, T) {
+        (self.hardware, self.output)
+    }
+
     /// Re-run the captured computation and return its output.
     ///
     /// On a captured graph this is one dispatch replaying the recorded launches

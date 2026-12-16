@@ -42,6 +42,8 @@ pub use element::{BoolElement, CubeElement, FloatElement, IntElement};
 
 mod backend;
 mod execution;
+#[doc(hidden)]
+pub mod graph;
 
 pub use backend::*;
 

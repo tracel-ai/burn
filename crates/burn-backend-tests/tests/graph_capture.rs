@@ -234,3 +234,29 @@ mod cube {
         }
     }
 }
+
+#[cfg(all(feature = "cube", feature = "std"))]
+#[test]
+#[serial_test::serial]
+fn inference_refreshes_a_view_and_preserves_earlier_predictions() {
+    use burn_tensor::{Device, Tensor, capture_fn};
+
+    let device = Device::default();
+    let weight = Tensor::<2>::from_floats([[2., -1.], [3., 4.]], &device);
+    let batch = Tensor::<2>::from_floats([[1., 2.], [3., 4.]], &device);
+    let mut graph = capture_fn(&device, batch.clone(), |x| x * weight + 1.).unwrap();
+    assert!(graph.is_hardware(), "{:?}", graph.capture_error());
+    let first = graph.output().unwrap();
+    let second = graph.replay(batch.clone().transpose()).unwrap();
+    let third = graph.replay(batch * 0.).unwrap();
+    drop(graph);
+    assert_eq!(
+        first.into_data().try_to_vec::<f32>().unwrap(),
+        [3., -1., 10., 17.]
+    );
+    assert_eq!(
+        second.into_data().try_to_vec::<f32>().unwrap(),
+        [3., -2., 7., 17.]
+    );
+    assert_eq!(third.into_data().try_to_vec::<f32>().unwrap(), [1.; 4]);
+}

@@ -1657,7 +1657,10 @@ where
 
     /// Returns the device of the current tensor.
     pub fn device(&self) -> Device {
-        K::device(&self.primitive)
+        let device = K::device(&self.primitive);
+        #[cfg(all(feature = "capture", feature = "std"))]
+        let device = crate::inference::trace::device(device);
+        device
     }
 
     /// Moves the tensor to the target device's compute resource.

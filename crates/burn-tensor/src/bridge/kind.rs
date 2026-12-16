@@ -118,7 +118,19 @@ impl BridgeTensor {
     }
 
     fn into_variant(self) -> BridgeTensorVariant {
-        self.blob.into_inner()
+        let value = self.blob.into_inner();
+        #[cfg(all(feature = "capture", feature = "std"))]
+        let value = {
+            use crate::inference::trace::import;
+            use BridgeTensorVariant::*;
+            match value {
+                Bool(t) => Bool(import(t)),
+                Int(t) => Int(import(t)),
+                Float(t) => Float(import(t)),
+                QFloat(t) => QFloat(import(t)),
+            }
+        };
+        value
     }
 
     fn new(inner: BridgeTensorVariant) -> Self {
@@ -318,7 +330,11 @@ impl BridgeTensor {
         }
     }
 
-    #[cfg(any(feature = "autodiff", feature = "shard"))]
+    #[cfg(any(
+        feature = "autodiff",
+        feature = "shard",
+        all(feature = "capture", feature = "std")
+    ))]
     pub(crate) fn from_parts(kind: BridgeKind, tensor: DispatchTensor) -> Self {
         match kind {
             BridgeKind::Bool => Self::bool(tensor),
