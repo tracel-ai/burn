@@ -779,6 +779,31 @@ fn should_reshape_the_rows_of_a_tensor_under_a_coarser_scale_for_each_row() {
 }
 
 #[test]
+fn should_reshape_rows_with_multiple_coarser_scales_per_row() {
+    let device = Device::default();
+    // Only the two f32 coarser scales per row need padding on CUDA.
+    let scheme = device
+        .settings()
+        .quantization
+        .scheme
+        .with_value(QuantValue::Q8S)
+        .with_levels([
+            BlockScale::per_block([4], ScaleDtype::F32),
+            BlockScale::per_block([8], ScaleDtype::F32),
+        ]);
+    let magnitudes = [1.0f32, 8.0, 0.5, 4.0, 16.0, 0.25, 2.0, 0.125];
+    let values: Vec<f32> = (0..64)
+        .map(|i| magnitudes[i / 8] * (i % 8 + 1) as f32)
+        .collect();
+    let input = TestTensor::<2>::from_data(TensorData::new(values, [4, 16]), &device);
+    let stacked: TestTensor<3> = input.clone().reshape([2, 2, 16]);
+
+    let output = stacked.quantize_dynamic(&scheme).reshape([4, 16]);
+
+    assert_round_trips(output.dequantize(), input);
+}
+
+#[test]
 fn should_read_back_the_data_of_a_tensor_under_a_coarser_scale_for_each_row() {
     let device = Default::default();
     let input = rows_of_magnitudes(&device);

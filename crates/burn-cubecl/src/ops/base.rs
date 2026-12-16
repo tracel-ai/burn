@@ -362,6 +362,42 @@ pub fn reshape(mut tensor: CubeTensor, shape: Shape) -> CubeTensor {
     out
 }
 
+// Flattening or splitting whole rows preserves the padding between them. Each buffer
+// (packed values and each scale grid) can have a different pitch.
+fn reshape_rows(meta: &Metadata, target: &Shape) -> ReshapeAction {
+    let shape = meta.shape();
+    let strides = meta.strides();
+    if shape.len() >= 2
+        && shape.last() == target.last()
+        && cubecl::zspace::striding::has_pitched_row_major_strides(shape, strides)
+    {
+        let mut physical = target.clone();
+        *physical.last_mut().unwrap() = strides[shape.len() - 2];
+        return ReshapeAction::UpdateStrides {
+            strides: contiguous_strides(&physical),
+        };
+    }
+    reshape_action(shape, strides, target)
+}
+
+fn reshape_block_values(
+    meta: &Metadata,
+    target: &Shape,
+    moves_blocks: bool,
+    is_unsqueeze: bool,
+) -> ReshapeAction {
+    let analysis = reshape_analysis(meta.shape(), Some(meta.strides()), target);
+    match analysis {
+        ReshapeAnalysis::IsContiguous if moves_blocks && !is_unsqueeze => {
+            unimplemented!("Reshape of ND block-quantized tensor is not yet supported.")
+        }
+        ReshapeAnalysis::Split if moves_blocks => {
+            unimplemented!("Split reshape of ND block-quantized tensor is not yet supported.")
+        }
+        _ => analysis.action(meta.shape(), meta.strides(), target),
+    }
+}
+
 /// Reshape a jit tensor to a new shape
 pub fn q_reshape(tensor: CubeTensor, shape: Shape) -> CubeTensor {
     let mut tensor = crate::kernel::untile(tensor);
@@ -413,40 +449,8 @@ pub fn q_reshape(tensor: CubeTensor, shape: Shape) -> CubeTensor {
         BlockExtent::WholeAxis => !lined || curr_shape.last() != Some(&shape_last),
         BlockExtent::Values(_) => !lined,
     };
-    let analysis_values = reshape_analysis(
-        values.meta.shape(),
-        Some(values.meta.strides()),
-        &shape_values,
-    );
-    let action_values =
-        analysis_values.action(values.meta.shape(), values.meta.strides(), &shape_values);
-
     let n_new_dims = shape.num_dims().saturating_sub(curr_shape.num_dims());
     let is_unsqueeze = n_new_dims > 0 && shape[n_new_dims..] == **curr_shape;
-
-    // Check valid reshapes
-    if let ReshapeAction::UpdateStrides { .. } = &action_values {
-        match analysis_values {
-            ReshapeAnalysis::IsContiguous => {
-                if moves_blocks && !is_unsqueeze {
-                    // General reshape (e.g. [32, 4] -> [16, 8]): only valid if
-                    // reshaped dimension is aligned with the block boundaries.
-                    unimplemented!("Reshape of ND block-quantized tensor is not yet supported.");
-                }
-            }
-            ReshapeAnalysis::Broadcasted => {} // only preprends unit dims
-            ReshapeAnalysis::Split => {
-                if moves_blocks {
-                    // Split reshape (e.g. [32, 4] -> [32, 2, 2]): only valid if
-                    // reshaped dimension is aligned with the block boundaries.
-                    unimplemented!(
-                        "Split reshape of ND block-quantized tensor is not yet supported."
-                    );
-                }
-            }
-            other => unreachable!("Reshape analysis {other:?} should not update strides."),
-        }
-    }
 
     // The per-tensor scale is a scalar in its own region, so only the block grid moves.
     let shape_scales = match size.extents[0] {
@@ -472,7 +476,17 @@ pub fn q_reshape(tensor: CubeTensor, shape: Shape) -> CubeTensor {
         }
     };
 
-    let action_scales = reshape_action(scales.meta.shape(), scales.meta.strides(), &shape_scales);
+    let (action_values, action_scales) = if lined && curr_shape.last() == shape.last() {
+        (
+            reshape_rows(&values.meta, &shape_values),
+            reshape_rows(&scales.meta, &shape_scales),
+        )
+    } else {
+        (
+            reshape_block_values(&values.meta, &shape_values, moves_blocks, is_unsqueeze),
+            reshape_action(scales.meta.shape(), scales.meta.strides(), &shape_scales),
+        )
+    };
 
     match (action_values, action_scales) {
         (
@@ -538,7 +552,7 @@ pub fn q_reshape(tensor: CubeTensor, shape: Shape) -> CubeTensor {
             .as_mut()
             .and_then(|qparams| qparams.coarser.as_mut()))
         .expect("a two-level tensor holds its coarser scales");
-        match reshape_action(coarser.metadata.shape(), coarser.metadata.strides(), &grid) {
+        match reshape_rows(&coarser.metadata, &grid) {
             ReshapeAction::UpdateStrides { strides } => {
                 coarser.metadata = Metadata::new(grid, strides)
             }
