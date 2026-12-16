@@ -51,7 +51,7 @@ pub fn attention(
                 &key,
                 &value,
                 attn_bias.is_some(),
-                mask.is_some() && cache.is_some(),
+                mask.is_some() || cache.is_some(),
                 &options,
             ) =>
         {

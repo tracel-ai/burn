@@ -23,10 +23,20 @@ pub fn untile(tensor: CubeTensor) -> CubeTensor {
          nothing lays its packed values back as rows"
     );
     let (client, device, dtype) = (tensor.client.clone(), tensor.device.clone(), tensor.dtype);
-    let output = cubek::matmul::tiled::storage::untile(
+    let elem = dtype_to_storage_type(dtype);
+    let hw = cubek::std::Hardware::from_client(&client);
+    let logical = tensor
+        .meta
+        .logical_shape()
+        .expect("a storage-tiled tensor states its logical shape");
+    let (output, dst_plain) =
+        cubek::std::tensor::PlainTensor::empty_contiguous(&client, logical, elem);
+    cubek::compose::Relayout::run(
         &client,
-        tensor.stored_binding(),
-        dtype_to_storage_type(dtype),
+        &hw,
+        cubek::std::tensor::PlainTensor::new(tensor.stored_binding(), elem),
+        dst_plain,
+        &cubek::compose::Strategy::Heuristic,
     )
     .expect("a storage-tiled binding describes its own tiles");
     CubeTensor::new(client, output.handle, *output.metadata, device, dtype)
@@ -176,10 +186,7 @@ fn into_contiguous_quantized(tensor: CubeTensor, strategy: MemoryLayoutStrategy)
     )
 ))]
 mod storage_tiled {
-    use burn_backend::{
-        DType, FloatDType, Scalar, TensorMetadata, cubecl::dtype_to_storage_type,
-        ops::FloatTensorOps,
-    };
+    use burn_backend::{DType, FloatDType, Scalar, TensorMetadata, ops::FloatTensorOps};
     use burn_std::{Shape, TensorData};
     use cubecl::zspace::Tiling;
 
@@ -659,27 +666,46 @@ mod storage_tiled {
     /// `tensor` stored in `(rows, cols)` tiles, a tile's rows one after another and the tiles
     /// row-major.
     fn tiled(tensor: &CubeTensor, (rows, cols): (usize, usize)) -> CubeTensor {
-        use cubek::matmul::tiled::storage::{Dimension, StorageLevels, tile};
-        const ROW: Dimension = Dimension(0);
-        const COL: Dimension = Dimension(1);
-        let client = tensor.client.clone();
-        let storage = StorageLevels::new(&[(COL, cols), (ROW, rows)]).grid(&[COL, ROW]);
-        let out = tile(
-            &client,
-            tensor.clone().binding(),
-            &[ROW, COL],
-            dtype_to_storage_type(tensor.dtype),
-            None,
-            storage,
-        )
-        .expect("the tile divides the matrix");
-        CubeTensor::new(
-            client,
-            out.handle,
-            *out.metadata,
-            tensor.device.clone(),
-            tensor.dtype,
-        )
+        let shape = tensor.meta.shape();
+        let rank = shape.num_dims();
+        let (m, n) = (shape[rank - 2], shape[rank - 1]);
+        assert!(m.is_multiple_of(rows) && n.is_multiple_of(cols));
+        let batches: usize = shape[..rank - 2].iter().product();
+        let host = values(tensor.clone());
+        let mut stored = vec![0f32; host.len()];
+        let (tm, tn) = (m / rows, n / cols);
+        let plane = m * n;
+        for b in 0..batches {
+            let base = b * plane;
+            for tr in 0..tm {
+                for tc in 0..tn {
+                    for r in 0..rows {
+                        for c in 0..cols {
+                            let dst = base + ((tr * tn + tc) * rows + r) * cols + c;
+                            let src = base + (tr * rows + r) * n + (tc * cols + c);
+                            stored[dst] = host[src];
+                        }
+                    }
+                }
+            }
+        }
+        let mut dims: Vec<usize> = shape[..rank - 2].to_vec();
+        dims.extend_from_slice(&[tm, tn, rows, cols]);
+        let batch_count = rank - 2;
+        let out = from_data(TensorData::new(stored, dims), &tensor.device);
+        let out = into_contiguous(out);
+        let mut groups: Vec<Vec<usize>> = (0..batch_count).map(|i| vec![i]).collect();
+        groups.push(vec![batch_count, batch_count + 2]);
+        groups.push(vec![batch_count + 1, batch_count + 3]);
+        let group_refs: Vec<&[usize]> = groups.iter().map(Vec::as_slice).collect();
+        let meta = (*out.meta)
+            .clone()
+            .with_tiling(Tiling::from_physical_dims(&group_refs).unwrap())
+            .unwrap();
+        CubeTensor {
+            meta: Box::new(meta),
+            ..out
+        }
     }
 
     /// `matrix`, 48 by 80, stored `[m/16, k/16, m%8, k/2%4, k/8%2, m/8%2, k%2]`, as a tensor core

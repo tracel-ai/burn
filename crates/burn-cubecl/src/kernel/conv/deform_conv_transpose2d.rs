@@ -25,7 +25,8 @@ use cubecl::{
         tensor::layout::linear::{LinearView, LinearViewMut},
     },
 };
-use cubek::{convolution::components::ConvSetupError, reduce::ReduceOperation};
+use crate::kernel::reduce::ReduceOperation;
+use cubek::convolution::components::ConvSetupError;
 use std::marker::PhantomData;
 
 /// Calculate the [deformable 2D convolution](crate::ops::ModuleOps::deform_conv2d) backward pass using convolutions.

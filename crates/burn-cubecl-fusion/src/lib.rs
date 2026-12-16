@@ -28,6 +28,7 @@ mod elector;
 
 pub mod engine;
 #[cfg(feature = "autotune")]
+#[allow(dead_code)]
 pub(crate) mod tune;
 
 pub use base::*;

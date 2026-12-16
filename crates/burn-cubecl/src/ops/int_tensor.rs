@@ -25,7 +25,7 @@ use burn_backend::{
 use burn_std::{BoolDType, FloatDType, IntRange};
 use cubecl::frontend::Numeric;
 use cubecl::prelude::*;
-use cubek::reduce::ReduceOperation;
+use crate::kernel::reduce::ReduceOperation;
 use std::ops::Range;
 
 impl IntTensorOps<Self> for CubeBackend {
@@ -432,33 +432,6 @@ impl IntTensorOps<Self> for CubeBackend {
         reduce::reduce_dim(tensor, None, dim, Default::default(), ReduceOperation::Max).unwrap()
     }
 
-    fn int_topk(tensor: IntTensor<Self>, dim: usize, k: usize) -> IntTensor<Self> {
-        reduce::reduce_dim(
-            tensor,
-            None,
-            dim,
-            Default::default(),
-            ReduceOperation::TopK { k },
-        )
-        .unwrap()
-    }
-
-    fn int_topk_with_indices(
-        tensor: IntTensor<Self>,
-        dim: usize,
-        k: usize,
-        indices_dtype: IntDType,
-    ) -> (IntTensor<Self>, IntTensor<Self>) {
-        reduce::reduce_dim_with_indices(
-            tensor,
-            indices_dtype.into(),
-            dim,
-            Default::default(),
-            ReduceOperation::TopK { k },
-        )
-        .unwrap()
-    }
-
     fn int_max_dim_with_indices(
         tensor: IntTensor<Self>,
         dim: usize,
@@ -539,22 +512,6 @@ impl IntTensorOps<Self> for CubeBackend {
             dim,
             Default::default(),
             ReduceOperation::ArgMax,
-        )
-        .unwrap()
-    }
-
-    fn int_argtopk(
-        tensor: IntTensor<Self>,
-        dim: usize,
-        k: usize,
-        indices_dtype: IntDType,
-    ) -> IntTensor<Self> {
-        reduce::reduce_dim(
-            tensor,
-            Some(indices_dtype.into()),
-            dim,
-            Default::default(),
-            ReduceOperation::ArgTopK { k },
         )
         .unwrap()
     }

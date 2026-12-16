@@ -1,36 +1,20 @@
 #[cfg(feature = "autotune")]
 use super::tune::fused_reduce_autotune;
-use crate::elector::elected_reduce;
 #[cfg(feature = "autotune")]
 use crate::tune::TunedTrace;
 use crate::{
     CubeFusionHandle, FallbackOperation,
-    base::strides_dyn_rank,
     engine::{
-        codegen::ir::{FuseArg, FuseBlockConfig, FuseType, GlobalArgsLaunch, RefLayout},
-        launch::{
-            FuseTraceLauncher,
-            runner::{TraceRunner, Vectorization},
-        },
-        tile::{TraceReadArgLaunch, TraceReadTileOperand},
-        trace::{FuseTrace, TraceError, TuneOutput},
+        codegen::ir::{FuseArg, FuseType},
+        launch::FuseTraceLauncher,
+        trace::{FuseTrace, TuneOutput},
     },
     optim::{FusedOperation, elemwise::ElemwiseRunner},
 };
-use burn_backend::DType;
-use burn_backend::cubecl::{dtype_to_elem_type, dtype_to_storage_type};
 use burn_fusion::stream::Context;
 use burn_ir::ReduceDimOpIr;
-use cubecl::{
-    client::Client,
-    prelude::TensorBinding,
-    std::tensor::TensorHandle,
-    tile::{Geometry, launch::Decline},
-};
-use cubek::microkernel::reduce::ReduceOperation;
-use cubek::reduce::{
-    ReduceElements, ReduceError, ReduceKey, ReduceOutputMode, ReduceTensors, ReduceWorkspace,
-};
+use cubecl::{client::Client, tile::launch::Decline};
+use cubek::reduce::ReduceOp;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -167,37 +151,25 @@ pub struct FusedReduce {
 }
 
 /// A fused reduce on the routine the backend's reduce autotune elected for the unfused reduce: its input
-/// read through the trace's read block, its output written to `out`.
-#[derive(new)]
-pub struct FusedReduceLaunch<'a> {
-    reduce: &'a FusedReduce,
-    device: &'a cubecl::Device,
-    out: TensorBinding,
-}
-
 /// Why a fused reduce did not run fused; the fallback runs it instead.
 #[derive(Debug)]
 pub enum FusedReduceError {
-    /// No routine is elected for the reduce: the autotune has not measured its key yet.
+    /// No routine is elected for the reduce.
     NoRoutineElected,
-    /// The elected routine declined the reduce, as its read block states it.
+    /// The elected routine declined the reduce.
     Routine(Decline),
-    /// cubek refused the reduce's operands as its read block states them.
-    Operands(ReduceError),
 }
 
 impl ReduceOptimizationTuneArg {
-    /// Run the reduce: fused where the autotune measured that faster, the fallback otherwise.
+    /// Run the reduce through the compositional fallback path.
     pub fn run(self, context: &mut Context<CubeFusionHandle>) {
-        // An empty input leaves the fused launch either an axis it rejects or nothing to launch
-        // over.
         let reduce = &self.info.reduce;
         let input = context.tensors.get(&reduce.op.input.id).unwrap();
         if input.shape.num_elements() == 0 {
             self.execute_fallback(context);
             return;
         }
-        if reduce_operation(reduce.inst).carrier().carries_indices() {
+        if matches!(reduce_operation(reduce.inst), ReduceOp::ArgMax | ReduceOp::ArgMin) {
             let axis_len = input.shape[reduce.axis];
             assert!(
                 u32::try_from(axis_len).is_ok(),
@@ -210,52 +182,9 @@ impl ReduceOptimizationTuneArg {
         fused_reduce_autotune(self, context);
 
         #[cfg(not(feature = "autotune"))]
-        if self.execute_fused(context).is_err() {
+        {
             self.execute_fallback(context);
         }
-    }
-
-    /// The read block and the reduce in one launch, into a new output, then the write block on
-    /// that output in a second one.
-    pub fn execute_fused(
-        &self,
-        context: &mut Context<CubeFusionHandle>,
-    ) -> Result<TuneOutput, TraceError<FusedReduceError>> {
-        let out_desc = context.tensors.get(&self.info.reduce.op.out.id).unwrap();
-        let (out_id, out_shape) = (out_desc.id, out_desc.shape.clone());
-        let size = out_shape.num_elements() * dtype_to_storage_type(out_desc.dtype).size();
-        let out = CubeFusionHandle {
-            client: self.info.client.clone(),
-            handle: self.info.client.empty(size),
-            device: self.info.device.clone(),
-            strides: strides_dyn_rank(&out_shape),
-            tiles: None,
-            dtype: out_desc.dtype,
-            qparams: None,
-        };
-
-        let launch = FusedReduceLaunch::new(
-            &self.info.reduce,
-            &self.info.device,
-            out.clone().binding(out_shape.clone()),
-        );
-        let launcher = FuseTraceLauncher::new(&self.info.trace_read, &launch);
-        #[allow(unused_mut)] // It is used when `autotune-checks` is activated.
-        let mut output_read = launcher.launch(&self.info.client, &self.info.device, context)?;
-
-        context.handles.register_handle(out_id, out.clone());
-
-        #[cfg(feature = "autotune-checks")]
-        if let TuneOutput::Checked { handles } = &mut output_read {
-            handles.insert(self.info.reduce.op.out.id, (out_shape, out));
-        }
-
-        let launcher = FuseTraceLauncher::new(&self.info.trace_write_fallback, &ElemwiseRunner);
-        let output_write = launcher
-            .launch(&self.info.client, &self.info.device, context)
-            .unwrap();
-
-        Ok(output_read.merge(output_write))
     }
 
     pub fn execute_fallback(&self, context: &mut Context<CubeFusionHandle>) -> TuneOutput {
@@ -381,119 +310,19 @@ impl ReduceOptimization {
     }
 }
 
-impl Vectorization for FusedReduceLaunch<'_> {}
-
-impl TraceRunner for FusedReduceLaunch<'_> {
-    type Error = FusedReduceError;
-
-    fn run<'a>(
-        &'a self,
-        client: &'a Client,
-        inputs: GlobalArgsLaunch,
-        outputs: GlobalArgsLaunch,
-        configs: &'a [FuseBlockConfig],
-    ) -> Result<(), FusedReduceError> {
-        let config_read = &configs[0];
-        let geometry = block_geometry(&inputs, &outputs, config_read);
-        let operation = reduce_operation(self.reduce.inst);
-        let elements = ReduceElements {
-            input: dtype_to_storage_type(self.reduce.op.input.dtype),
-            accumulator: self.reduce.acc.into_elem(),
-            out: dtype_to_storage_type(self.reduce.op.out.dtype),
-        };
-        let workspace = reduce_workspace(
-            client,
-            geometry.shape(),
-            self.reduce.axis,
-            operation,
-            elements,
-        );
-        let tensors = ReduceTensors::unbound(
-            client,
-            geometry,
-            config_read.width,
-            self.out.clone(),
-            self.reduce.axis,
-            operation,
-            elements,
-        )
-        .map_err(FusedReduceError::Operands)?
-        .with_workspace(workspace);
-        let candidate = elected_reduce(client, self.device, &ReduceKey::from(&tensors))
-            .ok_or(FusedReduceError::NoRoutineElected)?;
-        candidate
-            .launch_unbound::<TraceReadTileOperand>(&tensors, |source| {
-                TraceReadArgLaunch::of(
-                    inputs,
-                    outputs,
-                    source,
-                    self.reduce.input.clone(),
-                    config_read.clone(),
-                )
-            })
-            .map_err(FusedReduceError::Routine)
-    }
-}
-
-/// The scratch cubek's reductions that split a row across cubes take for reducing `axis` of an
-/// input of `shape` by `operation` in `elements`: cubek allocates none, so the fused launch does,
-/// sized for whichever kernel the autotune elected, its arrival counters zero.
-fn reduce_workspace(
-    client: &Client,
-    shape: &[usize],
-    axis: usize,
-    operation: ReduceOperation,
-    elements: ReduceElements,
-) -> ReduceWorkspace {
-    let bytes = ReduceWorkspace::bytes_for(
-        client,
-        shape,
-        axis,
-        operation,
-        elements,
-        ReduceOutputMode::Single,
-    );
-    // A runtime may refuse an empty allocation: every buffer holds at least one counter.
-    let at_least_one = |bytes: u64| (bytes as usize).max(size_of::<u32>());
-    let counters = at_least_one(bytes.arrivals_bytes) / size_of::<u32>();
-    ReduceWorkspace {
-        partials: client.empty(at_least_one(bytes.partials_bytes)),
-        partial_indices: client.empty(at_least_one(bytes.partial_indices_bytes)),
-        arrivals: TensorHandle::zeros(client, [counters], dtype_to_elem_type(DType::U32)).handle,
-    }
-}
-
-/// The shape and strides of `config`'s reference layout, which its block reads or writes lines of.
-fn block_geometry(
-    inputs: &GlobalArgsLaunch,
-    outputs: &GlobalArgsLaunch,
-    config: &FuseBlockConfig,
-) -> Geometry {
-    // An output-concrete reference indexes the output arguments; shape and strides must both be
-    // resolved against that list.
-    let args = match &config.ref_layout {
-        RefLayout::Concrete(FuseArg::Output(..)) => outputs,
-        _ => inputs,
-    };
-    let shape = args.shape_ref(&config.ref_layout, config.rank);
-    let strides = args.strides_ref(&config.ref_layout, config.rank);
-    let dims: Vec<(usize, usize)> = shape.iter().copied().zip(strides.iter().copied()).collect();
-    Geometry::new(&dims)
-}
-
-/// The operation `instruction` names, as the reduce microkernels name it.
-pub(crate) fn reduce_operation(instruction: ReduceInstruction) -> ReduceOperation {
+/// The operation `instruction` names, as `cubek-reduce` names it.
+pub(crate) fn reduce_operation(instruction: ReduceInstruction) -> ReduceOp {
     match instruction {
-        ReduceInstruction::ArgMax => ReduceOperation::ArgMax,
-        ReduceInstruction::ArgMin => ReduceOperation::ArgMin,
-        ReduceInstruction::Prod => ReduceOperation::Prod,
-        ReduceInstruction::Mean => ReduceOperation::Mean,
-        ReduceInstruction::Sum => ReduceOperation::Sum,
-        ReduceInstruction::Max => ReduceOperation::Max,
-        ReduceInstruction::Min => ReduceOperation::Min,
-        ReduceInstruction::MaxAbs => ReduceOperation::MaxAbs,
-        ReduceInstruction::Any => ReduceOperation::Any,
-        ReduceInstruction::All => ReduceOperation::All,
+        ReduceInstruction::ArgMax => ReduceOp::ArgMax,
+        ReduceInstruction::ArgMin => ReduceOp::ArgMin,
+        ReduceInstruction::Prod => ReduceOp::Prod,
+        ReduceInstruction::Mean => ReduceOp::Mean,
+        ReduceInstruction::Sum => ReduceOp::Sum,
+        ReduceInstruction::Max => ReduceOp::Max,
+        ReduceInstruction::Min => ReduceOp::Min,
+        ReduceInstruction::MaxAbs => ReduceOp::MaxAbs,
+        ReduceInstruction::Any => ReduceOp::Any,
+        ReduceInstruction::All => ReduceOp::All,
     }
 }
 

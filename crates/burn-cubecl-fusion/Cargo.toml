@@ -30,6 +30,7 @@ burn-ir = { workspace = true }
 burn-std = { workspace = true, features = ["default"] }
 cubecl = { workspace = true }
 cubek = { workspace = true, features = [
+    "compose",
     "matmul",
     "matmul-tiled",
     "microkernel",

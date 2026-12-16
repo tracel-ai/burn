@@ -25,10 +25,10 @@ pub struct MatmulOptimizationTuneArg {
     /// The operations the fallback runs before the tail's trace: the matmul, then the reshapes of
     /// its product the fused run writes through.
     pub(crate) fallbacks: Vec<Box<dyn FallbackOperation>>,
-    /// The routine the plain matmul's race elected for this call, read once before the fused race
-    /// and keyed and launched from here; `None` while that race has not settled.
+    /// The plan elected for this call when available.
     #[cfg(feature = "autotune")]
-    pub(crate) routine: Option<cubek::matmul::kernels::MatmulRoutineSettings>,
+    #[allow(dead_code)]
+    pub(crate) routine: Option<cubek::compose::PlanSettings>,
 }
 
 #[cfg(feature = "autotune")]
@@ -59,6 +59,7 @@ pub struct MatmulOptimizationState {
 impl MatmulOptimizationInfo {
     /// Returns the number of output buffers added by fusion.
     #[cfg(feature = "autotune")]
+    #[allow(dead_code)]
     pub fn num_output_buffers(&self) -> usize {
         self.trace_fallback.resources.outputs.len()
     }

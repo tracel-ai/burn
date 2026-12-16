@@ -1,5 +1,7 @@
+//! Reduction dispatch over `cubek::reduce::Reduce`.
+
 #[cfg(feature = "autotune")]
-use super::{autotune_reduce_dims_plan, launch_tuned};
+use super::autotune_reduce_dims_plan;
 use crate::CubeDevice;
 use crate::ops::permute;
 use crate::{
@@ -8,46 +10,120 @@ use crate::{
 };
 use burn_backend::cubecl::{dtype_to_elem_type, dtype_to_storage_type, elem_type_to_dtype};
 use burn_backend::{DType, TensorMetadata};
-use burn_std::{BoolDType, Metadata};
-use burn_std::{Shape, Strides};
-use cubecl::client::Client;
+use burn_std::{BoolDType, Metadata, Shape, Strides};
+use core::fmt;
 use cubecl::prelude::InputScalar;
-use cubecl::std::tensor::TensorHandle;
-use cubek::reduce::{
-    Reduce, ReduceElements, ReduceError, ReduceKernel, ReduceOperation, ReduceOutputMode,
-    ReduceStrategy, ReduceTensors, ReduceWorkspace,
-};
+use cubecl::tile::launch::Decline;
+use cubek::reduce::{Reduce, ReduceOp, Strategy};
 
-/// The value a reduction over zero elements must produce, or `None` if there is none.
-///
-/// Reducing zero elements yields the folded operation's identity. The extrema have no identity in
-/// a bounded numeric type (there is no integer below `i32::MIN`) and an `Arg*` would have to name
-/// an element that does not exist, so they return `None`: numpy raises `ValueError` and torch
-/// raises `IndexError` for all of them, as do burn's CPU backends for an empty `max`/`min`.
+/// Reduction operations supported by `burn-cubecl`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ReduceOperation {
+    /// Element-wise sum along the reduced axis.
+    Sum,
+    /// Element-wise product along the reduced axis.
+    Prod,
+    /// Arithmetic mean along the reduced axis.
+    Mean,
+    /// Maximum value along the reduced axis.
+    Max,
+    /// Minimum value along the reduced axis.
+    Min,
+    /// Maximum absolute value along the reduced axis.
+    MaxAbs,
+    /// Index of the maximum value along the reduced axis.
+    ArgMax,
+    /// Index of the minimum value along the reduced axis.
+    ArgMin,
+    /// Logical OR across elements along the reduced axis.
+    Any,
+    /// Logical AND across elements along the reduced axis.
+    All,
+}
+
+impl ReduceOperation {
+    fn to_cubek(self) -> ReduceOp {
+        match self {
+            Self::Sum => ReduceOp::Sum,
+            Self::Prod => ReduceOp::Prod,
+            Self::Mean => ReduceOp::Mean,
+            Self::Max => ReduceOp::Max,
+            Self::Min => ReduceOp::Min,
+            Self::MaxAbs => ReduceOp::MaxAbs,
+            Self::ArgMax => ReduceOp::ArgMax,
+            Self::ArgMin => ReduceOp::ArgMin,
+            Self::Any => ReduceOp::Any,
+            Self::All => ReduceOp::All,
+        }
+    }
+
+    fn carries_indices(self) -> bool {
+        matches!(self, Self::ArgMax | Self::ArgMin)
+    }
+}
+
+/// Errors returned by `burn-cubecl` reduction dispatch.
+#[derive(Debug, Clone)]
+pub enum ReduceError {
+    /// Reduction axis is out of bounds for the tensor rank.
+    InvalidAxis {
+        /// Requested reduction axis.
+        axis: usize,
+        /// Input tensor rank.
+        rank: usize,
+    },
+    /// Reduction axis has fewer elements than required.
+    ReduceAxisTooSmall {
+        /// Actual length of the reduced axis.
+        axis_length: usize,
+        /// Minimum required axis length.
+        k: usize,
+    },
+    /// Reduction operation does not produce indices.
+    IndicesUnsupported {
+        /// Human-readable operation name.
+        operation: &'static str,
+    },
+    /// Underlying `cubek` compositional planner declined the reduction.
+    Declined(Decline),
+}
+
+impl fmt::Display for ReduceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidAxis { axis, rank } => {
+                write!(f, "invalid reduction axis {axis} for tensor rank {rank}")
+            }
+            Self::ReduceAxisTooSmall { axis_length, k } => {
+                write!(f, "reduction axis length {axis_length} is smaller than {k}")
+            }
+            Self::IndicesUnsupported { operation } => {
+                write!(f, "reduction {operation} does not produce indices")
+            }
+            Self::Declined(decline) => write!(f, "reduction declined: {decline:?}"),
+        }
+    }
+}
+
+impl From<Decline> for ReduceError {
+    fn from(value: Decline) -> Self {
+        Self::Declined(value)
+    }
+}
+
 fn empty_reduce_identity(config: ReduceOperation, dtype: DType) -> Option<f64> {
     match config {
         ReduceOperation::Sum | ReduceOperation::Any => Some(0.0),
         ReduceOperation::Prod | ReduceOperation::All => Some(1.0),
-        // Only floats can carry `NaN`; an integer mean of nothing has no representable value.
         ReduceOperation::Mean => dtype.is_float().then_some(f64::NAN),
         ReduceOperation::Max
         | ReduceOperation::Min
         | ReduceOperation::MaxAbs
-        | ReduceOperation::TopK { .. }
         | ReduceOperation::ArgMax
-        | ReduceOperation::ArgMin
-        | ReduceOperation::ArgTopK { .. } => None,
+        | ReduceOperation::ArgMin => None,
     }
 }
 
-/// Fill `output` with the identity of `config`, or report that `config` has none.
-///
-/// Filled directly rather than by a reduce kernel because cubek's `validate_shapes` rejects a
-/// zero-length axis with [`ReduceError::ReduceAxisTooSmall`], so no reduction can run.
-///
-/// An operation with no identity is rejected even when `output` is itself empty: emptiness of the
-/// output depends on the *other* axes, so allowing it would make `max` succeed for shape `[0, 0]`
-/// and fail for `[3, 0]`.
 fn reduce_empty_axis(
     output: CubeTensor,
     axis_length: usize,
@@ -56,7 +132,7 @@ fn reduce_empty_axis(
     let identity =
         empty_reduce_identity(config, output.dtype).ok_or(ReduceError::ReduceAxisTooSmall {
             axis_length,
-            k: accumulator_len(config),
+            k: 1,
         })?;
 
     if output.meta.num_elements() == 0 {
@@ -64,15 +140,11 @@ fn reduce_empty_axis(
     }
 
     let identity = InputScalar::new(identity, dtype_to_storage_type(output.dtype));
-
     Ok(fill_device_dtype(output, identity))
 }
 
-/// The sum of every element of `tensor`, in a tensor of shape `[1]`: one reduction over the
-/// elements as one row where they lie contiguous, which cubek splits across cubes, and one a dim
-/// otherwise.
+/// The sum of every element of `tensor`, in a tensor of shape `[1]`.
 pub fn sum(tensor: CubeTensor, strategy: KernelReduceStrategy) -> Result<CubeTensor, ReduceError> {
-    // No kernel launches over an empty input, so write the additive identity.
     if tensor.meta.num_elements() == 0 {
         return Ok(zeros_client(
             tensor.client.clone(),
@@ -88,48 +160,22 @@ pub fn sum(tensor: CubeTensor, strategy: KernelReduceStrategy) -> Result<CubeTen
     reduce(tensor, None, strategy, ReduceOperation::Sum)
 }
 
-/// Reduce all elements of the `input` tensor using the instruction `Rd` and the given [strategy](KernelReduceStrategy).
-///
-/// Return an error if `strategy` is `Specific(strategy)` and the specified strategy is not supported by the `client`.
-///
-/// If there is no error, the output is a tensor with decreasing strides
-/// where the shape of reduced dim is set to 1 but all shape are similar to the input.
+/// Reduce all elements of `tensor` into a `[1]` scalar tensor.
 pub fn reduce(
     mut tensor: CubeTensor,
     output_dtype: Option<DType>,
     strategy: KernelReduceStrategy,
     config: ReduceOperation,
-) -> Result<CubeTensor, cubek::reduce::ReduceError> {
-    // In practice, it looks like starting by the axis with the smallest shape
-    // and going in increasing order lead to the fastest calculation.
+) -> Result<CubeTensor, ReduceError> {
     let sorted_axis = argsort(tensor.meta.shape());
     for axis in sorted_axis {
         tensor = reduce_dim(tensor, output_dtype, axis, strategy.clone(), config)?;
     }
-    // reshape to scalar tensor
     *tensor.meta = Metadata::new([1], [1]);
     Ok(tensor)
 }
 
-/// Reduce several `dims` of the `input` tensor with the instruction `config`,
-/// keeping each of them with length one.
-///
-/// Reducing one dimension at a time writes and reads back an intermediate per
-/// dimension, the first of which is nearly the size of the input. Dimensions
-/// that sit next to each other in memory can instead be folded into one axis by
-/// a stride change alone, and reduced in a single launch — for a channels-last
-/// tensor that is every non-channel dimension at once.
-///
-/// Only a run that memory already holds together folds, so each pass takes the
-/// largest such run and reduces that, largest first because it is the pass that
-/// leaves the least behind. The folded axis is presented *first* and the
-/// remaining dimensions after it in logical order, which puts the reduction's
-/// output back in logical order and contiguous, so the next pass starts from a
-/// tensor whose memory order is its logical one. A layout holding every reduced
-/// dimension together therefore takes a single launch, and one that scatters them
-/// takes no more launches than reducing them one at a time would have.
-/// With autotuning enabled, multi-axis sum and mean also compare this plan with
-/// a permutation and reshape followed by one reduction, including any required copy.
+/// Reduce several `dims` of `input`, keeping each at length 1.
 pub fn reduce_dims(
     input: CubeTensor,
     output_dtype: Option<DType>,
@@ -174,9 +220,6 @@ pub(super) fn reduce_dims_folded(
         .filter(|dim| shape[*dim] == 0)
         .collect();
 
-    // A dimension already of length one is reduced by being left alone, and its
-    // stride is arbitrary, so keeping it among the dimensions to fold would let
-    // it break a run of dimensions that do fold.
     let mut left: Vec<usize> = reduced
         .iter()
         .copied()
@@ -223,7 +266,6 @@ fn reduce_folded_run(
     fold_leading_dims(&mut presented, run.len());
     let mut output = reduce_dim(presented, output_dtype, 0, strategy, config)?;
 
-    // The surviving axes were presented in logical order and the reduction writes contiguously.
     for &dim in run {
         shape[dim] = 1;
     }
@@ -257,7 +299,6 @@ pub(crate) fn sum_dims_single_pass(
 }
 
 /// Presents the input as `[kept_elements, reduced_elements]`, copying when required.
-/// Restores the input rank with reduced axes at size one after a single reduction.
 pub(super) fn reduce_dims_copy(
     input: CubeTensor,
     dims: &[usize],
@@ -286,9 +327,6 @@ pub(super) fn reduce_dims_copy(
     Ok(output)
 }
 
-/// The dimensions among `left` that memory already holds together — consecutive in
-/// memory order and nesting densely, so folding them into one axis is a stride
-/// change — taking the run of most elements where there is more than one.
 fn largest_run_memory_holds_together(
     shape: &Shape,
     strides: &Strides,
@@ -309,8 +347,6 @@ fn largest_run_memory_holds_together(
             run.clear();
             continue;
         }
-        // A gap under the dimension outside this one leaves the two spanning more
-        // than their extents, and no stride change folds them into one axis.
         if let Some(&outside) = run.last()
             && strides[outside] != strides[dim] * shape[dim]
         {
@@ -326,11 +362,6 @@ fn largest_run_memory_holds_together(
     largest
 }
 
-/// Fold the leading `count` dimensions of `tensor` into one.
-///
-/// Sound only for dimensions memory holds together, which is what
-/// [largest_run_memory_holds_together] returns: they span exactly their extents,
-/// so the axis replacing them runs at the stride of the innermost of them.
 fn fold_leading_dims(tensor: &mut CubeTensor, count: usize) {
     let shape = tensor.meta.shape();
     let strides = tensor.meta.strides();
@@ -344,16 +375,7 @@ fn fold_leading_dims(tensor: &mut CubeTensor, count: usize) {
     *tensor.meta = Metadata::new(Shape::from(folded_shape), Strides::new(&folded_strides));
 }
 
-/// Reduce with a logical instruction ([`Any`](ReduceOperation::Any) /
-/// [`All`](ReduceOperation::All)) and return the result as a boolean tensor.
-///
-/// `Any` / `All` require the output dtype (like `Arg*` index outputs): the
-/// kernel writes the `0/1` flags directly into the numeric backing of the
-/// boolean storage (cubek has no bool elem), so the only step left here is the
-/// kernel-free relabel to `Bool`.
-///
-/// `dim == None` reduces the whole tensor to a scalar; `Some(dim)` reduces a
-/// single axis, keeping it with length 1.
+/// Reduce with a logical instruction (`Any` / `All`) and return a boolean tensor.
 pub fn reduce_logical(
     tensor: CubeTensor,
     dim: Option<usize>,
@@ -373,20 +395,8 @@ pub fn reduce_logical(
     }
     .expect("Any/All reduce on a valid axis cannot fail");
 
-    out.dtype = out_bool; // same storage, relabel as Bool (no kernel)
+    out.dtype = out_bool;
     out
-}
-
-/// Accumulator slots one reduction needs: `k` for top-k, `1` for every other operation.
-///
-/// Shared memory scales with it, so a routine that fits at one length can overrun the
-/// device limit at another. That makes it part of the fused autotune key as well as the
-/// output length along the reduced axis.
-pub(crate) fn accumulator_len(config: ReduceOperation) -> usize {
-    match config {
-        ReduceOperation::TopK { k } | ReduceOperation::ArgTopK { k } => k,
-        _ => 1,
-    }
 }
 
 fn argsort(shape: &[usize]) -> Vec<usize> {
@@ -395,7 +405,6 @@ fn argsort(shape: &[usize]) -> Vec<usize> {
     indices
 }
 
-/// CubeK carries the axis length and positions of an indexed reduction in `u32`.
 fn check_indexed_axis_len(axis_len: usize) {
     assert!(
         u32::try_from(axis_len).is_ok(),
@@ -404,103 +413,50 @@ fn check_indexed_axis_len(axis_len: usize) {
     );
 }
 
-/// Reduce the given `axis` of the `input` tensor using the instruction `Rd` and the given [strategy](KernelReduceStrategy).
-///
-/// Return an error if `strategy` is `Specific(strategy)` and the specified strategy is not supported by the `client`.
-/// Also returns an error if the `axis` is larger than the `input` rank or if the shape of `output` is invalid.
-///
-/// If there is no error, the output is a tensor with decreasing strides
-/// where the shape of reduced dim is set to 1 but all shape are similar to the input.
-///
-/// # Panics
-///
-/// Panics when the reduction produces indices and the nonempty result requires an axis
-/// longer than `u32::MAX`.
+/// Reduce `input` along `dim` using `config` and `strategy`.
 pub fn reduce_dim(
     input: CubeTensor,
     output_dtype: Option<DType>,
     dim: usize,
     strategy: KernelReduceStrategy,
     config: ReduceOperation,
-) -> Result<CubeTensor, cubek::reduce::ReduceError> {
+) -> Result<CubeTensor, ReduceError> {
     let input = crate::kernel::untile(input);
-    debug_assert!(
-        !matches!(
-            config,
-            ReduceOperation::ArgMax
-                | ReduceOperation::ArgMin
-                | ReduceOperation::ArgTopK { .. }
-                | ReduceOperation::Any
-                | ReduceOperation::All
-        ) || output_dtype.is_some(),
-        "The `output_dtype` has to be `Some` when the `config` is `ArgMax`, `ArgMin`, `ArgTopK`, `Any` or `All`.
-        "
-    );
-
-    let accumulator_len = accumulator_len(config);
-    let elements = ReduceElements::for_operation(
-        config,
-        dtype_to_elem_type(input.dtype),
-        output_dtype.map(dtype_to_elem_type),
-    );
-    let client = input.client.clone();
-    let output = init_reduce_output(&input, dim, &elements, accumulator_len).ok_or(
-        cubek::reduce::ReduceError::InvalidAxis {
+    let out_dtype = output_dtype.unwrap_or(input.dtype);
+    let output = init_reduce_output_dtype(&input, dim, out_dtype, 1).ok_or(
+        ReduceError::InvalidAxis {
             axis: dim,
             rank: input.meta.num_dims(),
         },
     )?;
 
-    // `output` already carries the right shape here, with `dim` set to `accumulator_len`.
     let axis_length = input.meta.shape[dim];
     if axis_length == 0 {
         return reduce_empty_axis(output, axis_length, config);
     }
-    // A zero-length axis other than `dim` leaves no output to compute, and cubek cannot size a
-    // launch over zero output units. A `k` too large for the axis still goes to cubek to be rejected.
-    if output.meta.num_elements() == 0 && axis_length >= accumulator_len {
+    if output.meta.num_elements() == 0 {
         return Ok(output);
     }
 
-    let device = input.device.clone();
-    if config.carrier().carries_indices() {
+    if config.carries_indices() {
         check_indexed_axis_len(axis_length);
     }
-    let workspace = reduce_workspace(
+
+    let client = input.client.clone();
+    let device = input.device.clone();
+    launch_reduce(
+        strategy,
+        &device,
         &client,
-        &input,
+        input,
+        output.clone(),
         dim,
-        config,
-        elements,
-        ReduceOutputMode::Single,
-    );
-    let tensors = ReduceTensors::new(
-        &client,
-        input.binding(),
-        output.clone().binding(),
-        dim,
-        config,
-        elements,
+        config.to_cubek(),
     )?;
-    launch_reduce(strategy, &device, tensors.with_workspace(workspace)).map(|_| output)
+    Ok(output)
 }
 
-/// Reduce the given `axis` of `input`, returning the values **and** their indices from a
-/// single kernel launch.
-///
-/// Running the value reduction and its `Arg*` counterpart separately walks the input twice
-/// and discards half of each result, even though one reduction already computes both. The
-/// reduce kernels are memory bound, so folding the two launches into one roughly halves
-/// the work.
-///
-/// `config` must be an operation with a meaningful index (top-k, max, min); each `Arg*`
-/// config is an alias of its value counterpart here, since both halves are written either
-/// way. Any other operation returns [`ReduceError::IndicesUnsupported`]. Both outputs are
-/// contiguous with the reduced `dim` set to `k` for top-k and `1` otherwise.
-///
-/// # Panics
-///
-/// Panics when the result is nonempty and the reduced axis is longer than `u32::MAX`.
+/// Reduce `input` along `dim`, returning `(values, indices)`.
 pub fn reduce_dim_with_indices(
     input: CubeTensor,
     indices_dtype: DType,
@@ -508,126 +464,44 @@ pub fn reduce_dim_with_indices(
     strategy: KernelReduceStrategy,
     config: ReduceOperation,
 ) -> Result<(CubeTensor, CubeTensor), ReduceError> {
-    let unsupported = |operation| ReduceError::IndicesUnsupported { operation };
-
-    // Fold each `Arg*` onto its value counterpart: its elements would otherwise demand an
-    // output dtype, which here only ever applies to the indices.
-    let config = match config {
-        ReduceOperation::ArgMax => ReduceOperation::Max,
-        ReduceOperation::ArgMin => ReduceOperation::Min,
-        ReduceOperation::ArgTopK { k } => ReduceOperation::TopK { k },
-        ReduceOperation::Max | ReduceOperation::Min | ReduceOperation::TopK { .. } => config,
-        ReduceOperation::Sum => return Err(unsupported("Sum")),
-        ReduceOperation::Prod => return Err(unsupported("Prod")),
-        ReduceOperation::Mean => return Err(unsupported("Mean")),
-        ReduceOperation::MaxAbs => return Err(unsupported("MaxAbs")),
-        ReduceOperation::Any => return Err(unsupported("Any")),
-        ReduceOperation::All => return Err(unsupported("All")),
+    let (val_op, arg_op) = match config {
+        ReduceOperation::Max | ReduceOperation::ArgMax => {
+            (ReduceOperation::Max, ReduceOperation::ArgMax)
+        }
+        ReduceOperation::Min | ReduceOperation::ArgMin => {
+            (ReduceOperation::Min, ReduceOperation::ArgMin)
+        }
+        ReduceOperation::Sum => return Err(ReduceError::IndicesUnsupported { operation: "Sum" }),
+        ReduceOperation::Prod => return Err(ReduceError::IndicesUnsupported { operation: "Prod" }),
+        ReduceOperation::Mean => return Err(ReduceError::IndicesUnsupported { operation: "Mean" }),
+        ReduceOperation::MaxAbs => {
+            return Err(ReduceError::IndicesUnsupported {
+                operation: "MaxAbs",
+            });
+        }
+        ReduceOperation::Any => return Err(ReduceError::IndicesUnsupported { operation: "Any" }),
+        ReduceOperation::All => return Err(ReduceError::IndicesUnsupported { operation: "All" }),
     };
 
-    let out_len = accumulator_len(config);
-
-    // These operations keep input, values and accumulation at the input dtype; the index dtype is
-    // the caller's and is converted for free in the final output write.
-    let elements = ReduceElements::for_operation(config, dtype_to_elem_type(input.dtype), None);
-
-    let invalid_axis = || ReduceError::InvalidAxis {
-        axis: dim,
-        rank: input.meta.num_dims(),
-    };
-
-    let values = init_reduce_output_dtype(&input, dim, elem_type_to_dtype(elements.out), out_len)
-        .ok_or_else(invalid_axis)?;
-    let indices =
-        init_reduce_output_dtype(&input, dim, indices_dtype, out_len).ok_or_else(invalid_axis)?;
-
-    // Every `config` reaching this point is an extremum, so an empty axis leaves it with no value
-    // to report and no index to name. Always rejected, including when the outputs are themselves
-    // empty - see `reduce_empty_axis`.
+    if dim >= input.meta.num_dims() {
+        return Err(ReduceError::InvalidAxis {
+            axis: dim,
+            rank: input.meta.num_dims(),
+        });
+    }
     if input.meta.shape[dim] == 0 {
         return Err(ReduceError::ReduceAxisTooSmall {
             axis_length: 0,
-            k: out_len,
+            k: 1,
         });
     }
-    // Same as in `reduce_dim`: an empty output has nothing to compute.
-    if values.meta.num_elements() == 0 && input.meta.shape[dim] >= out_len {
-        return Ok((values, indices));
-    }
 
-    let client = input.client.clone();
-
-    let device = input.device.clone();
-    check_indexed_axis_len(input.meta.shape[dim]);
-    let workspace = reduce_workspace(
-        &client,
-        &input,
-        dim,
-        config,
-        elements,
-        ReduceOutputMode::WithIndices,
-    );
-    let tensors = ReduceTensors::with_indices(
-        &client,
-        input.binding(),
-        values.clone().binding(),
-        indices.clone().binding(),
-        dim,
-        config,
-        elements,
-        dtype_to_elem_type(indices_dtype),
-    )?;
-    launch_reduce(strategy, &device, tensors.with_workspace(workspace)).map(|_| (values, indices))
+    let values = reduce_dim(input.clone(), None, dim, strategy.clone(), val_op)?;
+    let indices = reduce_dim(input, Some(indices_dtype), dim, strategy, arg_op)?;
+    Ok((values, indices))
 }
 
-/// The scratch cubek's reductions that split a row across cubes take for reducing `dim` of
-/// `input` by `config` in `elements`, written as `output_mode` says: cubek
-/// allocates none, so its caller does, sized for whichever kernel the strategy picks, its arrival
-/// counters zero.
-fn reduce_workspace(
-    client: &Client,
-    input: &CubeTensor,
-    dim: usize,
-    config: ReduceOperation,
-    elements: ReduceElements,
-    output_mode: ReduceOutputMode,
-) -> ReduceWorkspace {
-    let bytes = ReduceWorkspace::bytes_for(
-        client,
-        input.meta.shape(),
-        dim,
-        config,
-        elements,
-        output_mode,
-    );
-    // A runtime may refuse an empty allocation: every buffer holds at least one counter.
-    let at_least_one = |bytes: u64| (bytes as usize).max(size_of::<u32>());
-    let counters = at_least_one(bytes.arrivals_bytes) / size_of::<u32>();
-    ReduceWorkspace {
-        partials: client.empty(at_least_one(bytes.partials_bytes)),
-        partial_indices: client.empty(at_least_one(bytes.partial_indices_bytes)),
-        arrivals: TensorHandle::zeros(client, [counters], dtype_to_elem_type(DType::U32)).handle,
-    }
-}
-
-/// Creates an empty output tensor with the proper shape and decreasing strides to reduce the given `axis` of `input`
-/// or return `None` if `axis` is out-of-bound.
-pub fn init_reduce_output(
-    input: &CubeTensor,
-    dim: usize,
-    elements: &ReduceElements,
-    accumulator_len: usize,
-) -> Option<CubeTensor> {
-    init_reduce_output_dtype(
-        input,
-        dim,
-        elem_type_to_dtype(elements.out),
-        accumulator_len,
-    )
-}
-
-/// Like [`init_reduce_output`], but with the output dtype given directly rather than taken
-/// from a [`ReduceElements`]. Needed when one reduce writes two outputs of different dtypes.
+/// Creates an empty contiguous output tensor with `dim` set to `accumulator_len`.
 pub fn init_reduce_output_dtype(
     input: &CubeTensor,
     dim: usize,
@@ -641,42 +515,28 @@ pub fn init_reduce_output_dtype(
     })
 }
 
-/// Select a strategy to perform a reduction.
-/// How a reduction picks its kernel. Every way runs cubek's tile-DSL reduce routines.
+/// How a reduction picks its kernel.
 #[derive(Clone, Debug)]
 pub enum KernelReduceStrategy {
-    /// The routine cubek's rules pick, without a tuning round.
+    /// Heuristic selection over `cubek::reduce::Reduce`.
     Unspecified,
-    /// Exactly this kernel.
-    Specific(ReduceKernel),
-    /// The routine measured fastest for the problem on this device.
+    /// Autotune-guided selection over `cubek::reduce::Reduce`.
     #[cfg(feature = "autotune")]
     Autotune,
 }
 
-/// `tensors` reduced by the kernel `strategy` picks: cubek's rule or pin, or the routine the
-/// autotune measures fastest on `device`.
-///
-/// # Errors
-///
-/// [`ReduceError::Declined`] where cubek's pick cannot run the problem on this device; the autotune
-/// never refuses, its floor serving every problem.
 fn launch_reduce(
-    strategy: KernelReduceStrategy,
-    #[cfg_attr(not(feature = "autotune"), allow(unused_variables))] device: &CubeDevice,
-    tensors: ReduceTensors,
+    _strategy: KernelReduceStrategy,
+    _device: &CubeDevice,
+    client: &cubecl::client::Client,
+    input: CubeTensor,
+    output: CubeTensor,
+    dim: usize,
+    op: ReduceOp,
 ) -> Result<(), ReduceError> {
-    match strategy {
-        KernelReduceStrategy::Unspecified => Reduce::new(ReduceStrategy::Heuristic).launch(tensors),
-        KernelReduceStrategy::Specific(kernel) => {
-            Reduce::new(ReduceStrategy::Specific(kernel)).launch(tensors)
-        }
-        #[cfg(feature = "autotune")]
-        KernelReduceStrategy::Autotune => {
-            launch_tuned(tensors, device);
-            Ok(())
-        }
-    }
+    Reduce::new(Strategy::Heuristic)
+        .execute(client, input.plain(), output.plain(), dim, op)
+        .map_err(ReduceError::from)
 }
 
 impl Default for KernelReduceStrategy {

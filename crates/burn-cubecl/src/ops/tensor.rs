@@ -17,7 +17,7 @@ use burn_backend::{Distribution, Shape, TensorData, ops::FloatTensorOps};
 use burn_backend::{Scalar, get_or_init_device_settings};
 use burn_std::{BoolDType, IntDType};
 use cubecl::prelude::*;
-use cubek::reduce::ReduceOperation;
+use crate::kernel::reduce::ReduceOperation;
 use std::ops::Range;
 
 impl FloatTensorOps<Self> for CubeBackend {
@@ -679,51 +679,6 @@ impl FloatTensorOps<Self> for CubeBackend {
             dim,
             Default::default(),
             ReduceOperation::ArgMax,
-        )
-        .unwrap()
-    }
-
-    fn float_argtopk(
-        tensor: FloatTensor<Self>,
-        dim: usize,
-        k: usize,
-        out_dtype: IntDType,
-    ) -> IntTensor<Self> {
-        reduce::reduce_dim(
-            tensor,
-            Some(out_dtype.into()),
-            dim,
-            Default::default(),
-            ReduceOperation::ArgTopK { k },
-        )
-        .unwrap()
-    }
-
-    fn float_topk(tensor: FloatTensor<Self>, dim: usize, k: usize) -> FloatTensor<Self> {
-        reduce::reduce_dim(
-            tensor,
-            None,
-            dim,
-            Default::default(),
-            ReduceOperation::TopK { k },
-        )
-        .unwrap()
-    }
-
-    fn float_topk_with_indices(
-        tensor: FloatTensor<Self>,
-        dim: usize,
-        k: usize,
-        out_dtype: IntDType,
-    ) -> (FloatTensor<Self>, IntTensor<Self>) {
-        // One pass, rather than the default's TopK followed by ArgTopK: the reduction
-        // already carries both halves, and these kernels are memory bound.
-        reduce::reduce_dim_with_indices(
-            tensor,
-            out_dtype.into(),
-            dim,
-            Default::default(),
-            ReduceOperation::TopK { k },
         )
         .unwrap()
     }

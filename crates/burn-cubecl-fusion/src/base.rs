@@ -124,10 +124,16 @@ impl CubeFusionHandle {
             "untile: a storage-tiled quantized tensor is read only by the kernel it was tiled for"
         );
         let (client, device, dtype) = (self.client.clone(), self.device.clone(), self.dtype);
-        let rows = cubek::matmul::tiled::storage::untile(
+        let elem = dtype_to_storage_type(dtype);
+        let hw = cubek::std::Hardware::from_client(&client);
+        let (rows, dst_plain) =
+            cubek::std::tensor::PlainTensor::empty_contiguous(&client, shape.clone(), elem);
+        cubek::compose::Relayout::run(
             &client,
-            self.binding(shape),
-            dtype_to_storage_type(dtype),
+            &hw,
+            cubek::std::tensor::PlainTensor::new(self.binding(shape), elem),
+            dst_plain,
+            &cubek::compose::Strategy::Heuristic,
         )
         .expect("a fusion handle's tiles describe its own buffer");
         Self {

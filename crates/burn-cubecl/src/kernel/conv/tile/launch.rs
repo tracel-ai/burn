@@ -5,7 +5,8 @@ use burn_backend::ops::{ConvOptions, conv::calculate_conv_output_sizes};
 use burn_std::Shape;
 use cubek::{
     convolution::{
-        EndPadding, SpatialWindow, components::ConvSetupError, kernels::tiled::ConvTensors,
+        ConvolutionInputs, EndPadding, SpatialWindow, components::ConvSetupError,
+        kernels::tiled::ConvTensors,
     },
     matmul::definition::{MatmulElems, MatmulGlobalElems},
     std::InputBinding,
@@ -79,16 +80,20 @@ pub(crate) fn conv_tile<const N: usize>(
     );
     let client = input.client.clone();
     let dtypes = elems(&input, &weight, &out);
-    let tensors = ConvTensors::forward(
+    let tensors = ConvTensors::of(
         &client,
-        binding(input),
-        binding(weight),
-        bias.map(binding),
-        out.clone().binding(),
+        ConvolutionInputs::Forward {
+            input: binding(input),
+            weight: binding(weight),
+            bias: bias.map(binding),
+            out: out.clone().binding(),
+        },
         &windows(&options).ok_or(ConvSetupError::Unknown)?,
         dtypes,
     )?;
-    conv_tile_autotune(tensors)?;
+    if out.meta.num_elements() > 0 {
+        conv_tile_autotune(&client, tensors)?;
+    }
     Ok(out)
 }
 
@@ -111,15 +116,19 @@ pub(crate) fn wgrad_tile<const N: usize>(
     );
     let client = input.client.clone();
     let dtypes = elems(&input, &out_grad, &weight_grad);
-    let tensors = ConvTensors::backward_weight(
+    let tensors = ConvTensors::of(
         &client,
-        binding(input),
-        binding(out_grad),
-        weight_grad.clone().binding(),
+        ConvolutionInputs::BackwardWeight {
+            input: binding(input),
+            out_grad: binding(out_grad),
+            weight_grad: weight_grad.clone().binding(),
+        },
         &windows(&options).ok_or(ConvSetupError::Unknown)?,
         dtypes,
     )?;
-    conv_tile_autotune(tensors)?;
+    if weight_grad.meta.num_elements() > 0 {
+        conv_tile_autotune(&client, tensors)?;
+    }
     Ok(weight_grad)
 }
 

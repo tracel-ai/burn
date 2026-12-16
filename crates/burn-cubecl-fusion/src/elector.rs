@@ -1,48 +1,22 @@
-//! The routines the backend's unfused autotunes elected, as a fused operation reads them
-//! ([`RoutineElector`]).
-//!
-//! The autotunes of cubek's routines are the backend's, which depends on this crate, so a fused
-//! operation cannot reach their tuners; the backend installs an elector that reads them instead.
+//! Unified routine elector reading `cubek-compose` autotune winners installed by the backend.
 
 use cubecl::{Device, client::Client};
-use cubek::matmul::kernels::{MatmulKey, MatmulRace, MatmulRoutineSettings};
-use cubek::reduce::{ReduceCandidate, ReduceKey};
+use cubek::compose::{CompositionKey, PlanSettings};
 use std::sync::OnceLock;
 
-/// The elector the backend installed ([`RoutineElector::install`]).
 static ELECTOR: OnceLock<&'static dyn RoutineElector> = OnceLock::new();
 
-/// Reads which routine the backend's unfused autotune elected for a problem, so a fused operation
-/// launches the routine the unfused one settled.
-///
-/// # Guarantees
-///
-/// Where no elector is installed, no routine is elected for any problem, and every fused
-/// operation that launches an elected routine runs its fallback instead.
+/// Reads which [`PlanSettings`] the backend's autotuner elected for a [`CompositionKey`].
 pub trait RoutineElector: Send + Sync {
-    /// The reduce routine, at its setting, the unfused reduce's autotune elected for the
-    /// reductions `key` describes on `client`'s `device`: `None` where no round in this process
-    /// has settled the key, or the floor won it.
-    fn elect_reduce(
+    /// Elected [`PlanSettings`] for `key` on `client`'s `device`, or `None` if unsettled.
+    fn elect(
         &self,
         client: &Client,
         device: &Device,
-        key: &ReduceKey,
-    ) -> Option<ReduceCandidate>;
+        key: &CompositionKey<()>,
+    ) -> Option<PlanSettings>;
 
-    /// The matmul routine, at its setting, the unfused matmul's `race` elected for `key` on
-    /// `client`'s `device`: `None` where no round in this process has settled the key, or the
-    /// winner is no routine of cubek's alone (the floor, a candidate decoding its inputs first).
-    fn elect_matmul(
-        &self,
-        race: MatmulRace,
-        client: &Client,
-        device: &Device,
-        key: &MatmulKey,
-    ) -> Option<MatmulRoutineSettings>;
-
-    /// Make this the elector every fused operation reads, for the rest of the process. The first
-    /// install holds; a later one changes nothing.
+    /// Install this elector globally for the rest of the process.
     fn install(&'static self)
     where
         Self: Sized,
@@ -51,23 +25,12 @@ pub trait RoutineElector: Send + Sync {
     }
 }
 
-/// The reduce routine the installed elector reads as elected for `key`
-/// ([`RoutineElector::elect_reduce`]), or `None` where none is installed.
-pub(crate) fn elected_reduce(
+/// Look up the elected [`PlanSettings`] for `key`, or `None` when no elector is installed.
+#[allow(dead_code)]
+pub(crate) fn elected(
     client: &Client,
     device: &Device,
-    key: &ReduceKey,
-) -> Option<ReduceCandidate> {
-    ELECTOR.get()?.elect_reduce(client, device, key)
-}
-
-/// The matmul routine the installed elector reads as elected for `key` on `race`
-/// ([`RoutineElector::elect_matmul`]), or `None` where none is installed.
-pub(crate) fn elected_matmul(
-    race: MatmulRace,
-    client: &Client,
-    device: &Device,
-    key: &MatmulKey,
-) -> Option<MatmulRoutineSettings> {
-    ELECTOR.get()?.elect_matmul(race, client, device, key)
+    key: &CompositionKey<()>,
+) -> Option<PlanSettings> {
+    ELECTOR.get()?.elect(client, device, key)
 }

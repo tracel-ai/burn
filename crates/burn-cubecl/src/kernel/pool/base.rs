@@ -13,7 +13,7 @@ use cubek::pool::{
     pool2d, pool2d_backward, pool2d_with_indices, pool2d_with_indices_backward, pool3d,
     pool3d_backward,
 };
-use cubek::reduce::ReduceOperation;
+use crate::kernel::reduce::ReduceOperation;
 
 pub(crate) fn max_pool2d(
     x: CubeTensor,

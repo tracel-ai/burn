@@ -1,6 +1,6 @@
 #![allow(missing_docs)]
 
-use crate::kernel::reduce::{reduce_dims_copy, reduce_dims_folded};
+use crate::kernel::reduce::{ReduceOperation, reduce_dims_copy, reduce_dims_folded};
 use crate::{CubeTuneId, tensor::CubeTensor};
 use burn_backend::DType;
 use burn_backend::cubecl::autotune::{RACED_PRIORITY, raced_group};
@@ -8,7 +8,6 @@ use cubecl::{
     AutotuneKey,
     tune::{Anchor, LocalTuner, Tunable, TunableSet, local_tuner},
 };
-use cubek::reduce::ReduceOperation;
 use serde::{Deserialize, Serialize};
 
 /// Anchors shapes and strides to reuse plan choices across nearby workloads.

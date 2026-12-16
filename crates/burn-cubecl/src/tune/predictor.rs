@@ -141,43 +141,58 @@ impl Predictor {
 mod tests {
     use super::*;
     use cubecl::ir::{ElemType, FloatKind};
-    use cubek::rms_norm::kernels::{
-        CubeRmsNormRoutine, PlaneRmsNormRoutine, RmsNormKey, RmsNormRoutineProblem,
-    };
+    use cubecl::tune::Work;
 
     const F32: ElemType = ElemType::Float(FloatKind::F32);
 
-    /// An RMS norm over a prompt's rows of 4096 columns.
-    fn norm() -> RmsNormRoutineProblem {
-        RmsNormRoutineProblem::from(&RmsNormKey::new(F32, 4096, 512))
+    fn sample_estimate() -> (KernelEstimate, Work) {
+        use cubecl::tile::launch::{CopyEngine, MoveFill};
+        use cubecl::tile::stage::Pipelining;
+        use cubek::std::microkernel::{
+            ArithmeticInstruction, CubeFootprint, CubeStaging, GlobalStream, UnitWork,
+        };
+        let demand = Work {
+            compute_ops: 512 * 4096 * 4,
+            bytes: 512 * 4096 * 8,
+        };
+        let estimate = KernelEstimate {
+            cubes: Some(512),
+            cube: CubeFootprint {
+                units: 128,
+                shared_memory: 0,
+            },
+            demand: Some(demand),
+            staging: Some(CubeStaging {
+                operations: (4096 * 4) as f64,
+                reads: vec![GlobalStream {
+                    bytes: 4096 * 4,
+                    run_bytes: 16,
+                }],
+                writes: vec![GlobalStream {
+                    bytes: 4096 * 4,
+                    run_bytes: 16,
+                }],
+                stages: 1,
+                slot_count: 1,
+                drain_atomics: 0,
+                shared_reads: 0,
+                shared_writes: 0,
+                pipelining: Pipelining::SINGLE,
+                engine: CopyEngine::Units,
+                fill: MoveFill::AsStored,
+            }),
+            work: Some(UnitWork {
+                instruction: ArithmeticInstruction::Vector,
+                registers: 32,
+            }),
+        };
+        (estimate, demand)
     }
 
-    /// The estimate of the first setting that prepares [`norm`] on the device, the planes' before
-    /// the cubes', which a device without plane operations still prepares, and the norm's demand.
-    fn lead_estimate(predictor: &Predictor) -> (KernelEstimate, Work) {
-        let problem = norm();
-        let plane = PlaneRmsNormRoutine::settings(predictor.hardware())
-            .iter()
-            .find_map(|settings| predictor.estimate::<PlaneRmsNormRoutine>(&problem, settings));
-        let mut estimate = plane
-            .or_else(|| {
-                CubeRmsNormRoutine::settings(predictor.hardware())
-                    .iter()
-                    .find_map(|settings| {
-                        predictor.estimate::<CubeRmsNormRoutine>(&problem, settings)
-                    })
-            })
-            .expect("a setting the device lists should prepare a norm over 4096 columns");
-        estimate.demand = Some(problem.demand());
-        (estimate, problem.demand())
-    }
-
-    /// A candidate that runs a launch after the first is predicted to take both: placed below
-    /// the same first launch alone, rather than by its first or its slowest.
     #[test]
     fn a_second_launch_is_predicted_on_top_of_the_first() {
         let predictor = Predictor::on_device(&crate::CubeDevice::default().client());
-        let (estimate, demand) = lead_estimate(&predictor);
+        let (estimate, demand) = sample_estimate();
         let arithmetic = Arithmetic::plain(F32);
         let alone =
             predictor.priority_of_launches(core::slice::from_ref(&estimate), demand, arithmetic);
@@ -190,11 +205,11 @@ mod tests {
         assert!(twice > CandidatePriority::LAST, "{twice:?}");
     }
 
-    /// A candidate that states no launch is tried last.
     #[test]
     fn no_launch_is_tried_last() {
         let predictor = Predictor::on_device(&crate::CubeDevice::default().client());
-        let priority = predictor.priority_of_launches(&[], norm().demand(), Arithmetic::plain(F32));
+        let (_, demand) = sample_estimate();
+        let priority = predictor.priority_of_launches(&[], demand, Arithmetic::plain(F32));
         assert_eq!(priority, CandidatePriority::LAST);
     }
 }

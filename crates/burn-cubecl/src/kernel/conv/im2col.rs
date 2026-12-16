@@ -30,7 +30,7 @@ use crate::{
     },
     tensor::CubeTensor,
 };
-use cubek::reduce::ReduceOperation;
+use crate::kernel::reduce::ReduceOperation;
 
 #[cfg(not(test))]
 pub(crate) fn batches_per_run(

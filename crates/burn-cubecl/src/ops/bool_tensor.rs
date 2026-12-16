@@ -14,7 +14,7 @@ use burn_backend::{
 };
 use burn_std::{BoolDType, BoolStore, DType, FloatDType, IntDType};
 use cubecl::prelude::InputScalar;
-use cubek::reduce::ReduceOperation;
+use crate::kernel::reduce::ReduceOperation;
 use std::ops::Range;
 
 use super::{expand, numeric, permute, unfold};

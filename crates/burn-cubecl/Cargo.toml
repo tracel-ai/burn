@@ -79,6 +79,7 @@ cubecl = { workspace = true, features = ["stdlib"] }
 # `ServiceId`, which keys the tile convolution's tuner; `cubecl::device` is another module.
 cubecl-common = { workspace = true }
 cubek = { workspace = true, features = [
+    "compose",
     "attention",
     "attention-tiled",
     "attention-backward",
