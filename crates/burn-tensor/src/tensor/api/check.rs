@@ -163,6 +163,27 @@ impl TensorCheck {
         check
     }
 
+    #[cfg(feature = "autodiff")]
+    pub(crate) fn scalar_output(shape: &Shape) -> Self {
+        let mut check = Self::Ok;
+
+        if shape.num_elements() != 1 {
+            check = check.register(
+                "Autodiff",
+                TensorError::new(
+                    "Derivative transforms require a scalar output (one element). Reduce the \
+                     function output explicitly, for example with `.sum()`.",
+                )
+                .details(format!(
+                    "The function returned shape {shape:?} with {} elements.",
+                    shape.num_elements()
+                )),
+            );
+        }
+
+        check
+    }
+
     pub(crate) fn creation_ops<const D: usize>(ops: &str, dims: &[usize]) -> Self {
         let mut check = Self::Ok;
 

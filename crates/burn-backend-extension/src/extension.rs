@@ -201,6 +201,8 @@ fn lower_extension(attr: Backends, item: &ItemTrait) -> syn::Result<Extension> {
                 }
             } else if let Some(kind) = InputKind::owned_tensor(&pt.ty) {
                 kind
+            } else if let Some(kind) = InputKind::container_tensor(&pt.ty) {
+                kind
             } else {
                 InputKind::Other
             };
@@ -240,6 +242,20 @@ fn lower_extension(attr: Backends, item: &ItemTrait) -> syn::Result<Extension> {
             .collect();
         let mut signature = f.sig.clone();
         strip_argument_attributes(&mut signature);
+        // Alignment borrows tensor inputs mutably. Mark those parameters in the generated Dispatch
+        // method signature instead of rebinding every tensor value at the start of the method.
+        let mutable_inputs = routing::mutable_input_names(&inputs);
+        for arg in &mut signature.inputs {
+            let FnArg::Typed(arg) = arg else {
+                continue;
+            };
+            let Pat::Ident(pat) = arg.pat.as_mut() else {
+                continue;
+            };
+            if mutable_inputs.iter().any(|name| name == &pat.ident) {
+                pat.mutability = Some(Default::default());
+            }
+        }
 
         ops.push(ExtensionOperation {
             operation: Operation {
@@ -378,10 +394,12 @@ fn gen_dispatch_method(ir: &Extension, op: &ExtensionOperation) -> TokenStream2 
     let name = &op.name;
     let has_ad = ir.backends.autodiff.0;
 
-    let has_tensor_input = op
-        .inputs
-        .iter()
-        .any(|a| matches!(a.kind, InputKind::Tensor { .. }));
+    let has_tensor_input = op.inputs.iter().any(|a| {
+        matches!(
+            a.kind,
+            InputKind::Tensor { .. } | InputKind::OptionTensor(_) | InputKind::VecTensor(_)
+        )
+    });
 
     let has_ext_input = op
         .inputs
@@ -556,9 +574,9 @@ fn gen_tensor_input_dispatch_body(ir: &Extension, op: &Operation) -> TokenStream
             #ad_cfg_attr
             {
                 if __has_autodiff_float_input {
-                    let burn::backend::DispatchAutodiffContext::Enabled(__strategy) = __ad_ctx else {
-                        panic!("an autodiff float primitive must have an enabled autodiff context")
-                    };
+                    let __strategy = __ad_ctx.strategy().expect(
+                        "an autodiff float primitive must have an active autodiff context",
+                    );
                     let __check_backend = |tensor: &burn::backend::DispatchTensor| {
                         assert_eq!(__backend_tag_for(tensor), __burn_backend_tag, "backend extension input is on the wrong backend");
                     };
@@ -576,8 +594,8 @@ fn gen_tensor_input_dispatch_body(ir: &Extension, op: &Operation) -> TokenStream
         .map(|(i, backend)| gen_tensor_input_backend_arm(ir, op, backend, i, &ad_cfg_attr));
 
     quote! {
-        // Compute the autodiff context and backend tag in a scoped block so the routing tensor's
-        // borrow of the inputs ends before the dispatch arms below move them.
+        // Input alignment can shadow the inputs, so it runs at function scope. The scoped block
+        // below ends the routing tensor's borrow before the dispatch arms move the inputs.
         let __backend_tag_for = |tensor: &burn::backend::DispatchTensor| -> usize {
             match tensor.kind.concrete() {
                 #( #concrete_tag_arms )*
@@ -585,13 +603,13 @@ fn gen_tensor_input_dispatch_body(ir: &Extension, op: &Operation) -> TokenStream
                 _ => unimplemented!("Backend not supported for custom op `{}`", stringify!(#name)),
             }
         };
+        #autodiff_routing
         let (__burn_backend_tag, __ad_ctx, __has_autodiff_float_input): (
             usize,
             burn::backend::DispatchAutodiffContext,
             bool,
         ) = {
             #routing_tensor_init
-            #autodiff_routing
             let __backend_tag = __backend_tag_for(__routing_tensor);
             (
                 __backend_tag,

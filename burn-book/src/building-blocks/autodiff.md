@@ -83,6 +83,43 @@ is_require_grad() => is_tracked() => is_autodiff()
 gradient_checkpointing_strategy().is_some() == is_autodiff()
 ```
 
+## Higher-order derivatives
+
+`grad` returns a reusable function transform that computes the derivative of a scalar-valued
+function. `value_and_grad` returns the value and derivative together from one forward pass. Each
+call adds an autodiff scope above the input and returns the derivative at the caller's level.
+Captured tensors keep their own gradient history, so a loss built from input derivatives can be
+backpropagated to model parameters with one `backward()`.
+
+```rust, ignore
+use burn::tensor::{Tensor, grad, value_and_grad};
+
+fn objective(x: Tensor<2>) -> Tensor<1> {
+    (x * x).sum()
+}
+
+let df = grad(objective); // reusable
+let derivative = df(x.clone());
+let (value, derivative) = value_and_grad(objective)(x);
+```
+
+The function must return one element; reduce batched outputs explicitly. Transforms compose for
+scalar inputs and outputs: `grad(grad(f))` computes the second derivative of a scalar function, and
+further nesting works while intermediate results remain scalar. Nested transforms over a vector
+input do not compute a Hessian, and inputs need explicit scalarization for per-element second
+derivatives.
+
+The input must already be associated with autodiff, but it does not need to be marked with
+`require_grad()`. The input's autodiff level is the caller's level; a transform does not discover
+an enclosing scope.
+
+- Captured float tensors at the input's level or below keep their gradient history. Dispatch aligns
+  float operands (direct, borrowed, extension-field, and `Option`/`Vec`) to the deepest level.
+- A captured tensor at a higher level, operands from unrelated active scopes, or operands that
+  cannot be aligned are rejected with a panic rather than silently re-associated.
+- The same rules apply to float tensors inside extension structs/enums and containers. An extension
+  input whose own fields span multiple active scopes is rejected by the extension's field merge.
+
 ## Backward consumes the graph
 
 `backward()` borrows its output tensor but consumes the recorded steps reachable from it. Cloned

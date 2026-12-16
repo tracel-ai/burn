@@ -78,6 +78,10 @@ pub fn backend_dispatch(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// the extension trait for `Autodiff<B, C>`, generic over `B`; this macro does not generate backward
 /// passes.
 ///
+/// Owned `Option` and `Vec` containers of tensor primitives are also accepted as method parameters,
+/// including the int and bool tensor equivalents. They participate in backend selection and autodiff
+/// context merging; floating-point containers also participate in derivative-scope alignment.
+///
 /// # Backend selection
 ///
 /// Execution backend selectors include `Cube`, `Flex`, `Remote`, and `ShardedCompute`.
@@ -107,6 +111,8 @@ pub fn backend_dispatch(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - `#[fusion(default)]`: inherit the trait's existing default body.
 ///
 /// Choose exactly one form. Output metadata is computed before registration; execution is deferred.
+/// Lazy `Fusion` and `Remote` argument lowering accepts bare tensor and extension arguments only, not
+/// container parameters.
 ///
 /// ## Field expressions
 ///

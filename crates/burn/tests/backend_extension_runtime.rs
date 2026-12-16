@@ -267,6 +267,32 @@ mod checkpoint_strategy_routing {
     }
 
     #[test]
+    fn higher_order_through_extension_add_preserves_parameter_graph() {
+        let device = Device::flex().autodiff();
+        let weight = Tensor::<1>::from_floats([2.0f32, 3.0], &device).require_grad();
+        let input = Tensor::<1>::from_floats([1.0f32, 1.0], &device);
+        let transform = {
+            let weight = weight.clone();
+            burn::tensor::grad(move |x: Tensor<1>| {
+                let sum = Tensor::<1>::from_dispatch(<Dispatch as StrategyBackend>::add(
+                    x.into_dispatch(),
+                    weight.clone().into_dispatch(),
+                ));
+                (sum.clone() * sum).sum()
+            })
+        };
+
+        let derivative = transform(input);
+        let derivative_data = derivative.clone().try_into_vec_as::<f32>().unwrap();
+        let loss = (derivative.clone() * derivative).sum();
+        let grads = loss.backward();
+        let weight_grad = weight.grad(&grads).expect("weight gradient");
+
+        assert_eq!(derivative_data, [6.0, 8.0]);
+        assert_eq!(weight_grad.try_into_vec_as::<f32>().unwrap(), [24.0, 32.0]);
+    }
+
+    #[test]
     fn uniform_autodiff_floats_preserve_their_strategy() {
         let strategy = GradientCheckpointingStrategy::Balanced;
         let lhs = Tensor::<1>::from_floats([1.0], &Device::flex().autodiff())
@@ -359,6 +385,13 @@ mod extension_context_contract {
 
         fn autodiff_context(target: &Self::Target) -> DispatchAutodiffContext {
             MixedRouteInputs::<B>::autodiff_context(&target.0)
+        }
+
+        fn visit_float_tensors_mut<'a, F>(target: &'a mut Self::Target, visitor: &mut F)
+        where
+            F: FnMut(&'a mut DispatchTensor),
+        {
+            MixedRouteInputs::<Dispatch>::visit_float_tensors_mut(&mut target.0, visitor);
         }
     }
 
@@ -501,7 +534,7 @@ mod extension_context_contract {
     }
 
     #[test]
-    #[should_panic(expected = "an autodiff float primitive must have an enabled autodiff context")]
+    #[should_panic(expected = "an autodiff float primitive must have an active autodiff context")]
     fn tracked_field_with_disabled_context_panics() {
         let tracked = Tensor::<1>::from_floats([1.0], &Device::flex().autodiff())
             .require_grad()
@@ -692,6 +725,550 @@ mod autodiff_gradients {
             .unwrap()
             .into_data()
             .assert_eq(&TensorData::from([2.0f32, 3.0]), true);
+    }
+
+    #[test]
+    fn higher_order_through_extension_struct_preserves_parameter_graph() {
+        let device = Device::flex().autodiff();
+        let weight = Tensor::<1>::from_floats([2.0f32, 3.0], &device).require_grad();
+        let input = Tensor::<1>::from_floats([1.0f32, 1.0], &device);
+        let transform = {
+            let weight = weight.clone();
+            burn::tensor::grad(move |x: Tensor<1>| {
+                let product =
+                    Tensor::<1>::from_dispatch(<Dispatch as GradBackend>::mul_pair(FloatPair {
+                        x: x.into_dispatch(),
+                        y: weight.clone().into_dispatch(),
+                    }));
+                (product.clone() * product).sum()
+            })
+        };
+
+        let derivative = transform(input);
+        let derivative_data = derivative.clone().try_into_vec_as::<f32>().unwrap();
+        let loss = (derivative.clone() * derivative).sum();
+        let grads = loss.backward();
+        let weight_grad = weight.grad(&grads).expect("weight gradient");
+
+        assert_eq!(derivative_data, [8.0, 18.0]);
+        assert_eq!(
+            weight_grad.try_into_vec_as::<f32>().unwrap(),
+            [128.0, 432.0]
+        );
+    }
+}
+
+#[cfg(feature = "autodiff")]
+mod alignment_inputs {
+    use super::*;
+    use burn::backend::autodiff::checkpoint::strategy::CheckpointStrategy;
+    use burn::backend::ops::FloatTensorOps;
+    use burn::backend::{Autodiff, Backend};
+
+    #[backend_extension(Autodiff, Flex)]
+    trait BorrowedBackend: Backend {
+        fn add_ref(value: &FloatTensor<Self>, bias: FloatTensor<Self>) -> FloatTensor<Self>;
+    }
+
+    impl BorrowedBackend for Flex {
+        fn add_ref(value: &FloatTensor<Self>, bias: FloatTensor<Self>) -> FloatTensor<Self> {
+            Self::float_add(value.clone(), bias)
+        }
+    }
+
+    impl<B: Backend, C: CheckpointStrategy> BorrowedBackend for Autodiff<B, C> {
+        fn add_ref(value: &FloatTensor<Self>, bias: FloatTensor<Self>) -> FloatTensor<Self> {
+            Self::float_add(value.clone(), bias)
+        }
+    }
+
+    #[test]
+    fn borrowed_extension_argument_preserves_parameter_graph() {
+        let device = Device::flex().autodiff();
+        let weight = Tensor::<1>::from_floats([2.0f32, 3.0], &device).require_grad();
+        let input = Tensor::<1>::from_floats([1.0f32, 1.0], &device);
+        let transform = {
+            let weight = weight.clone();
+            burn::tensor::grad(move |x: Tensor<1>| {
+                let value = x.into_dispatch();
+                let sum = Tensor::<1>::from_dispatch(<Dispatch as BorrowedBackend>::add_ref(
+                    &value,
+                    weight.clone().into_dispatch(),
+                ));
+                (sum.clone() * sum).sum()
+            })
+        };
+
+        let derivative = transform(input);
+        let derivative_data = derivative.clone().try_into_vec_as::<f32>().unwrap();
+        let loss = (derivative.clone() * derivative).sum();
+        let grads = loss.backward();
+        let weight_grad = weight.grad(&grads).expect("weight gradient");
+
+        assert_eq!(derivative_data, [6.0, 8.0]);
+        assert_eq!(weight_grad.try_into_vec_as::<f32>().unwrap(), [24.0, 32.0]);
+    }
+
+    #[test]
+    fn borrowed_extension_argument_promotes_outer_scoped_capture() {
+        let device = Device::flex().autodiff();
+        let input = Tensor::<1>::from_floats([2.0f32], &device);
+        let outer = |x: Tensor<1>| {
+            let scale = x.clone() * 2.0;
+            let inner = {
+                let scale = scale.clone();
+                burn::tensor::grad(move |y: Tensor<1>| {
+                    let sum = Tensor::<1>::from_dispatch(<Dispatch as BorrowedBackend>::add_ref(
+                        &scale.clone().into_dispatch(),
+                        y.into_dispatch(),
+                    ));
+                    (sum.clone() * sum).sum()
+                })
+            };
+            inner(x.clone()).sum()
+        };
+
+        let second = burn::tensor::grad(outer)(input);
+
+        assert_eq!(second.try_into_vec_as::<f32>().unwrap(), [6.0]);
+    }
+
+    #[backend_extension(Autodiff, Flex)]
+    trait OptionalBackend: Backend {
+        fn add_optional(
+            value: FloatTensor<Self>,
+            bias: Option<FloatTensor<Self>>,
+        ) -> FloatTensor<Self>;
+        fn option_only(bias: Option<FloatTensor<Self>>) -> FloatTensor<Self>;
+    }
+
+    impl OptionalBackend for Flex {
+        fn add_optional(
+            value: FloatTensor<Self>,
+            bias: Option<FloatTensor<Self>>,
+        ) -> FloatTensor<Self> {
+            match bias {
+                Some(bias) => Self::float_add(value, bias),
+                None => value,
+            }
+        }
+
+        fn option_only(bias: Option<FloatTensor<Self>>) -> FloatTensor<Self> {
+            bias.expect("option_only requires a tensor")
+        }
+    }
+
+    impl<B: Backend, C: CheckpointStrategy> OptionalBackend for Autodiff<B, C> {
+        fn add_optional(
+            value: FloatTensor<Self>,
+            bias: Option<FloatTensor<Self>>,
+        ) -> FloatTensor<Self> {
+            match bias {
+                Some(bias) => Self::float_add(value, bias),
+                None => value,
+            }
+        }
+
+        fn option_only(bias: Option<FloatTensor<Self>>) -> FloatTensor<Self> {
+            bias.expect("option_only requires a tensor")
+        }
+    }
+
+    #[test]
+    fn optional_extension_argument_preserves_parameter_graph() {
+        let device = Device::flex().autodiff();
+        let weight = Tensor::<1>::from_floats([2.0f32, 3.0], &device).require_grad();
+        let input = Tensor::<1>::from_floats([1.0f32, 1.0], &device);
+        let transform = {
+            let weight = weight.clone();
+            burn::tensor::grad(move |x: Tensor<1>| {
+                let sum = Tensor::<1>::from_dispatch(<Dispatch as OptionalBackend>::add_optional(
+                    x.into_dispatch(),
+                    Some(weight.clone().into_dispatch()),
+                ));
+                (sum.clone() * sum).sum()
+            })
+        };
+
+        let derivative = transform(input);
+        let derivative_data = derivative.clone().try_into_vec_as::<f32>().unwrap();
+        let loss = (derivative.clone() * derivative).sum();
+        let grads = loss.backward();
+        let weight_grad = weight.grad(&grads).expect("weight gradient");
+
+        assert_eq!(derivative_data, [6.0, 8.0]);
+        assert_eq!(weight_grad.try_into_vec_as::<f32>().unwrap(), [24.0, 32.0]);
+    }
+
+    #[test]
+    fn optional_extension_argument_promotes_outer_scoped_capture() {
+        let device = Device::flex().autodiff();
+        let input = Tensor::<1>::from_floats([2.0f32], &device);
+        let outer = |x: Tensor<1>| {
+            let scale = x.clone() * 2.0;
+            let inner = {
+                let scale = scale.clone();
+                burn::tensor::grad(move |y: Tensor<1>| {
+                    let sum =
+                        Tensor::<1>::from_dispatch(<Dispatch as OptionalBackend>::add_optional(
+                            y.into_dispatch(),
+                            Some(scale.clone().into_dispatch()),
+                        ));
+                    (sum.clone() * sum).sum()
+                })
+            };
+            inner(x.clone()).sum()
+        };
+
+        let second = burn::tensor::grad(outer)(input);
+
+        assert_eq!(second.try_into_vec_as::<f32>().unwrap(), [6.0]);
+    }
+
+    #[test]
+    fn optional_extension_argument_accepts_none() {
+        let input = Tensor::<2>::from_floats([[1.0f32, 2.0]], &Device::flex());
+        let output = Tensor::<2>::from_dispatch(<Dispatch as OptionalBackend>::add_optional(
+            input.into_dispatch(),
+            None,
+        ));
+
+        assert_eq!(output.try_into_vec_as::<f32>().unwrap(), [1.0, 2.0]);
+    }
+
+    #[test]
+    fn optional_extension_can_select_backend_from_container() {
+        let value = Tensor::<1>::from_floats([1.0f32, 2.0], &Device::flex());
+        let output = Tensor::<1>::from_dispatch(<Dispatch as OptionalBackend>::option_only(Some(
+            value.into_dispatch(),
+        )));
+
+        assert_eq!(output.try_into_vec_as::<f32>().unwrap(), [1.0, 2.0]);
+    }
+
+    #[backend_extension(Autodiff, Flex)]
+    trait VectorBackend: Backend {
+        fn add_all(value: FloatTensor<Self>, extras: Vec<FloatTensor<Self>>) -> FloatTensor<Self>;
+        fn vector_only(extras: Vec<FloatTensor<Self>>) -> FloatTensor<Self>;
+    }
+
+    impl VectorBackend for Flex {
+        fn add_all(value: FloatTensor<Self>, extras: Vec<FloatTensor<Self>>) -> FloatTensor<Self> {
+            extras.into_iter().fold(value, Self::float_add)
+        }
+
+        fn vector_only(extras: Vec<FloatTensor<Self>>) -> FloatTensor<Self> {
+            extras
+                .into_iter()
+                .reduce(Self::float_add)
+                .expect("vector_only requires a tensor")
+        }
+    }
+
+    impl<B: Backend, C: CheckpointStrategy> VectorBackend for Autodiff<B, C> {
+        fn add_all(value: FloatTensor<Self>, extras: Vec<FloatTensor<Self>>) -> FloatTensor<Self> {
+            extras.into_iter().fold(value, Self::float_add)
+        }
+
+        fn vector_only(extras: Vec<FloatTensor<Self>>) -> FloatTensor<Self> {
+            extras
+                .into_iter()
+                .reduce(Self::float_add)
+                .expect("vector_only requires a tensor")
+        }
+    }
+
+    #[test]
+    fn vector_extension_argument_preserves_parameter_graph() {
+        let device = Device::flex().autodiff();
+        let first = Tensor::<1>::from_floats([2.0f32, 3.0], &device).require_grad();
+        let second = Tensor::<1>::from_floats([4.0f32, 5.0], &device).require_grad();
+        let input = Tensor::<1>::from_floats([1.0f32, 1.0], &device);
+        let transform = {
+            let first = first.clone();
+            let second = second.clone();
+            burn::tensor::grad(move |x: Tensor<1>| {
+                let sum = Tensor::<1>::from_dispatch(<Dispatch as VectorBackend>::add_all(
+                    x.into_dispatch(),
+                    vec![
+                        first.clone().into_dispatch(),
+                        second.clone().into_dispatch(),
+                    ],
+                ));
+                (sum.clone() * sum).sum()
+            })
+        };
+
+        let derivative = transform(input);
+        let derivative_data = derivative.clone().try_into_vec_as::<f32>().unwrap();
+        let loss = (derivative.clone() * derivative).sum();
+        let grads = loss.backward();
+        let first_grad = first.grad(&grads).expect("first weight gradient");
+        let second_grad = second.grad(&grads).expect("second weight gradient");
+
+        assert_eq!(derivative_data, [14.0, 18.0]);
+        assert_eq!(first_grad.try_into_vec_as::<f32>().unwrap(), [56.0, 72.0]);
+        assert_eq!(second_grad.try_into_vec_as::<f32>().unwrap(), [56.0, 72.0]);
+    }
+
+    #[test]
+    fn vector_extension_argument_promotes_outer_scoped_capture() {
+        let device = Device::flex().autodiff();
+        let input = Tensor::<1>::from_floats([2.0f32], &device);
+        let outer = |x: Tensor<1>| {
+            let scale = x.clone() * 2.0;
+            let inner = {
+                let scale = scale.clone();
+                burn::tensor::grad(move |y: Tensor<1>| {
+                    let sum = Tensor::<1>::from_dispatch(<Dispatch as VectorBackend>::add_all(
+                        y.into_dispatch(),
+                        vec![scale.clone().into_dispatch()],
+                    ));
+                    (sum.clone() * sum).sum()
+                })
+            };
+            inner(x.clone()).sum()
+        };
+
+        let second = burn::tensor::grad(outer)(input);
+
+        assert_eq!(second.try_into_vec_as::<f32>().unwrap(), [6.0]);
+    }
+
+    #[test]
+    fn vector_extension_argument_accepts_empty_extras() {
+        let input = Tensor::<2>::from_floats([[1.0f32, 2.0]], &Device::flex());
+        let output = Tensor::<2>::from_dispatch(<Dispatch as VectorBackend>::add_all(
+            input.into_dispatch(),
+            Vec::new(),
+        ));
+
+        assert_eq!(output.try_into_vec_as::<f32>().unwrap(), [1.0, 2.0]);
+    }
+
+    #[test]
+    fn vector_extension_can_select_backend_from_container() {
+        let first = Tensor::<1>::from_floats([1.0f32, 2.0], &Device::flex());
+        let second = Tensor::<1>::from_floats([3.0f32, 4.0], &Device::flex());
+        let output = Tensor::<1>::from_dispatch(<Dispatch as VectorBackend>::vector_only(vec![
+            first.into_dispatch(),
+            second.into_dispatch(),
+        ]));
+
+        assert_eq!(output.try_into_vec_as::<f32>().unwrap(), [4.0, 6.0]);
+    }
+
+    #[backend_extension(Autodiff, Flex)]
+    trait IntContainerBackend: Backend {
+        fn int_vec_only(values: Vec<IntTensor<Self>>) -> IntTensor<Self>;
+        fn int_option_only(value: Option<IntTensor<Self>>) -> IntTensor<Self>;
+    }
+
+    impl IntContainerBackend for Flex {
+        fn int_vec_only(values: Vec<IntTensor<Self>>) -> IntTensor<Self> {
+            values
+                .into_iter()
+                .reduce(Self::int_add)
+                .expect("int_vec_only requires a tensor")
+        }
+
+        fn int_option_only(value: Option<IntTensor<Self>>) -> IntTensor<Self> {
+            value.expect("int_option_only requires a tensor")
+        }
+    }
+
+    impl<B: Backend, C: CheckpointStrategy> IntContainerBackend for Autodiff<B, C> {
+        fn int_vec_only(values: Vec<IntTensor<Self>>) -> IntTensor<Self> {
+            values
+                .into_iter()
+                .reduce(Self::int_add)
+                .expect("int_vec_only requires a tensor")
+        }
+
+        fn int_option_only(value: Option<IntTensor<Self>>) -> IntTensor<Self> {
+            value.expect("int_option_only requires a tensor")
+        }
+    }
+
+    #[test]
+    fn int_container_extension_arguments_map() {
+        let first = Tensor::<1, Int>::from_ints([1, 2], &Device::flex());
+        let second = Tensor::<1, Int>::from_ints([3, 4], &Device::flex());
+        let sum =
+            Tensor::<1, Int>::from_dispatch(<Dispatch as IntContainerBackend>::int_vec_only(vec![
+                first.into_dispatch(),
+                second.into_dispatch(),
+            ]));
+        sum.into_data()
+            .assert_eq(&burn::tensor::TensorData::from([4i32, 6]), true);
+
+        let value = Tensor::<1, Int>::from_ints([7, 8], &Device::flex());
+        let selected = Tensor::<1, Int>::from_dispatch(
+            <Dispatch as IntContainerBackend>::int_option_only(Some(value.into_dispatch())),
+        );
+        selected
+            .into_data()
+            .assert_eq(&burn::tensor::TensorData::from([7i32, 8]), true);
+    }
+
+    #[derive(ExtensionType)]
+    enum Factor<B: Backend> {
+        Value(FloatTensor<B>),
+        One,
+    }
+
+    #[derive(ExtensionType)]
+    struct NestedFactor<B: Backend> {
+        #[extension_type]
+        factor: Factor<B>,
+    }
+
+    #[backend_extension(Autodiff, Flex)]
+    trait EnumBackend: Backend {
+        fn add_factor(
+            value: FloatTensor<Self>,
+            #[extension_type] factor: Factor<Self>,
+        ) -> FloatTensor<Self>;
+    }
+
+    impl EnumBackend for Flex {
+        fn add_factor(value: FloatTensor<Self>, factor: Factor<Self>) -> FloatTensor<Self> {
+            match factor {
+                Factor::Value(factor) => Self::float_add(value, factor),
+                Factor::One => value,
+            }
+        }
+    }
+
+    impl<B: Backend, C: CheckpointStrategy> EnumBackend for Autodiff<B, C> {
+        fn add_factor(value: FloatTensor<Self>, factor: Factor<Self>) -> FloatTensor<Self> {
+            match factor {
+                Factor::Value(factor) => Self::float_add(value, factor),
+                Factor::One => value,
+            }
+        }
+    }
+
+    #[backend_extension(Autodiff, Flex)]
+    trait NestedEnumBackend: Backend {
+        fn add_nested_factor(
+            value: FloatTensor<Self>,
+            #[extension_type] factor: NestedFactor<Self>,
+        ) -> FloatTensor<Self>;
+    }
+
+    impl NestedEnumBackend for Flex {
+        fn add_nested_factor(
+            value: FloatTensor<Self>,
+            factor: NestedFactor<Self>,
+        ) -> FloatTensor<Self> {
+            match factor.factor {
+                Factor::Value(factor) => Self::float_add(value, factor),
+                Factor::One => value,
+            }
+        }
+    }
+
+    impl<B: Backend, C: CheckpointStrategy> NestedEnumBackend for Autodiff<B, C> {
+        fn add_nested_factor(
+            value: FloatTensor<Self>,
+            factor: NestedFactor<Self>,
+        ) -> FloatTensor<Self> {
+            match factor.factor {
+                Factor::Value(factor) => Self::float_add(value, factor),
+                Factor::One => value,
+            }
+        }
+    }
+
+    #[test]
+    fn enum_parameter_graph_survives_derivative_loss() {
+        let device = Device::flex().autodiff();
+        let weight = Tensor::<1>::from_floats([2.0f32, 3.0], &device).require_grad();
+        let input = Tensor::<1>::from_floats([1.0f32, 1.0], &device);
+        let transform = {
+            let weight = weight.clone();
+            burn::tensor::grad(move |x: Tensor<1>| {
+                let sum = Tensor::<1>::from_dispatch(<Dispatch as EnumBackend>::add_factor(
+                    x.into_dispatch(),
+                    Factor::Value(weight.clone().into_dispatch()),
+                ));
+                (sum.clone() * sum).sum()
+            })
+        };
+
+        let derivative = transform(input);
+        let derivative_data = derivative.clone().try_into_vec_as::<f32>().unwrap();
+        let loss = (derivative.clone() * derivative).sum();
+        let grads = loss.backward();
+        let weight_grad = weight.grad(&grads).expect("weight gradient");
+
+        assert_eq!(derivative_data, [6.0, 8.0]);
+        assert_eq!(weight_grad.try_into_vec_as::<f32>().unwrap(), [24.0, 32.0]);
+    }
+
+    #[test]
+    fn enum_extension_argument_promotes_outer_scoped_capture() {
+        let device = Device::flex().autodiff();
+        let input = Tensor::<1>::from_floats([2.0f32], &device);
+        let outer = |x: Tensor<1>| {
+            let scale = x.clone() * 2.0;
+            let inner = {
+                let scale = scale.clone();
+                burn::tensor::grad(move |y: Tensor<1>| {
+                    let sum = Tensor::<1>::from_dispatch(<Dispatch as EnumBackend>::add_factor(
+                        y.into_dispatch(),
+                        Factor::Value(scale.clone().into_dispatch()),
+                    ));
+                    (sum.clone() * sum).sum()
+                })
+            };
+            inner(x.clone()).sum()
+        };
+
+        let second = burn::tensor::grad(outer)(input);
+
+        assert_eq!(second.try_into_vec_as::<f32>().unwrap(), [6.0]);
+    }
+
+    #[test]
+    fn nested_enum_extension_argument_promotes_outer_scoped_capture() {
+        let device = Device::flex().autodiff();
+        let input = Tensor::<1>::from_floats([2.0f32], &device);
+        let outer = |x: Tensor<1>| {
+            let scale = x.clone() * 2.0;
+            let inner = {
+                let scale = scale.clone();
+                burn::tensor::grad(move |y: Tensor<1>| {
+                    let sum = Tensor::<1>::from_dispatch(
+                        <Dispatch as NestedEnumBackend>::add_nested_factor(
+                            y.into_dispatch(),
+                            NestedFactor {
+                                factor: Factor::Value(scale.clone().into_dispatch()),
+                            },
+                        ),
+                    );
+                    (sum.clone() * sum).sum()
+                })
+            };
+            inner(x.clone()).sum()
+        };
+
+        let second = burn::tensor::grad(outer)(input);
+
+        assert_eq!(second.try_into_vec_as::<f32>().unwrap(), [6.0]);
+    }
+
+    #[test]
+    fn enum_tensorless_variant_passes_the_value_through() {
+        let device = Device::flex().autodiff();
+        let input = Tensor::<1>::from_floats([1.0f32, 2.0], &device);
+        let output = Tensor::<1>::from_dispatch(<Dispatch as EnumBackend>::add_factor(
+            input.into_dispatch(),
+            Factor::One,
+        ));
+
+        assert_eq!(output.try_into_vec_as::<f32>().unwrap(), [1.0, 2.0]);
     }
 }
 
