@@ -1245,6 +1245,11 @@ version 14).
 
 #### Convolution
 
+- Restore CubeCL forward and weight-gradient convolution autotuning when no staged kernel
+  supports the input. This speeds up F32 training in the guide and MNIST examples on CUDA.
+  Direct callers of `conv_tile_autotune` should now handle a staged decline by choosing a
+  fallback such as `PlaneWindow`.
+
 - Fix CubeCL `conv_transpose3d` skipping input contributions when a stride exceeds the dilated
   kernel size.
   ([#6882](https://github.com/tracel-ai/burn/pull/6882))
