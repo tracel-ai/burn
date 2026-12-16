@@ -687,9 +687,15 @@ fn should_quantize_each_block_of_a_grid_under_its_own_scale() {
         ),
         coarser: None,
     };
+    // Native quantization needs byte conversions. WGSL stores four codes per word.
+    let store = if device.supports_dtype(DType::I8) {
+        QuantStore::Native
+    } else {
+        QuantStore::PackedU32(0)
+    };
     let scheme = QuantScheme::default()
         .with_value(QuantValue::E4M3)
-        .with_store(QuantStore::Native)
+        .with_store(store)
         .with_levels([BlockScale::per_block([2, 4], ScaleDtype::F32)]);
 
     let actual = tensor.clone().quantize(&scheme, qparams).dequantize();
@@ -773,6 +779,31 @@ fn should_reshape_the_rows_of_a_tensor_under_a_coarser_scale_for_each_row() {
 }
 
 #[test]
+fn should_reshape_rows_with_multiple_coarser_scales_per_row() {
+    let device = Device::default();
+    // Only the two f32 coarser scales per row need padding on CUDA.
+    let scheme = device
+        .settings()
+        .quantization
+        .scheme
+        .with_value(QuantValue::Q8S)
+        .with_levels([
+            BlockScale::per_block([4], ScaleDtype::F32),
+            BlockScale::per_block([8], ScaleDtype::F32),
+        ]);
+    let magnitudes = [1.0f32, 8.0, 0.5, 4.0, 16.0, 0.25, 2.0, 0.125];
+    let values: Vec<f32> = (0..64)
+        .map(|i| magnitudes[i / 8] * (i % 8 + 1) as f32)
+        .collect();
+    let input = TestTensor::<2>::from_data(TensorData::new(values, [4, 16]), &device);
+    let stacked: TestTensor<3> = input.clone().reshape([2, 2, 16]);
+
+    let output = stacked.quantize_dynamic(&scheme).reshape([4, 16]);
+
+    assert_round_trips(output.dequantize(), input);
+}
+
+#[test]
 fn should_read_back_the_data_of_a_tensor_under_a_coarser_scale_for_each_row() {
     let device = Default::default();
     let input = rows_of_magnitudes(&device);
@@ -791,7 +822,12 @@ fn should_read_back_the_data_of_a_tensor_under_a_coarser_scale_for_each_row() {
 /// three below the first: every value is exact under the factored scales.
 #[test]
 fn should_round_trip_mxfp4_factored_by_row() {
-    let device = Default::default();
+    let device = Device::default();
+    let scheme = QuantScheme::mxfp4_row_factored();
+    // MXFP4 needs scalar UE8M0 scale storage.
+    if !device.supports_dtype(DType::QFloat(scheme)) {
+        return;
+    }
     let codes = [0.0f32, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
     // Keep each product of a row scale and an FP4 code exact in the f16 suite too.
     let rows = [0.375f32, 5.0, 9.0 / 4096.0, 1.0];
@@ -805,9 +841,7 @@ fn should_round_trip_mxfp4_factored_by_row() {
         .collect();
     let input = TestTensor::<2>::from_data(TensorData::new(values, [4, 64]), &device);
 
-    let output = input
-        .clone()
-        .quantize_dynamic(&QuantScheme::mxfp4_row_factored());
+    let output = input.clone().quantize_dynamic(&scheme);
 
     output
         .dequantize()

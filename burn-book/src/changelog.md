@@ -927,6 +927,9 @@ whose tensors are split over `devices` (crate `burn-shard`).
 
 #### Quantization
 
+- CubeCL backends preserve row padding when reshaping block-quantized tensors without changing
+  their row width.
+
 - **Breaking:** Remove `burn_std::quantization::pack_i8s_to_u32s`. For manual word packing, pad bytes
   to groups of four and use `u32::from_le_bytes`.
   ([#6118](https://github.com/tracel-ai/burn/pull/6118)) [@onenewcode](https://github.com/onenewcode)
@@ -1244,6 +1247,15 @@ version 14).
   clippy's `redundant_field_names` no longer warns on every config a crate derives.
 
 #### Convolution
+
+- Restore CubeCL forward and weight-gradient convolution autotuning when no staged kernel
+  supports the input. This speeds up F32 training in the guide and MNIST examples on CUDA.
+  Direct callers of `conv_tile_autotune` should now handle a staged decline by choosing a
+  fallback such as `PlaneWindow`.
+
+- Fix CubeCL `conv_transpose3d` skipping input contributions when a stride exceeds the dilated
+  kernel size.
+  ([#6882](https://github.com/tracel-ai/burn/pull/6882))
 
 - Avoid a full-sized gradient copy in CubeCL FP32 `conv2d` bias backward, while retaining
   single-pass accumulation for FP16/BF16 to avoid intermediate overflow.

@@ -156,3 +156,33 @@ pub(crate) fn dgrad_tile<const N: usize>(
     conv_tile_autotune(tune_id, tensors)?;
     Ok(in_grad)
 }
+
+#[cfg(all(test, feature = "cuda"))]
+mod tests {
+    use super::*;
+    use crate::{CubeDevice, ops::from_data};
+    use burn_backend::TensorData;
+    use cubek::matmul::definition::MatmulSetupError;
+
+    #[test]
+    fn unserved_convolutions_return_to_the_tuners() {
+        // CUDA offers TF32 matrix instructions, but these staged convolutions read F32 as stored.
+        let device = CubeDevice::cuda(0).unwrap();
+        let input = from_data(TensorData::new(vec![1.0_f32; 25], [1, 5, 5, 1]), &device);
+        let weight = from_data(TensorData::new(vec![1.0_f32; 18], [2, 3, 3, 1]), &device);
+        let grad = from_data(TensorData::new(vec![1.0_f32; 18], [1, 3, 3, 2]), &device);
+        let options = ConvOptions::new([1; 2], [0; 2], [1; 2], 1);
+        let shape = weight.meta.shape().clone();
+
+        for result in [
+            conv_tile(input.clone(), weight.clone(), None, options.clone()),
+            wgrad_tile(input, grad.clone(), shape, options.clone()),
+            dgrad_tile(grad, weight, Shape::from([1, 5, 5, 1]), options),
+        ] {
+            assert!(matches!(
+                result,
+                Err(ConvSetupError::Matmul(MatmulSetupError::InvalidConfig(_)))
+            ));
+        }
+    }
+}
