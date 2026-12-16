@@ -1,6 +1,5 @@
-//! The tile convolution's autotune: every setting the cube staged routine lists on the device
-//! ([`CubeStagedConvCandidate::list`]), raced per problem, over the first of them that serves and
-//! the plane window routine as the floor.
+//! Autotune staged convolution settings. The caller handles unsupported inputs before tuning.
+//! Once tuning starts, the tuner keeps its own fallback if no staged candidate wins.
 
 use crate::tune::{
     Arithmetic, Autotune, CandidateIdentity, CandidatePriority, Ceiling, GroupPriority, Identity,
@@ -38,31 +37,18 @@ static TUNER: LocalTuner<CubeStagedConvTuneKey, ServiceId> = local_tuner!("tile-
 static LISTS: LazyLock<Mutex<HashMap<ServiceId, Arc<[CubeStagedConvCandidate]>>>> =
     LazyLock::new(Mutex::default);
 
-/// The convolution `tensors` state, at the setting the autotune finds fastest for it among the
-/// cube staged routine's listed settings on its device.
+/// Run tiled convolution when a staged setting can serve `tensors`.
 ///
 /// # Guarantees
 ///
-/// - Nothing is launched where the output is empty.
-/// - Where no listed setting serves the problem, or the one the autotune settled for its key does
-///   not, the first that does launches, and the plane window routine is the floor under them all.
+/// An empty output succeeds without a launch. On a decline, nothing has launched and the
+/// caller can continue with its own convolution strategy.
 ///
 /// # Errors
 ///
-/// A broken launch, or the plane window routine's refusal where nothing serves the problem.
+/// Returns a [`Decline`] if no staged setting serves the input, the cached staged winner
+/// rejects it, or the cached winner is the tuner's fallback.
 pub fn conv_tile_autotune(tensors: ConvTensors) -> Result<(), Decline> {
-    match try_staged(tensors.clone()) {
-        Ok(()) => return Ok(()),
-        Err(why) if why.is_broken() => return Err(why),
-        Err(_) => {}
-    }
-    let hw = Hardware::from_client(tensors.client());
-    let list = listed(&tensors.client().service_id(), &hw);
-    launch_floor(&list, &hw, tensors)
-}
-
-/// Return a staged decline to Burn so the forward or weight-gradient strategy can take over.
-pub(super) fn try_staged(tensors: ConvTensors) -> Result<(), Decline> {
     if tensors.is_empty() {
         return Ok(());
     }

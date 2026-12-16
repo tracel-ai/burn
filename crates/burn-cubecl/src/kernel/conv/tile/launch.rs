@@ -1,4 +1,4 @@
-use super::tune::try_staged;
+use super::conv_tile_autotune;
 use crate::{ops::numeric::empty_device_dtype, tensor::CubeTensor};
 use burn_backend::cubecl::dtype_to_storage_type;
 use burn_backend::ops::{ConvOptions, conv::calculate_conv_output_sizes};
@@ -88,7 +88,7 @@ pub(crate) fn conv_tile<const N: usize>(
         &windows(&options).ok_or(ConvSetupError::Unknown)?,
         dtypes,
     )?;
-    try_staged(tensors)?;
+    conv_tile_autotune(tensors)?;
     Ok(out)
 }
 
@@ -119,7 +119,7 @@ pub(crate) fn wgrad_tile<const N: usize>(
         &windows(&options).ok_or(ConvSetupError::Unknown)?,
         dtypes,
     )?;
-    try_staged(tensors)?;
+    conv_tile_autotune(tensors)?;
     Ok(weight_grad)
 }
 
