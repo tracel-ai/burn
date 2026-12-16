@@ -40,6 +40,55 @@ pub fn conv_gemm_simple_sync<const N: usize>(
     )
 }
 
+pub fn conv_gemm_simple_async<const N: usize>(
+    input: CubeTensor,
+    weight: CubeTensor,
+    bias: Option<CubeTensor>,
+    options: ConvOptions<N>,
+    tile_kind: AcceleratedTileKind,
+) -> Result<CubeTensor, ConvSetupError> {
+    let algorithm = match tile_kind {
+        AcceleratedTileKind::Cmma => ConvAlgorithm::SimpleAsyncCyclic,
+        AcceleratedTileKind::Mma => ConvAlgorithm::SimpleAsyncStrided,
+    };
+    launch_convolution_forward::<N>(
+        &Strategy::Inferred {
+            algorithm,
+            tile_kind,
+        },
+        input,
+        weight,
+        bias,
+        options,
+    )
+}
+
+/// Perform a 2D convolution using the implicit GEMM (im2col) algorithm, using cubecl tiling matmul
+/// components. Uses [`CmmaLargeMAlgorithm`] for the stage size
+///
+/// * `input` - The input feature map
+/// * `weight` - The weights (filter) applied to each kernel
+/// * `bias` - The bias added to each channel
+/// * `options` - The options to use for the convolution
+pub fn conv_gemm_simple_tma<const N: usize>(
+    input: CubeTensor,
+    weight: CubeTensor,
+    bias: Option<CubeTensor>,
+    options: ConvOptions<N>,
+    tile_kind: AcceleratedTileKind,
+) -> Result<CubeTensor, ConvSetupError> {
+    launch_convolution_forward::<N>(
+        &Strategy::Inferred {
+            algorithm: ConvAlgorithm::SimpleAsyncTma,
+            tile_kind,
+        },
+        input,
+        weight,
+        bias,
+        options,
+    )
+}
+
 /// Perform a 2D convolution using the implicit GEMM (im2col) algorithm, using cubecl tiling matmul
 /// components, using the specified algorithm.
 ///

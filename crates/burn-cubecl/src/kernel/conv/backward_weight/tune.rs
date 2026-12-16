@@ -6,7 +6,9 @@ use cubecl::{
     ir::ElemType,
     tune::{Anchor, LocalTuner, Tunable, TunableSet, local_tuner},
 };
-use cubek::convolution::{UnitStrategy, UnitTiling, backward_weight::split::PartialColumnOrder};
+use cubek::convolution::{
+    AcceleratedTileKind, UnitStrategy, UnitTiling, backward_weight::split::PartialColumnOrder,
+};
 use cubek::matmul::multi_level::routines::TileSizeSelection;
 
 use crate::{
@@ -14,7 +16,7 @@ use crate::{
     kernel::conv::{
         ConvAutotuneKey,
         backward_weight::{
-            depthwise::wgrad_depthwise, fallback::conv_weight_backward_fallback,
+            depthwise::wgrad_depthwise, fallback::conv_weight_backward_fallback, implicit_gemm::*,
             split_implicit::wgrad_split_implicit,
         },
         im2col::{wgrad_im2col, wgrad_im2col_1x1, wgrad_im2col_1x1_split},
@@ -165,6 +167,42 @@ pub fn wgrad_autotune<const N: usize>(
                         options,
                         UnitStrategy::Inferred(TileSizeSelection::MinTileSize),
                     )
+                })
+                .group(&raced, |_| RACED_PRIORITY),
+            )
+            .with(
+                Tunable::new("simple_sync_cmma", |(input, grad, shape, options)| {
+                    wgrad_gemm_simple_sync(input, grad, shape, options, AcceleratedTileKind::Cmma)
+                })
+                .group(&raced, |_| RACED_PRIORITY),
+            )
+            .with(
+                Tunable::new("simple_sync_mma", |(input, grad, shape, options)| {
+                    wgrad_gemm_simple_sync(input, grad, shape, options, AcceleratedTileKind::Mma)
+                })
+                .group(&raced, |_| RACED_PRIORITY),
+            )
+            .with(
+                Tunable::new("simple_async_cmma", |(input, grad, shape, options)| {
+                    wgrad_gemm_simple_async(input, grad, shape, options, AcceleratedTileKind::Cmma)
+                })
+                .group(&raced, |_| RACED_PRIORITY),
+            )
+            .with(
+                Tunable::new("simple_async_mma", |(input, grad, shape, options)| {
+                    wgrad_gemm_simple_async(input, grad, shape, options, AcceleratedTileKind::Mma)
+                })
+                .group(&raced, |_| RACED_PRIORITY),
+            )
+            .with(
+                Tunable::new("simple_tma_cmma", |(input, grad, shape, options)| {
+                    wgrad_gemm_simple_tma(input, grad, shape, options, AcceleratedTileKind::Cmma)
+                })
+                .group(&raced, |_| RACED_PRIORITY),
+            )
+            .with(
+                Tunable::new("simple_tma_mma", |(input, grad, shape, options)| {
+                    wgrad_gemm_simple_tma(input, grad, shape, options, AcceleratedTileKind::Mma)
                 })
                 .group(&raced, |_| RACED_PRIORITY),
             )

@@ -6,14 +6,15 @@ use cubecl::{
     ir::ElemType,
     tune::{Anchor, LocalTuner, Tunable, TunableSet, local_tuner},
 };
-use cubek::convolution::{UnitStrategy, UnitTiling};
+use cubek::convolution::{AcceleratedTileKind, UnitStrategy, UnitTiling};
 
 use crate::{
     CubeAutotuneKey, CubeTuneId,
     kernel::conv::{
         ConvAutotuneKey,
         backward_data::{
-            fallback::conv_data_backward_fallback, stride_phases::dgrad_stride_phases,
+            fallback::conv_data_backward_fallback, implicit_gemm::*,
+            stride_phases::dgrad_stride_phases,
         },
         im2col::{dgrad_im2col, dgrad_im2col_1x1},
         unit::dgrad_unit,
@@ -32,6 +33,9 @@ pub fn dgrad_autotune<const N: usize>(
 
     static TUNER: LocalTuner<CubeAutotuneKey, CubeTuneId> = local_tuner!();
 
+    // Note: TMA isn't currently implemented properly, and will always error.
+    // It's kept here so it gets automatically enabled as soon as cubek updates.
+    // No CMMA for TMA because swizzling will be mandatory for good performance on dgrad.
     let tune_id = CubeTuneId::new(&out_grad.client, &out_grad.device);
     let tunables = TUNER.init(&tune_id, || {
         let raced = raced_group("kernels");
@@ -140,6 +144,81 @@ pub fn dgrad_autotune<const N: usize>(
                         UnitStrategy::Fixed(UnitTiling::TALL),
                     )
                 })
+                .group(&raced, |_| RACED_PRIORITY),
+            )
+            .with(
+                Tunable::new(
+                    "simple_sync_cmma",
+                    |(out_grad, weights, input_shape, options)| {
+                        dgrad_gemm_simple_sync(
+                            out_grad,
+                            weights,
+                            input_shape,
+                            options,
+                            AcceleratedTileKind::Cmma,
+                        )
+                    },
+                )
+                .group(&raced, |_| RACED_PRIORITY),
+            )
+            .with(
+                Tunable::new(
+                    "simple_sync_mma",
+                    |(out_grad, weights, input_shape, options)| {
+                        dgrad_gemm_simple_sync(
+                            out_grad,
+                            weights,
+                            input_shape,
+                            options,
+                            AcceleratedTileKind::Mma,
+                        )
+                    },
+                )
+                .group(&raced, |_| RACED_PRIORITY),
+            )
+            .with(
+                Tunable::new(
+                    "simple_async_cmma",
+                    |(out_grad, weights, input_shape, options)| {
+                        dgrad_gemm_simple_async(
+                            out_grad,
+                            weights,
+                            input_shape,
+                            options,
+                            AcceleratedTileKind::Cmma,
+                        )
+                    },
+                )
+                .group(&raced, |_| RACED_PRIORITY),
+            )
+            .with(
+                Tunable::new(
+                    "simple_async_mma",
+                    |(out_grad, weights, input_shape, options)| {
+                        dgrad_gemm_simple_async(
+                            out_grad,
+                            weights,
+                            input_shape,
+                            options,
+                            AcceleratedTileKind::Mma,
+                        )
+                    },
+                )
+                .group(&raced, |_| RACED_PRIORITY),
+            )
+            .with(
+                Tunable::new(
+                    "simple_tma_mma",
+                    |(out_grad, weights, input_shape, options)| {
+                        dgrad_gemm_simple_tma(
+                            out_grad,
+                            weights,
+                            input_shape,
+                            options,
+                            AcceleratedTileKind::Mma,
+                        )
+                    },
+                )
                 .group(&raced, |_| RACED_PRIORITY),
             )
     });

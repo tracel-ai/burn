@@ -68,6 +68,29 @@ fn bias_gradient_cancels_before_rounding_to_f16() {
 }
 
 #[test]
+fn data_gradient_is_zero_where_no_window_reads() {
+    let device = AutodiffDevice::new();
+    let input = TestTensor::<4>::ones([1, 1, 5, 5], &device).require_grad();
+    // Leaves a dirty buffer of the gradient's size for the data gradient to reuse.
+    drop(TestTensor::<4>::full([1, 1, 5, 5], 7.0, &device).into_data());
+
+    let output = conv2d(
+        input.clone(),
+        TestTensor::ones([1, 1, 1, 1], &device),
+        None,
+        ConvOptions::new([2; 2], [0; 2], [1; 2], 1),
+    );
+    let grad = input.grad(&output.backward()).unwrap();
+
+    let read = [1., 0., 1., 0., 1.];
+    let skipped = [0.; 5];
+    grad.into_data().assert_eq(
+        &TensorData::from([[[read, skipped, read, skipped, read]]]),
+        false,
+    );
+}
+
+#[test]
 fn test_conv2d_basic() {
     let test = Conv2dTestCase {
         batch_size: 2,
