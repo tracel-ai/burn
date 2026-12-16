@@ -9,6 +9,7 @@ use cubecl::std::tensor::TensorHandle;
 use cubecl::tile::launch::Decline;
 use cubecl::tile::layout::ElemAlignment;
 use cubecl::tune::{AutotuneOutput, LocalTuner, Tunable, TunableSet, local_tuner};
+use cubek::matmul::Matmul;
 use cubek::matmul::kernels::tensor::{PlainTensor, StoredTensor};
 use cubek::matmul::kernels::{
     MatmulKey, MatmulRace, MatmulReading, MatmulRoutineSettings, MatmulTensors, MatmulWorkspace,
@@ -72,7 +73,7 @@ impl MatmulTuneCall {
             out_plain.start_bytes(),
             MatmulDestination::Buffer,
             MatmulReading::AsStored,
-            self.workspace.is_some(),
+            self.workspace.is_some() || Matmul::supports_workspace(&self.hw),
             None,
         )
     }
@@ -92,6 +93,27 @@ impl MatmulTuneCall {
         }
         Ok(tensors)
     }
+}
+
+/// Builds validated [`MatmulTensors`] for `settings`, lazily attaching a [`MatmulWorkspace`] only
+/// when `call` provided none and `settings` is a workspace-backed routine admitting the problem.
+pub(super) fn tensors_for_setting(
+    call: &MatmulTuneCall,
+    rows_kind: MatmulRowsKind,
+    settings: MatmulRoutineSettings,
+) -> Result<MatmulTensors, Decline> {
+    let mut tensors = call.tensors(rows_kind)?;
+    if tensors.workspace().is_none()
+        && let Some(workspace) = MatmulWorkspace::allocate_for_setting(
+            &call.client,
+            &call.hw,
+            &tensors.problem(),
+            settings,
+        )
+    {
+        tensors = tensors.with_workspace(workspace);
+    }
+    Ok(tensors)
 }
 
 /// The priority each autotune's routines ship at: a caller's to set, since which group a device

@@ -21,13 +21,14 @@ fn derive_record_state_through_burn() {
 
     #[derive(optim::RecordState)]
     struct History {
-        step: usize,
+        // This record field also names an argument in the generated reader.
+        src: usize,
         best_step: Option<usize>,
         moments: Vec<Tensor<1>>,
     }
 
     let history = History {
-        step: 7,
+        src: 7,
         best_step: Some(3),
         moments: Vec::new(),
     };
@@ -36,7 +37,7 @@ fn derive_record_state_through_burn() {
     assert_eq!(
         sink.scalars,
         [
-            (String::from("history.step"), StoredScalar::UInt(7)),
+            (String::from("history.src"), StoredScalar::UInt(7)),
             (String::from("history.best_step"), StoredScalar::UInt(3)),
             (String::from("history.moments.len"), StoredScalar::UInt(0)),
         ]

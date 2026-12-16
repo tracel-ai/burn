@@ -128,7 +128,7 @@ fn unfused_key(
     let out = dtype_to_storage_type(context.tensors[&op.out.id].dtype);
     let lhs = TraceOperand::new(context, &op.lhs).key(out);
     let rhs = TraceOperand::new(context, &op.rhs).key(out);
-    let mut key = MatmulKey::from_metadata(
+    MatmulKey::from_metadata(
         out,
         OperandMetadata {
             meta: &lhs.0,
@@ -147,13 +147,9 @@ fn unfused_key(
         0,
         MatmulDestination::Buffer,
         MatmulReading::AsStored,
-        false,
+        Matmul::supports_workspace(hw),
         None,
-    );
-    if Matmul::workspace_bytes(hw, &key).is_some() {
-        key.has_workspace = true;
-    }
-    key
+    )
 }
 
 /// The routine the backend's matmul autotune elected for `info` in `context`; `None` where the
@@ -193,8 +189,10 @@ fn execute_fused(
         .map_err(TraceError::RunnerError)?;
     let mut tensors = MatmulTensors::sink(&info.client, lhs, rhs, MatmulRowsKind::Tiled)
         .map_err(|why| TraceError::RunnerError(TileFusedMatmulError::Routine(why)))?;
-    if let Some(bytes) = Matmul::workspace_bytes_for_problem(&hw, &tensors.problem()) {
-        tensors = tensors.with_workspace(MatmulWorkspace::allocate(&info.client, bytes));
+    if let Some(workspace) =
+        MatmulWorkspace::allocate_for_setting(&info.client, &hw, &tensors.problem(), settings)
+    {
+        tensors = tensors.with_workspace(workspace);
     }
     let candidate = MatmulCandidate::from_settings(hw, settings, CandidateGroup::Either);
     let launch = candidate

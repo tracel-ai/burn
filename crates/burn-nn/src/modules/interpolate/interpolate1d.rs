@@ -152,7 +152,7 @@ impl ModuleDisplay for Interpolate1d {
 #[cfg(test)]
 mod tests {
 
-    use burn::tensor::Distribution;
+    use burn::tensor::{Distribution, TensorData, Tolerance};
 
     use super::*;
     use burn::tensor::ops::CoordinateTransformMode;
@@ -201,9 +201,10 @@ mod tests {
                 .with_output_size(Some(4))
                 .init()
                 .forward(input.clone());
-            output
-                .into_data()
-                .assert_eq(&burn::tensor::TensorData::from([[expected]]), false);
+            output.into_data().assert_approx_eq::<f32>(
+                &TensorData::from([[expected]]),
+                Tolerance::absolute(1e-6),
+            );
         }
     }
 

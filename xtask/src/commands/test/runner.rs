@@ -14,10 +14,6 @@ impl TestRunner {
         }
     }
 
-    pub(super) fn keep_going(&self) -> bool {
-        self.keep_going
-    }
-
     pub(super) fn test_crate(
         &mut self,
         package: &str,
@@ -27,15 +23,17 @@ impl TestRunner {
     ) -> anyhow::Result<()> {
         let mut cargo_args = vec!["-p", package];
         cargo_args.extend_from_slice(args);
-        self.run_cargo_test(&cargo_args, release, description)
+        self.run_cargo_test(&cargo_args, release, description, None)
     }
 
     pub(super) fn test_group(
         &mut self,
         packages: &[&str],
         features: &[&str],
+        targets: &[&str],
         release: bool,
         description: &str,
+        environment: Option<&str>,
     ) -> anyhow::Result<()> {
         // An empty discovered group must not turn into an implicit workspace test.
         if packages.is_empty() {
@@ -47,8 +45,10 @@ impl TestRunner {
             args.extend(["-p", package]);
         }
 
+        args.extend_from_slice(targets);
+
         // One invocation lets Cargo unify dependency features across these packages.
-        self.run_cargo_test(&args, release, description)
+        self.run_cargo_test(&args, release, description, environment)
     }
 
     pub(super) fn finish(self) -> anyhow::Result<()> {
@@ -68,6 +68,7 @@ impl TestRunner {
         args: &[&str],
         release: bool,
         description: &str,
+        environment: Option<&str>,
     ) -> anyhow::Result<()> {
         let mut cargo_args = vec!["test", "--color", "always"];
         if release {
@@ -79,7 +80,8 @@ impl TestRunner {
         cargo_args.extend_from_slice(args);
 
         group!("Tests: {}", description);
-        let result = run_process("cargo", &cargo_args, None, None, description);
+        let envs = environment.map(|name| [("CUBECL_ENVIRONMENT", name)].into());
+        let result = run_process("cargo", &cargo_args, envs, None, description);
         endgroup!();
         self.record_failure(description, result)
     }

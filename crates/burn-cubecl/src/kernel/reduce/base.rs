@@ -10,9 +10,9 @@ use burn_backend::cubecl::{dtype_to_elem_type, dtype_to_storage_type, elem_type_
 use burn_backend::{DType, TensorMetadata};
 use burn_std::{BoolDType, Metadata};
 use burn_std::{Shape, Strides};
-use cubecl::bytes::Bytes;
 use cubecl::client::Client;
 use cubecl::prelude::InputScalar;
+use cubecl::std::tensor::TensorHandle;
 use cubek::reduce::{
     Reduce, ReduceElements, ReduceError, ReduceKernel, ReduceOperation, ReduceOutputMode,
     ReduceStrategy, ReduceTensors, ReduceWorkspace,
@@ -606,7 +606,7 @@ fn reduce_workspace(
     ReduceWorkspace {
         partials: client.empty(at_least_one(bytes.partials_bytes)),
         partial_indices: client.empty(at_least_one(bytes.partial_indices_bytes)),
-        arrivals: client.create(Bytes::from_elems(vec![0u32; counters])),
+        arrivals: TensorHandle::zeros(client, [counters], dtype_to_elem_type(DType::U32)).handle,
     }
 }
 

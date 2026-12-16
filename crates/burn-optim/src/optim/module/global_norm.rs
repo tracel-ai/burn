@@ -6,7 +6,7 @@ use crate::{
 use alloc::vec::Vec;
 use burn_core::{
     module::{Module, ModuleVisitor, Param, ParamId},
-    tensor::{DType, Device, Tensor},
+    tensor::{DType, Device, FloatDType, Tensor},
 };
 use hashbrown::HashMap;
 
@@ -56,6 +56,7 @@ impl GlobalNorm {
         module: &M,
         source: GradAdaptor,
         limit: f32,
+        f64_updates: bool,
     ) -> (GradientsParams, Option<Self>) {
         let mut collector = NormCollector {
             source,
@@ -64,7 +65,12 @@ impl GlobalNorm {
             original_dtypes: HashMap::new(),
         };
         module.visit(&mut collector);
-        let norm = Self::from_device_norms(collector.norms, collector.original_dtypes, limit);
+        let norm = Self::from_device_norms(
+            collector.norms,
+            collector.original_dtypes,
+            limit,
+            f64_updates,
+        );
         (collector.gradients, norm)
     }
 
@@ -72,18 +78,34 @@ impl GlobalNorm {
         norms: Vec<(Device, Vec<L2Norm>)>,
         original_dtypes: HashMap<ParamId, DType>,
         limit: f32,
+        f64_updates: bool,
     ) -> Option<Self> {
+        let use_f64 = f64_updates
+            || norms
+                .iter()
+                .flat_map(|(_, norms)| norms)
+                .any(|norm| norm.dtype() == DType::F64);
         let local: Vec<_> = norms
             .into_iter()
-            .map(|(device, norms)| (device, L2Norm::combine(norms)))
+            .map(|(device, norms)| {
+                let dtype = if use_f64
+                    && (norms.iter().any(|norm| norm.dtype() == DType::F64)
+                        || device.supports_dtype(DType::F64))
+                {
+                    DType::F64
+                } else {
+                    DType::F32
+                };
+                (device, L2Norm::combine(norms, dtype))
+            })
             .collect();
         // Reduce where the widest participating dtype is supported.
-        let root = local
+        let (root, root_norm) = local
             .iter()
             .find(|(_, n)| n.dtype() == DType::F64)
-            .or_else(|| local.first())?
-            .0
-            .clone();
+            .or_else(|| local.first())?;
+        let root = root.clone();
+        let dtype = root_norm.dtype();
         let (devices, partials): (Vec<_>, _) = local
             .into_iter()
             .map(|(device, norm)| {
@@ -96,7 +118,7 @@ impl GlobalNorm {
                 ((device, dtype), norm)
             })
             .unzip();
-        let coefficient = L2Norm::combine(partials).clip_coefficient(limit);
+        let coefficient = L2Norm::combine(partials, dtype).clip_coefficient(limit);
         let scales = devices
             .into_iter()
             .map(|(device, dtype)| {
@@ -119,17 +141,19 @@ impl GlobalNorm {
         id: ParamId,
         grad: Tensor<D>,
         device: &Device,
+        output_dtype: Option<FloatDType>,
     ) -> Tensor<D> {
         let (_, scale) = self
             .scales
             .iter()
             .find(|(d, _)| d == device)
             .expect("gradient device contributed a norm");
-        let dtype = self
-            .original_dtypes
-            .get(&id)
-            .copied()
-            .unwrap_or_else(|| grad.dtype());
+        let dtype = output_dtype.map(DType::from).unwrap_or_else(|| {
+            self.original_dtypes
+                .get(&id)
+                .copied()
+                .unwrap_or_else(|| grad.dtype())
+        });
         scale_gradient(grad, scale.clone(), dtype)
     }
 }

@@ -102,25 +102,33 @@ fn float_grid_sample_2d_bilinear<B: Backend>(
         (grid_x, grid_y)
     };
 
-    // Apply padding mode to coordinates
-    let (grid_x, grid_y) = match padding_mode {
-        GridSamplePaddingMode::Border => {
-            // Clamp coordinates to valid range [0, size-1]
-            let grid_x = B::float_clamp(grid_x, 0f32.into(), ((w_in - 1) as f32).into());
-            let grid_y = B::float_clamp(grid_y, 0f32.into(), ((h_in - 1) as f32).into());
-            (grid_x, grid_y)
+    let settings = get_or_init_device_settings::<B>(&device);
+    let apply_padding = |coords: FloatTensor<B>, size: f64| {
+        let coords = match padding_mode {
+            GridSamplePaddingMode::Zeros => return coords,
+            GridSamplePaddingMode::Border => coords,
+            GridSamplePaddingMode::Reflection => {
+                reflect_coordinates::<B>(coords, size, align_corners, settings.bool_dtype)
+            }
+        };
+
+        // Unlike clamp, grid_sample has zero coordinate gradient at both endpoints.
+        let min = 0f32.into();
+        let max = (size - 1.0).into();
+        let lower = B::float_lower_equal_elem(coords.clone(), min, settings.bool_dtype);
+        let upper = B::float_greater_equal_elem(coords.clone(), max, settings.bool_dtype);
+        if padding_mode == GridSamplePaddingMode::Reflection {
+            // Keep the reflected half-pixel outside the border. Clipping it would
+            // change which neighbors are sampled when align_corners is false.
+            let detached = B::float_detach(coords.clone());
+            return B::float_mask_where(coords, B::bool_or(lower, upper), detached);
         }
-        GridSamplePaddingMode::Reflection => {
-            // Reflect coordinates at boundaries
-            let grid_x = reflect_coordinates::<B>(grid_x, w_in_f, align_corners);
-            let grid_y = reflect_coordinates::<B>(grid_y, h_in_f, align_corners);
-            (grid_x, grid_y)
-        }
-        GridSamplePaddingMode::Zeros => {
-            // Keep coordinates as-is, we'll mask out-of-bounds later
-            (grid_x, grid_y)
-        }
+
+        let coords = B::float_mask_fill(coords, lower, min);
+        B::float_mask_fill(coords, upper, max)
     };
+    let grid_x = apply_padding(grid_x, w_in_f);
+    let grid_y = apply_padding(grid_y, h_in_f);
 
     // Get floor indices for the four corners
     let grid_x_floored = B::float_floor(grid_x.clone());
@@ -131,7 +139,6 @@ fn float_grid_sample_2d_bilinear<B: Backend>(
     let y_frac = B::float_sub(grid_y.clone(), grid_y_floored.clone());
 
     // Convert to integer indices
-    let settings = get_or_init_device_settings::<B>(&device);
     let x0 = B::float_into_int(grid_x_floored.clone(), settings.int_dtype);
     let y0 = B::float_into_int(grid_y_floored.clone(), settings.int_dtype);
     let x1 = B::float_into_int(
@@ -285,6 +292,7 @@ fn reflect_coordinates<B: Backend>(
     coords: FloatTensor<B>,
     size: f64,
     align_corners: bool,
+    bool_dtype: burn_std::BoolDType,
 ) -> FloatTensor<B> {
     let (min_val, max_val) = if align_corners {
         (0.0f32, (size - 1.0) as f32)
@@ -299,7 +307,6 @@ fn reflect_coordinates<B: Backend>(
         return B::float_add_scalar(zeros, min_val.into());
     }
 
-    // Triangle wave formula: span - |((x mod 2*span) - span)| + min_val
     let period = 2.0 * span;
 
     // x = abs(coord - min_val)
@@ -311,10 +318,9 @@ fn reflect_coordinates<B: Backend>(
     let x_div_floor = B::float_floor(x_div);
     let x_mod = B::float_sub(x, B::float_mul_scalar(x_div_floor, period.into()));
 
-    // result = span - abs(x_mod - span) + min_val
-    let diff = B::float_sub_scalar(x_mod, span.into());
-    let abs_diff = B::float_abs(diff);
-    let reflected = B::float_sub_scalar(abs_diff, span.into());
-    let reflected = B::float_neg(reflected);
+    // Subtracting the span twice can round an interior point onto the border.
+    let reverse = B::float_greater_elem(x_mod.clone(), span.into(), bool_dtype);
+    let mirrored = B::float_add_scalar(B::float_neg(x_mod.clone()), period.into());
+    let reflected = B::float_mask_where(x_mod, reverse, mirrored);
     B::float_add_scalar(reflected, min_val.into())
 }

@@ -358,6 +358,8 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     ///
     /// This is a no-op when casting to the current dtype within the same kind.
     ///
+    /// Quantized inputs cast to a floating dtype are dequantized directly into that dtype.
+    ///
     /// # Example
     ///
     /// ```rust
