@@ -169,11 +169,20 @@ impl ScopeId {
     pub(crate) fn new() -> Self {
         static NEXT_SCOPE_ID: AtomicU32 = AtomicU32::new(1);
 
-        let value = NEXT_SCOPE_ID
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                value.checked_add(1)
-            })
-            .expect("autodiff scope identifier overflowed");
+        // The no-32-bit-atomic fallback uses portable-atomic, which does not expose
+        // `try_update`. A CAS loop keeps both AtomicU32 implementations compatible.
+        let value = loop {
+            let current = NEXT_SCOPE_ID.load(Ordering::Relaxed);
+            let next = current
+                .checked_add(1)
+                .expect("autodiff scope identifier overflowed");
+            if NEXT_SCOPE_ID
+                .compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+            {
+                break current;
+            }
+        };
         let value = core::num::NonZeroU32::new(value).expect("autodiff scope identifier is zero");
         Self(value)
     }
