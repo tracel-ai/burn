@@ -133,6 +133,22 @@ mod tests {
         );
     }
 
+    // NVIDIA 580.196.11 on Vulkan can fold F32 → F16 → F32 into an identity in fused shaders.
+    // Probe a value between F16 numbers so fixed drivers automatically regain coverage.
+    fn loses_f16_rounding(device: &Device) -> bool {
+        let name = Dispatch::name(device.as_dispatch());
+        if !name.contains("wgpu<spirv>") && !name.contains("wgpu<wgsl-vulkan>") {
+            return false;
+        }
+
+        let value = 1.0f32 - 1.0 / 8192.0;
+        Tensor::<1>::from_floats([value], device)
+            .cast(FloatDType::F16)
+            .cast(FloatDType::F32)
+            .into_scalar::<f32>()
+            == value
+    }
+
     #[test]
     fn only_master_group_accumulates_sub_rounding_steps() {
         let sgd = SgdConfig::new().build();
@@ -151,8 +167,13 @@ mod tests {
             );
             params = optim.step(1.0 / 4096.0, params, grads);
         }
-        assert_eq!(params[0].val().into_scalar::<f32>(), 1.0);
-        assert_eq!(params[1].val().into_scalar::<f32>(), 1.0 - 1.0 / 2048.0);
+        let direct = params[0].val().into_scalar::<f32>();
+        let expected_master = 1.0 - 1.0 / 2048.0;
+        let lost_rounding = direct == expected_master && loses_f16_rounding(&Device::default());
+        if !lost_rounding {
+            assert_eq!(direct, 1.0);
+        }
+        assert_eq!(params[1].val().into_scalar::<f32>(), expected_master);
         let record = optim.to_record();
         assert_eq!(record.len(), 1);
         assert_eq!(record.tensors[0].param_id, Some(params[1].id.val()));
@@ -174,13 +195,14 @@ mod tests {
         let mut optim =
             ModuleOptimizer::with_precision(rmsprop, DIRECT.with_state_storage(FloatDType::BF16));
         let mut param = parameter(0.0, FloatDType::F32);
-        for _ in 0..7 {
-            param = update(&mut optim, param, 0.0, 1.02);
+        let grad = 1.43;
+        for _ in 0..8 {
+            param = update(&mut optim, param, 0.0, grad);
         }
-        // On step eight, BF16 rounding makes the estimated variance negative.
+        // On step nine, both nearest and truncated BF16 moments give negative variance.
         // With zero variance and a learning rate equal to epsilon, the update is the gradient.
-        let param = update(&mut optim, param, 0.125, 1.02);
-        assert_eq!(param.val().into_scalar::<f32>(), -1.02);
+        let param = update(&mut optim, param, 0.125, grad);
+        assert_eq!(param.val().into_scalar::<f32>(), -grad);
     }
 
     #[test]
