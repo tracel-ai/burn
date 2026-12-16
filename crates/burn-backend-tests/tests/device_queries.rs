@@ -14,6 +14,7 @@ mod backend;
 
 use backend::*;
 use burn_tensor::{Device, MatmulTile, MemoryAccess, PeakKey};
+use serial_test::serial;
 
 /// A device on a runtime with a driver describes itself without being opened.
 #[test]
@@ -61,8 +62,10 @@ fn a_telemetry_reading_answers() {
     }
 }
 
-/// What the allocator holds grows by a tensor kept alive, and the report holds its pools.
+/// The allocator reports the bytes of a live tensor. Serialize with the cleanup test so its
+/// temporary allocations cannot disappear between the two readings.
 #[test]
+#[serial(memory)]
 fn the_memory_report_holds_a_live_tensor() {
     let device = Device::default();
     device.sync().unwrap();
@@ -88,6 +91,7 @@ fn the_memory_report_holds_a_live_tensor() {
 /// A cleanup gives back what a tensor held once it is dropped, even while its drop waits behind
 /// work still queued on its stream: no sync comes first.
 #[test]
+#[serial(memory)]
 fn a_cleanup_gives_back_a_tensor_dropped_behind_queued_work() {
     let device = Device::default();
     device.sync().unwrap();
