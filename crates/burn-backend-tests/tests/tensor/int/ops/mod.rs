@@ -31,6 +31,7 @@ mod matmul;
 mod maxmin;
 mod movedim;
 mod mul;
+mod neg;
 mod one_hot;
 // WGPU and remote can select a device without 64-bit integer arithmetic in mixed builds.
 #[cfg(all(
