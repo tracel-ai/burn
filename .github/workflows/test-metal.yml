@@ -18,10 +18,10 @@ jobs:
       matrix:
         include:
           - suite: fusion
-            ci-type: github-mac-runner-fusion
+            fusion: true
             cache-key: stable-macos-fusion
           - suite: no-fusion
-            ci-type: github-mac-runner-no-fusion
+            fusion: false
             cache-key: stable-macos-no-fusion
     name: Metal (${{ matrix.suite }})
     steps:
@@ -39,5 +39,5 @@ jobs:
         env:
           BURN_TEST_ENVIRONMENT: ${{ github.event_name == 'schedule' && format('nightly-{0}-{1}', github.run_id, github.run_attempt) || '' }}
         run: >-
-          cargo xtask test --release --ci ${{ matrix.ci-type }}
+          cargo xtask test --release --ci gpu --backend wgpu-msl --fusion ${{ matrix.fusion }}
           ${{ github.event_name == 'schedule' && '--keep-going' || '' }}

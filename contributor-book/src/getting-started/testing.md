@@ -76,9 +76,17 @@ The previous-Rust Linux job checks workspace and opt-in feature compatibility, t
 no-std target configurations. Stable Rust runs the no-std builds and execution tests separately.
 The macOS and GPU suites keep their existing optimized profiles.
 
-CUDA, Vulkan, and WGPU run nightly on `main`. Each job runs the backend, linear algebra, and
-signal tests twice, once per fusion mode. WGPU also runs CPU/WGSL boolean transfers in both modes.
-The `ci:test-gpu` label requests the same suites on a PR. Both nightly and PR runs set
+The nightly GPU suites on `main` use `cargo xtask test --ci gpu --backend <backend>`.
+Choose `cuda`, `vulkan`, `wgpu`, or `wgpu-msl` (Metal via WGPU). Each runs the backend, linear algebra, and
+signal suites alongside the `burn-core` and `burn-vision` unit tests in both fusion modes.
+The fused build also runs the `burn-nn`, `burn-optim`, and runtime unit tests (`burn-cuda` for CUDA,
+`burn-wgpu` for the others). Only `wgpu` runs CPU/WGSL boolean transfers.
+By default the fused group runs first, followed by the unfused group. Use `--fusion true` or
+`--fusion false` to run one group. Metal uses these flags to split the nightly across two jobs
+and keeps Cargo's default target selection for integration tests and doctests.
+
+The `ci:test-gpu` label requests the CUDA, Vulkan, and WGPU suites on a PR. For these three
+backends, both nightly and PR runs set
 `CUBECL_AUTOTUNE_RACE=0` to test the first viable ranked candidate without benchmarking alternatives.
 Dispatch the GPU workflow without a PR number to run with normal autotuning.
 
@@ -94,7 +102,7 @@ To reproduce a nightly CUDA run locally, use a fresh environment prefix.
 
 ```sh
 CUBECL_AUTOTUNE_RACE=0 BURN_TEST_ENVIRONMENT=local-$(date +%s) \
-  cargo xtask test --release --ci gcp-cuda-runner --keep-going
+  cargo xtask test --release --ci gpu --backend cuda --keep-going
 ```
 
 Coverage is collected by the three Linux test shards on pushes to `main`; PR tests run without
