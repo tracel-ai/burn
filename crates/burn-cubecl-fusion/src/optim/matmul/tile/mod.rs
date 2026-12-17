@@ -31,7 +31,7 @@ use cubecl::{
 use cubek::matmul::Matmul;
 use cubek::matmul::kernels::{
     CandidateGroup, MatmulCandidate, MatmulKey, MatmulRace, MatmulReading, MatmulRoutineSettings,
-    MatmulTensors, MatmulWorkspace, OperandLayout, OperandMetadata,
+    MatmulTensors, MatmulWorkspace, OperandLayout, OperandMetadata, tensor::StoredTensor,
 };
 use cubek::microkernel::matmul::{MatmulDestination, MatmulRowsKind};
 use cubek::std::{
@@ -96,10 +96,19 @@ pub struct TileFusedMatmulAutotuneKey {
 
 /// Run the fused product: its elected routine storing into the block, or the fallback, whichever
 /// the autotune measured faster for its key.
+///
+/// Before the unfused matmul autotune has settled a routine for this problem (or where no routine
+/// serves the operands as stored), runs the fallback directly without entering the fused tuner so
+/// the unfused race settles on the first call and no un-elected fallback entry is persisted.
 pub(crate) fn execute(mut arg: MatmulOptimizationTuneArg, context: &mut Context<CubeFusionHandle>) {
     static TUNER: LocalTuner<TileFusedMatmulAutotuneKey, CubeTuneId> = local_tuner!();
 
-    arg.routine = elected(&arg.info, context);
+    let Some((key, routine)) = elected(&arg.info, context) else {
+        arg.execute_fallback(context);
+        return;
+    };
+    arg.matmul_key = Some(key);
+    arg.routine = Some(routine);
 
     let client = arg.info.client.clone();
     let tune_id = CubeTuneId::new(&client, &arg.info.device);
@@ -117,30 +126,44 @@ pub(crate) fn execute(mut arg: MatmulOptimizationTuneArg, context: &mut Context<
     TUNER.execute(&tune_id, &client, tunables, TuneInput::new(context, arg));
 }
 
-/// The matmul autotune key of `info` in `context`, matching the unfused matmul's key so the
-/// fused product queries whichever routine the unfused race settled.
-fn unfused_key(
+/// Both matmul operands from `context` bound as [`StoredTensor`]s over `[M, K]` and `[K, N]`.
+fn stored_operands(
     info: &MatmulOptimizationInfo,
     context: &Context<CubeFusionHandle>,
     hw: &Hardware,
-) -> MatmulKey {
+) -> Result<(StoredTensor, StoredTensor), TileFusedMatmulError> {
     let op = &info.matmul.op;
-    let out = dtype_to_storage_type(context.tensors[&op.out.id].dtype);
-    let lhs = TraceOperand::new(context, &op.lhs).key(out);
-    let rhs = TraceOperand::new(context, &op.rhs).key(out);
+    let lhs = TraceOperand::new(context, &op.lhs).stored(hw, [M, K])?;
+    let rhs = TraceOperand::new(context, &op.rhs).stored(hw, [K, N])?;
+    Ok((lhs, rhs))
+}
+
+/// The matmul autotune key of `lhs · rhs` written in `out`, matching the unfused matmul's
+/// `MatmulTuneCall::key` so the fused product queries whichever routine the unfused race settled.
+///
+/// Deriving each operand's metadata and logical element from [`StoredTensor`] guarantees parity
+/// for float, packed sub-byte (tiled and untiled), and 8-bit scaled operands alike.
+fn unfused_key(
+    out: cubecl::ir::ElemType,
+    lhs: &StoredTensor,
+    rhs: &StoredTensor,
+    hw: &Hardware,
+) -> MatmulKey {
+    let lhs_meta = lhs.logical_meta([M, K]);
+    let rhs_meta = rhs.logical_meta([K, N]);
     MatmulKey::from_metadata(
         out,
         OperandMetadata {
-            meta: &lhs.0,
-            kind: lhs.1,
-            elem: lhs.2,
-            start_bytes: lhs.3,
+            meta: &lhs_meta,
+            kind: lhs.kind(),
+            elem: lhs.logical_elem(),
+            start_bytes: lhs.values().start_bytes(),
         },
         OperandMetadata {
-            meta: &rhs.0,
-            kind: rhs.1,
-            elem: rhs.2,
-            start_bytes: rhs.3,
+            meta: &rhs_meta,
+            kind: rhs.kind(),
+            elem: rhs.logical_elem(),
+            start_bytes: rhs.values().start_bytes(),
         },
         OperandLayout::Along(N),
         None,
@@ -152,8 +175,9 @@ fn unfused_key(
     )
 }
 
-/// The routine the backend's matmul autotune elected for `info` in `context`; `None` where the
-/// product has no single race, or the race has not measured the product's key yet
+/// The unfused matmul key and the routine the backend's matmul autotune elected for `info` in
+/// `context`; `None` where an operand is not read as stored, the product has no single race, or
+/// the race has not measured the product's key yet
 /// ([`RoutineElector::elect_matmul`](crate::RoutineElector::elect_matmul)).
 ///
 /// The race is the one cubek's classification sends the unfused product to, under the same device
@@ -161,11 +185,14 @@ fn unfused_key(
 fn elected(
     info: &MatmulOptimizationInfo,
     context: &Context<CubeFusionHandle>,
-) -> Option<MatmulRoutineSettings> {
+) -> Option<(MatmulKey, MatmulRoutineSettings)> {
     let hw = Hardware::from_client(&info.client);
-    let key = unfused_key(info, context, &hw);
+    let (lhs, rhs) = stored_operands(info, context, &hw).ok()?;
+    let out = dtype_to_storage_type(context.tensors[&info.matmul.op.out.id].dtype);
+    let key = unfused_key(out, &lhs, &rhs, &hw);
     let race = MatmulRace::from_key(&hw, &key)?;
-    elected_matmul(race, &info.client, &info.device, &key)
+    let routine = elected_matmul(race, &info.client, &info.device, &key)?;
+    Some((key, routine))
 }
 
 /// The product's routine storing into the trace's block.
@@ -179,16 +206,12 @@ fn execute_fused(
         ));
     };
     let info = &arg.info;
-    let op = &info.matmul.op;
+    let out = dtype_to_storage_type(context.tensors[&info.matmul.op.out.id].dtype);
     let hw = Hardware::from_client(&info.client);
-    let lhs = TraceOperand::new(context, &op.lhs)
-        .stored(&hw, [M, K])
-        .map_err(TraceError::RunnerError)?;
-    let rhs = TraceOperand::new(context, &op.rhs)
-        .stored(&hw, [K, N])
-        .map_err(TraceError::RunnerError)?;
-    let mut tensors = MatmulTensors::sink(&info.client, lhs, rhs, MatmulRowsKind::Tiled)
-        .map_err(|why| TraceError::RunnerError(TileFusedMatmulError::Routine(why)))?;
+    let (lhs, rhs) = stored_operands(info, context, &hw).map_err(TraceError::RunnerError)?;
+    let mut tensors =
+        MatmulTensors::sink_written_in(&info.client, lhs, rhs, out, MatmulRowsKind::Tiled)
+            .map_err(|why| TraceError::RunnerError(TileFusedMatmulError::Routine(why)))?;
     if let Some(workspace) =
         MatmulWorkspace::allocate_for_setting(&info.client, &hw, &tensors.problem(), settings)
     {
@@ -204,10 +227,13 @@ fn execute_fused(
 
 fn create_autotune_key(input: &TuneInput<MatmulOptimizationTuneArg>) -> TileFusedMatmulAutotuneKey {
     let opt = input.optimization();
+    let key = opt
+        .matmul_key
+        .clone()
+        .expect("tile fused matmul tunes only once its key and routine are settled");
     let routine = opt.routine.map(|settings| settings.to_string());
-    let hw = Hardware::from_client(&opt.info.client);
     TileFusedMatmulAutotuneKey::new(
-        unfused_key(&opt.info, input.context(), &hw),
+        key,
         opt.info.num_output_buffers(),
         opt.info.num_ops_fused(),
         routine,
@@ -226,4 +252,128 @@ fn tune_fused(input: TuneInput<MatmulOptimizationTuneArg>) -> Result<TuneOutput,
 
 fn tune_fallback(input: TuneInput<MatmulOptimizationTuneArg>) -> Result<TuneOutput, String> {
     Ok(input.execute(|context, opt| opt.execute_fallback(context)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use burn_std::quantization::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype};
+    use cubecl::ir::{ElemType, FloatKind, UIntKind};
+    use cubecl::std::tensor::TensorHandle;
+    use cubek::matmul::kernels::{MatmulRoutineProblem, OperandKind, tensor::PlainTensor};
+
+    fn test_client() -> cubecl::client::Client {
+        cubecl::test_device().client()
+    }
+
+    #[test]
+    fn unfused_key_uses_packed_logical_element_for_bf16_mxfp4() {
+        let client = test_client();
+        let hw = Hardware::from_client(&client);
+        let bf16 = ElemType::Float(FloatKind::BF16);
+        let u32_elem = ElemType::UInt(UIntKind::U32);
+        let u8_elem = ElemType::UInt(UIntKind::U8);
+
+        // MXFP4 (`E2M1` packed 8-per-u32 along K, 32-element `UE8M0` block scales along K).
+        let scheme = QuantScheme::default()
+            .with_value(QuantValue::E2M1)
+            .with_store(QuantStore::PackedU32(1))
+            .with_levels([BlockScale::per_block([32, 1], ScaleDtype::UE8M0)]);
+
+        let lhs = StoredTensor::plain(PlainTensor::from_handle(TensorHandle::zeros(
+            &client,
+            vec![64, 128],
+            bf16,
+        )));
+
+        // Logical `[K=128, N=64]`, packed along K (`16` u32 words per column, col-major in words).
+        let words_handle = TensorHandle::zeros(&client, vec![64, 16], u32_elem);
+        let mut words_binding = words_handle.binding();
+        words_binding.shape = [128, 64].into();
+        words_binding.strides = [1, 16].into();
+
+        // Block scales: `[K/32 = 4, N=64]`, contiguous along K (`strides = [1, 4]`).
+        let scales_handle = TensorHandle::zeros(&client, vec![64, 4], u8_elem);
+        let mut scales_binding = scales_handle.binding();
+        scales_binding.shape = [4, 64].into();
+        scales_binding.strides = [1, 4].into();
+        let block_scales = PlainTensor::new(scales_binding, u8_elem);
+
+        let rhs = StoredTensor::of_quantized(
+            &client,
+            &hw,
+            words_binding,
+            scheme,
+            block_scales,
+            None,
+            [K, N],
+        )
+        .expect("MXFP4 weight binds as stored");
+
+        let key = unfused_key(bf16, &lhs, &rhs, &hw);
+        assert_eq!(key.elements.lhs, bf16);
+        assert_eq!(key.elements.rhs, MatmulRoutineProblem::PACKED);
+        assert_eq!(key.elements.out, bf16);
+        assert_eq!(key.rhs.kind, OperandKind::Quantized(scheme));
+    }
+
+    #[test]
+    fn unfused_key_uses_scaled_element_for_bf16_fp8() {
+        let client = test_client();
+        let hw = Hardware::from_client(&client);
+        let bf16 = ElemType::Float(FloatKind::BF16);
+        let e4m3 = ElemType::Float(FloatKind::E4M3);
+        let f32_elem = ElemType::Float(FloatKind::F32);
+
+        let scheme = QuantScheme::new(QuantValue::E4M3, QuantStore::Native)
+            .with_levels([BlockScale::per_tensor(ScaleDtype::F32)]);
+        let lhs = StoredTensor::plain(PlainTensor::from_handle(TensorHandle::zeros(
+            &client,
+            vec![32, 64],
+            bf16,
+        )));
+        let rhs_values = TensorHandle::zeros(&client, vec![64, 32], e4m3).binding();
+        let rhs_scales = PlainTensor::from_handle(TensorHandle::zeros(&client, vec![1], f32_elem));
+        let rhs = StoredTensor::of_quantized(
+            &client,
+            &hw,
+            rhs_values,
+            scheme,
+            rhs_scales,
+            None,
+            [K, N],
+        )
+        .expect("per-tensor FP8 weight binds as stored");
+
+        let key = unfused_key(bf16, &lhs, &rhs, &hw);
+        assert_eq!(key.elements.lhs, bf16);
+        assert_eq!(key.elements.rhs, e4m3);
+        assert_eq!(key.elements.out, bf16);
+        assert_eq!(key.rhs.kind, OperandKind::Quantized(scheme));
+    }
+
+    #[test]
+    fn unfused_key_preserves_float_elements() {
+        let client = test_client();
+        let hw = Hardware::from_client(&client);
+        let bf16 = ElemType::Float(FloatKind::BF16);
+
+        let lhs = StoredTensor::plain(PlainTensor::from_handle(TensorHandle::zeros(
+            &client,
+            vec![32, 64],
+            bf16,
+        )));
+        let rhs = StoredTensor::plain(PlainTensor::from_handle(TensorHandle::zeros(
+            &client,
+            vec![64, 32],
+            bf16,
+        )));
+
+        let key = unfused_key(bf16, &lhs, &rhs, &hw);
+        assert_eq!(key.elements.lhs, bf16);
+        assert_eq!(key.elements.rhs, bf16);
+        assert_eq!(key.elements.out, bf16);
+        assert_eq!(key.lhs.kind, OperandKind::Float);
+        assert_eq!(key.rhs.kind, OperandKind::Float);
+    }
 }

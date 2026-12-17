@@ -25,6 +25,10 @@ pub struct MatmulOptimizationTuneArg {
     /// The operations the fallback runs before the tail's trace: the matmul, then the reshapes of
     /// its product the fused run writes through.
     pub(crate) fallbacks: Vec<Box<dyn FallbackOperation>>,
+    /// The unfused matmul autotune key of this call, derived once from its stored operands so the
+    /// election lookup and the fused race share one key.
+    #[cfg(feature = "autotune")]
+    pub(crate) matmul_key: Option<cubek::matmul::kernels::MatmulKey>,
     /// The routine the plain matmul's race elected for this call, read once before the fused race
     /// and keyed and launched from here; `None` while that race has not settled.
     #[cfg(feature = "autotune")]
@@ -145,6 +149,8 @@ impl MatmulOptimization {
         let arg = MatmulOptimizationTuneArg {
             info: self.info.clone(),
             fallbacks,
+            #[cfg(feature = "autotune")]
+            matmul_key: None,
             #[cfg(feature = "autotune")]
             routine: None,
         };
