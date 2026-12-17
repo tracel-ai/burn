@@ -1,5 +1,5 @@
 #[cfg(feature = "autotune")]
-use super::{autotune_reduce_dims_plan, launch_tuned};
+use super::{ReduceTuneInputs, autotune_reduce_dims_plan, launch_tuned};
 use crate::CubeDevice;
 use crate::ops::permute;
 use crate::{
@@ -466,14 +466,13 @@ pub fn reduce_dim(
     if config.carrier().carries_indices() {
         check_indexed_axis_len(axis_length);
     }
-    let workspace = reduce_workspace(
-        &client,
-        &input,
-        dim,
-        config,
+    let scratch = ReduceScratch {
+        shape: input.meta.shape().to_vec(),
+        axis: dim,
+        operation: config,
         elements,
-        ReduceOutputMode::Single,
-    );
+        output_mode: ReduceOutputMode::Single,
+    };
     let tensors = ReduceTensors::new(
         &client,
         input.binding(),
@@ -482,7 +481,7 @@ pub fn reduce_dim(
         config,
         elements,
     )?;
-    launch_reduce(strategy, &device, tensors.with_workspace(workspace)).map(|_| output)
+    launch_reduce(strategy, &device, tensors, scratch).map(|_| output)
 }
 
 /// Reduce the given `axis` of `input`, returning the values **and** their indices from a
@@ -559,14 +558,13 @@ pub fn reduce_dim_with_indices(
 
     let device = input.device.clone();
     check_indexed_axis_len(input.meta.shape[dim]);
-    let workspace = reduce_workspace(
-        &client,
-        &input,
-        dim,
-        config,
+    let scratch = ReduceScratch {
+        shape: input.meta.shape().to_vec(),
+        axis: dim,
+        operation: config,
         elements,
-        ReduceOutputMode::WithIndices,
-    );
+        output_mode: ReduceOutputMode::WithIndices,
+    };
     let tensors = ReduceTensors::with_indices(
         &client,
         input.binding(),
@@ -577,36 +575,40 @@ pub fn reduce_dim_with_indices(
         elements,
         dtype_to_elem_type(indices_dtype),
     )?;
-    launch_reduce(strategy, &device, tensors.with_workspace(workspace)).map(|_| (values, indices))
+    launch_reduce(strategy, &device, tensors, scratch).map(|_| (values, indices))
 }
 
-/// The scratch cubek's reductions that split a row across cubes take for reducing `dim` of
-/// `input` by `config` in `elements`, written as `output_mode` says: cubek
-/// allocates none, so its caller does, sized for whichever kernel the strategy picks, its arrival
-/// counters zero.
-fn reduce_workspace(
-    client: &Client,
-    input: &CubeTensor,
-    dim: usize,
-    config: ReduceOperation,
-    elements: ReduceElements,
-    output_mode: ReduceOutputMode,
-) -> ReduceWorkspace {
-    let bytes = ReduceWorkspace::bytes_for(
-        client,
-        input.meta.shape(),
-        dim,
-        config,
-        elements,
-        output_mode,
-    );
-    // A runtime may refuse an empty allocation: every buffer holds at least one counter.
-    let at_least_one = |bytes: u64| (bytes as usize).max(size_of::<u32>());
-    let counters = at_least_one(bytes.arrivals_bytes) / size_of::<u32>();
-    ReduceWorkspace {
-        partials: client.empty(at_least_one(bytes.partials_bytes)),
-        partial_indices: client.empty(at_least_one(bytes.partial_indices_bytes)),
-        arrivals: TensorHandle::zeros(client, [counters], dtype_to_elem_type(DType::U32)).handle,
+/// The reduction a [`ReduceWorkspace`] is sized for. Only a kernel that splits a row across cubes
+/// takes one, and allocating it costs a launch, so it waits until such a kernel runs.
+#[derive(Debug, Clone)]
+pub(crate) struct ReduceScratch {
+    pub shape: Vec<usize>,
+    pub axis: usize,
+    pub operation: ReduceOperation,
+    pub elements: ReduceElements,
+    pub output_mode: ReduceOutputMode,
+}
+
+impl ReduceScratch {
+    /// A workspace that serves any kernel, its arrival counters zeroed by a launch of their own.
+    pub fn allocate(&self, client: &Client) -> ReduceWorkspace {
+        let bytes = ReduceWorkspace::bytes_for(
+            client,
+            &self.shape,
+            self.axis,
+            self.operation,
+            self.elements,
+            self.output_mode,
+        );
+        // A runtime may refuse an empty allocation: every buffer holds at least one counter.
+        let at_least_one = |bytes: u64| (bytes as usize).max(size_of::<u32>());
+        let counters = at_least_one(bytes.arrivals_bytes) / size_of::<u32>();
+        ReduceWorkspace {
+            partials: client.empty(at_least_one(bytes.partials_bytes)),
+            partial_indices: client.empty(at_least_one(bytes.partial_indices_bytes)),
+            arrivals: TensorHandle::zeros(client, [counters], dtype_to_elem_type(DType::U32))
+                .handle,
+        }
     }
 }
 
@@ -665,15 +667,24 @@ fn launch_reduce(
     strategy: KernelReduceStrategy,
     #[cfg_attr(not(feature = "autotune"), allow(unused_variables))] device: &CubeDevice,
     tensors: ReduceTensors,
+    scratch: ReduceScratch,
 ) -> Result<(), ReduceError> {
+    let with_scratch =
+        |tensors: ReduceTensors| tensors.with_workspace(scratch.allocate(tensors.client()));
     match strategy {
-        KernelReduceStrategy::Unspecified => Reduce::new(ReduceStrategy::Heuristic).launch(tensors),
+        // The heuristic leaves out the kernel that takes scratch where it is given none.
+        KernelReduceStrategy::Unspecified => {
+            Reduce::new(ReduceStrategy::Heuristic).launch(with_scratch(tensors))
+        }
+        KernelReduceStrategy::Specific(kernel @ ReduceKernel::HypercubeLastArrival) => {
+            Reduce::new(ReduceStrategy::Specific(kernel)).launch(with_scratch(tensors))
+        }
         KernelReduceStrategy::Specific(kernel) => {
             Reduce::new(ReduceStrategy::Specific(kernel)).launch(tensors)
         }
         #[cfg(feature = "autotune")]
         KernelReduceStrategy::Autotune => {
-            launch_tuned(tensors, device);
+            launch_tuned(ReduceTuneInputs { tensors, scratch }, device);
             Ok(())
         }
     }
