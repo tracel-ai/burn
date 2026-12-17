@@ -1253,6 +1253,13 @@ backends do). Autodiff composes it from tensor operations.
 `lengths` and `pages`, so remote clients and servers must be upgraded together (protocol
 version 14).
 
+#### Batch normalization running variance
+
+- `BatchNorm` now updates `running_var` with the unbiased batch variance, scaled by `m / (m - 1)`
+  for `m` values per channel, as PyTorch does. Training outputs are unchanged, but evaluation
+  outputs of a freshly trained model differ slightly, most when `m` is small. A single value per
+  channel is left uncorrected. ([#6917](https://github.com/tracel-ai/burn/issues/6917))
+
 #### Batch normalization without `std`
 
 - Training a `BatchNorm` no longer panics on no_std targets ("Current thread id is not
