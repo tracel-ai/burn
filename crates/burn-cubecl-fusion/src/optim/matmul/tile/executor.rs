@@ -30,6 +30,7 @@ use cubek::matmul::kernels::{
 use cubek::microkernel::matmul::{MatmulDestination, MatmulRowsKind};
 use cubek::std::{
     Hardware,
+    config::MatmulConfig,
     matmul_dimensions::{K, M, N},
 };
 use serde::{Deserialize, Serialize};
@@ -182,9 +183,11 @@ impl TileMatmulExecutor {
         let (lhs, rhs) = self
             .operands(context, &hw, is_original)
             .map_err(TraceError::RunnerError)?;
+        let reading = reading_for(&lhs, &rhs);
         let tensors =
             MatmulTensors::sink_written_in(&info.client, lhs, rhs, self.out, MatmulRowsKind::Tiled)
-                .map_err(|why| TraceError::RunnerError(TileFusedMatmulError::Routine(why)))?;
+                .map_err(|why| TraceError::RunnerError(TileFusedMatmulError::Routine(why)))?
+                .with_reading(reading);
         let tensors = match MatmulWorkspace::allocate_for_setting(
             &info.client,
             &hw,
@@ -213,6 +216,14 @@ fn stored_operands(
     let lhs = TraceOperand::new(context, &op.lhs).stored(hw, [M, K])?;
     let rhs = TraceOperand::new(context, &op.rhs).stored(hw, [K, N])?;
     Ok((lhs, rhs))
+}
+
+/// How the matmul reads its inputs under the active [`MatmulConfig`].
+fn reading_for(lhs: &StoredTensor, rhs: &StoredTensor) -> MatmulReading {
+    MatmulReading::from_config(
+        MatmulConfig::get(),
+        [lhs, rhs].map(|input| (input.kind(), input.logical_elem())),
+    )
 }
 
 /// The matmul autotune key of `lhs · rhs` written in `out`, matching the unfused matmul's
@@ -247,7 +258,7 @@ fn unfused_key(
         None,
         0,
         MatmulDestination::Buffer,
-        MatmulReading::AsStored,
+        reading_for(lhs, rhs),
         Matmul::supports_workspace(hw),
         None,
     )
