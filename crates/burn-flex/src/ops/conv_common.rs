@@ -127,6 +127,21 @@ pub(crate) fn convert_f32_to_f16(tensor: &FlexTensor) -> FlexTensor {
     )
 }
 
+/// Values on a grid of `2^-6` in [-1, 1] from a fixed LCG: exact in f16, with products and
+/// partial sums exact in f32.
+#[cfg(test)]
+pub(crate) fn f16_grid(len: usize, seed: u64) -> Vec<f32> {
+    let mut state = seed;
+    (0..len)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) % 129) as f32 / 64.0 - 1.0
+        })
+        .collect()
+}
+
 // ============================================================================
 // Bias addition
 // ============================================================================
