@@ -178,7 +178,7 @@ where
         let opt = options.into();
         let shape = shape.into();
         let dtype = opt.resolve_dtype::<K>();
-        check!(TensorCheck::creation_ops::<D>("Empty", &shape));
+        check!(TensorCheck::creation_ops(Some(D), "Empty", &shape));
         Self::new(K::empty(shape, &opt.device, dtype))
     }
 
@@ -232,7 +232,7 @@ where
         let opt = options.into();
         let shape = shape.into();
         let dtype = opt.resolve_dtype::<K>();
-        check!(TensorCheck::creation_ops::<D>("Zeros", &shape));
+        check!(TensorCheck::creation_ops(Some(D), "Zeros", &shape));
         Self::new(K::zeros(shape, &opt.device, dtype))
     }
 
@@ -276,7 +276,7 @@ where
         let opt = options.into();
         let shape = shape.into();
         let dtype = opt.resolve_dtype::<K>();
-        check!(TensorCheck::creation_ops::<D>("Ones", &shape));
+        check!(TensorCheck::creation_ops(Some(D), "Ones", &shape));
         Self::new(K::ones(shape, &opt.device, dtype))
     }
 
@@ -324,7 +324,7 @@ where
         let opt = options.into();
         let shape = shape.into();
         let dtype = opt.resolve_dtype::<K>();
-        check!(TensorCheck::creation_ops::<D>("Full", &shape));
+        check!(TensorCheck::creation_ops(Some(D), "Full", &shape));
         Self::new(K::full(
             shape,
             Scalar::new(fill_value, &dtype),
@@ -585,7 +585,7 @@ where
         if no_op {
             self
         } else {
-            check!(TensorCheck::permute(fixed_axes));
+            check!(TensorCheck::permute(D, &fixed_axes));
             Tensor::new(K::permute(self.primitive, &fixed_axes))
         }
     }
@@ -801,7 +801,7 @@ where
             .iter()
             .filter_map(|&dim| if dim == 1 { None } else { Some(dim) })
             .collect::<Vec<_>>();
-        check!(TensorCheck::squeeze_dims_len::<D2>(new_dims.len()));
+        check!(TensorCheck::squeeze_dims_len(Some(D2), new_dims.len()));
 
         Tensor::new(K::reshape(self.primitive, new_dims.into()))
     }
@@ -849,7 +849,7 @@ where
         let dim = unwrap_dim_index(dim.try_dim_index(shape.len()), "Squeeze");
         check!(TensorCheck::squeeze(dim, &shape));
         shape.remove(dim);
-        check!(TensorCheck::squeeze_dims_len::<D2>(shape.len()));
+        check!(TensorCheck::squeeze_dims_len(Some(D2), shape.len()));
         Tensor::new(K::reshape(self.primitive, shape))
     }
 
@@ -899,10 +899,7 @@ where
         dim_indices.dedup();
 
         // Make sure squeeze_dims doesn't result in a tensor with < 1 dimensions
-        check!(TensorCheck::squeeze_dims_input::<D2>(
-            &dim_indices,
-            &current_dims
-        ));
+        check!(TensorCheck::squeeze_dims_input(&dim_indices, &current_dims));
 
         // Calculate new dimensions
         let mut new_dims = Vec::new();
@@ -916,7 +913,7 @@ where
         }
 
         // Check that after squeezing, we still respect the D2 size
-        check!(TensorCheck::squeeze_dims_len::<D2>(new_dims.len()));
+        check!(TensorCheck::squeeze_dims_len(Some(D2), new_dims.len()));
 
         Tensor::new(K::reshape(self.primitive, new_dims.into()))
     }
@@ -949,7 +946,7 @@ where
     /// println!("{unsqueezed}");
     /// ```
     pub fn unsqueeze<const D2: usize>(self) -> Tensor<D2, K> {
-        check!(TensorCheck::unsqueeze::<D, D2>());
+        check!(TensorCheck::unsqueeze(D, D2));
 
         let mut dims = [1; D2];
         let num_ones = D2 - D;
@@ -980,7 +977,7 @@ where
     /// ```
     pub fn unsqueeze_dim<const D2: usize>(self, dim: impl AsIndex) -> Tensor<D2, K> {
         let dim = unwrap_dim_index(dim.try_dim_index(D + 1), "Unsqueeze");
-        check!(TensorCheck::unsqueeze_dim::<D, D2>(dim));
+        check!(TensorCheck::unsqueeze_dim(D, D2, dim));
 
         let mut dims = [1; D2];
         let shape = self.shape();
@@ -1027,7 +1024,7 @@ where
             .map(|d| {
                 let d = d.as_index();
                 // check if the dimension is in the acceptable range
-                check!(TensorCheck::unsqueeze_dims::<{ D2 }>(d));
+                check!(TensorCheck::unsqueeze_dims(D2, d));
                 (if d < 0 {
                     neg_offset -= 1; // handle multiple negative indices (decrease dim value in reverse)
                     d + neg_offset as isize + 1
@@ -1057,7 +1054,7 @@ where
         // so we re-check here to surface a clear `TensorCheck` error instead of
         // letting the copy loop panic on an out-of-bounds `old_dims` read.
         for &dim_index in &dim_indices {
-            check!(TensorCheck::unsqueeze_dims::<{ D2 }>(dim_index as isize));
+            check!(TensorCheck::unsqueeze_dims(D2, dim_index as isize));
         }
 
         // Loop over the entries/indices of the `new_dims` array.
@@ -1364,7 +1361,7 @@ where
         let slices = slices.into_slices(&shape);
 
         // Validate slices
-        check!(TensorCheck::slice::<D>(&shape, &slices));
+        check!(TensorCheck::slice(&shape, &slices));
 
         // Calculate output shape and check for empty slices
         let mut output_dims = shape.clone();
@@ -1459,11 +1456,7 @@ where
             return self;
         }
 
-        check!(TensorCheck::slice_assign::<D>(
-            &shape,
-            &values.shape(),
-            &slices
-        ));
+        check!(TensorCheck::slice_assign(&shape, &values.shape(), &slices));
 
         Self::new(K::slice_assign(self.primitive, &slices, values.primitive))
     }
@@ -1531,7 +1524,7 @@ where
         let shape = self.shape();
         let slices = slices.into_slices(&shape);
 
-        check!(TensorCheck::slice::<D>(&shape, &slices));
+        check!(TensorCheck::slice(&shape, &slices));
 
         let slice_shape = shape.slice(&slices).unwrap();
         let value = Tensor::<1, K>::from_data([value], (&self.device(), self.dtype()));
@@ -1780,7 +1773,8 @@ where
         update: IndexingUpdateOp,
     ) -> Self {
         let dim = unwrap_dim_index(dim.try_dim_index(D), "Select Assign");
-        check!(TensorCheck::select_assign::<D>(
+        check!(TensorCheck::select_assign(
+            D,
             dim,
             &indices.shape(),
             &values.shape()
@@ -1852,7 +1846,7 @@ where
     /// // [[3.0, -2.0, 3.0], [5.0, 3.0, 6.0]]
     /// ```
     pub fn mask_fill<E: ElementConversion>(self, mask: Tensor<D, Bool>, value: E) -> Self {
-        check!(TensorCheck::Ok.binary_ops_ew_shape::<D>("Mask Fill", &self.shape(), &mask.shape()));
+        check!(TensorCheck::Ok.binary_ops_ew_shape("Mask Fill", &self.shape(), &mask.shape()));
         let value = Scalar::new(value, &self.dtype());
         Self::new(K::mask_fill(self.primitive, mask.primitive, value))
     }
@@ -1937,11 +1931,7 @@ where
     /// Otherwise, out of bounds indices could lead to unexpected results instead of panicking.
     pub fn gather(self, dim: impl AsIndex, indices: Tensor<D, Int>) -> Self {
         let dim = unwrap_dim_index(dim.try_dim_index(D), "Gather");
-        check!(TensorCheck::gather::<D>(
-            dim,
-            &self.shape(),
-            &indices.shape()
-        ));
+        check!(TensorCheck::gather(dim, &self.shape(), &indices.shape()));
 
         Self::new(K::gather(dim, self.primitive, indices.primitive))
     }
@@ -2015,7 +2005,7 @@ where
         update: IndexingUpdateOp,
     ) -> Self {
         let dim = unwrap_dim_index(dim.try_dim_index(D), "Scatter");
-        check!(TensorCheck::scatter::<D>(
+        check!(TensorCheck::scatter(
             dim,
             &self.shape(),
             &indices.shape(),
@@ -2065,7 +2055,7 @@ where
         values: Tensor<DV, K>,
         update: IndexingUpdateOp,
     ) -> Self {
-        check!(TensorCheck::scatter_nd::<D, M, DV>(
+        check!(TensorCheck::scatter_nd(
             &self.shape(),
             &indices.shape(),
             &values.shape()
@@ -2093,7 +2083,7 @@ where
         self,
         indices: Tensor<M, Int>,
     ) -> Tensor<DV, K> {
-        check!(TensorCheck::gather_nd::<D, M, DV>(&indices.shape()));
+        check!(TensorCheck::gather_nd(D, &indices.shape(), DV));
         Tensor::new(K::gather_nd(self.primitive, indices.primitive))
     }
 
@@ -2416,9 +2406,10 @@ where
         T: Into<TensorData>,
     {
         let data = data.into();
-        check!(TensorCheck::creation_ops::<D>(
+        check!(TensorCheck::creation_ops(
+            Some(D),
             "From Data",
-            data.shape().as_slice()
+            data.shape()
         ));
 
         // Use the given dtype when provided, otherwise default device dtype
@@ -2699,7 +2690,7 @@ where
     /// ```
     pub fn stack<const D2: usize>(tensors: Vec<Tensor<D, K>>, dim: impl AsIndex) -> Tensor<D2, K> {
         let dim = unwrap_dim_index(dim.try_dim_index(D + 1), "Stack");
-        check!(TensorCheck::stack::<D, K, D2>(tensors.as_slice(), dim));
+        check!(TensorCheck::stack(&tensors, dim, D2));
         let tensors = tensors.into_iter().map(|t| t.unsqueeze_dim(dim)).collect();
         Tensor::<D2, K>::cat(tensors, dim)
     }
@@ -2770,8 +2761,8 @@ where
     /// ```
     pub fn narrow(self, dim: impl AsIndex, start: usize, length: usize) -> Self {
         let dim = unwrap_dim_index(dim.try_dim_index(D), "Narrow");
-        check!(TensorCheck::narrow(&self, dim, start, length));
         let dims = self.dims();
+        check!(TensorCheck::narrow(&dims, dim, start, length));
 
         let ranges: [Range<usize>; D] = dims
             .iter()
@@ -2873,7 +2864,7 @@ where
     /// ```
     pub fn split(self, split_size: usize, dim: impl AsIndex) -> Vec<Self> {
         let dim = unwrap_dim_index(dim.try_dim_index(D), "Split");
-        check!(TensorCheck::split::<D>(&self.shape(), split_size, dim));
+        check!(TensorCheck::split(&self.shape(), split_size, dim));
         let size = self.shape()[dim];
         let mut tensors = Vec::new();
 
@@ -2918,7 +2909,7 @@ where
     /// ```
     pub fn split_with_sizes(self, split_sizes: Vec<usize>, dim: impl AsIndex) -> Vec<Self> {
         let dim = unwrap_dim_index(dim.try_dim_index(D), "Split With Sizes");
-        check!(TensorCheck::split_with_sizes::<D>(
+        check!(TensorCheck::split_with_sizes(
             &self.shape(),
             &split_sizes,
             dim
@@ -3121,7 +3112,7 @@ where
     ///
     /// Returns an error if the backend fails to read the tensor data.
     pub async fn into_scalar_async<E: Element>(self) -> Result<E, ExecutionError> {
-        check!(TensorCheck::into_scalar::<D>(&self.shape()));
+        check!(TensorCheck::into_scalar(&self.shape()));
         let data = self.into_data_async().await?;
         Ok(data
             .try_into_scalar()
@@ -3173,7 +3164,8 @@ where
     /// ```
     pub fn expand<const D2: usize, S: BroadcastArgs<D, D2>>(self, shape: S) -> Tensor<D2, K> {
         let shape = shape.into_shape(&self.shape());
-        check!(TensorCheck::expand::<D, D2>(
+        check!(TensorCheck::expand(
+            Some(D2),
             "Expand",
             &self.shape(),
             &shape,
@@ -3210,13 +3202,7 @@ where
         step: usize,
     ) -> Tensor<D2, K> {
         let dim = unwrap_dim_index(dim.try_dim_index(D), "Unfold");
-        check!(TensorCheck::unfold::<D, D2>(
-            "Unfold",
-            &self.shape(),
-            dim,
-            size,
-            step,
-        ));
+        check!(TensorCheck::unfold(D, D2));
         Tensor::<D2, K>::new(K::unfold(self.primitive, dim, size, step))
     }
 }
@@ -3420,7 +3406,7 @@ impl<I: AsIndex> MovedimArgs for Vec<I> {
             .into_iter()
             .map(|dim| unwrap_dim_index(dim.try_dim_index(D), "Movedim"))
             .collect::<Vec<usize>>();
-        check!(TensorCheck::movedim_args_vec::<D>(&set));
+        check!(TensorCheck::movedim_args_vec(D, &set));
 
         set
     }
@@ -3490,7 +3476,7 @@ impl<const D2: usize, I: AsIndex> ReshapeArgs<D2> for ZeroDimPlaceholders<I, D2>
 
 impl<const D2: usize> ReshapeArgs<D2> for Shape {
     fn into_shape<const D: usize>(self, source: Shape) -> Shape {
-        check!(TensorCheck::reshape::<D2>(&source, &self));
+        check!(TensorCheck::reshape(Some(D2), &source, &self));
         self
     }
 }
