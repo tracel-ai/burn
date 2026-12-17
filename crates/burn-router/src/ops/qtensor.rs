@@ -7,7 +7,7 @@ use burn_backend::{
 };
 use burn_ir::{
     DequantizeOpIr, FloatOperationIr, MatmulOpIr, OperationIr, OperationOutput,
-    QuantizationParametersIr, QuantizeOpIr,
+    QuantizationParametersIr, QuantizeOpIr, QuantizeParamsIr,
 };
 
 use crate::{BackendRouter, RouterChannel, RouterClient, RouterTensor};
@@ -28,9 +28,12 @@ impl<R: RouterChannel> QTensorOps<Self> for BackendRouter<R> {
             scales: qparams.scales.into_ir(),
             coarser: qparams.coarser.map(RouterTensor::into_ir),
         };
-        let desc = QuantizeOpIr::create(tensor.into_ir(), qparams, *scheme, || {
-            client.create_empty_handle()
-        });
+        let desc = QuantizeOpIr::create(
+            tensor.into_ir(),
+            QuantizeParamsIr::Explicit(qparams),
+            *scheme,
+            || client.create_empty_handle(),
+        );
 
         client
             .register(OperationIr::Float(

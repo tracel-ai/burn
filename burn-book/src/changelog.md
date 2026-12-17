@@ -477,6 +477,9 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
   block axis. CubeCL can fuse F32 optimizer updates with calibration and packing of Q8S or Q8F
   moments, avoiding full-size floating-point moment buffers. This applies to aligned last-axis
   blocks and small tensors with a single level of F32 scales.
+  **IR migration.** Set `QuantizeOpIr.qparams` to `QuantizeParamsIr::Dynamic` for dynamic
+  quantization or wrap supplied scales in `QuantizeParamsIr::Explicit`. Upgrade Burn Remote
+  clients and servers together to protocol 22.
 
 - CubeCL generates `arange` and `arange_step` by index and can fuse them with elementwise
   operations. Both reject emitted values outside the output dtype before dispatch.

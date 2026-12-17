@@ -206,7 +206,7 @@ pub enum FloatOperationIr {
     IsNan(UnaryOpIr),
     /// Operation corresponding to [is_nan](burn_backend::ops::FloatTensorOps::float_is_inf).
     IsInf(UnaryOpIr),
-    /// Operation corresponding to [quantize](burn_backend::ops::QTensorOps::quantize).
+    /// Quantization with supplied scales or scales computed dynamically from the input.
     Quantize(QuantizeOpIr),
     /// Operation corresponding to [dequantize](burn_backend::ops::QTensorOps::dequantize).
     Dequantize(DequantizeOpIr),
@@ -1608,13 +1608,46 @@ pub struct QuantizationParametersIr {
     pub coarser: Option<TensorIr>,
 }
 
+/// Source of the scales used by a quantization operation.
+#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)] // Keep explicit scales inline when cloning an OperationIr.
+pub enum QuantizeParamsIr {
+    /// Compute scales from the input according to the scheme at execution time.
+    Dynamic,
+    /// Use the supplied scale tensors as-is.
+    Explicit(QuantizationParametersIr),
+}
+
 #[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
 #[allow(missing_docs)]
 pub struct QuantizeOpIr {
     pub tensor: TensorIr,
-    pub qparams: QuantizationParametersIr,
+    pub qparams: QuantizeParamsIr,
     pub scheme: QuantScheme,
     pub out: TensorIr,
+}
+
+impl QuantizeOpIr {
+    /// The value to quantize, followed by any explicit scale tensors in level order.
+    pub fn inputs(&self) -> impl Iterator<Item = &TensorIr> {
+        let (scales, coarser) = match &self.qparams {
+            QuantizeParamsIr::Dynamic => (None, None),
+            QuantizeParamsIr::Explicit(params) => (Some(&params.scales), params.coarser.as_ref()),
+        };
+        core::iter::once(&self.tensor).chain(scales).chain(coarser)
+    }
+
+    fn inputs_mut(&mut self) -> impl Iterator<Item = &mut TensorIr> {
+        let (scales, coarser) = match &mut self.qparams {
+            QuantizeParamsIr::Dynamic => (None, None),
+            QuantizeParamsIr::Explicit(params) => {
+                (Some(&mut params.scales), params.coarser.as_mut())
+            }
+        };
+        core::iter::once(&mut self.tensor)
+            .chain(scales)
+            .chain(coarser)
+    }
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
@@ -3465,11 +3498,7 @@ impl FloatOperationIr {
             FloatOperationIr::Ceil(repr) => Box::new([&repr.input].into_iter()),
             FloatOperationIr::Trunc(repr) => Box::new([&repr.input].into_iter()),
             FloatOperationIr::IntoInt(repr) => Box::new([&repr.input].into_iter()),
-            FloatOperationIr::Quantize(repr) => Box::new(
-                [&repr.tensor, &repr.qparams.scales]
-                    .into_iter()
-                    .chain(repr.qparams.coarser.iter()),
-            ),
+            FloatOperationIr::Quantize(repr) => Box::new(repr.inputs()),
             FloatOperationIr::Dequantize(repr) => Box::new([&repr.input].into_iter()),
             FloatOperationIr::IsNan(repr) => Box::new([&repr.input].into_iter()),
             FloatOperationIr::IsInf(repr) => Box::new([&repr.input].into_iter()),
@@ -3594,10 +3623,8 @@ impl FloatOperationIr {
                 repr.input.mark_read_only(nodes, &mut output);
             }
             FloatOperationIr::Quantize(repr) => {
-                repr.tensor.mark_read_only(nodes, &mut output);
-                repr.qparams.scales.mark_read_only(nodes, &mut output);
-                if let Some(coarser) = &mut repr.qparams.coarser {
-                    coarser.mark_read_only(nodes, &mut output);
+                for input in repr.inputs_mut() {
+                    input.mark_read_only(nodes, &mut output);
                 }
             }
             FloatOperationIr::Dequantize(repr) => {
@@ -3731,10 +3758,8 @@ impl FloatOperationIr {
                 v.visit_tensor_mut(&mut repr.out);
             }
             FloatOperationIr::Quantize(repr) => {
-                v.visit_tensor_mut(&mut repr.tensor);
-                v.visit_tensor_mut(&mut repr.qparams.scales);
-                if let Some(coarser) = &mut repr.qparams.coarser {
-                    v.visit_tensor_mut(coarser);
+                for input in repr.inputs_mut() {
+                    v.visit_tensor_mut(input);
                 }
                 v.visit_tensor_mut(&mut repr.out);
             }

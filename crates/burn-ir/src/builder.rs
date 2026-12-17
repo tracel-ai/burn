@@ -1474,7 +1474,7 @@ impl_ir_create!(
 impl_ir_create!(
     QuantizeOpIr {
         tensor: TensorIr,
-        qparams: QuantizationParametersIr,
+        qparams: QuantizeParamsIr,
         scheme: QuantScheme
     },
     shape = tensor.shape.clone(),

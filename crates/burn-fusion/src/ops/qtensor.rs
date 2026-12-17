@@ -10,7 +10,7 @@ use burn_backend::{
 use burn_ir::{
     BaseOperationIr, DequantizeOpIr, FlipOpIr, FloatOperationIr, GatherOpIr, HandleContainer,
     MatmulOpIr, OperationIr, OperationOutput, PermuteOpIr, QuantizationParametersIr, QuantizeOpIr,
-    SelectOpIr, ShapeOpIr, SliceOpIr, SwapDimsOpIr,
+    QuantizeParamsIr, SelectOpIr, ShapeOpIr, SliceOpIr, SwapDimsOpIr,
 };
 
 use crate::{
@@ -50,16 +50,14 @@ impl<B: FusionBackend> QTensorOps<Self> for Fusion<B> {
                 handles: &mut HandleContainer<B::Handle>,
             ) -> Result<(), ExecutionError> {
                 let tensor = handles.get_float_tensor::<B>(&self.desc.tensor);
-                let scales = handles.get_float_tensor::<B>(&self.desc.qparams.scales);
-                let coarser = self
-                    .desc
-                    .qparams
-                    .coarser
-                    .as_ref()
-                    .map(|coarser| handles.get_float_tensor::<B>(coarser));
-
-                let qparams = QuantizationParametersPrimitive { scales, coarser };
-                let output = B::quantize(tensor, &self.desc.scheme, qparams);
+                let output = match &self.desc.qparams {
+                    QuantizeParamsIr::Dynamic => B::quantize_dynamic(tensor, &self.desc.scheme),
+                    QuantizeParamsIr::Explicit(params) => B::quantize(
+                        tensor,
+                        &self.desc.scheme,
+                        handles.get_quantization_parameters::<B>(params),
+                    ),
+                };
                 handles.register_quantized_tensor::<B>(&self.desc.out.id, output);
 
                 Ok(())
@@ -73,9 +71,12 @@ impl<B: FusionBackend> QTensorOps<Self> for Fusion<B> {
             scales: qparams.scales.into_ir(),
             coarser: qparams.coarser.map(|coarser| coarser.into_ir()),
         };
-        let desc = QuantizeOpIr::create(tensor.into_ir(), qparams, *scheme, || {
-            client.create_empty_handle()
-        });
+        let desc = QuantizeOpIr::create(
+            tensor.into_ir(),
+            QuantizeParamsIr::Explicit(qparams),
+            *scheme,
+            || client.create_empty_handle(),
+        );
 
         client
             .register(

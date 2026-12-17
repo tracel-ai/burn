@@ -77,12 +77,15 @@ impl QuantizeFuser {
         use NumericOperationIr::{DivScalar, MaxAbs, MaxAbsDim, MulScalar};
         use OperationIr::{BaseFloat, NumericFloat};
 
+        let burn_ir::QuantizeParamsIr::Explicit(qparams) = &op.qparams else {
+            return None;
+        };
         let scheme = op.scheme;
         if !matches!(scheme.store, QuantStore::PackedU32(0) | QuantStore::Native)
             || !matches!(scheme.value, QuantValue::Q8S | QuantValue::Q8F)
             || scheme.levels().count() != 1
             || inner_level(&scheme).dtype != ScaleDtype::F32
-            || op.qparams.coarser.is_some()
+            || qparams.coarser.is_some()
             || op.tensor.dtype != DType::F32
             || op.tensor.status != TensorStatus::ReadWrite
         {
@@ -105,7 +108,7 @@ impl QuantizeFuser {
         let consumes = |input: &TensorIr, output: &TensorIr| {
             input.id == output.id && input.status == TensorStatus::ReadWrite
         };
-        if !consumes(&op.qparams.scales, &div.out) || !consumes(&div.lhs, &mul.out) {
+        if !consumes(&qparams.scales, &div.out) || !consumes(&div.lhs, &mul.out) {
             return None;
         }
         let reduction = match range {

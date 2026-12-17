@@ -25,7 +25,7 @@ use burn_backend::{
 use burn_ir::{
     ActivationOperationIr, BaseOperationIr, BoolOperationIr, FloatOperationIr, HandleContainer,
     HandleKind, IntOperationIr, IrBackend, ModuleOperationIr, NumericOperationIr, OperationIr,
-    TensorError, TensorId, TensorIr, TensorStatus,
+    QuantizeParamsIr, TensorError, TensorId, TensorIr, TensorStatus,
 };
 use burn_std::{DeviceSettings, future::DynFut};
 use portable_atomic::{AtomicU64, Ordering};
@@ -1570,9 +1570,14 @@ impl<B: IrBackend> TensorInterpreter<B> {
                 }
                 FloatOperationIr::Quantize(desc) => {
                     let tensor = handles.get_float_tensor::<B>(&desc.tensor);
-                    let qparams = handles.get_quantization_parameters::<B>(&desc.qparams);
-
-                    let output = B::quantize(tensor, &desc.scheme, qparams);
+                    let output = match &desc.qparams {
+                        QuantizeParamsIr::Dynamic => B::quantize_dynamic(tensor, &desc.scheme),
+                        QuantizeParamsIr::Explicit(params) => B::quantize(
+                            tensor,
+                            &desc.scheme,
+                            handles.get_quantization_parameters::<B>(params),
+                        ),
+                    };
                     handles.register_quantized_tensor::<B>(&desc.out.id, output);
                 }
                 FloatOperationIr::Dequantize(desc) => {
