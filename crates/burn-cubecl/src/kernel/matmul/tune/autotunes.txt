@@ -1,24 +1,24 @@
 # m2-pro
-few-rows: 87 candidates, checksum c1320c003c7a9025e5bdfe4c0642dc95
-many-rows: 464 candidates, checksum da19f8ebbee3b16f552bb3c25ac84387
+few-rows: 103 candidates, checksum 67236d4889098a588b025b682348e22a
+many-rows: 483 candidates, checksum 488bb03067903a3eadd5e9dbabf904c2
 block-scaled: 3 candidates, checksum 9a4110b46f9bef3d73428ad067cf07d3
-few-rows-block-scaled: 88 candidates, checksum 91cf146e2f4ec0e1501964c3e745ab3b
+few-rows-block-scaled: 104 candidates, checksum 618a0b1994cbe965b6343715d601a226
 
 # h100
-few-rows: 87 candidates, checksum c1320c003c7a9025e5bdfe4c0642dc95
-many-rows: 478 candidates, checksum 71e163cc3f61ce7b0560e00ad970da6e
+few-rows: 103 candidates, checksum 67236d4889098a588b025b682348e22a
+many-rows: 497 candidates, checksum a7f689379d83b4a1cda13e0bd08fea84
 block-scaled: 3 candidates, checksum 9a4110b46f9bef3d73428ad067cf07d3
-few-rows-block-scaled: 88 candidates, checksum 91cf146e2f4ec0e1501964c3e745ab3b
+few-rows-block-scaled: 104 candidates, checksum 618a0b1994cbe965b6343715d601a226
 
 # h100 with nvfp4
-few-rows: 87 candidates, checksum c1320c003c7a9025e5bdfe4c0642dc95
-many-rows: 478 candidates, checksum 71e163cc3f61ce7b0560e00ad970da6e
+few-rows: 103 candidates, checksum 67236d4889098a588b025b682348e22a
+many-rows: 497 candidates, checksum a7f689379d83b4a1cda13e0bd08fea84
 block-scaled: 21 candidates, checksum 3886c344f905d3d6f5ed1f6c3eb6a48b
-few-rows-block-scaled: 106 candidates, checksum 58f06ead87103e5920c795b27172b5d1
+few-rows-block-scaled: 122 candidates, checksum 65fcc1f5cc2b16073eea0332ddfe1771
 
 # wgpu without subgroups
-few-rows: 94 candidates, checksum bab763e43d3236915ed3e1ab88c7018b
-many-rows: 250 candidates, checksum 4ef44215cf07ab611007983d9f46c7ed
+few-rows: 110 candidates, checksum d81c6d10a3708835abfecda553b8846e
+many-rows: 266 candidates, checksum 5d9cb9f2bb7c6ff6b654ca6d1a28158b
 block-scaled: 3 candidates, checksum 9a4110b46f9bef3d73428ad067cf07d3
-few-rows-block-scaled: 95 candidates, checksum f6caaab4bff353ea5e684cda282d480c
+few-rows-block-scaled: 111 candidates, checksum c769c7349731678e639e4dd4b6537682
 
