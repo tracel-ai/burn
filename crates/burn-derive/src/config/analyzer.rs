@@ -26,6 +26,13 @@ impl ConfigAnalyzerFactory {
     }
 
     pub fn create_analyzer(&self, item: &syn::DeriveInput) -> syn::Result<Box<dyn ConfigAnalyzer>> {
+        if !item.generics.params.is_empty() {
+            return Err(syn::Error::new_spanned(
+                &item.generics,
+                "`Config` cannot be derived for types with generic parameters",
+            ));
+        }
+
         let name = item.ident.clone();
         let config_type = parse_asm(item);
 
@@ -144,6 +151,27 @@ mod tests {
                 panic!("expected invalid attributes to be rejected");
             };
             assert!(error.to_string().contains(message), "{error}");
+        }
+    }
+
+    #[test]
+    fn rejects_generic_parameters() {
+        for item in [
+            syn::parse_quote! {
+                struct GenericConfig<T> {
+                    value: T,
+                }
+            },
+            syn::parse_quote! {
+                enum GenericConfig<T> {
+                    Value(T),
+                }
+            },
+        ] {
+            let Err(error) = ConfigAnalyzerFactory::new().create_analyzer(&item) else {
+                panic!("expected generic parameters to be rejected");
+            };
+            assert!(error.to_string().contains("generic parameters"), "{error}");
         }
     }
 }

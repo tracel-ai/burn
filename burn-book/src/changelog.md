@@ -1258,6 +1258,8 @@ version 14).
   are unchanged.
 - A derived `Config`'s `new` initializes each field it takes as is with field shorthand, so
   clippy's `redundant_field_names` no longer warns on every config a crate derives.
+- Deriving `Config` on a type with generic parameters reports a clear error instead of failing in
+  the generated code.
 
 #### Convolution
 
