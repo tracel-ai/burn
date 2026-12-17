@@ -1,5 +1,5 @@
 #[cfg(feature = "autotune")]
-use super::{autotune_reduce_dims_plan, launch_tuned};
+use super::{ReduceTuneInputs, autotune_reduce_dims_plan, launch_tuned};
 use crate::CubeDevice;
 use crate::ops::permute;
 use crate::{
@@ -15,7 +15,7 @@ use cubecl::prelude::InputScalar;
 use cubecl::std::tensor::TensorHandle;
 use cubek::reduce::{
     Reduce, ReduceElements, ReduceError, ReduceKernel, ReduceOperation, ReduceOutputMode,
-    ReduceStrategy, ReduceTensors, ReduceWorkspace,
+    ReduceStrategy, ReduceTensors, ReduceWorkspace, ReduceWorkspaceBytes,
 };
 
 /// The value a reduction over zero elements must produce, or `None` if there is none.
@@ -466,9 +466,9 @@ pub fn reduce_dim(
     if config.carrier().carries_indices() {
         check_indexed_axis_len(axis_length);
     }
-    let workspace = reduce_workspace(
+    let workspace = ReduceWorkspace::bytes_for(
         &client,
-        &input,
+        input.meta.shape(),
         dim,
         config,
         elements,
@@ -482,7 +482,7 @@ pub fn reduce_dim(
         config,
         elements,
     )?;
-    launch_reduce(strategy, &device, tensors.with_workspace(workspace)).map(|_| output)
+    launch_reduce(strategy, &device, tensors, workspace).map(|_| output)
 }
 
 /// Reduce the given `axis` of `input`, returning the values **and** their indices from a
@@ -559,9 +559,9 @@ pub fn reduce_dim_with_indices(
 
     let device = input.device.clone();
     check_indexed_axis_len(input.meta.shape[dim]);
-    let workspace = reduce_workspace(
+    let workspace = ReduceWorkspace::bytes_for(
         &client,
-        &input,
+        input.meta.shape(),
         dim,
         config,
         elements,
@@ -577,29 +577,12 @@ pub fn reduce_dim_with_indices(
         elements,
         dtype_to_elem_type(indices_dtype),
     )?;
-    launch_reduce(strategy, &device, tensors.with_workspace(workspace)).map(|_| (values, indices))
+    launch_reduce(strategy, &device, tensors, workspace).map(|_| (values, indices))
 }
 
-/// The scratch cubek's reductions that split a row across cubes take for reducing `dim` of
-/// `input` by `config` in `elements`, written as `output_mode` says: cubek
-/// allocates none, so its caller does, sized for whichever kernel the strategy picks, its arrival
-/// counters zero.
-fn reduce_workspace(
-    client: &Client,
-    input: &CubeTensor,
-    dim: usize,
-    config: ReduceOperation,
-    elements: ReduceElements,
-    output_mode: ReduceOutputMode,
-) -> ReduceWorkspace {
-    let bytes = ReduceWorkspace::bytes_for(
-        client,
-        input.meta.shape(),
-        dim,
-        config,
-        elements,
-        output_mode,
-    );
+/// The scratch of `bytes` cubek's reductions that split a row across cubes take: cubek allocates
+/// none, so its caller does, its arrival counters zeroed by a launch of their own.
+pub(crate) fn reduce_workspace(client: &Client, bytes: ReduceWorkspaceBytes) -> ReduceWorkspace {
     // A runtime may refuse an empty allocation: every buffer holds at least one counter.
     let at_least_one = |bytes: u64| (bytes as usize).max(size_of::<u32>());
     let counters = at_least_one(bytes.arrivals_bytes) / size_of::<u32>();
@@ -665,15 +648,18 @@ fn launch_reduce(
     strategy: KernelReduceStrategy,
     #[cfg_attr(not(feature = "autotune"), allow(unused_variables))] device: &CubeDevice,
     tensors: ReduceTensors,
+    workspace: ReduceWorkspaceBytes,
 ) -> Result<(), ReduceError> {
+    let reduce = |strategy, tensors: ReduceTensors| {
+        let workspace = reduce_workspace(tensors.client(), workspace);
+        Reduce::new(strategy).launch(tensors.with_workspace(workspace))
+    };
     match strategy {
-        KernelReduceStrategy::Unspecified => Reduce::new(ReduceStrategy::Heuristic).launch(tensors),
-        KernelReduceStrategy::Specific(kernel) => {
-            Reduce::new(ReduceStrategy::Specific(kernel)).launch(tensors)
-        }
+        KernelReduceStrategy::Unspecified => reduce(ReduceStrategy::Heuristic, tensors),
+        KernelReduceStrategy::Specific(kernel) => reduce(ReduceStrategy::Specific(kernel), tensors),
         #[cfg(feature = "autotune")]
         KernelReduceStrategy::Autotune => {
-            launch_tuned(tensors, device);
+            launch_tuned(ReduceTuneInputs { tensors, workspace }, device);
             Ok(())
         }
     }
