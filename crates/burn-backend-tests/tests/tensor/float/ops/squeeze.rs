@@ -268,3 +268,10 @@ fn squeeze_dims_all_singleton_not_supported() {
     let tensor = TestTensor::<3>::ones(Shape::new([1, 1, 1]), &Default::default());
     let _ = tensor.squeeze_dims::<0>(&[0, 1, 2]);
 }
+
+#[test]
+#[should_panic(expected = "Resulting dimensions 2 do not match the required D2 size 1")]
+fn squeeze_dim_checks_actual_output_rank() {
+    let x = TestTensor::<3>::ones([2, 1, 4], &Default::default());
+    let _ = x.squeeze_dim::<1>(1);
+}

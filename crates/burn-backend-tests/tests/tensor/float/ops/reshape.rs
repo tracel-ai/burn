@@ -146,3 +146,17 @@ fn neg_value() {
     let tensor = TestTensor::<1>::zeros([3], &Default::default());
     let _ = tensor.reshape([-2, -1]);
 }
+
+#[test]
+#[should_panic(expected = "Element count overflows usize")]
+fn reshape_rejects_wrapped_element_count() {
+    let x = TestTensor::<1>::ones([2], &Default::default());
+    let _: TestTensor<2> = x.reshape(Shape::new([usize::MAX / 2 + 2, 2]));
+}
+
+#[test]
+#[should_panic(expected = "Element count overflows usize")]
+fn reshape_rejects_overflow_before_inference() {
+    let x = TestTensor::<1>::ones([2], &Default::default());
+    let _ = x.reshape([isize::MAX, 3, -1]);
+}

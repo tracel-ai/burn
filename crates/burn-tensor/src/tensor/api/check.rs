@@ -280,50 +280,38 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn flatten<const D1: usize, const D2: usize>(
+    pub(crate) fn flatten(
+        input_rank: usize,
+        output_rank: usize,
         start_dim: usize,
         end_dim: usize,
     ) -> Self {
-        let mut check = Self::Ok;
-
         if start_dim > end_dim {
-            check = check.register(
+            return Self::Ok.register(
                 "Flatten",
                 TensorError::new(format!(
                     "The start dim ({start_dim}) must be smaller than or equal to the end dim ({end_dim})"
                 )),
             );
         }
-
-        if D2 > D1 {
-            check = check.register(
+        if end_dim >= input_rank {
+            return Self::Ok.register(
                 "Flatten",
                 TensorError::new(format!(
-                    "Result dim ({D2}) must be smaller than or equal to ({D1})"
+                    "The end dim ({end_dim}) must be smaller than the tensor dim ({input_rank})"
                 )),
             );
         }
-
-        if D1 < end_dim + 1 {
-            check = check.register(
+        let expected = input_rank - (end_dim - start_dim);
+        if output_rank != expected {
+            return Self::Ok.register(
                 "Flatten",
                 TensorError::new(format!(
-                    "The end dim ({end_dim}) must be smaller than the tensor dim ({D1})"
+                    "Flattening axes {start_dim}..={end_dim} of a rank-{input_rank} tensor requires output rank {expected}, got {output_rank}."
                 )),
             );
         }
-
-        if (D2 as i32) < (D1 as i32 - (end_dim as i32 - start_dim as i32)) {
-            check = check.register(
-                "Flatten",
-                TensorError::new(format!(
-                    "The destination dimension ({D2}) must be large enough to accommodate the \
-                     flattening operation."
-                )),
-            );
-        }
-
-        check
+        Self::Ok
     }
 
     pub(crate) fn tri<const D: usize>() -> Self {
@@ -373,7 +361,7 @@ impl TensorCheck {
                     .details(format!("Current shape: {source}, target dimensions: {args:?}. Specify all dimensions explicitly.")),
             );
         }
-        if !source.num_elements().is_multiple_of(known_size) {
+        if !reshape_size(source).is_multiple_of(known_size) {
             return Self::Ok.register(
                 "Reshape",
                 TensorError::new("Cannot infer a valid target shape.").details(format!(
@@ -401,7 +389,7 @@ impl TensorCheck {
     pub(crate) fn reshape<const D2: usize>(source: &Shape, target: &Shape) -> Self {
         let mut check = Self::Ok;
 
-        if source.num_elements() != target.num_elements() {
+        if reshape_size(source) != reshape_size(target) {
             check = check.register(
                 "Reshape",
                 TensorError::new(format!(
@@ -422,24 +410,21 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn squeeze<const D2: usize>(dim: usize, tensor_dims: &[usize]) -> Self {
+    pub(crate) fn squeeze(dim: usize, tensor_dims: &[usize]) -> Self {
         let mut check = Self::Ok;
-        // This should actually be to check that the dimension to squeeze
-        // has a size of 1
+        if dim >= tensor_dims.len() {
+            return check.register(
+                "Squeeze",
+                TensorError::new(format!(
+                    "Dimension index {dim} is out of bounds for tensor dimensions {tensor_dims:?}."
+                )),
+            );
+        }
         if tensor_dims[dim] != 1 {
             check = check.register(
                 "Squeeze",
                 TensorError::new(format!(
-                    "Can't squeeze dimension {dim} because its size is not 1",
-                )),
-            );
-        }
-
-        if dim >= tensor_dims.len() {
-            check = check.register(
-                "Squeeze",
-                TensorError::new(format!(
-                    "Dimension index {dim} is out of bounds for tensor dimensions {tensor_dims:?}.",
+                    "Can't squeeze dimension {dim} because its size is not 1 (shape {tensor_dims:?})"
                 )),
             );
         }
@@ -1124,7 +1109,7 @@ impl TensorCheck {
 
         let expected_dv = M - 1 + D - k;
         if DV != expected_dv {
-            check = check.register(
+            return check.register(
                 ops,
                 TensorError::new(format!(
                     "Values rank DV={DV} does not match expected M-1+D-K = {expected_dv}"
@@ -2038,6 +2023,18 @@ pub(crate) mod macros {
     pub(crate) use check;
 }
 
+/// Counts concrete dimensions before reshaping or inferring a missing dimension.
+#[track_caller]
+pub(crate) fn reshape_size(dims: &[usize]) -> usize {
+    unwrap_checked(
+        dims.iter()
+            .copied()
+            .try_fold(1usize, usize::checked_mul)
+            .ok_or_else(|| format!("Element count overflows usize for shape {dims:?}.")),
+        "Reshape",
+    )
+}
+
 #[track_caller]
 pub(crate) fn unwrap_dim_index<E: core::fmt::Display>(result: Result<usize, E>, op: &str) -> usize {
     unwrap_checked(result, op)
@@ -2091,6 +2088,16 @@ mod tests {
             "Test",
             &Shape::new([3, 5]),
             &Shape::new([1, 5])
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "Values rank DV=1")]
+    fn scatter_nd_checks_values_rank_before_indexing_batch_axes() {
+        check!(TensorCheck::scatter_nd::<1, 3, 1>(
+            &Shape::new([3]),
+            &Shape::new([2, 3, 1]),
+            &Shape::new([2])
         ));
     }
 

@@ -1,5 +1,5 @@
 #![allow(clippy::single_range_in_vec_init)]
-use crate::check::unwrap_dim_index;
+use crate::check::{reshape_size, unwrap_dim_index};
 use crate::kind::Basic;
 use crate::ops::BridgeTensor;
 
@@ -417,6 +417,7 @@ where
     /// - If the shape array contains a dimension below `-1`.
     /// - If `-1` cannot be inferred uniquely, including when another resolved dimension is zero.
     /// - If a `0` in [`ZeroDimPlaceholders`] has no corresponding input dimension to copy.
+    /// - If the product of the known dimensions overflows `usize`.
     /// - If the resolved shape does not have the same number of elements as the original shape.
     /// - If a given [`Shape`] does not have `D2` dimensions.
     ///
@@ -733,6 +734,10 @@ where
     ///
     /// A new `Tensor<D2, K>` instance with the specified range of dimensions flattened.
     ///
+    /// # Panics
+    ///
+    /// Panics if the range is invalid or `D2` differs from the flattened rank.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -755,7 +760,7 @@ where
     ) -> Tensor<D2, K> {
         let start_dim = unwrap_dim_index(start_dim.try_dim_index(D), "Flatten");
         let end_dim = unwrap_dim_index(end_dim.try_dim_index(D), "Flatten");
-        check!(TensorCheck::flatten::<D, D2>(start_dim, end_dim));
+        check!(TensorCheck::flatten(D, D2, start_dim, end_dim));
         let new_shape = self.shape().flatten_dims(start_dim, end_dim);
 
         Tensor::new(K::reshape(self.primitive, new_shape))
@@ -814,7 +819,8 @@ where
     ///
     /// # Panics
     ///
-    /// If the size in the squeezed dimension is not 1.
+    /// Panics if the axis is invalid, its size differs from 1, or `D2` differs from
+    /// the resulting positive rank.
     ///
     /// # Returns
     ///
@@ -839,37 +845,21 @@ where
     /// println!("{squeezed}");
     /// ```
     pub fn squeeze_dim<const D2: usize>(self, dim: impl AsIndex) -> Tensor<D2, K> {
-        let dim = unwrap_dim_index(dim.try_dim_index(D), "Squeeze");
-        check!(TensorCheck::squeeze::<D2>(dim, &self.shape()));
-
-        let current_dims = self.shape();
-        let mut new_dims: [usize; D2] = [0; D2];
-
-        new_dims[..dim].copy_from_slice(&current_dims[..dim]);
-        new_dims[dim..].copy_from_slice(&current_dims[dim + 1..]);
-
-        check!(TensorCheck::squeeze_dims_len::<D2>(new_dims.len()));
-        Tensor::new(K::reshape(self.primitive, new_dims.into()))
+        let mut shape = self.shape();
+        let dim = unwrap_dim_index(dim.try_dim_index(shape.len()), "Squeeze");
+        check!(TensorCheck::squeeze(dim, &shape));
+        shape.remove(dim);
+        check!(TensorCheck::squeeze_dims_len::<D2>(shape.len()));
+        Tensor::new(K::reshape(self.primitive, shape))
     }
 
-    /// Removes specified dimensions of size 1 from a tensor's shape. This function takes a tensor and
-    /// an array of dimensions (`dims`) to be squeezed. If `dims` is provided, only the dimensions
-    /// specified in this array will be removed. Each dimension in `dims` should correspond to a size of 1
-    /// in the tensor; otherwise, the dimension will not be squeezed. If `dims` is empty, all single-dimensional entries
-    /// in the tensor will be removed. If entries in `dims` are negative, then dimensions will be counted
-    /// from the back.
+    /// Removes the selected singleton dimensions. An empty list selects all singleton
+    /// dimensions. Negative indices count from the end of the original shape.
     ///
-    /// # Arguments
+    /// # Panics
     ///
-    /// - `dims`: The dimension(s) to be squeezed.
-    ///
-    /// # Type Parameters
-    ///
-    ///  - `D2`: The resulting number of dimensions in the squeezed tensor.
-    ///
-    /// # Returns
-    ///
-    /// A new `Tensor<D2, K>` instance with the specified dimensions removed.
+    /// Panics if an axis is invalid, a selected dimension has size other than one,
+    /// or the resulting rank is zero or differs from `D2`.
     ///
     /// # Example
     ///
@@ -919,7 +909,7 @@ where
         for (index, &dim_size) in current_dims.iter().enumerate() {
             // Exclude the dimension if it's explicitly marked for squeezing
             if dim_indices.contains(&index) {
-                check!(TensorCheck::squeeze::<D2>(index, &current_dims));
+                check!(TensorCheck::squeeze(index, &current_dims));
                 continue;
             }
             new_dims.push(dim_size);
@@ -3467,9 +3457,9 @@ impl<const D2: usize, I: AsIndex> ReshapeArgs<D2> for [I; D2] {
 
         let mut dims = args.map(|dim| if dim == -1 { 1 } else { dim as usize });
         if let Some(index) = args.iter().position(|&dim| dim == -1) {
-            let known_size = dims.iter().product();
+            let known_size = reshape_size(&dims);
             check!(TensorCheck::reshape_infer(&source, &args, known_size));
-            dims[index] = source.num_elements() / known_size;
+            dims[index] = reshape_size(&source) / known_size;
         }
 
         ReshapeArgs::<D2>::into_shape::<D>(Shape::new(dims), source)
