@@ -1122,6 +1122,9 @@ own a random generator.
 
 #### Tensor reshaping
 
+- Reject overflowing element counts in `reshape` and incorrect output ranks in `flatten` and
+  `squeeze_dim`. Report invalid ranks in `scatter_nd` before indexing shapes.
+
 - **Breaking:** `Tensor::reshape` now treats zeros in arrays as literal zero-length dimensions,
   matching concrete `Shape` arguments. Arrays still support `-1` inference. To preserve dimension
   copying, wrap the array in `ZeroDimPlaceholders`:
