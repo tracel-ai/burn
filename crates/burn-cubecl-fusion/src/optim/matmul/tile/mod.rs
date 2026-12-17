@@ -36,6 +36,7 @@ use cubek::matmul::kernels::{
 use cubek::microkernel::matmul::{MatmulDestination, MatmulRowsKind};
 use cubek::std::{
     Hardware,
+    config::MatmulConfig,
     matmul_dimensions::{K, M, N},
 };
 use operand::TraceOperand;
@@ -146,7 +147,7 @@ fn unfused_key(
         None,
         0,
         MatmulDestination::Buffer,
-        MatmulReading::AsStored,
+        MatmulReading::from_config(MatmulConfig::get(), [(lhs.1, lhs.2), (rhs.1, rhs.2)]),
         Matmul::supports_workspace(hw),
         None,
     )
@@ -187,8 +188,13 @@ fn execute_fused(
     let rhs = TraceOperand::new(context, &op.rhs)
         .stored(&hw, [K, N])
         .map_err(TraceError::RunnerError)?;
+    let reading = MatmulReading::from_config(
+        MatmulConfig::get(),
+        [&lhs, &rhs].map(|input| (input.kind(), input.logical_elem())),
+    );
     let mut tensors = MatmulTensors::sink(&info.client, lhs, rhs, MatmulRowsKind::Tiled)
-        .map_err(|why| TraceError::RunnerError(TileFusedMatmulError::Routine(why)))?;
+        .map_err(|why| TraceError::RunnerError(TileFusedMatmulError::Routine(why)))?
+        .with_reading(reading);
     if let Some(workspace) =
         MatmulWorkspace::allocate_for_setting(&info.client, &hw, &tensors.problem(), settings)
     {

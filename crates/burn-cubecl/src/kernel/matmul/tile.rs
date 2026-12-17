@@ -21,13 +21,15 @@ use cubek::matmul::{
     Matmul, MatmulStrategy as CubekMatmulStrategy,
     definition::MatmulSetupError,
     kernels::{
-        MatmulKey, MatmulRace, MatmulWorkspace, NO_FRAMEWORK_DEQUANTIZE, TensorDequantizer,
+        MatmulKey, MatmulRace, MatmulReading, MatmulWorkspace, NO_FRAMEWORK_DEQUANTIZE,
+        TensorDequantizer,
         tensor::{PlainTensor, StoredRead, StoredTensor},
     },
 };
 use cubek::microkernel::matmul::MatmulOperand;
 use cubek::std::{
     Hardware,
+    config::MatmulConfig,
     matmul_dimensions::{K, M, N},
 };
 use std::sync::Arc;
@@ -111,7 +113,7 @@ pub(crate) fn launch(
             } else {
                 // One or both operands use a quantized scheme no tiled kernel streams directly:
                 // dequantize them via Burn and run the float matmul through cubek's heuristic.
-                let mut op = Matmul::new(CubekMatmulStrategy::Heuristic);
+                let mut op = Matmul::new(CubekMatmulStrategy::Heuristic).with_reading(key.reading);
                 if let Some(bytes) = Matmul::workspace_bytes(&hw, &key) {
                     op = op.with_workspace(MatmulWorkspace::allocate(&client, bytes));
                 }
@@ -127,7 +129,11 @@ pub(crate) fn launch(
         }
         MatmulStrategy::Cube => {
             let out_plain = PlainTensor::from_handle(out_handle);
-            let mut op = Matmul::new(CubekMatmulStrategy::Heuristic);
+            let reading = MatmulReading::from_config(
+                MatmulConfig::get(),
+                [&lhs, &rhs].map(|input| (input.kind(), input.logical_elem())),
+            );
+            let mut op = Matmul::new(CubekMatmulStrategy::Heuristic).with_reading(reading);
             let key = MatmulKey::from_metadata(
                 out_elem,
                 cubek::matmul::kernels::OperandMetadata {
@@ -146,7 +152,7 @@ pub(crate) fn launch(
                 None,
                 out_plain.start_bytes(),
                 cubek::microkernel::matmul::MatmulDestination::Buffer,
-                cubek::matmul::kernels::MatmulReading::AsStored,
+                reading,
                 false,
                 None,
             );

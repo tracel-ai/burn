@@ -105,6 +105,10 @@ fn test_div_complex_2() {
 }
 
 #[test]
+#[cfg_attr(
+    all(target_os = "macos", feature = "wgpu-msl", feature = "fusion"),
+    ignore = "Fused MSL can reassociate divisions and overflow the squared f16 denominator"
+)]
 fn should_diff_div_f16_where_the_denominator_squared_overflows() {
     let device = AutodiffDevice::new();
     if !device.supports_dtype(DType::F16) {

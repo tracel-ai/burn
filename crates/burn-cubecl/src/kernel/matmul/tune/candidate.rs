@@ -2,7 +2,7 @@
 //! ([`MatmulTuneCandidate`]).
 
 use super::base::{MatmulProduct, MatmulTuneCall, tensors_for_setting};
-use crate::tune::{Arithmetic, CandidatePriority, Predictor, TuneCandidate};
+use crate::tune::{CandidatePriority, Predictor, TuneCandidate};
 use cubek::matmul::kernels::{
     CandidateGroup, MatmulCandidate, MatmulKey, MatmulPrepared, MatmulRoutine,
     MatmulRoutineProblem, MatmulRoutineSettings,
@@ -87,7 +87,7 @@ where
         };
         let mut estimate = prepared.estimate(&problem);
         estimate.demand = Some(problem.demand());
-        let arithmetic = Arithmetic::product(self.predictor.hardware(), key.elements.out);
+        let arithmetic = super::roofline::float_arithmetic(self.predictor.hardware(), key);
         self.predictor.priority_of(Some(estimate), arithmetic)
     }
 

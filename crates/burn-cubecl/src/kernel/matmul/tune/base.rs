@@ -16,9 +16,9 @@ use cubek::matmul::kernels::{
     OperandLayout, OperandMetadata, TensorDequantizer,
 };
 use cubek::microkernel::matmul::{MatmulDestination, MatmulRowsKind};
-use cubek::std::Hardware;
 use cubek::std::matmul_dimensions::{K, M, N};
 use cubek::std::tune_key::LineAlignment;
+use cubek::std::{Hardware, config::MatmulConfig};
 use std::sync::Arc;
 
 /// Inputs to one matmul autotune launch.
@@ -45,6 +45,13 @@ pub struct MatmulTuneCall {
 }
 
 impl MatmulTuneCall {
+    fn reading(&self) -> MatmulReading {
+        MatmulReading::from_config(
+            MatmulConfig::get(),
+            [&self.lhs, &self.rhs].map(|input| (input.kind(), input.logical_elem())),
+        )
+    }
+
     /// Builds the autotune key for this call.
     pub fn key(&self) -> MatmulKey {
         let lhs_meta = self.lhs.logical_meta([M, K]);
@@ -72,7 +79,7 @@ impl MatmulTuneCall {
             Some(out_align),
             out_plain.start_bytes(),
             MatmulDestination::Buffer,
-            MatmulReading::AsStored,
+            self.reading(),
             self.workspace.is_some() || Matmul::supports_workspace(&self.hw),
             None,
         )
@@ -87,7 +94,8 @@ impl MatmulTuneCall {
             self.rhs.clone(),
             PlainTensor::from_handle(self.destination.clone()),
             rows_kind,
-        )?;
+        )?
+        .with_reading(self.reading());
         if let Some(workspace) = self.workspace.clone() {
             tensors = tensors.with_workspace(workspace);
         }
