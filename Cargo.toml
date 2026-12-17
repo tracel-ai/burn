@@ -219,7 +219,7 @@ cubecl = { git = "https://github.com/tracel-ai/cubecl", default-features = false
 cubecl-common = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "a0d6ed8910c97e282675f949363fd5f85665cb17" }
 cubecl-environment = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "a0d6ed8910c97e282675f949363fd5f85665cb17" }
 cubecl-zspace = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "a0d6ed8910c97e282675f949363fd5f85665cb17" }
-cubek = { git = "https://github.com/tracel-ai/cubek", default-features = false, rev = "5e4933633e9f1a4366290bac9db2488076ae202a" }
+cubek = { git = "https://github.com/tracel-ai/cubek", default-features = false, rev = "87fa821c1888efe38312760f41a0e930ef169b84" }
 ### For local development. ###
 # cubecl = { path = "../cubecl/crates/cubecl", default-features = false }
 # cubecl-common = { path = "../cubecl/crates/cubecl-common", default-features = false }
