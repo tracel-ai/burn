@@ -11,6 +11,15 @@ use cubek::matmul::kernels::{
 use cubek::microkernel::matmul::MatmulMicrokernel;
 use cubek::std::routine::{EstimatedProblem, Routine};
 
+/// Which matrix instruction family prices a packed candidate's arithmetic in the predictor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PackedPricing {
+    /// Decoded contraction priced at cooperative/manual matrix instructions.
+    Decoded,
+    /// Native block-scaled contraction priced at the device's block-scaled matrix instruction.
+    BlockScaled,
+}
+
 /// One routine at one of the settings it lists for a packed input, reading the packed inputs as
 /// stored.
 ///
@@ -23,6 +32,7 @@ pub struct MatmulPackedTuneCandidate<R: Routine> {
     candidate: MatmulCandidate,
     predictor: Predictor,
     activation_decoded: bool,
+    pricing: PackedPricing,
 }
 
 impl<R: Routine + Copy> MatmulPackedTuneCandidate<R>
@@ -35,7 +45,7 @@ where
         settings: impl IntoIterator<Item = R::Settings>,
         predictor: &Predictor,
     ) -> Vec<Self> {
-        Self::build(routine, settings, predictor, false)
+        Self::build(routine, settings, predictor, false, PackedPricing::Decoded)
     }
 
     /// `routine` at each of `settings` on `predictor`'s device for
@@ -47,7 +57,24 @@ where
         settings: impl IntoIterator<Item = R::Settings>,
         predictor: &Predictor,
     ) -> Vec<Self> {
-        Self::build(routine, settings, predictor, true)
+        Self::build(routine, settings, predictor, true, PackedPricing::Decoded)
+    }
+
+    /// `routine` at each of `settings` on `predictor`'s device for native block-scaled
+    /// contractions, pricing its arithmetic at the device's matching block-scaled matrix
+    /// instruction.
+    pub fn of_block_scaled(
+        routine: R,
+        settings: impl IntoIterator<Item = R::Settings>,
+        predictor: &Predictor,
+    ) -> Vec<Self> {
+        Self::build(
+            routine,
+            settings,
+            predictor,
+            false,
+            PackedPricing::BlockScaled,
+        )
     }
 
     /// `call`'s product by the routine at its setting, the packed inputs read as stored
@@ -110,6 +137,7 @@ where
         settings: impl IntoIterator<Item = R::Settings>,
         predictor: &Predictor,
         activation_decoded: bool,
+        pricing: PackedPricing,
     ) -> Vec<Self> {
         let hw = predictor.hardware();
         settings
@@ -123,6 +151,7 @@ where
                 ),
                 predictor: predictor.clone(),
                 activation_decoded,
+                pricing,
             })
             .collect()
     }
@@ -131,7 +160,12 @@ where
 impl<R: Routine> MatmulPackedTuneCandidate<R> {
     fn arithmetic(&self, problem: &MatmulRoutineProblem) -> Arithmetic {
         let hw = self.predictor.hardware();
-        Arithmetic::product(hw, roofline::problem_pricing_element(hw, problem))
+        match self.pricing {
+            PackedPricing::Decoded => {
+                Arithmetic::product(hw, roofline::problem_pricing_element(hw, problem))
+            }
+            PackedPricing::BlockScaled => roofline::block_scaled_arithmetic(hw, problem),
+        }
     }
 }
 
@@ -184,13 +218,18 @@ mod tests {
     use cubecl::features::MmaConfig;
     use cubecl::ir::{ElemType, FloatKind};
     use cubecl::quant::scheme::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype};
+    use cubecl::throughput::{CmmaDims, ThroughputKey};
     use cubek::matmul::kernels::{
-        MatmulBatching, OperandKey, OperandKind, PlaneShuffleMatmulRoutine,
+        CubeStagedMatmulRoutine, CubeStagedMatmulRoutineSettings,
+        HypercubeLastArrivalMatmulRoutine, MatmulBatching, OperandKey, OperandKind,
+        PlaneShuffleMatmulRoutine,
     };
+    use cubek::std::layout::tile_order::{nvfp4_row_scheme, nvfp4_scheme};
     use cubek::std::matmul_dimensions::{K, N};
     use cubek::std::{Hardware, devices};
 
     const BF16: ElemType = ElemType::Float(FloatKind::BF16);
+    const E2M1X2: ElemType = ElemType::Float(FloatKind::E2M1x2);
     const E4M3: ElemType = ElemType::Float(FloatKind::E4M3);
     const F32_ELEM: ElemType = ElemType::Float(FloatKind::F32);
 
@@ -354,6 +393,47 @@ mod tests {
         assert_eq!(candidate.priority(&key), CandidatePriority::LAST);
     }
 
+    fn nvfp4_pair_key() -> MatmulKey {
+        MatmulKey::dense(
+            BF16,
+            2048,
+            4096,
+            4096,
+            1,
+            OperandKey {
+                kind: OperandKind::Quantized(nvfp4_row_scheme()),
+                ..OperandKey::float(Some(K), MatmulBatching::Shared)
+            },
+            OperandKey {
+                kind: OperandKind::Quantized(nvfp4_scheme()),
+                ..OperandKey::float(Some(K), MatmulBatching::Shared)
+            },
+        )
+    }
+
+    fn bf16_cmma() -> MmaConfig {
+        MmaConfig {
+            a_type: BF16,
+            b_type: BF16,
+            cd_type: F32_ELEM,
+            m: 16,
+            n: 16,
+            k: 16,
+        }
+    }
+
+    fn block_scaled_default_candidate(
+        hw: Hardware,
+    ) -> MatmulPackedTuneCandidate<CubeStagedMatmulRoutine> {
+        let predictor = Predictor::described(hw);
+        MatmulPackedTuneCandidate::of_block_scaled(
+            CubeStagedMatmulRoutine,
+            [CubeStagedMatmulRoutineSettings::DEFAULT],
+            &predictor,
+        )
+        .swap_remove(0)
+    }
+
     #[test]
     fn priority_returns_first_for_accepted_packed_problem_without_client() {
         let hw = devices::strix_halo();
@@ -361,5 +441,99 @@ mod tests {
         let key = packed_key();
         assert!(key.to_problem(&hw).is_some());
         assert_eq!(candidate.priority(&key), CandidatePriority::FIRST);
+    }
+
+    #[test]
+    fn block_scaled_candidate_prices_at_scaled_mma_on_blackwell_nvfp4() {
+        let hw = devices::offering_nvfp4(devices::offering_cmma(
+            devices::rtx_pro_6000(),
+            [bf16_cmma()],
+        ));
+        let predictor = Predictor::described(hw.clone());
+        let decoded = MatmulPackedTuneCandidate::of(
+            CubeStagedMatmulRoutine,
+            [CubeStagedMatmulRoutineSettings::DEFAULT],
+            &predictor,
+        )
+        .swap_remove(0);
+        let scaled = MatmulPackedTuneCandidate::of_block_scaled(
+            CubeStagedMatmulRoutine,
+            [CubeStagedMatmulRoutineSettings::DEFAULT],
+            &predictor,
+        )
+        .swap_remove(0);
+        let problem = nvfp4_pair_key().to_problem(&hw).expect("nvfp4 problem");
+        assert_eq!(decoded.arithmetic(&problem), Arithmetic::product(&hw, BF16));
+        assert_eq!(
+            scaled.arithmetic(&problem),
+            Arithmetic {
+                vector: ThroughputKey::compute(None, BF16, F32_ELEM),
+                matrix: Some(ThroughputKey::compute(
+                    Some(CmmaDims { m: 16, n: 8, k: 64 }),
+                    E2M1X2,
+                    F32_ELEM,
+                )),
+            }
+        );
+    }
+
+    #[test]
+    fn block_scaled_candidate_falls_back_on_h100_without_scaled_mma() {
+        let hw = devices::offering_cmma(devices::h100(), [bf16_cmma()]);
+        let candidate = block_scaled_default_candidate(hw.clone());
+        let problem = nvfp4_pair_key().to_problem(&hw).expect("nvfp4 problem");
+        assert_eq!(
+            candidate.arithmetic(&problem),
+            Arithmetic::product(&hw, BF16)
+        );
+    }
+
+    #[test]
+    fn block_scaled_candidate_falls_back_to_plain_without_subgroups() {
+        let hw = devices::wgpu_no_subgroups();
+        let candidate = block_scaled_default_candidate(hw.clone());
+        let problem = nvfp4_pair_key().to_problem(&hw).expect("nvfp4 problem");
+        let arithmetic = candidate.arithmetic(&problem);
+        assert_eq!(arithmetic, Arithmetic::product(&hw, BF16));
+        assert_eq!(arithmetic.matrix, None);
+    }
+
+    #[test]
+    fn block_scaled_candidate_exposes_blueprint_for_deduplication() {
+        let hw = devices::offering_nvfp4(devices::rtx_pro_6000());
+        let predictor = Predictor::described(hw.clone());
+        let candidates = MatmulPackedTuneCandidate::of_block_scaled(
+            CubeStagedMatmulRoutine,
+            CubeStagedMatmulRoutine::block_scaled_settings(&hw),
+            &predictor,
+        );
+        let key = nvfp4_pair_key();
+        assert!(
+            candidates
+                .iter()
+                .any(|candidate| candidate.blueprint(&key).is_some()),
+            "at least one block-scaled setting should prepare an NVFP4 blueprint on Blackwell"
+        );
+    }
+
+    #[test]
+    fn block_scaled_hypercube_candidate_prepares_nvfp4_with_workspace() {
+        let hw = devices::offering_nvfp4(devices::rtx_pro_6000());
+        let predictor = Predictor::described(hw.clone());
+        let candidates = MatmulPackedTuneCandidate::of_block_scaled(
+            HypercubeLastArrivalMatmulRoutine,
+            HypercubeLastArrivalMatmulRoutine::block_scaled_settings(&hw),
+            &predictor,
+        );
+        let mut key = nvfp4_pair_key();
+        key.m_count = 16;
+        key.n_count = 1024;
+        key.has_workspace = true;
+        assert!(
+            candidates
+                .iter()
+                .any(|candidate| candidate.blueprint(&key).is_some()),
+            "at least one block-scaled hypercube setting should prepare an NVFP4 decode key"
+        );
     }
 }

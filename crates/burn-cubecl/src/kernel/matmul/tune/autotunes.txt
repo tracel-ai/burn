@@ -13,8 +13,8 @@ few-rows-block-scaled: 104 candidates, checksum 618a0b1994cbe965b6343715d601a226
 # h100 with nvfp4
 few-rows: 103 candidates, checksum 67236d4889098a588b025b682348e22a
 many-rows: 497 candidates, checksum a7f689379d83b4a1cda13e0bd08fea84
-block-scaled: 21 candidates, checksum 3886c344f905d3d6f5ed1f6c3eb6a48b
-few-rows-block-scaled: 122 candidates, checksum 65fcc1f5cc2b16073eea0332ddfe1771
+block-scaled: 27 candidates, checksum e65e829ce8e76d81230ea6d95ee71ced
+few-rows-block-scaled: 128 candidates, checksum 1c05fb439381aaf042a341e5f88d6755
 
 # wgpu without subgroups
 few-rows: 110 candidates, checksum d81c6d10a3708835abfecda553b8846e

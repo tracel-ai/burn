@@ -1,15 +1,15 @@
-//! The rooflines a round of the few-rows and many-rows autotunes may stop at: what a product
-//! costs, against the ceiling each autotune's routines are bound by.
+//! The rooflines a round of the few-rows, many-rows and block-scaled autotunes may stop at: what
+//! a product costs, against the ceiling each autotune's routines are bound by.
 
 use super::base::MatmulTuneCall;
 use crate::tune::{Arithmetic, Ceiling, MatrixLists, PRODUCT_ACCUMULATOR, Roofline};
 use cubecl::ir::{ElemType, FloatKind};
-use cubecl::throughput::{CmmaDims, MemoryAccess, ThroughputKey};
+use cubecl::throughput::{CmmaDims, ComputeCmmaConfig, MemoryAccess, ThroughputKey};
 use cubecl::tune::Work;
 use cubek::matmul::definition::{MatmulCost, MatmulGlobalElems, MatmulInputBytes};
 use cubek::matmul::kernels::{MatmulKey, MatmulReading, MatmulRoutineProblem};
-use cubek::std::Hardware;
 use cubek::std::matmul_dimensions::{K, M, N};
+use cubek::std::{Hardware, block_scaled_for};
 
 /// What a product costs, for the roofline a round may stop at: the contraction's operations and the
 /// bytes of the three operands, read from the call's actual logical extents rather than the
@@ -92,15 +92,30 @@ pub fn many_rows(key: &MatmulKey, call: &MatmulTuneCall) -> Roofline {
     }
 }
 
-/// The element `problem` is priced at on `hw`'s throughput probes: the contraction element
-/// [`contraction_elements`] reads off `problem` when `hw`'s cooperative matrix list advertises
-/// both that operand pair and the homogeneous probe instruction for its lhs accumulating in `f32`,
-/// otherwise `problem.elements.out`.
+/// The block-scaled autotune's roofline: both walls, naming the matching block-scaled tensor-core
+/// instruction against the read bus so the round stops at whichever wall is higher for the key
+/// ([`Ceiling::Either`]) and reads cold when the operands fit the last-level cache.
+pub fn block_scaled(key: &MatmulKey, call: &MatmulTuneCall) -> Roofline {
+    Roofline {
+        client: call.client.clone(),
+        ceiling: block_scaled_ceiling(&call.hw, key),
+        work: work(key, call),
+    }
+}
+
+/// The element `problem` is priced at on `hw`'s throughput probes.
 ///
 /// Only `features.matmul.cmma` is consulted. The matrix throughput probe resolves an instruction
 /// from the cooperative matrix list, then manual `mma`, then block-scaled `mma`, so a device
 /// advertising an 8-bit matrix instruction only under manual `mma` (CUDA from sm_89) is priced at
 /// `problem.elements.out` although its probe would measure that `mma`.
+///
+/// # Guarantees
+///
+/// - Returns the lhs contraction element when `hw`'s cooperative matrix list advertises both the
+///   contraction operand pair and the homogeneous probe instruction for its lhs accumulating in
+///   `f32`.
+/// - Returns `problem.elements.out` otherwise.
 pub fn problem_pricing_element(hw: &Hardware, problem: &MatmulRoutineProblem) -> ElemType {
     let (lhs, rhs) = contraction_elements(problem);
     let supported = cmma_instruction(hw, lhs, rhs).is_some()
@@ -108,6 +123,26 @@ pub fn problem_pricing_element(hw: &Hardware, problem: &MatmulRoutineProblem) ->
     match supported {
         true => lhs,
         false => problem.elements.out,
+    }
+}
+
+/// The arithmetic peaks a block-scaled routine computing `problem` is timed at on `hw`.
+///
+/// # Guarantees
+///
+/// - When both operands are packed with scale blocks along `K` and `hw` offers a matching
+///   block-scaled matrix instruction, returns `matrix: Some(key)` for the largest such
+///   instruction using its canonical input type accumulating in `f32`, paired with plain `f32`
+///   vector arithmetic for `problem.elements.out`.
+/// - Falls back to [`Arithmetic::product`] at [`problem_pricing_element`] when either operand is
+///   not packed along `K` or `hw` offers no matching block-scaled instruction.
+pub fn block_scaled_arithmetic(hw: &Hardware, problem: &MatmulRoutineProblem) -> Arithmetic {
+    match block_scaled_compute_key(hw, problem) {
+        Some(matrix) => Arithmetic {
+            vector: ThroughputKey::compute(None, problem.elements.out, PRODUCT_ACCUMULATOR),
+            matrix: Some(matrix),
+        },
+        None => Arithmetic::product(hw, problem_pricing_element(hw, problem)),
     }
 }
 
@@ -133,6 +168,45 @@ pub fn matmul_ceiling(hw: &Hardware, elem: ElemType) -> Ceiling {
 /// element [`pricing_element`] chooses for `key`.
 fn many_rows_ceiling(hw: &Hardware, key: &MatmulKey) -> Ceiling {
     matmul_ceiling(hw, pricing_element(hw, key))
+}
+
+/// The ceiling of `key` in the block-scaled autotune on `hw`: [`Ceiling::Either`] pairing the
+/// matching block-scaled matrix instruction with [`MemoryAccess::Read`], falling back to
+/// [`many_rows_ceiling`] when `key` states no packed problem or `hw` offers no matching
+/// block-scaled instruction.
+fn block_scaled_ceiling(hw: &Hardware, key: &MatmulKey) -> Ceiling {
+    match key
+        .to_problem(hw)
+        .and_then(|problem| block_scaled_compute_key(hw, &problem))
+    {
+        Some(compute) => Ceiling::Either {
+            compute,
+            memory: MemoryAccess::Read,
+        },
+        None => many_rows_ceiling(hw, key),
+    }
+}
+
+/// The matrix throughput key of the largest block-scaled instruction `hw` offers for both packed
+/// operands of `problem` along `K`, or `None` when either operand is not packed along `K` or `hw`
+/// offers no matching block-scaled instruction.
+fn block_scaled_compute_key(
+    hw: &Hardware,
+    problem: &MatmulRoutineProblem,
+) -> Option<ThroughputKey> {
+    let lhs = problem.inputs.lhs.packing()?;
+    let rhs = problem.inputs.rhs.packing()?;
+    let lhs_block = lhs.operand.scale(K)?;
+    let rhs_block = rhs.operand.scale(K)?;
+    let instruction =
+        block_scaled_for(hw, (&lhs.scheme, lhs_block), (&rhs.scheme, rhs_block)).next()?;
+    let dims = CmmaDims::from(&instruction.shape);
+    let input = ComputeCmmaConfig::canonical_input(instruction.shape.a_type);
+    Some(ThroughputKey::compute(
+        Some(dims),
+        input,
+        PRODUCT_ACCUMULATOR,
+    ))
 }
 
 /// A rounded product can use TF32 matrix instructions while its register candidates still
@@ -193,11 +267,12 @@ mod tests {
         MatmulBatching, OperandKey, OperandKind, OperandLayout, TileStrips,
     };
     use cubek::std::devices;
-    use cubek::std::layout::tile_order::TileWords;
+    use cubek::std::layout::tile_order::{TileWords, nvfp4_row_scheme, nvfp4_scheme};
     use cubek::std::matmul_dimensions::{K, N};
 
     const BF16: ElemType = ElemType::Float(FloatKind::BF16);
     const F16: ElemType = ElemType::Float(FloatKind::F16);
+    const E2M1X2: ElemType = ElemType::Float(FloatKind::E2M1x2);
     const E4M3: ElemType = ElemType::Float(FloatKind::E4M3);
     const E5M2: ElemType = ElemType::Float(FloatKind::E5M2);
 
@@ -505,6 +580,27 @@ mod tests {
         assert_eq!(pricing_element(&hw, &key), BF16);
     }
 
+    fn nvfp4_pair_key() -> MatmulKey {
+        matmul_key(
+            quantized_operand(nvfp4_row_scheme()),
+            quantized_operand(nvfp4_scheme()),
+        )
+    }
+
+    fn blackwell_nvfp4() -> Hardware {
+        devices::offering_nvfp4(devices::offering_cmma(
+            devices::rtx_pro_6000(),
+            [mma_config(BF16, BF16, PRODUCT_ACCUMULATOR, 16)],
+        ))
+    }
+
+    fn h100_bf16() -> Hardware {
+        devices::offering_cmma(
+            devices::h100(),
+            [mma_config(BF16, BF16, PRODUCT_ACCUMULATOR, 16)],
+        )
+    }
+
     #[test]
     fn matmul_ceiling_falls_back_to_plain_f32_without_cmma() {
         let hw = devices::wgpu_no_subgroups();
@@ -516,5 +612,115 @@ mod tests {
             ThroughputKey::compute(None, BF16, ElemType::Float(FloatKind::F32))
         );
         assert_eq!(memory, MemoryAccess::Read);
+    }
+
+    #[test]
+    fn block_scaled_arithmetic_uses_scaled_mma_on_blackwell_nvfp4() {
+        let hw = blackwell_nvfp4();
+        let key = nvfp4_pair_key();
+        let problem = key.to_problem(&hw).expect("valid nvfp4 problem");
+        let arithmetic = block_scaled_arithmetic(&hw, &problem);
+        assert_eq!(
+            arithmetic.matrix,
+            Some(ThroughputKey::compute(
+                Some(CmmaDims { m: 16, n: 8, k: 64 }),
+                E2M1X2,
+                PRODUCT_ACCUMULATOR,
+            ))
+        );
+        assert_eq!(
+            arithmetic.vector,
+            ThroughputKey::compute(None, BF16, PRODUCT_ACCUMULATOR)
+        );
+    }
+
+    #[test]
+    fn block_scaled_ceiling_pairs_scaled_mma_with_read_on_blackwell_nvfp4() {
+        let hw = blackwell_nvfp4();
+        let key = nvfp4_pair_key();
+        let Ceiling::Either { compute, memory } = block_scaled_ceiling(&hw, &key) else {
+            panic!("block-scaled ceiling should pair compute and memory");
+        };
+        assert_eq!(
+            compute,
+            ThroughputKey::compute(
+                Some(CmmaDims { m: 16, n: 8, k: 64 }),
+                E2M1X2,
+                PRODUCT_ACCUMULATOR,
+            )
+        );
+        assert_eq!(memory, MemoryAccess::Read);
+    }
+
+    #[test]
+    fn block_scaled_arithmetic_falls_back_on_h100_without_scaled_mma() {
+        let hw = h100_bf16();
+        let key = nvfp4_pair_key();
+        let problem = key.to_problem(&hw).expect("valid nvfp4 problem");
+        assert_eq!(
+            block_scaled_arithmetic(&hw, &problem),
+            Arithmetic::product(&hw, BF16)
+        );
+    }
+
+    #[test]
+    fn block_scaled_ceiling_falls_back_to_many_rows_on_h100_without_scaled_mma() {
+        let hw = h100_bf16();
+        let key = nvfp4_pair_key();
+        let Ceiling::Either { compute, memory } = block_scaled_ceiling(&hw, &key) else {
+            panic!("block-scaled fallback ceiling should pair compute and memory");
+        };
+        assert_eq!(
+            compute,
+            ThroughputKey::compute(
+                Some(CmmaDims {
+                    m: 16,
+                    n: 16,
+                    k: 16,
+                }),
+                BF16,
+                PRODUCT_ACCUMULATOR,
+            )
+        );
+        assert_eq!(memory, MemoryAccess::Read);
+    }
+
+    #[test]
+    fn block_scaled_arithmetic_falls_back_to_plain_without_subgroups() {
+        let hw = devices::wgpu_no_subgroups();
+        let key = nvfp4_pair_key();
+        let problem = key.to_problem(&hw).expect("valid nvfp4 problem");
+        let arithmetic = block_scaled_arithmetic(&hw, &problem);
+        assert_eq!(arithmetic, Arithmetic::product(&hw, BF16));
+        assert_eq!(arithmetic.matrix, None);
+    }
+
+    #[test]
+    fn block_scaled_ceiling_falls_back_to_plain_without_subgroups() {
+        let hw = devices::wgpu_no_subgroups();
+        let key = nvfp4_pair_key();
+        let Ceiling::Either { compute, memory } = block_scaled_ceiling(&hw, &key) else {
+            panic!("block-scaled fallback ceiling should pair compute and memory");
+        };
+        assert_eq!(
+            compute,
+            ThroughputKey::compute(None, BF16, PRODUCT_ACCUMULATOR)
+        );
+        assert_eq!(memory, MemoryAccess::Read);
+    }
+
+    #[test]
+    fn block_scaled_arithmetic_falls_back_when_one_operand_is_float() {
+        let hw = blackwell_nvfp4();
+        let key = matmul_key(
+            OperandKey::float(Some(K), MatmulBatching::Shared),
+            quantized_operand(nvfp4_scheme()),
+        );
+        let problem = key.to_problem(&hw).expect("valid mixed problem");
+        assert_eq!(block_scaled_compute_key(&hw, &problem), None);
+        assert_eq!(
+            block_scaled_arithmetic(&hw, &problem),
+            Arithmetic::product(&hw, BF16)
+        );
     }
 }
