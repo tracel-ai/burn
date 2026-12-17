@@ -33,6 +33,7 @@
 - [Saving & Loading Models](./saving-and-loading.md)
 - [ONNX Import](./onnx-import.md)
 - [Models & Pre-Trained Weights](./models-and-pretrained-weights.md)
+- [Fine-Tuning](./fine-tuning.md)
 - [Advanced](./advanced/README.md)
   - [Runtime Configuration](./advanced/runtime-configuration.md)
   - [Backend Extension](./advanced/backend-extension/README.md)
