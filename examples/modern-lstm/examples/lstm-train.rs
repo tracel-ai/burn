@@ -2,11 +2,8 @@ use burn::{grad_clipping::GradientClippingConfig, optim::AdamConfig, tensor::Dev
 use modern_lstm::{model::LstmNetworkConfig, training::TrainingConfig};
 
 pub fn launch(device: Device) {
-    let config = TrainingConfig::new(
-        LstmNetworkConfig::new(),
-        // Gradient clipping via optimizer config
-        AdamConfig::new().with_grad_clipping(Some(GradientClippingConfig::Norm(1.0))),
-    );
+    let config = TrainingConfig::new(LstmNetworkConfig::new(), AdamConfig::new())
+        .with_grad_clipping(Some(GradientClippingConfig::Norm(1.0)));
 
     modern_lstm::training::train("/tmp/modern-lstm", config, device);
 }

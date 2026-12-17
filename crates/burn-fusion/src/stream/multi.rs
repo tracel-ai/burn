@@ -276,22 +276,27 @@ impl<R: FusionRuntime> MultiStream<R> {
     /// to drain the stream next. A drain that shares no tensor with the
     /// failure has nothing to report and returns normally.
     pub fn drain(&mut self, handles: &mut HandleContainer<R::FusionHandle>, id: StreamId) {
-        id.executes(|| {
-            let Some(stream) = self.streams.get_mut(&id) else {
-                return;
-            };
-            let num_executed = stream.queue.global.len();
-            stream.processor.process(
-                Segment::new(&mut stream.queue, handles, id),
-                &mut self.optimizations,
-                ExecutionMode::Sync,
-            );
-            stream.cursor += num_executed as u64;
-            // A drain is a boundary even when the queue was already empty.
-            stream.queue.flush_deferred(handles);
-        });
+        if let Some(stream) = self.streams.get_mut(&id) {
+            Self::run_pending(id, stream, &mut self.optimizations, handles);
+        }
         #[cfg(feature = "test-util")]
         crate::inspect::emit_handle_snapshot(id, handles.handle_ids().copied());
+    }
+
+    /// Run every stream's pending segment to completion, each as [`drain`](Self::drain) runs it.
+    ///
+    /// # Guarantees
+    ///
+    /// Every stream's queue is empty once it returns, whichever thread queued it: what a thread
+    /// queued and never waited on runs too, its tensors' drops among it.
+    pub fn drain_all(&mut self, handles: &mut HandleContainer<R::FusionHandle>) {
+        for (id, stream) in self.streams.iter_mut() {
+            Self::run_pending(*id, stream, &mut self.optimizations, handles);
+        }
+        #[cfg(feature = "test-util")]
+        for id in self.streams.keys() {
+            crate::inspect::emit_handle_snapshot(*id, handles.handle_ids().copied());
+        }
     }
 
     /// How a cross-thread read of `ir` on `id`'s stream must be served — see
@@ -354,6 +359,28 @@ impl<R: FusionRuntime> MultiStream<R> {
             }
             None => handles.free(&ir),
         }
+    }
+}
+
+impl<R: FusionRuntime> MultiStream<R> {
+    /// Run `stream`'s pending segment to completion, as the stream `id`.
+    fn run_pending(
+        id: StreamId,
+        stream: &mut Stream<R>,
+        optimizations: &mut ExecutionPlanStore<R::Optimization>,
+        handles: &mut HandleContainer<R::FusionHandle>,
+    ) {
+        id.executes(|| {
+            let num_executed = stream.queue.global.len();
+            stream.processor.process(
+                Segment::new(&mut stream.queue, handles, id),
+                optimizations,
+                ExecutionMode::Sync,
+            );
+            stream.cursor += num_executed as u64;
+            // A drain is a boundary even when the queue was already empty.
+            stream.queue.flush_deferred(handles);
+        });
     }
 }
 

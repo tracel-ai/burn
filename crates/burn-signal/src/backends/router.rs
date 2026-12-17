@@ -1,5 +1,5 @@
 use burn_core::backend::{
-    ir::{BackendIr, OperationIr, OperationOutput},
+    ir::{IrBackend, OperationIr, OperationOutput},
     tensor::FloatTensor,
 };
 use burn_router::{BackendRouter, CustomOpRegistry, RouterChannel, RouterClient};
@@ -11,7 +11,7 @@ use crate::{SignalOps, custom};
 /// Enable the `router` feature on the server and call this before passing the registry
 /// to `TensorInterpreter::with_custom_ops` or a remote server's `with_custom_ops`.
 /// The server backend must also have its corresponding `burn-signal` feature enabled.
-pub fn register_fft_ops<B: BackendIr + SignalOps>(registry: &mut CustomOpRegistry<B>) {
+pub fn register_fft_ops<B: IrBackend + SignalOps>(registry: &mut CustomOpRegistry<B>) {
     registry.register(custom::RFFT, |handles, desc, _device| {
         custom::execute::<B>(handles, desc)
     });

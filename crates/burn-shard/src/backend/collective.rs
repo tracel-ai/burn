@@ -1,11 +1,11 @@
 use std::{collections::HashMap, sync::Arc};
 
 use burn_backend::backend::BackendTypes;
-use burn_ir::{BackendIr, CustomOpIr, HandleContainer};
+use burn_ir::{CustomOpIr, HandleContainer, IrBackend};
 
 /// One member's part of a collective custom operation: its tensors, the operation as it sees it,
 /// with its own shards' shapes, and its device.
-pub struct CollectiveMember<'a, B: BackendIr> {
+pub struct CollectiveMember<'a, B: IrBackend> {
     /// The member's tensor handles: the inputs are read from them, and the outputs registered in
     /// them under the operation's ids.
     pub handles: &'a mut HandleContainer<B::Handle>,
@@ -21,11 +21,11 @@ pub type CollectiveOpHandler<B> = Arc<dyn Fn(&mut [CollectiveMember<'_, B>]) + S
 /// The handlers a sharded compute device runs for operations planned
 /// [collective](super::CustomOpPlan::Collective), keyed by the custom operation's id.
 #[derive(Clone)]
-pub struct CollectiveOpRegistry<B: BackendIr> {
+pub struct CollectiveOpRegistry<B: IrBackend> {
     handlers: HashMap<String, CollectiveOpHandler<B>>,
 }
 
-impl<B: BackendIr> Default for CollectiveOpRegistry<B> {
+impl<B: IrBackend> Default for CollectiveOpRegistry<B> {
     fn default() -> Self {
         Self {
             handlers: HashMap::new(),
@@ -33,7 +33,7 @@ impl<B: BackendIr> Default for CollectiveOpRegistry<B> {
     }
 }
 
-impl<B: BackendIr> CollectiveOpRegistry<B> {
+impl<B: IrBackend> CollectiveOpRegistry<B> {
     /// A registry without handlers.
     pub fn new() -> Self {
         Self::default()

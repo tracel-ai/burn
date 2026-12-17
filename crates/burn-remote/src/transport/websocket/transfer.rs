@@ -3,13 +3,13 @@
 use std::sync::Arc;
 
 use burn_backend::TensorData;
-use burn_ir::BackendIr;
+use burn_ir::IrBackend;
 
 use crate::server::transfer::TensorTransfer;
 use crate::shared::TransferCapability;
 use crate::{PeerAddr, PeerId};
 
-pub(crate) struct WebSocketTransfer<B: BackendIr> {
+pub(crate) struct WebSocketTransfer<B: IrBackend> {
     pub(crate) inner: Arc<
         burn_communication::external_comm::ExternalCommService<
             B,
@@ -18,7 +18,7 @@ pub(crate) struct WebSocketTransfer<B: BackendIr> {
     >,
 }
 
-impl<B: BackendIr> Clone for WebSocketTransfer<B> {
+impl<B: IrBackend> Clone for WebSocketTransfer<B> {
     fn clone(&self) -> Self {
         Self {
             inner: self.inner.clone(),
@@ -26,7 +26,7 @@ impl<B: BackendIr> Clone for WebSocketTransfer<B> {
     }
 }
 
-impl<B: BackendIr> TensorTransfer<B> for WebSocketTransfer<B> {
+impl<B: IrBackend> TensorTransfer<B> for WebSocketTransfer<B> {
     async fn expose_data(
         &self,
         data: TensorData,
@@ -61,6 +61,14 @@ impl<B: BackendIr> TensorTransfer<B> for WebSocketTransfer<B> {
 
     async fn fail(&self, _capability: TransferCapability, _target: PeerId, reason: String) {
         log::error!("WebSocket tensor transfer failed before exposure: {reason}");
+    }
+
+    async fn withdraw(&self, capability: TransferCapability) {
+        self.inner
+            .exposed_tensors
+            .lock()
+            .await
+            .remove(&capability_to_websocket_id(capability));
     }
 }
 

@@ -1,6 +1,6 @@
 use burn_core as burn;
 
-use crate::{LearningRate, RecordState, grad_clipping::GradientClippingConfig};
+use crate::{LearningRate, RecordState};
 use burn::{
     config::Config,
     tensor::{Device, FloatDType, Tensor},
@@ -30,8 +30,6 @@ pub struct LambConfig {
     /// Whether to scale each parameter update by its layer-wise trust ratio.
     #[config(default = true)]
     use_trust_ratio: bool,
-    /// Optional gradient clipping configuration.
-    grad_clipping: Option<GradientClippingConfig>,
 }
 
 /// Layer-wise Adaptive Moments (LAMB) optimizer.
@@ -52,7 +50,7 @@ pub struct Lamb {
 }
 
 /// LAMB state for a single parameter tensor.
-#[derive(RecordState, Clone)]
+#[derive(RecordState, Clone, crate::StateMappable)]
 pub struct LambState<const D: usize> {
     /// The number of optimization steps applied to the parameter.
     pub time: usize,
@@ -135,18 +133,15 @@ impl Optimizer for Lamb {
         (tensor, Some(state))
     }
 
-    fn to_device<const D: usize>(mut state: Self::State<D>, device: &Device) -> Self::State<D> {
-        state.moment_1 = state.moment_1.to_device(device);
-        state.moment_2 = state.moment_2.to_device(device);
-        state
+    fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> {
+        super::precision::move_state(state, device)
     }
 }
 
 impl LambConfig {
     /// Build the per-parameter LAMB optimizer.
     ///
-    /// Use [`Self::init`] to construct a whole-module optimizer with the configured gradient
-    /// clipping behavior.
+    /// Use [`Self::init`] to construct a whole-module optimizer.
     pub fn build(&self) -> Lamb {
         Lamb {
             beta_1: self.beta_1,
@@ -159,11 +154,7 @@ impl LambConfig {
 
     /// Initialize a whole-module LAMB optimizer.
     pub fn init(&self) -> ModuleOptimizer {
-        let mut optimizer = ModuleOptimizer::from(self.build());
-        if let Some(config) = &self.grad_clipping {
-            optimizer = optimizer.with_grad_clipping(config.init());
-        }
-        optimizer
+        ModuleOptimizer::from(self.build())
     }
 }
 

@@ -213,6 +213,7 @@ mod tests {
                 read: (2 * 4 * 3 * 4 + 4 * 3 * 3 * 2 + 6) * 4,
                 write: burn::instrument::tensor_bytes(&output),
                 flops: 2 * (2 * 4 * 3 * 4) * 3 * 3 * 2,
+                fp4_flops: 0,
             })
         );
     }

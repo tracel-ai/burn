@@ -7,8 +7,8 @@ use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 
 use macerator::{
-    Mask, Scalar, Simd, VBitAnd, VBitOr, VBitXor, VCeil, VDiv, VFloor, VMul, VRoundTiesEven,
-    VTrunc, Vector, vload_unaligned, vstore_unaligned,
+    Mask, Scalar, Simd, VBitAnd, VBitOr, VBitXor, VCeil, VDiv, VFloor, VFma, VMul, VRoundTiesEven,
+    VTrunc, Vector, vload_partial, vload_unaligned, vstore_partial, vstore_unaligned,
 };
 
 #[cfg(feature = "rayon")]
@@ -17,7 +17,11 @@ use rayon::prelude::*;
 /// Threshold for parallel execution (elements).
 /// For memory-bound operations, parallelism helps when data exceeds L3 cache.
 #[cfg(feature = "rayon")]
-const PARALLEL_THRESHOLD: usize = 4 * 1024 * 1024;
+const MEMORY_BOUND_THRESHOLD: usize = 4 * 1024 * 1024;
+
+/// Compute-bound kernels amortize Rayon overhead on smaller inputs.
+#[cfg(feature = "rayon")]
+const COMPUTE_BOUND_THRESHOLD: usize = 64 * 1024;
 
 #[cfg(feature = "rayon")]
 const CHUNK_SIZE: usize = 4096;
@@ -37,7 +41,7 @@ macro_rules! define_inplace_f32_op {
             debug_assert_eq!(a.len(), b.len());
 
             #[cfg(feature = "rayon")]
-            if a.len() >= PARALLEL_THRESHOLD {
+            if a.len() >= MEMORY_BOUND_THRESHOLD {
                 $par_fn(a, b);
                 return;
             }
@@ -129,7 +133,7 @@ define_inplace_f32_op!(
 #[inline]
 pub fn abs_inplace_f32(a: &mut [f32]) {
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= MEMORY_BOUND_THRESHOLD {
         abs_inplace_f32_par(a);
         return;
     }
@@ -167,7 +171,7 @@ fn abs_inplace_f32_par(a: &mut [f32]) {
 #[inline]
 pub fn recip_inplace_f32(a: &mut [f32]) {
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= MEMORY_BOUND_THRESHOLD {
         recip_inplace_f32_par(a);
         return;
     }
@@ -210,13 +214,20 @@ fn recip_inplace_f32_par(a: &mut [f32]) {
 // ============================================================================
 
 /// Lanes in the widest register of the smallest element: 64 `u8` lanes in
-/// 512 bits. Sizes the stack buffers that run a short tail through a vector.
-pub const MAX_LANES: usize = 64;
+/// 512 bits. Sizes the stack buffers that spill a vector to run it lane by
+/// lane.
+const MAX_LANES: usize = 64;
 
 /// An elementwise op on vectors, run over slices by [`map_inplace`] and
 /// [`map_to_vec`]. Each output lane must depend only on the same input lane,
-/// since the drivers also apply it to the padding lanes of a short tail.
+/// since the drivers also apply it to the zeroed lanes of a partial tail
+/// vector.
 pub trait LaneOp<F: Scalar>: Copy + Send + Sync {
+    /// Minimum element count for parallel execution. Override with
+    /// [`MEMORY_BOUND_THRESHOLD`] for cheap operations such as rounding.
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = COMPUTE_BOUND_THRESHOLD;
+
     fn apply<S: Simd>(self, v: Vector<S, F>) -> Vector<S, F>;
 }
 
@@ -224,7 +235,7 @@ pub trait LaneOp<F: Scalar>: Copy + Send + Sync {
 #[inline]
 pub fn map_inplace<F: Scalar + Send, O: LaneOp<F>>(a: &mut [F], op: O) {
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= O::PARALLEL_THRESHOLD {
         a.par_chunks_mut(CHUNK_SIZE)
             .for_each(|chunk| map_inplace_seq(chunk, op));
         return;
@@ -241,7 +252,7 @@ pub fn map_to_vec<F: Scalar + Send + Sync, O: LaneOp<F>>(src: &[F], op: O) -> Ve
     let dst = &mut out.spare_capacity_mut()[..src.len()];
 
     #[cfg(feature = "rayon")]
-    if src.len() >= PARALLEL_THRESHOLD {
+    if src.len() >= O::PARALLEL_THRESHOLD {
         dst.par_chunks_mut(CHUNK_SIZE)
             .zip(src.par_chunks(CHUNK_SIZE))
             .for_each(|(d, s)| map_into_seq(s, d, op));
@@ -272,14 +283,13 @@ fn map_into_seq<S: Simd, F: Scalar, O: LaneOp<F>>(src: &[F], dst: &mut [MaybeUni
 }
 
 /// Writes `op(src[i])` to `dst[i]` for every `i < len`. The tail shorter than
-/// a vector goes through `op` in a padded buffer, so each element gets the
+/// a vector goes through `op` as a partial vector, so each element gets the
 /// same result wherever it sits in the slice.
 ///
 /// # Safety
 ///
-/// `src` must be valid for `len` reads and `dst` for `len` writes, both
-/// aligned to `F`: the vector loads and stores are unaligned, but the tail
-/// copies use `copy_nonoverlapping`. They are either equal or don't overlap.
+/// `src` must be valid for `len` reads and `dst` for `len` writes. They are
+/// either equal or don't overlap.
 #[inline(always)]
 unsafe fn map_raw<S: Simd, F: Scalar, O: LaneOp<F>>(src: *const F, dst: *mut F, len: usize, op: O) {
     let lanes = F::lanes::<S>();
@@ -314,18 +324,10 @@ unsafe fn map_raw<S: Simd, F: Scalar, O: LaneOp<F>>(src: *const F, dst: *mut F, 
 
     let tail = len - simd_len;
     if tail > 0 {
-        let mut buf = [F::default(); MAX_LANES];
-        assert!(
-            lanes <= MAX_LANES,
-            "SIMD lane count {lanes} exceeds {MAX_LANES}"
-        );
-        // SAFETY: the tail is in bounds of both buffers, and the assertion
-        // above keeps one vector within `buf`.
+        // SAFETY: the tail is in bounds of both buffers.
         unsafe {
-            core::ptr::copy_nonoverlapping(src.add(simd_len), buf.as_mut_ptr(), tail);
-            let v = vload_unaligned::<S, F>(buf.as_ptr());
-            vstore_unaligned::<S, F>(buf.as_mut_ptr(), op.apply(v));
-            core::ptr::copy_nonoverlapping(buf.as_ptr(), dst.add(simd_len), tail);
+            let v = vload_partial::<S, F>(src.add(simd_len), tail);
+            vstore_partial::<S, F>(dst.add(simd_len), op.apply(v), tail);
         }
     }
 }
@@ -353,7 +355,7 @@ impl<F: Scalar, O: LaneOp2<F>> LaneOp2<F> for Swap<O> {
 pub fn zip_map_inplace<F: Scalar + Send + Sync, O: LaneOp2<F>>(a: &mut [F], b: &[F], op: O) {
     assert_eq!(a.len(), b.len());
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= COMPUTE_BOUND_THRESHOLD {
         a.par_chunks_mut(CHUNK_SIZE)
             .zip(b.par_chunks(CHUNK_SIZE))
             .for_each(|(a, b)| zip_inplace_seq(a, b, op));
@@ -372,7 +374,7 @@ pub fn zip_map_to_vec<F: Scalar + Send + Sync, O: LaneOp2<F>>(a: &[F], b: &[F], 
     let dst = &mut out.spare_capacity_mut()[..a.len()];
 
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= COMPUTE_BOUND_THRESHOLD {
         dst.par_chunks_mut(CHUNK_SIZE)
             .zip(a.par_chunks(CHUNK_SIZE).zip(b.par_chunks(CHUNK_SIZE)))
             .for_each(|(d, (a, b))| zip_into_seq(a, b, d, op));
@@ -407,13 +409,13 @@ fn zip_into_seq<S: Simd, F: Scalar, O: LaneOp2<F>>(
     unsafe { zip_raw::<S, F, O>(a.as_ptr(), b.as_ptr(), dst.as_mut_ptr().cast(), a.len(), op) }
 }
 
-/// Writes `op(a[i], b[i])` to `dst[i]` for every `i < len`, with a short tail
-/// through `op` in padded buffers as in [`map_raw`].
+/// Writes `op(a[i], b[i])` to `dst[i]` for every `i < len`, with the short
+/// tail as a partial vector as in [`map_raw`].
 ///
 /// # Safety
 ///
-/// `a` and `b` must be valid for `len` reads and `dst` for `len` writes, all
-/// aligned to `F`. `dst` either equals `a` or overlaps neither input.
+/// `a` and `b` must be valid for `len` reads and `dst` for `len` writes.
+/// `dst` either equals `a` or overlaps neither input.
 #[inline(always)]
 unsafe fn zip_raw<S: Simd, F: Scalar, O: LaneOp2<F>>(
     a: *const F,
@@ -456,21 +458,11 @@ unsafe fn zip_raw<S: Simd, F: Scalar, O: LaneOp2<F>>(
 
     let tail = len - simd_len;
     if tail > 0 {
-        let mut buf_a = [F::default(); MAX_LANES];
-        let mut buf_b = [F::default(); MAX_LANES];
-        assert!(
-            lanes <= MAX_LANES,
-            "SIMD lane count {lanes} exceeds {MAX_LANES}"
-        );
-        // SAFETY: the tail is in bounds of every buffer, and the assertion
-        // above keeps one vector within `buf_a` and `buf_b`.
+        // SAFETY: the tail is in bounds of every buffer.
         unsafe {
-            core::ptr::copy_nonoverlapping(a.add(simd_len), buf_a.as_mut_ptr(), tail);
-            core::ptr::copy_nonoverlapping(b.add(simd_len), buf_b.as_mut_ptr(), tail);
-            let va = vload_unaligned::<S, F>(buf_a.as_ptr());
-            let vb = vload_unaligned::<S, F>(buf_b.as_ptr());
-            vstore_unaligned::<S, F>(buf_a.as_mut_ptr(), op.apply(va, vb));
-            core::ptr::copy_nonoverlapping(buf_a.as_ptr(), dst.add(simd_len), tail);
+            let va = vload_partial::<S, F>(a.add(simd_len), tail);
+            let vb = vload_partial::<S, F>(b.add(simd_len), tail);
+            vstore_partial::<S, F>(dst.add(simd_len), op.apply(va, vb), tail);
         }
     }
 }
@@ -489,6 +481,9 @@ pub struct Trunc;
 pub struct RoundTiesEven;
 
 impl<F: VFloor> LaneOp<F> for Floor {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = MEMORY_BOUND_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, v: Vector<S, F>) -> Vector<S, F> {
         v.floor()
@@ -496,6 +491,9 @@ impl<F: VFloor> LaneOp<F> for Floor {
 }
 
 impl<F: VCeil> LaneOp<F> for Ceil {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = MEMORY_BOUND_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, v: Vector<S, F>) -> Vector<S, F> {
         v.ceil()
@@ -503,6 +501,9 @@ impl<F: VCeil> LaneOp<F> for Ceil {
 }
 
 impl<F: VTrunc> LaneOp<F> for Trunc {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = MEMORY_BOUND_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, v: Vector<S, F>) -> Vector<S, F> {
         v.trunc()
@@ -510,6 +511,9 @@ impl<F: VTrunc> LaneOp<F> for Trunc {
 }
 
 impl<F: VRoundTiesEven> LaneOp<F> for RoundTiesEven {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = MEMORY_BOUND_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, v: Vector<S, F>) -> Vector<S, F> {
         v.round_ties_even()
@@ -551,6 +555,9 @@ fn pow_vec<S: Simd, F: VMul + num_traits::One>(
 }
 
 impl<F: VMul + VDiv + num_traits::One> LaneOp<F> for PowI {
+    #[cfg(feature = "rayon")]
+    const PARALLEL_THRESHOLD: usize = MEMORY_BOUND_THRESHOLD;
+
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, F>) -> Vector<S, F> {
         let magnitude = self.0.unsigned_abs();
@@ -567,6 +574,26 @@ impl<F: VMul + VDiv + num_traits::One> LaneOp<F> for PowI {
     }
 }
 
+/// Rounds to the nearest integer, ties to even, and returns it as both f32
+/// and i32. Finite lanes must have magnitude below 2^22. Callers handle NaNs.
+#[inline(always)]
+fn round_for_reduction<S: Simd>(x: Vector<S, f32>) -> (Vector<S, f32>, Vector<S, i32>) {
+    if cfg!(target_family = "wasm") {
+        // Adding 1.5 * 2^23 rounds in a range where adjacent floats are one
+        // apart. This avoids software rounding on the scalar backend and
+        // extra conversions on SIMD128.
+        let bias = 12_582_912.0f32.splat::<S>();
+        let rounded = x + bias;
+        (
+            rounded - bias,
+            rounded.reinterpret::<i32>() - bias.reinterpret::<i32>(),
+        )
+    } else {
+        let n = x.round_to_int_unchecked();
+        (n.to_float(), n)
+    }
+}
+
 /// `e^x` for f32 lanes: Cody-Waite reduction to `|r|` of about `ln(2) / 2` and
 /// the Cephes `expf` polynomial. Within 2 ulp of libm over the whole range,
 /// subnormal results included. Results below the smallest subnormal give 0,
@@ -576,13 +603,7 @@ pub fn exp_f32<S: Simd>(x: Vector<S, f32>) -> Vector<S, f32> {
     // exp(-104) rounds to 0 and exp(89) overflows, so clamping changes no
     // result and bounds `n` for the exponent bits below.
     let xc = x.max((-104.0f32).splat()).min(89.0f32.splat());
-    // Adding 1.5 * 2^23 rounds `x * log2(e)` to an integer, ties to even,
-    // and leaves it in the low mantissa bits. Cheaper than `round_to_int`,
-    // which pays for saturation the clamp already rules out.
-    let magic = 12_582_912.0f32.splat::<S>();
-    let t = xc * core::f32::consts::LOG2_E.splat() + magic;
-    let nf = t - magic;
-    let n = t.reinterpret::<i32>() - magic.reinterpret::<i32>();
+    let (nf, n) = round_for_reduction(xc * core::f32::consts::LOG2_E.splat());
     // ln(2) split in two; the high part has 9 significant bits, so the first
     // product is exact for the clamped `n`.
     let r = xc - nf * 0.693_359_4f32.splat() - nf * (-2.121_944_4e-4f32).splat();
@@ -678,7 +699,7 @@ fn with_sign_of<S: Simd>(mag: Vector<S, f32>, sign: Vector<S, f32>) -> Vector<S,
     (mag.reinterpret::<i32>() | sign_bit).reinterpret::<f32>()
 }
 
-// `Ln`, `Ln1p` and `erf_f32` are adapted from FreeBSD msun's `e_logf.c`,
+// `Ln`, `Ln1p` and `erf_f32_fdlibm` are adapted from FreeBSD msun's `e_logf.c`,
 // `s_log1pf.c` and `s_erff.c`, by way of the `libm` crate, under this notice:
 //
 // ====================================================
@@ -702,10 +723,9 @@ impl LaneOp<f32> for Ln {
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         // Subnormals are scaled by 2^25 into the normal range.
-        // `Mask` isn't `Copy`, so each select takes a fresh comparison.
-        let sub = || x.lt(f32::MIN_POSITIVE.splat());
-        let xs = sub().select(x * 33_554_432.0f32.splat(), x);
-        let k_sub = sub().select((-25.0f32).splat(), 0.0f32.splat());
+        let sub = x.lt(f32::MIN_POSITIVE.splat());
+        let xs = sub.select(x * 33_554_432.0f32.splat(), x);
+        let k_sub = sub.select((-25.0f32).splat(), 0.0f32.splat());
 
         // Splits x into 2^k * m with m in [sqrt(2)/2, sqrt(2)).
         let ix = xs.reinterpret::<i32>() + (0x3f80_0000 - 0x3f35_04f3).splat();
@@ -747,12 +767,9 @@ impl LaneOp<f32> for Ln1p {
 
         // Near 0, where 1 + x is in [sqrt(2)/2, sqrt(2)), f = x and k = 0.
         // Elsewhere 1 + x is split into 2^k * m like `Ln`, and `c` corrects
-        // for the rounding of 1 + x. `Mask` isn't `Copy`, so each select takes
-        // a fresh comparison.
-        let near = || {
-            !(x.lt(f32::from_bits(0xbe95_f619).splat())
-                | !x.lt(f32::from_bits(0x3ed4_13d0).splat()))
-        };
+        // for the rounding of 1 + x.
+        let near = !(x.lt(f32::from_bits(0xbe95_f619).splat())
+            | !x.lt(f32::from_bits(0x3ed4_13d0).splat()));
         let u = one + x;
         let iu = u.reinterpret::<i32>() + (0x3f80_0000 - 0x3f35_04f3).splat();
         let k_far = ((iu >> 23) - 0x7f.splat()).to_float();
@@ -760,9 +777,9 @@ impl LaneOp<f32> for Ln1p {
         let c_far = k_far.lt(25.0f32.splat()).select(c_far, zero);
         let f_far = ((iu & 0x007f_ffff.splat()) + 0x3f35_04f3.splat()).reinterpret::<f32>() - one;
 
-        let f = near().select(x, f_far);
-        let c = near().select(zero, c_far);
-        let k = near().select(zero, k_far);
+        let f = near.select(x, f_far);
+        let c = near.select(zero, c_far);
+        let k = near.select(zero, k_far);
 
         let s = f / (2.0f32.splat() + f);
         let z = s * s;
@@ -813,36 +830,196 @@ impl LaneOp<f32> for Atanh {
     }
 }
 
-/// `tanh(x)` for f32 lanes, on `|x|` with the sign restored: the Cephes
-/// `tanhf` polynomial below `|x| = 0.625` and `1 - 2 / (e^(2|x|) + 1)` above,
-/// which reaches 1 once the exponential overflows. NaN passes through.
+/// [`tanh_f32`] as a [`LaneOp`].
 #[derive(Clone, Copy)]
 pub struct Tanh;
 
+/// `tanh(x)` for f32 lanes, within 2 ulp of `libm::tanhf`.
+/// Use the exponential-free two-region approximation when the SIMD backend
+/// can evaluate its polynomials with hardware fused multiply-adds.
+#[inline(always)]
+fn tanh_f32<S: Simd>(x: Vector<S, f32>) -> Vector<S, f32> {
+    if <f32 as VFma>::is_accelerated::<S>() {
+        tanh_f32_fma(x)
+    } else {
+        tanh_f32_cephes(x)
+    }
+}
+
+/// The smallest f32 whose `tanh` rounds to exactly 1 (9.0109138...).
+const TANH_ROUNDS_TO_ONE: f32 = f32::from_bits(0x4110_2cb4);
+
+/// Two-region `tanh` without an exponential.
+///
+/// Both regions are evaluated for every lane and blended; lanes that are out
+/// of range (huge, infinite or NaN) produce NaN or infinity in the unused
+/// region, which the blend discards, and a NaN input stays NaN.
+#[allow(clippy::excessive_precision)]
+#[inline(always)]
+fn tanh_f32_fma<S: Simd>(x: Vector<S, f32>) -> Vector<S, f32> {
+    let one = 1.0f32.splat::<S>();
+    let a = x.abs();
+
+    // On [0, 1], interpolate (tanh(a) - a) / a³ in a². Bias the six
+    // interpolation nodes toward 1, where the correction has more weight.
+    let t = a * a;
+    let r = horner_fma(
+        t,
+        [
+            1.09472320791e-03,
+            -6.37365674125e-03,
+            2.04941110847e-02,
+            -5.35708547049e-02,
+            1.33281020545e-01,
+            -3.33331132259e-01,
+        ],
+    );
+    let small = (a * t).fma(r, a);
+
+    // Fit 1 - tanh(a) for absolute error from 1 to saturation. Center the
+    // numerator at 5 to avoid cancellation that can reverse adjacent results
+    // in the tail. The denominator has positive coefficients in a - 1.
+    let num = horner_fma(
+        5.0f32.splat::<S>() - a,
+        [
+            7.49352097980e-05,
+            9.71154624373e-04,
+            5.23400672709e-03,
+            1.42225856049e-02,
+            1.64340967777e-02,
+        ],
+    );
+    let den = horner_fma(
+        a - one,
+        [
+            1.82780713399e-03,
+            5.45145249119e-03,
+            4.03466370443e-02,
+            1.47178564623e-01,
+            4.43200088604e-01,
+            9.61821522103e-01,
+            1.25031477622,
+            1.0,
+        ],
+    );
+    // Mask the correction to zero at saturation. NaN compares false.
+    let correction = a
+        .ge(TANH_ROUNDS_TO_ONE.splat::<S>())
+        .select(0.0f32.splat(), num / den);
+    let y = a.le(one).select(small, one - correction);
+    with_sign_of(y, x)
+}
+
+/// The Cephes `tanhf` polynomial below `|x| = 0.625` and
+/// `1 - 2 / (e^(2|x|) + 1)` above, which reaches 1 once the exponential
+/// overflows. Used where there are no hardware fused multiply-adds.
+#[allow(clippy::excessive_precision)]
+#[inline(always)]
+fn tanh_f32_cephes<S: Simd>(x: Vector<S, f32>) -> Vector<S, f32> {
+    let a = x.abs();
+    let one = 1.0f32.splat::<S>();
+
+    let z = x * x;
+    let p = horner(
+        z,
+        [
+            -5.70498872745e-3,
+            2.06390887954e-2,
+            -5.37397155531e-2,
+            1.33314422036e-1,
+            -3.33332819422e-1,
+        ],
+    );
+    let small = (p * z).mul_add(a, a);
+
+    let large = one - 2.0f32.splat() / (exp_f32::<S>(a + a) + one);
+    let y = a.lt(0.625f32.splat()).select(small, large);
+    with_sign_of(y, x)
+}
+
 impl LaneOp<f32> for Tanh {
-    #[allow(clippy::excessive_precision)]
     #[inline(always)]
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
-        let a = x.abs();
-        let one = 1.0f32.splat::<S>();
-
-        let z = x * x;
-        let p = horner(
-            z,
-            [
-                -5.70498872745e-3,
-                2.06390887954e-2,
-                -5.37397155531e-2,
-                1.33314422036e-1,
-                -3.33332819422e-1,
-            ],
-        );
-        let small = (p * z).mul_add(a, a);
-
-        let large = one - 2.0f32.splat() / (exp_f32::<S>(a + a) + one);
-        let y = a.lt(0.625f32.splat()).select(small, large);
-        with_sign_of(y, x)
+        tanh_f32::<S>(x)
     }
+}
+
+/// `erf(x)` for f32 lanes. Use the two-region approximation when the SIMD
+/// backend can evaluate its polynomials with hardware fused multiply-adds.
+#[inline(always)]
+pub fn erf_f32<S: Simd>(x: Vector<S, f32>) -> Vector<S, f32> {
+    if <f32 as VFma>::is_accelerated::<S>() {
+        erf_f32_fma(x)
+    } else {
+        erf_f32_fdlibm(x)
+    }
+}
+
+/// Evaluate a polynomial with one rounding per Horner step.
+#[inline(always)]
+fn horner_fma<S: Simd, const N: usize>(x: Vector<S, f32>, c: [f32; N]) -> Vector<S, f32> {
+    let mut p = c[0].splat::<S>();
+    for &ci in &c[1..] {
+        p = p.fma(x, ci.splat());
+    }
+    p
+}
+
+#[allow(clippy::excessive_precision)]
+#[inline(always)]
+fn erf_f32_fma<S: Simd>(x: Vector<S, f32>) -> Vector<S, f32> {
+    let one = 1.0f32.splat::<S>();
+    let four = 4.0f32.splat::<S>();
+    let a = x.abs().min(four);
+
+    // Below 1, approximate erf(a)/a with a relative-error Chebyshev fit in a².
+    // Center the polynomial at a² = 1/2 and split off 1 so the final FMA adds
+    // the correction to a with a single rounding.
+    let t = a.fma(a, (-0.5f32).splat());
+    let p = horner_fma(
+        t,
+        [
+            7.847259126321465e-05,
+            -0.0005654011585132497,
+            0.003480323775869223,
+            -0.01828335917353135,
+            0.07940997855337642,
+            -0.28107219437963593,
+            -0.03453126119196662,
+        ],
+    );
+    let small = a.fma(p, a);
+
+    // On [1, 4], N(a) / D(a) is a rational fit to erfc(a) for absolute error.
+    // Write N(a) as N(4) + (4 - a) * Q(3 - a) to avoid cancellation near
+    // saturation. Above 4, erf(a) already rounds to 1.
+    let q = horner_fma(
+        3.0f32.splat::<S>() - a,
+        [
+            0.0003453634386736286,
+            0.0010998982751019681,
+            0.0017842692228910077,
+            0.0017825130248852862,
+            0.0010476378572154177,
+            0.00028309029177077101,
+        ],
+    );
+    let num = (four - a).fma(q, 1.4835696624094e-06f32.splat());
+    let den = horner_fma(
+        a - one,
+        [
+            0.028360336554163174,
+            0.04506657165509326,
+            0.17163533508577447,
+            0.27360722390920605,
+            0.6504408638039056,
+            0.5431072565662445,
+            1.0,
+        ],
+    );
+    let y = a.lt(one).select(small, one - num / den);
+    let is_nan = !x.le(x);
+    is_nan.select(x, with_sign_of(y, x))
 }
 
 /// `erf(x)` for f32 lanes, on fdlibm's rational approximations. Above
@@ -852,7 +1029,7 @@ impl LaneOp<f32> for Tanh {
 /// passes through.
 #[allow(clippy::excessive_precision)]
 #[inline(always)]
-pub fn erf_f32<S: Simd>(x: Vector<S, f32>) -> Vector<S, f32> {
+fn erf_f32_fdlibm<S: Simd>(x: Vector<S, f32>) -> Vector<S, f32> {
     let a = x.abs();
     let one = 1.0f32.splat::<S>();
 
@@ -962,22 +1139,21 @@ pub fn erf_f32<S: Simd>(x: Vector<S, f32>) -> Vector<S, f32> {
         ],
     );
     // fdlibm's 1 / 0.35 boundary, 0x4036db6d.
-    let is_near = || a.lt(f32::from_bits(0x4036_db6d).splat());
-    let r_tail = is_near().select(r_near, r_far);
-    let s_tail = is_near().select(s_near, s_far);
+    let is_near = a.lt(f32::from_bits(0x4036_db6d).splat());
+    let r_tail = is_near.select(r_near, r_far);
+    let s_tail = is_near.select(s_near, s_far);
 
     // Each lane needs one of the four quotients, so the numerators and
-    // denominators are selected first and divided once. `Mask` isn't `Copy`,
-    // so each select takes a fresh comparison.
-    let is_small = || a.lt(0.84375f32.splat());
-    let is_head = || a.lt(1.25f32.splat());
-    let num = is_head().select(is_small().select(p_small, p_mid), r_tail);
-    let den = is_head().select(is_small().select(q_small, q_mid), s_tail);
+    // denominators are selected first and divided once.
+    let is_small = a.lt(0.84375f32.splat());
+    let is_head = a.lt(1.25f32.splat());
+    let num = is_head.select(is_small.select(p_small, p_mid), r_tail);
+    let den = is_head.select(is_small.select(q_small, q_mid), s_tail);
     let q = num / den;
 
-    let head = is_small().select(q.mul_add(a, a), q + 8.4506291151e-01f32.splat());
+    let head = is_small.select(q.mul_add(a, a), q + 8.4506291151e-01f32.splat());
     let tail = one - exp_f32::<S>(q - z - 0.5625f32.splat()) * inv_a;
-    let y = is_head().select(head, tail);
+    let y = is_head.select(head, tail);
     with_sign_of(y, x)
 }
 
@@ -1037,11 +1213,7 @@ const TRIG_MAX: f32 = 6433.0;
 /// at most 12 significant bits.
 #[inline(always)]
 fn reduce_half_pi<S: Simd>(a: Vector<S, f32>) -> (Vector<S, f32>, Vector<S, i32>) {
-    // Rounds a * 2/pi to an integer as in `exp_f32`.
-    let magic = 12_582_912.0f32.splat::<S>();
-    let t = a * core::f32::consts::FRAC_2_PI.splat() + magic;
-    let jf = t - magic;
-    let j = t.reinterpret::<i32>() - magic.reinterpret::<i32>();
+    let (jf, j) = round_for_reduction(a * core::f32::consts::FRAC_2_PI.splat());
     let r = a - jf * f32::from_bits(0x3fc9_0000).splat();
     let r = r - jf * f32::from_bits(0x39fd_a000).splat();
     let r = r - jf * f32::from_bits(0x33a2_2000).splat();
@@ -1092,14 +1264,12 @@ fn flip_sign_on_bit<S: Simd>(v: Vector<S, f32>, j: Vector<S, i32>, bit: u32) -> 
 /// `f` of each lane of `x`, one at a time.
 #[inline(never)]
 fn per_lane<S: Simd>(x: Vector<S, f32>, f: fn(f32) -> f32) -> Vector<S, f32> {
-    let mut buf = [0.0f32; MAX_LANES];
-    // SAFETY: a vector has at most `MAX_LANES` f32 lanes.
-    unsafe { vstore_unaligned::<S, f32>(buf.as_mut_ptr(), x) };
-    for v in &mut buf[..f32::lanes::<S>()] {
+    let buf = &mut [0.0f32; MAX_LANES][..f32::lanes::<S>()];
+    x.store(buf);
+    for v in buf.iter_mut() {
         *v = f(*v);
     }
-    // SAFETY: as above.
-    unsafe { vload_unaligned::<S, f32>(buf.as_ptr()) }
+    Vector::load(buf)
 }
 
 /// [`per_lane`] for a two-input `f`.
@@ -1109,18 +1279,15 @@ fn per_lane2<S: Simd>(
     y: Vector<S, f32>,
     f: fn(f32, f32) -> f32,
 ) -> Vector<S, f32> {
-    let mut xs = [0.0f32; MAX_LANES];
-    let mut ys = [0.0f32; MAX_LANES];
-    // SAFETY: a vector has at most `MAX_LANES` f32 lanes.
-    unsafe {
-        vstore_unaligned::<S, f32>(xs.as_mut_ptr(), x);
-        vstore_unaligned::<S, f32>(ys.as_mut_ptr(), y);
-    }
-    for (v, &w) in xs[..f32::lanes::<S>()].iter_mut().zip(&ys) {
+    let lanes = f32::lanes::<S>();
+    let xs = &mut [0.0f32; MAX_LANES][..lanes];
+    let ys = &mut [0.0f32; MAX_LANES][..lanes];
+    x.store(xs);
+    y.store(ys);
+    for (v, &w) in xs.iter_mut().zip(ys.iter()) {
         *v = f(*v, w);
     }
-    // SAFETY: as above.
-    unsafe { vload_unaligned::<S, f32>(xs.as_ptr()) }
+    Vector::load(xs)
 }
 
 /// `sin(x)` for f32 lanes, on |x| with the sign restored. A vector with a lane
@@ -1212,16 +1379,15 @@ impl LaneOp<f32> for Atan {
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let a = x.abs();
         let one = 1.0f32.splat::<S>();
-        // `Mask` isn't `Copy`, so each select takes a fresh comparison.
-        let big = || a.gt(2.414_213_562_373_095f32.splat());
-        let mid = || a.gt(0.414_213_562_373_095f32.splat());
+        let big = a.gt(2.414_213_562_373_095f32.splat());
+        let mid = a.gt(0.414_213_562_373_095f32.splat());
 
-        let num = big().select((-1.0f32).splat(), mid().select(a - one, a));
-        let den = big().select(a, mid().select(a + one, one));
+        let num = big.select((-1.0f32).splat(), mid.select(a - one, a));
+        let den = big.select(a, mid.select(a + one, one));
         let r = num / den;
-        let offset = big().select(
+        let offset = big.select(
             core::f32::consts::FRAC_PI_2.splat(),
-            mid().select(core::f32::consts::FRAC_PI_4.splat(), 0.0f32.splat()),
+            mid.select(core::f32::consts::FRAC_PI_4.splat(), 0.0f32.splat()),
         );
 
         let z = r * r;
@@ -1249,12 +1415,12 @@ impl LaneOp<f32> for Asin {
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let a = x.abs();
         let half = 0.5f32.splat::<S>();
-        let high = || a.gt(half);
+        let high = a.gt(half);
 
-        let z = high().select(half * (1.0f32.splat::<S>() - a), a * a);
-        let w = high().select(z.sqrt(), a);
+        let z = high.select(half * (1.0f32.splat::<S>() - a), a * a);
+        let w = high.select(z.sqrt(), a);
         let p = asin_poly(w, z);
-        let y = high().select(core::f32::consts::FRAC_PI_2.splat::<S>() - (p + p), p);
+        let y = high.select(core::f32::consts::FRAC_PI_2.splat::<S>() - (p + p), p);
         with_sign_of(y, x)
     }
 }
@@ -1271,17 +1437,17 @@ impl LaneOp<f32> for Acos {
     fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
         let one = 1.0f32.splat::<S>();
         let half = 0.5f32.splat::<S>();
-        let low = || x.lt((-0.5f32).splat());
-        let high = || x.gt(half);
+        let low = x.lt((-0.5f32).splat());
+        let high = x.gt(half);
 
-        let w = low().select(
+        let w = low.select(
             (half * (one + x)).sqrt(),
-            high().select((half * (one - x)).sqrt(), x),
+            high.select((half * (one - x)).sqrt(), x),
         );
         let s = asin_poly(w, w * w);
-        low().select(
+        low.select(
             core::f32::consts::PI.splat::<S>() - (s + s),
-            high().select(s + s, core::f32::consts::FRAC_PI_2.splat::<S>() - s),
+            high.select(s + s, core::f32::consts::FRAC_PI_2.splat::<S>() - s),
         )
     }
 }
@@ -1469,7 +1635,7 @@ pub fn cmp_f32(a: &[f32], b: &[f32], out: &mut [u8], op: CmpOp) {
     debug_assert_eq!(a.len(), out.len());
 
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= MEMORY_BOUND_THRESHOLD {
         cmp_f32_par(a, b, out, op);
         return;
     }
@@ -1535,7 +1701,7 @@ pub fn cmp_scalar_f32(a: &[f32], scalar: f32, out: &mut [u8], op: CmpOp) {
     debug_assert_eq!(a.len(), out.len());
 
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= MEMORY_BOUND_THRESHOLD {
         cmp_scalar_f32_par(a, scalar, out, op);
         return;
     }
@@ -1606,7 +1772,7 @@ macro_rules! define_bool_binary_u8_op {
             debug_assert_eq!(a.len(), out.len());
 
             #[cfg(feature = "rayon")]
-            if a.len() >= PARALLEL_THRESHOLD {
+            if a.len() >= MEMORY_BOUND_THRESHOLD {
                 $par_fn(a, b, out);
                 return;
             }
@@ -1654,7 +1820,7 @@ macro_rules! define_bool_binary_u8_op {
             debug_assert_eq!(a.len(), b.len());
 
             #[cfg(feature = "rayon")]
-            if a.len() >= PARALLEL_THRESHOLD {
+            if a.len() >= MEMORY_BOUND_THRESHOLD {
                 $inplace_par(a, b);
                 return;
             }
@@ -1718,7 +1884,7 @@ pub fn bool_not_u8(a: &[u8], out: &mut [u8]) {
     debug_assert_eq!(a.len(), out.len());
 
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= MEMORY_BOUND_THRESHOLD {
         bool_not_u8_par(a, out);
         return;
     }
@@ -1763,7 +1929,7 @@ fn bool_not_u8_par(a: &[u8], out: &mut [u8]) {
 #[inline]
 pub fn bool_not_inplace_u8(a: &mut [u8]) {
     #[cfg(feature = "rayon")]
-    if a.len() >= PARALLEL_THRESHOLD {
+    if a.len() >= MEMORY_BOUND_THRESHOLD {
         bool_not_inplace_u8_par(a);
         return;
     }
@@ -1820,7 +1986,7 @@ pub fn mask_where_f32(tensor: &[f32], mask: &[u8], value: &[f32], out: &mut [f32
     let o = bytemuck::cast_slice_mut::<f32, u32>(out);
 
     #[cfg(feature = "rayon")]
-    if tensor.len() >= PARALLEL_THRESHOLD {
+    if tensor.len() >= MEMORY_BOUND_THRESHOLD {
         mask_where_u32_par(t, mask, v, o);
         return;
     }
@@ -1840,7 +2006,7 @@ pub fn mask_where_f64(tensor: &[f64], mask: &[u8], value: &[f64], out: &mut [f64
     let o = bytemuck::cast_slice_mut::<f64, u64>(out);
 
     #[cfg(feature = "rayon")]
-    if tensor.len() >= PARALLEL_THRESHOLD {
+    if tensor.len() >= MEMORY_BOUND_THRESHOLD {
         mask_where_u64_par(t, mask, v, o);
         return;
     }
@@ -1860,7 +2026,7 @@ pub fn mask_where_i64(tensor: &[i64], mask: &[u8], value: &[i64], out: &mut [i64
     let o = bytemuck::cast_slice_mut::<i64, u64>(out);
 
     #[cfg(feature = "rayon")]
-    if tensor.len() >= PARALLEL_THRESHOLD {
+    if tensor.len() >= MEMORY_BOUND_THRESHOLD {
         mask_where_u64_par(t, mask, v, o);
         return;
     }
@@ -1876,7 +2042,7 @@ pub fn mask_where_u8(tensor: &[u8], mask: &[u8], value: &[u8], out: &mut [u8]) {
     debug_assert_eq!(tensor.len(), out.len());
 
     #[cfg(feature = "rayon")]
-    if tensor.len() >= PARALLEL_THRESHOLD {
+    if tensor.len() >= MEMORY_BOUND_THRESHOLD {
         mask_where_u8_par(tensor, mask, value, out);
         return;
     }
@@ -1895,7 +2061,7 @@ pub fn mask_fill_f32(tensor: &[f32], mask: &[u8], fill_value: f32, out: &mut [f3
     let fill_bits = fill_value.to_bits();
 
     #[cfg(feature = "rayon")]
-    if tensor.len() >= PARALLEL_THRESHOLD {
+    if tensor.len() >= MEMORY_BOUND_THRESHOLD {
         mask_fill_u32_par(t, mask, fill_bits, o);
         return;
     }
@@ -1914,7 +2080,7 @@ pub fn mask_fill_f64(tensor: &[f64], mask: &[u8], fill_value: f64, out: &mut [f6
     let fill_bits = fill_value.to_bits();
 
     #[cfg(feature = "rayon")]
-    if tensor.len() >= PARALLEL_THRESHOLD {
+    if tensor.len() >= MEMORY_BOUND_THRESHOLD {
         mask_fill_u64_par(t, mask, fill_bits, o);
         return;
     }
@@ -1933,7 +2099,7 @@ pub fn mask_fill_i64(tensor: &[i64], mask: &[u8], fill_value: i64, out: &mut [i6
     let fill_bits = fill_value as u64;
 
     #[cfg(feature = "rayon")]
-    if tensor.len() >= PARALLEL_THRESHOLD {
+    if tensor.len() >= MEMORY_BOUND_THRESHOLD {
         mask_fill_u64_par(t, mask, fill_bits, o);
         return;
     }
@@ -1948,7 +2114,7 @@ pub fn mask_fill_u8(tensor: &[u8], mask: &[u8], fill_value: u8, out: &mut [u8]) 
     debug_assert_eq!(tensor.len(), out.len());
 
     #[cfg(feature = "rayon")]
-    if tensor.len() >= PARALLEL_THRESHOLD {
+    if tensor.len() >= MEMORY_BOUND_THRESHOLD {
         mask_fill_u8_par(tensor, mask, fill_value, out);
         return;
     }
@@ -2899,24 +3065,96 @@ mod tests {
         );
     }
 
+    fn check_tanh(op: impl LaneOp<f32>) {
+        let mut input = odd_grid();
+        input.push(f32::from_bits(0x3e00_2304)); // Sensitive to the small-input correction.
+        check_values(op, libm::tanhf, 2, &input);
+        check_odd_saturating_specials(op);
+    }
+
     #[test]
     fn tanh_f32_within_2_ulp_of_libm() {
-        let input = odd_grid();
+        check_tanh(Tanh);
+    }
+
+    /// The non-FMA fallback, which is not what runs on hardware with fused
+    /// multiply-adds.
+    #[derive(Clone, Copy)]
+    struct TanhCephes;
+
+    impl LaneOp<f32> for TanhCephes {
+        #[inline(always)]
+        fn apply<S: Simd>(self, x: Vector<S, f32>) -> Vector<S, f32> {
+            tanh_f32_cephes::<S>(x)
+        }
+    }
+
+    #[test]
+    fn tanh_f32_cephes_within_2_ulp_of_libm() {
+        check_tanh(TanhCephes);
+    }
+
+    #[test]
+    fn tanh_f32_within_2_ulp_at_region_edges() {
+        let saturation = TANH_ROUNDS_TO_ONE;
+        let mut input = Vec::new();
+        for edge in [1.0f32, saturation] {
+            let mut lo = edge;
+            let mut hi = edge;
+            for _ in 0..64 {
+                lo = lo.next_down();
+                hi = hi.next_up();
+                input.extend([lo, hi]);
+            }
+        }
+        // Largest errors against f64 in the polynomial and rational regions.
+        input.push(f32::from_bits(0x3f67_ace8));
+        input.push(f32::from_bits(0x3f84_538b));
+        input.push(1.0);
+        input.push(saturation);
+        let input: Vec<f32> = input.iter().flat_map(|&x| [x, -x]).collect();
         let out = map_to_vec(&input, Tanh);
         for (&x, &y) in input.iter().zip(&out) {
-            let expected = libm::tanhf(x);
+            let exact = (x as f64).tanh();
+            let expected = exact as f32;
             assert!(
                 ulps(y, expected) <= 2,
-                "tanh({x}) = {y:e}, libm gives {expected:e}"
+                "tanh({x}) = {y:e}, expected {expected:e}"
             );
         }
+    }
 
-        check_odd_saturating_specials(Tanh);
+    fn assert_tanh_nondecreasing(input: [f32; 2]) {
+        let output = map_to_vec(&input, Tanh);
+        assert!(
+            output[0] <= output[1],
+            "tanh decreased at {input:?}: {output:?}"
+        );
+    }
+
+    #[test]
+    fn tanh_f32_is_monotone_across_one() {
+        assert_tanh_nondecreasing([1.0f32.next_down(), 1.0]);
+        assert_tanh_nondecreasing([1.0, 1.0f32.next_up()]);
+    }
+
+    #[test]
+    fn tanh_f32_is_monotone_in_the_rational_region() {
+        let x = f32::from_bits(0x403c_4b31);
+        assert_tanh_nondecreasing([x, x.next_up()]);
+    }
+
+    #[test]
+    fn tanh_f32_saturates_at_the_first_input_rounding_to_one() {
+        let x = 9.010_914_f32;
+        let out = map_to_vec(&[x.next_down(), x, x.next_up()], Tanh);
+        assert_eq!(out, [1.0f32.next_down(), 1.0, 1.0]);
     }
 
     #[test]
     fn erf_f32_within_1_ulp_of_libm() {
-        let input = odd_grid();
+        let mut input = odd_grid();
+        input.push(f32::from_bits(0x3f7d_814c)); // Sensitive to unfused polynomial evaluation.
         let out = map_to_vec(&input, Erf);
         for (&x, &y) in input.iter().zip(&out) {
             let expected = libm::erff(x);
@@ -2927,6 +3165,31 @@ mod tests {
         }
 
         check_odd_saturating_specials(Erf);
+    }
+
+    fn assert_erf_nondecreasing(input: [f32; 2]) {
+        let output = map_to_vec(&input, Erf);
+        assert!(
+            output[0] <= output[1],
+            "erf decreased at {input:?}: {output:?}"
+        );
+    }
+
+    #[test]
+    fn erf_f32_is_monotone_in_the_lower_polynomial() {
+        let x = f32::from_bits(0x3f72_78d7);
+        assert_erf_nondecreasing([x, x.next_up()]);
+    }
+
+    #[test]
+    fn erf_f32_is_monotone_across_one() {
+        assert_erf_nondecreasing([1.0f32.next_down(), 1.0]);
+    }
+
+    #[test]
+    fn erf_f32_is_monotone_near_saturation() {
+        let x = f32::from_bits(0x4077_f671);
+        assert_erf_nondecreasing([x, x.next_up()]);
     }
 
     // GELU and its derivative cancel where `1 + erf` nears 0 and where the
@@ -3009,12 +3272,12 @@ mod tests {
         }
     }
 
-    /// Above `PARALLEL_THRESHOLD`, `map_to_vec` writes rayon chunks into
-    /// uninitialized memory; every element must still be written once.
+    /// Parallel `map_to_vec` writes into uninitialized memory. Every element
+    /// must still be written once, including the partial final chunk.
     #[cfg(feature = "rayon")]
     #[test]
     fn map_to_vec_parallel_writes_every_element() {
-        let input: Vec<f32> = (0..PARALLEL_THRESHOLD + 3)
+        let input: Vec<f32> = (0..MEMORY_BOUND_THRESHOLD + 3)
             .map(|i| i as f32 * 0.25 - 1000.5)
             .collect();
         let out = map_to_vec(&input, Floor);
@@ -3024,9 +3287,70 @@ mod tests {
         }
     }
 
-    /// Above `PARALLEL_THRESHOLD` both zip maps split into rayon chunks, which
-    /// must pair each `a` chunk with its own `b` chunk. Subtraction shows a
-    /// swap or a misaligned pair.
+    /// Observe dispatch from outside the Rayon pool without relying on how
+    /// many workers pick up chunks. Wasm can run Rayon on the calling thread.
+    #[cfg(all(feature = "rayon", not(target_family = "wasm")))]
+    mod lane_map_dispatch {
+        use super::*;
+
+        #[derive(Clone, Copy)]
+        struct CheckDispatch<O> {
+            op: O,
+            expect_rayon: bool,
+        }
+
+        impl<O: LaneOp<f32>> LaneOp<f32> for CheckDispatch<O> {
+            const PARALLEL_THRESHOLD: usize = O::PARALLEL_THRESHOLD;
+
+            fn apply<S: Simd>(self, v: Vector<S, f32>) -> Vector<S, f32> {
+                assert_eq!(rayon::current_thread_index().is_some(), self.expect_rayon);
+                self.op.apply(v)
+            }
+        }
+
+        impl<O: LaneOp2<f32>> LaneOp2<f32> for CheckDispatch<O> {
+            fn apply<S: Simd>(self, a: Vector<S, f32>, b: Vector<S, f32>) -> Vector<S, f32> {
+                assert_eq!(rayon::current_thread_index().is_some(), self.expect_rayon);
+                self.op.apply(a, b)
+            }
+        }
+
+        fn check_dispatch(n: usize, expect_rayon: bool) {
+            let mut a = alloc::vec![1.0; n];
+            let b = alloc::vec![2.0; n];
+            let exp = CheckDispatch {
+                op: Exp,
+                expect_rayon,
+            };
+            let atan2 = CheckDispatch {
+                op: Atan2,
+                expect_rayon,
+            };
+            map_inplace(&mut a, exp);
+            map_to_vec(&a, exp);
+            zip_map_inplace(&mut a, &b, Swap(atan2));
+            zip_map_to_vec(&a, &b, atan2);
+            let floor = CheckDispatch {
+                op: Floor,
+                expect_rayon: false,
+            };
+            map_inplace(&mut a, floor);
+            map_to_vec(&a, floor);
+        }
+
+        #[test]
+        fn all_ops_stay_serial_below_compute_bound_threshold() {
+            check_dispatch(64 * 1024 - 1, false);
+        }
+
+        #[test]
+        fn only_compute_bound_ops_use_rayon_at_threshold() {
+            check_dispatch(64 * 1024, true);
+        }
+    }
+
+    /// Parallel zip maps must pair each `a` chunk with its own `b` chunk.
+    /// Subtraction shows a swap or a misaligned pair.
     #[cfg(feature = "rayon")]
     #[test]
     fn zip_maps_parallel_pair_every_element() {
@@ -3038,7 +3362,7 @@ mod tests {
             }
         }
 
-        let n = PARALLEL_THRESHOLD + 3;
+        let n = COMPUTE_BOUND_THRESHOLD + 3;
         let a: Vec<f32> = (0..n).map(|i| i as f32).collect();
         let b: Vec<f32> = (0..n).map(|i| (i % 7) as f32).collect();
         let out = zip_map_to_vec(&a, &b, Sub);

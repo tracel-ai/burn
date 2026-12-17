@@ -22,12 +22,15 @@
 //! # Feature flags
 //!
 //! - `std` (default): standard library support. Without it the crate is `no_std` with `alloc`.
-//! - `tracing`: instrument operations with the `tracing` crate.
 
 #[macro_use]
 extern crate derive_new;
 
 extern crate alloc;
+extern crate self as burn_optim;
+
+/// Device on which an optimizer record is restored.
+pub use burn_core::tensor::Device;
 
 /// Optimizer module.
 mod optim;

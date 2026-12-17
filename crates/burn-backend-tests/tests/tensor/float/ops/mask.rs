@@ -3,6 +3,38 @@ use burn_tensor::TensorData;
 use burn_tensor::Tolerance;
 
 #[test]
+#[should_panic(expected = "Incompatible size at dimension '1'")]
+fn mask_fill_rejects_incompatible_mask() {
+    let device = Default::default();
+    let input = TestTensor::<2>::zeros([1, 2], &device);
+    let mask = TestTensorBool::<2>::zeros([1, 3], &device);
+
+    let _ = input.mask_fill(mask, 1.0);
+}
+
+#[test]
+#[should_panic(expected = "Incompatible sizes at dimension 1 (input=1, mask=3, replacement=2)")]
+fn mask_where_rejects_incompatible_mask_and_replacement() {
+    let device = Default::default();
+    let input = TestTensor::<2>::zeros([1, 1], &device);
+    let mask = TestTensorBool::<2>::zeros([1, 3], &device);
+    let replacement = TestTensor::<2>::zeros([1, 2], &device);
+
+    let _ = input.mask_where(mask, replacement);
+}
+
+#[test]
+#[should_panic(expected = "Incompatible sizes at dimension 0 (input=2, mask=3, replacement=1)")]
+fn mask_where_rejects_incompatible_input_and_mask() {
+    let device = Default::default();
+    let input = TestTensor::<1>::zeros([2], &device);
+    let mask = TestTensorBool::<1>::zeros([3], &device);
+    let replacement = TestTensor::<1>::zeros([1], &device);
+
+    let _ = input.mask_where(mask, replacement);
+}
+
+#[test]
 fn should_support_mask_fill_swap_dims() {
     let device = Default::default();
     let tensor_1 = TestTensorInt::arange(0..16, &device).float();

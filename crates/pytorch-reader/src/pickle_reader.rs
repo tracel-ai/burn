@@ -1825,8 +1825,8 @@ fn insert_pairs(dict: &mut HashMap<String, Object>, items: Vec<Object>) -> Resul
 /// parameter naming and matches how `nn.ModuleList` entries appear in a PyTorch state_dict,
 /// so such files load into the natural burn module without remapping. A tensor is built
 /// without a name, its path being assembled only here, so this is also where each one gets
-/// its final identity.
-pub(crate) fn extract_tensors(dict: HashMap<String, Object>) -> HashMap<String, Tensor> {
+/// its final identity. A tensor at `root` itself has an empty path, and so the name `""`.
+pub(crate) fn extract_tensors(root: Object) -> HashMap<String, Tensor> {
     fn walk(obj: Object, path: &mut Vec<String>, tensors: &mut HashMap<String, Tensor>) {
         match obj {
             Object::Dict(dict) => {
@@ -1851,7 +1851,7 @@ pub(crate) fn extract_tensors(dict: HashMap<String, Object>) -> HashMap<String, 
         }
     }
     let mut tensors = HashMap::new();
-    walk(Object::Dict(dict), &mut Vec::new(), &mut tensors);
+    walk(root, &mut Vec::new(), &mut tensors);
     tensors
 }
 
@@ -3002,7 +3002,7 @@ mod tests {
         );
         dict.insert("bias".to_string(), Object::Tuple(vec![Object::Tensor(b)]));
 
-        let mut tensors = extract_tensors(dict);
+        let mut tensors = extract_tensors(Object::Dict(dict));
         assert_eq!(tensors.len(), 3);
         assert!(tensors.contains_key("weights.0"));
         assert!(tensors.contains_key("weights.2.w"));

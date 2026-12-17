@@ -626,8 +626,8 @@ impl LBFGS {
 
     /// Load the optimizer state from an [`OptimizerRecord`].
     ///
-    /// State tensors are materialized on the default device; the state is migrated to the gradient
-    /// device on the next [`step`](LBFGS::step), so no device argument is needed.
+    /// State tensors are restored on the default device and moved to the gradient's device on
+    /// the next [`step`](LBFGS::step). Both devices must support the saved dtypes.
     pub fn load_record(mut self, record: OptimizerRecord) -> Self {
         let device = Device::default();
         let mut source = StateSource::new(record.scalars);
@@ -1016,7 +1016,9 @@ mod tests {
             let (f_init, g_init) = func(&x, 0.0, &d);
             let gtd_init = g_init.tensor.clone().dot(d.clone()).into_scalar::<f64>();
             println!("Initial State: f={},gtd = {}", f_init, gtd_init);
-            assert!((f_init - 13.7080059052).abs() < tol);
+            // Fusing the multiply and subtract in the F32 objective changes its rounding.
+            let expected_loss = 13.708005905151367;
+            assert!((f_init - expected_loss).abs() < tol * expected_loss);
             assert!((gtd_init - 28.5305728912).abs() < tol);
             let mut obj_func = |xb: &Tensor<1>, tv: f64, dv: &Tensor<1>| func(xb, tv, dv);
 
@@ -1038,7 +1040,8 @@ mod tests {
                 "f_final:{:?},_g_final:{:?},t_final:{:?},evals:{:?}",
                 f_final, g_f, t_final, evals
             );
-            assert!((f_final - 13.708005905151367).abs() < tol);
+            // The line search returns the original sample at step zero.
+            assert_eq!(f_final, f_init);
             assert!((g_f - 31.2450428009).abs() < tol);
             assert!((t_final - 0.0).abs() < tol);
             assert!((evals == 11));

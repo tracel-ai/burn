@@ -2,21 +2,16 @@
 //! tile-DSL routines: what autodiff records instead of the decomposed attention, for the
 //! attentions [`backward_serves`] admits.
 
-use super::tile::{routines_take, scoring, visibility_serves};
-use crate::{
-    CubeBackend, CubeDevice,
-    ops::{numeric::full_device_dtype, swap_dims},
-    tensor::CubeTensor,
-};
+use super::tile::TileAttentionPreparer;
+use super::{AttentionAutotune, launch_backward_tuned};
+use crate::{CubeBackend, CubeDevice, tensor::CubeTensor};
+use burn_backend::DType;
 use burn_backend::ops::{AttentionBackward, AttentionModuleOptions};
-use burn_backend::{DType, Shape, cubecl::dtype_to_storage_type};
 use cubecl::client::Client;
-use cubecl::prelude::InputScalar;
 use cubecl::std::tensor::TensorHandle;
-use cubek::attention::kernels::select::problem::QueryPositions;
-use cubek::attention::kernels::tune::{AttentionTuneInputs, launch_tuned};
-use cubek::attention_backward::{AttentionBackwardTensors, attention_backward as launch_backward};
-use cubek::std::autotune::GroupPriority;
+use cubek::attention::AttentionRoutineProblem;
+use cubek::attention_backward::AttentionBackwardTensors;
+use cubek::std::tensor::PlainTensor;
 
 /// Whether cubek's forward pass with logsumexp and its backward pass serve an attention of
 /// `query` against `key` and `value` with `options`, no mask and no additive bias: operands of one
@@ -30,9 +25,13 @@ pub fn backward_serves(
     value: &CubeTensor,
     options: &AttentionModuleOptions,
 ) -> bool {
-    routines_take(query, key, value)
+    TileAttentionPreparer::routines_take(query, key, value)
         && options.softcap.is_none()
-        && visibility_serves(options, query.meta.shape()[2], key.meta.shape()[2])
+        && TileAttentionPreparer::visibility_serves(
+            options,
+            query.meta.shape()[2],
+            key.meta.shape()[2],
+        )
 }
 
 /// The attention of `query` over `key` and `value`, `[b, h, q, dv]`, and each query's logsumexp,
@@ -49,44 +48,33 @@ pub fn attention_with_logsumexp(
     options: AttentionModuleOptions,
 ) -> (CubeTensor, CubeTensor) {
     let (client, device, dtype) = (query.client.clone(), query.device.clone(), query.dtype);
-    let [batch, seq_q, head_dim] = [
-        query.meta.shape()[0],
-        query.meta.shape()[2],
-        query.meta.shape()[3],
-    ];
+    let [batch, heads, seq_q, _] = query.meta.shape().dims::<4>();
     let seq_kv = key.meta.shape()[2];
-    let lengths = full_device_dtype(
-        client.clone(),
-        Shape::new([batch]),
-        device.clone(),
-        InputScalar::new(seq_kv as u32, dtype_to_storage_type(DType::U32)),
-        DType::U32,
-    );
-    let inputs = AttentionTuneInputs::new(
+    let value_dim = value.meta.shape()[3];
+    let (out, out_view) =
+        TileAttentionPreparer::prepare_output(&client, [batch, seq_q, heads, value_dim], dtype);
+    let (logsumexp, logsumexp_view) = PlainTensor::empty_contiguous(
         &client,
-        query.plain(),
-        key.plain(),
-        value.plain(),
-        None,
-        lengths.plain(),
-        None,
-        scoring(&options, head_dim),
-    )
-    .unwrap_or_else(|why| panic!("no tile-DSL attention routine serves these operands: {why:?}"))
-    .attending_every_position()
-    .with_logsumexp();
-    let logsumexp = inputs.logsumexp().expect("`with_logsumexp` binds one");
-    let out = launch_tuned(
-        QueryPositions::of(seq_q),
-        &device,
-        inputs,
-        GroupPriority::DEFAULT,
+        [batch, heads, seq_q].into(),
+        AttentionRoutineProblem::SUM,
     );
-    // The routines write `[b, q, h, dv]`, a token's heads adjacent; burn's attention is
-    // `[b, h, q, dv]`, viewed without a copy.
-    let out = cube_tensor(out, &client, &device, dtype);
+    let tensors = TileAttentionPreparer::prepare_uncached(
+        &client,
+        &device,
+        (query.plain(), key.plain(), value.plain()),
+        batch,
+        seq_kv,
+        TileAttentionPreparer::scoring(&options),
+        out_view,
+    )
+    .and_then(|tensors| tensors.with_logsumexp(logsumexp_view))
+    .unwrap_or_else(|why| panic!("no tile-DSL attention routine serves these operands: {why:?}"));
+    AttentionAutotune::default().execute(&device, tensors, seq_kv);
     let logsumexp = cube_tensor(logsumexp, &client, &device, DType::F32);
-    (swap_dims(out, 1, 2), logsumexp)
+    (
+        TileAttentionPreparer::into_bhqd(out, client, device, dtype),
+        logsumexp,
+    )
 }
 
 /// The gradients of [`attention_with_logsumexp`]'s attention against its query, key and value,
@@ -105,7 +93,8 @@ pub fn attention_backward(
     options: AttentionModuleOptions,
 ) -> AttentionBackward<CubeBackend> {
     let (client, device, dtype) = (query.client.clone(), query.device.clone(), query.dtype);
-    let scoring = scoring(&options, query.meta.shape()[3]);
+    let scoring = TileAttentionPreparer::scoring(&options);
+    let scale = scoring.scale.value_for_head_dim(query.meta.shape()[3]);
     let tensors = AttentionBackwardTensors::new(
         &client,
         query.plain(),
@@ -114,13 +103,13 @@ pub fn attention_backward(
         out.plain(),
         out_grad.plain(),
         logsumexp.plain(),
-        scoring.scale.value(),
+        scale,
         scoring.visibility,
     )
     .unwrap_or_else(|why| {
         panic!("cubek's attention backward pass declines these operands: {why:?}")
     });
-    let gradients = launch_backward(&device, tensors);
+    let gradients = launch_backward_tuned(&device, tensors);
     AttentionBackward::new(
         cube_tensor(gradients.query, &client, &device, dtype),
         cube_tensor(gradients.key, &client, &device, dtype),

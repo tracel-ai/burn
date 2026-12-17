@@ -98,6 +98,7 @@ impl PositionalEncoding {
             read: instrument::tensor_bytes(input) + sinusoids as u64,
             write: instrument::tensor_bytes(input),
             flops: 0,
+            fp4_flops: 0,
         }
     }
 

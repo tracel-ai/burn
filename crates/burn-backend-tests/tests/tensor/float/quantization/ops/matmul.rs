@@ -1,8 +1,8 @@
 use super::qtensor::*;
 use super::*;
-use burn_tensor::TensorData;
 use burn_tensor::Tolerance;
-use burn_tensor::quantization::{QuantScheme, QuantStore, QuantValue, ScaleDtype};
+use burn_tensor::quantization::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype};
+use burn_tensor::{DType, TensorData};
 
 #[test]
 #[ignore]
@@ -267,8 +267,10 @@ fn should_matmul_two_level_rhs() {
         .quantization
         .scheme
         .with_value(QuantValue::Q8S)
-        .per_block([2, 16], ScaleDtype::F16)
-        .per_tensor(ScaleDtype::F32);
+        .with_levels([
+            BlockScale::per_block([2, 16], ScaleDtype::F16),
+            BlockScale::per_tensor(ScaleDtype::F32),
+        ]);
 
     let quantized = rhs.quantize_dynamic(&scheme);
     let expected = lhs
@@ -280,23 +282,35 @@ fn should_matmul_two_level_rhs() {
     actual.assert_approx_eq::<FloatElem>(&expected, Tolerance::relative(1e-2));
 }
 
-/// An NVFP4 rhs (`e2m1` values under 16-wide `ue4m3` block scales and an `f32` per-tensor
-/// scale), at one row and at many: the few-rows and the many-rows routines both read it.
-#[test]
-fn should_matmul_nvfp4_rhs() {
-    let device = Default::default();
-    let rhs: TestTensor<2> = TestTensorInt::arange(0..64 * 32, &device)
-        .float()
-        .div_scalar(2048.)
-        .reshape([64, 32]);
+// NVFP4 needs scalar FP8 scale storage, which WGSL lacks.
+fn nvfp4_scheme(device: &burn_tensor::Device) -> Option<QuantScheme> {
     let scheme = device
         .settings()
         .quantization
         .scheme
         .with_value(QuantValue::E2M1)
-        .per_block([16], ScaleDtype::UE4M3)
-        .per_tensor(ScaleDtype::F32)
+        .with_levels([
+            BlockScale::per_block([16], ScaleDtype::UE4M3),
+            BlockScale::per_tensor(ScaleDtype::F32),
+        ])
         .with_store(QuantStore::PackedU32(0));
+    device
+        .supports_dtype(DType::QFloat(scheme))
+        .then_some(scheme)
+}
+
+/// An NVFP4 rhs (`e2m1` values under 16-wide `ue4m3` block scales and an `f32` per-tensor
+/// scale), at one row and at many: the few-rows and the many-rows routines both read it.
+#[test]
+fn should_matmul_nvfp4_rhs() {
+    let device = Default::default();
+    let Some(scheme) = nvfp4_scheme(&device) else {
+        return;
+    };
+    let rhs: TestTensor<2> = TestTensorInt::arange(0..64 * 32, &device)
+        .float()
+        .div_scalar(2048.)
+        .reshape([64, 32]);
     let quantized = rhs.quantize_dynamic(&scheme);
 
     for rows in [1, 48] {
@@ -319,18 +333,13 @@ fn should_matmul_nvfp4_rhs() {
 #[test]
 fn should_matmul_nvfp4_transposed_rhs() {
     let device = Default::default();
+    let Some(scheme) = nvfp4_scheme(&device) else {
+        return;
+    };
     let embedding: TestTensor<2> = TestTensorInt::arange(0..96 * 64, &device)
         .float()
         .div_scalar(6144.)
         .reshape([96, 64]);
-    let scheme = device
-        .settings()
-        .quantization
-        .scheme
-        .with_value(QuantValue::E2M1)
-        .per_block([16], ScaleDtype::UE4M3)
-        .per_tensor(ScaleDtype::F32)
-        .with_store(QuantStore::PackedU32(0));
     let head = embedding.quantize_dynamic(&scheme).transpose();
 
     for rows in [1, 48] {
@@ -352,7 +361,7 @@ fn should_fuse_tail_of_block_scaled_matmul() {
     assert_fused_tail_matches_dequantized(|scheme| {
         scheme
             .with_value(QuantValue::Q8S)
-            .per_block([16], ScaleDtype::F32)
+            .with_levels([BlockScale::per_block([16], ScaleDtype::F32)])
     });
 }
 
@@ -360,10 +369,10 @@ fn should_fuse_tail_of_block_scaled_matmul() {
 #[test]
 fn should_fuse_tail_of_two_level_matmul() {
     assert_fused_tail_matches_dequantized(|scheme| {
-        scheme
-            .with_value(QuantValue::Q8S)
-            .per_block([2, 16], ScaleDtype::F16)
-            .per_tensor(ScaleDtype::F32)
+        scheme.with_value(QuantValue::Q8S).with_levels([
+            BlockScale::per_block([2, 16], ScaleDtype::F16),
+            BlockScale::per_tensor(ScaleDtype::F32),
+        ])
     });
 }
 

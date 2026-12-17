@@ -6,7 +6,7 @@ use burn::tensor::Device;
 use burn::tensor::Tensor;
 
 use super::{Optimizer, module_optimizer::ModuleOptimizer};
-use crate::{LearningRate, grad_clipping::GradientClippingConfig};
+use crate::LearningRate;
 
 #[cfg(not(feature = "std"))]
 #[allow(unused_imports)]
@@ -36,8 +36,6 @@ pub struct AdanConfig {
     /// Disable proximal weight decay and use the decoupled update instead.
     #[config(default = false)]
     no_prox: bool,
-    /// [Gradient Clipping](GradientClippingConfig) config.
-    grad_clipping: Option<GradientClippingConfig>,
 }
 
 /// Adan optimizer.
@@ -54,7 +52,7 @@ pub struct Adan {
 }
 
 /// Adan state.
-#[derive(RecordState, Clone, new)]
+#[derive(RecordState, Clone, new, crate::StateMappable)]
 pub struct AdanState<const D: usize> {
     /// The current adaptive Nesterov momentum state.
     pub momentum: AdaptiveNesterovMomentumState<D>,
@@ -93,19 +91,16 @@ impl Optimizer for Adan {
         (tensor_updated, Some(AdanState::new(momentum_state)))
     }
 
-    fn to_device<const D: usize>(mut state: Self::State<D>, device: &Device) -> Self::State<D> {
-        state.momentum = state.momentum.to_device(device);
-        state
+    fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> {
+        super::precision::move_state(state, device)
     }
 }
 
 impl AdanConfig {
     /// Build an [`Adan`] from the config.
     ///
-    /// The bare optimizer, which
-    /// [`ModuleOptimizer::with_group`](crate::ModuleOptimizer::with_group) takes to
-    /// optimize one parameter group. [`init`](Self::init) is the whole-module
-    /// counterpart, and the only one that applies the configured gradient clipping.
+    /// Pass this optimizer to [`ModuleOptimizer::with_group`] to update one parameter group.
+    /// Use [`Self::init`] to update the whole module.
     pub fn build(&self) -> Adan {
         Adan {
             momentum: AdaptiveNesterovMomentum {
@@ -125,16 +120,12 @@ impl AdanConfig {
     ///
     /// Returns an optimizer that can be used to optimize a module.
     pub fn init(&self) -> ModuleOptimizer {
-        let mut optim = ModuleOptimizer::from(self.build());
-        if let Some(config) = &self.grad_clipping {
-            optim = optim.with_grad_clipping(config.init());
-        }
-        optim
+        ModuleOptimizer::from(self.build())
     }
 }
 
 /// Adaptive Nesterov momentum state.
-#[derive(RecordState, Clone, new)]
+#[derive(RecordState, Clone, new, crate::StateMappable)]
 pub struct AdaptiveNesterovMomentumState<const D: usize> {
     /// The number of iterations aggregated.
     pub time: usize,
@@ -220,16 +211,7 @@ impl AdaptiveNesterovMomentum {
     }
 }
 
-impl<const D: usize> AdaptiveNesterovMomentumState<D> {
-    #[allow(clippy::wrong_self_convention)]
-    fn to_device(mut self, device: &Device) -> Self {
-        self.exp_avg = self.exp_avg.to_device(device);
-        self.exp_avg_sq = self.exp_avg_sq.to_device(device);
-        self.exp_avg_diff = self.exp_avg_diff.to_device(device);
-        self.neg_pre_grad = self.neg_pre_grad.to_device(device);
-        self
-    }
-}
+impl<const D: usize> AdaptiveNesterovMomentumState<D> {}
 
 #[cfg(test)]
 mod tests {

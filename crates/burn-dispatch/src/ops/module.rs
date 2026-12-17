@@ -11,6 +11,21 @@ use burn_backend_extension::backend_dispatch;
 
 use crate::Dispatch;
 
+// A tracked input needs the differentiable decomposition at the next autodiff level.
+macro_rules! backward_capability {
+    ($tensor:expr, $capability:ident; $([$backend:ident, $cfg:meta]),*) => {
+        match &$tensor.kind {
+            $(
+                #[cfg($cfg)]
+                crate::DispatchTensorKind::$backend(tensor) =>
+                    crate::backends::$backend::$capability(tensor.as_float()),
+            )*
+            #[allow(unreachable_patterns)]
+            _ => false,
+        }
+    };
+}
+
 #[backend_dispatch]
 impl ModuleOps<Self> for Dispatch {
     fn batch_norm(
@@ -673,11 +688,17 @@ impl ModuleOps<Self> for Dispatch {
         cache: Option<AttentionCache<Self>>,
         options: burn_backend::ops::AttentionModuleOptions,
     ) -> FloatTensor<Self> {
-        let (lengths, pages) = match cache {
-            Some(AttentionCache { lengths, pages }) => (Some(lengths), pages),
-            None => (None, None),
+        let (lengths, pages, depth) = match cache {
+            Some(AttentionCache {
+                lengths,
+                pages,
+                depth,
+            }) => (Some(lengths), pages, Some(depth)),
+            None => (None, None, None),
         };
-        Self::attention_dispatch(query, key, value, mask, attn_bias, lengths, pages, options)
+        Self::attention_dispatch(
+            query, key, value, mask, attn_bias, lengths, pages, depth, options,
+        )
     }
 
     fn layer_norm(
@@ -690,11 +711,8 @@ impl ModuleOps<Self> for Dispatch {
     }
 
     #[backend_dispatch(skip)]
-    fn has_attention_backward() -> bool {
-        // Dispatch routes per-tensor at runtime, but autodiff queries this flag statically.
-        // Returning `false` makes autodiff differentiate the decomposed attention, which is safe
-        // for every inner backend regardless of whether it has its own attention_backward.
-        false
+    fn has_attention_backward_for(query: &FloatTensor<Self>) -> bool {
+        backend_list!(backward_capability, query, has_attention_backward_for)
     }
 
     #[backend_dispatch(skip)]
@@ -723,12 +741,8 @@ impl ModuleOps<Self> for Dispatch {
     }
 
     #[backend_dispatch(skip)]
-    fn has_ctc_loss_backward() -> bool {
-        // Dispatch routes per-tensor at runtime, but autodiff queries this flag
-        // statically. Returning `false` makes autodiff differentiate through
-        // the default decomposed forward, which is safe for every inner
-        // backend regardless of whether it has its own ctc_loss_backward.
-        false
+    fn has_ctc_loss_backward_for(log_probs: &FloatTensor<Self>) -> bool {
+        backend_list!(backward_capability, log_probs, has_ctc_loss_backward_for)
     }
 
     fn ctc_loss(
@@ -938,9 +952,14 @@ impl Dispatch {
         attn_bias: Option<FloatTensor<Self>>,
         lengths: Option<IntTensor<Self>>,
         pages: Option<IntTensor<Self>>,
+        depth: Option<usize>,
         options: burn_backend::ops::AttentionModuleOptions,
     ) -> FloatTensor<Self> {
-        let cache = lengths.map(|lengths| AttentionCache { lengths, pages });
+        let cache = lengths.zip(depth).map(|(lengths, depth)| AttentionCache {
+            lengths,
+            pages,
+            depth,
+        });
         B::attention(query, key, value, mask, attn_bias, cache, options)
     }
 

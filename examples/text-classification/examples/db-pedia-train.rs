@@ -27,6 +27,7 @@ pub fn launch(strategy: ExecutionStrategy) {
         strategy,
         DbPediaDataset::train(),
         DbPediaDataset::test(),
+        config.optimizer.init(),
         config,
         "/tmp/text-classification-db-pedia",
     );

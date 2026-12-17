@@ -15,7 +15,6 @@
 //! - `std` (default): standard library support.
 //! - `fusion` (default): kernel fusion.
 //! - `autotune` (default): benchmark kernel variants at runtime and keep the fastest.
-//! - `tracing`: instrument operations with the `tracing` crate.
 
 extern crate alloc;
 
@@ -35,8 +34,10 @@ mod tests {
     fn should_support_dtypes() {
         type B = Cuda;
         let device = cubecl::Device::Cuda(CudaDevice::default());
-        let scheme = device.defaults().quantization.scheme;
+        let defaults = device.defaults();
+        let scheme = defaults.quantization.scheme;
 
+        assert!(B::supports_dtype(&device, DType::F64));
         assert!(B::supports_dtype(&device, DType::F32));
         assert!(B::supports_dtype(&device, DType::Flex32));
         assert!(B::supports_dtype(&device, DType::F16));
@@ -49,10 +50,8 @@ mod tests {
         assert!(B::supports_dtype(&device, DType::U32));
         assert!(B::supports_dtype(&device, DType::U16));
         assert!(B::supports_dtype(&device, DType::U8));
-        assert!(B::supports_dtype(&device, DType::Bool(BoolStore::Native)));
+        assert!(!B::supports_dtype(&device, DType::Bool(BoolStore::Native)));
+        assert!(B::supports_dtype(&device, defaults.bool_dtype.into()));
         assert!(B::supports_dtype(&device, DType::QFloat(scheme)));
-
-        // Currently not registered in supported types
-        assert!(!B::supports_dtype(&device, DType::F64));
     }
 }

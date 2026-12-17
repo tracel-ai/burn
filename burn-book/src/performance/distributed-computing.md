@@ -237,10 +237,7 @@ and `RemoteHost::websocket("ws://gpu:3000")` on the client. It is unencrypted, s
 clients but not someone reading the traffic.
 
 An application that already runs an Iroh endpoint dials from it with `IrohHost::with_endpoint`, and
-serves on it with `RemoteServer::into_protocol`. Endpoints Burn binds send no segmentation-offloaded
-(GSO) batches because of [iroh#4555](https://github.com/n0-computer/iroh/issues/4555);
-`iroh_segmentation_offload` under `[remote]` in `burn.toml` turns them on. An application's own
-endpoint keeps its own setting.
+serves on it with `RemoteServer::into_protocol`.
 
 `Device::enumerate(DeviceType::Remote(host))` lists every device the server hosts, beside any
 local device type, and each connects on first use; `host.devices()` does the same and returns an

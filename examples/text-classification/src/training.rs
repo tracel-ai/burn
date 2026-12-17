@@ -1,7 +1,7 @@
 // This module trains a text classification model using the provided training and testing datasets,
 // as well as the provided configuration. It first initializes a tokenizer and batchers for the datasets,
 // then initializes the model and data loaders for the datasets. The function then initializes
-// an optimizer and a learning rate scheduler, and uses them along with the model and datasets
+// a learning rate scheduler and uses it along with the optimizer, model, and datasets
 // to build a learner, which is used to train the model. The trained model and the configuration are
 // then saved to the specified directory.
 
@@ -15,7 +15,7 @@ use burn::{
     data::{dataloader::DataLoaderBuilder, dataset::transform::SamplerDataset},
     lr_scheduler::noam::NoamLrSchedulerConfig,
     nn::{attention::SeqLengthOption, transformer::TransformerEncoderConfig},
-    optim::AdamConfig,
+    optim::{AdamConfig, ModuleOptimizer},
     prelude::*,
     train::metric::{
         AccuracyMetric, CudaMetric, IterationSpeedMetric, LearningRateMetric, LossMetric,
@@ -48,8 +48,9 @@ pub(crate) fn create_artifact_dir(artifact_dir: &str) {
 // Define train function
 pub fn train<D: TextClassificationDataset + 'static>(
     strategy: ExecutionStrategy,
-    dataset_train: D,         // Training dataset
-    dataset_test: D,          // Testing dataset
+    dataset_train: D, // Training dataset
+    dataset_test: D,  // Testing dataset
+    optim: ModuleOptimizer,
     config: ExperimentConfig, // Experiment configuration
     artifact_dir: &str,       // Directory to save model and config files
 ) {
@@ -79,9 +80,6 @@ pub fn train<D: TextClassificationDataset + 'static>(
         .batch_size(config.batch_size)
         .num_workers(1)
         .build(SamplerDataset::new(dataset_test, 2500));
-
-    // Initialize optimizer
-    let optim = config.optimizer.init();
 
     // Initialize learning rate scheduler
     let lr_scheduler = NoamLrSchedulerConfig::new(config.lr_factor)

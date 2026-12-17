@@ -19,13 +19,6 @@ default = ["fusion", "burn-cubecl/default", "cubecl/default"]
 doc = ["burn-cubecl/doc"]
 std = ["burn-cubecl/std", "cubecl/std"]
 
-tracing = [
-    "cubecl/tracing",
-    "burn-cubecl/tracing",
-    "burn-backend/tracing",
-    "burn-fusion?/tracing",
-]
-
 fusion = ["burn-fusion", "burn-cubecl/fusion"]
 persistence = ["burn-cubecl/persistence"]
 autotune = ["burn-cubecl/autotune"]
@@ -33,7 +26,7 @@ autotune-checks = ["burn-cubecl/autotune-checks"]
 
 [dependencies]
 cubecl = { workspace = true, features = ["hip"] }
-burn-cubecl = { workspace = true }
+burn-cubecl = { workspace = true, features = ["hip"] }
 burn-backend = { workspace = true, features = ["cubecl-hip"] }
 burn-fusion = { workspace = true, optional = true, features = ["default"] }
 

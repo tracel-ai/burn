@@ -1,6 +1,6 @@
 use super::*;
 use burn_tensor::{
-    TensorData, Tolerance,
+    DType, Element, FloatDType, TensorData, Tolerance,
     ops::{GridSampleMode, GridSampleOptions, GridSamplePaddingMode},
 };
 
@@ -26,6 +26,30 @@ fn should_grid_sample_2d_default() {
     let output = tensor.grid_sample_2d(grid, GridSampleMode::Bilinear);
 
     // Expected values computed with PyTorch grid_sample(align_corners=False, padding_mode='zeros')
+    let expected = TensorData::from([[[[4.0, 2.0625], [2.0, 1.04]]]]);
+    output
+        .to_data()
+        .assert_approx_eq::<FloatElem>(&expected, Tolerance::default());
+}
+
+/// Tests grid_sample_2d with a grid whose last dimension is not contiguous, as produced by
+/// permuting a `[N, 2, H, W]` flow field. Same coordinates as `should_grid_sample_2d_default`.
+#[test]
+fn should_grid_sample_2d_permuted_grid() {
+    let device = Default::default();
+    let tensor = TestTensor::<4>::from_data(
+        [[[[0.0, 1.0, 2.0], [3.0, 4.0, 5.0], [6.0, 7.0, 8.0]]]],
+        &device,
+    );
+    // [N, 2, H_out, W_out]: x coordinates, then y coordinates
+    let flow = TestTensor::<4>::from_data(
+        [[[[0.0, -1.0], [1.0, 0.2]], [[0.0, 0.25], [1.0, -0.8]]]],
+        &device,
+    );
+    let grid = flow.permute([0, 2, 3, 1]);
+
+    let output = tensor.grid_sample_2d(grid, GridSampleMode::Bilinear);
+
     let expected = TensorData::from([[[[4.0, 2.0625], [2.0, 1.04]]]]);
     output
         .to_data()
@@ -123,6 +147,28 @@ fn should_pad_reflection_grid_sample_2d() {
     output
         .to_data()
         .assert_approx_eq::<FloatElem>(&expected, Tolerance::default());
+}
+
+#[test]
+fn should_preserve_grid_sample_2d_position_just_inside_reflection_border() {
+    let device = burn_tensor::Device::default();
+    // Flex computes coordinates in f64 even for lower precision inputs.
+    for dtype in [FloatElem::dtype(), DType::F64] {
+        if !device.supports_dtype(dtype) {
+            continue;
+        }
+        let input = TestTensor::<4>::from_data([[[[0.0, 1.0, 3.0, 2.0]]]], (&device, dtype));
+        let eps = FloatDType::from(dtype).finfo().epsilon;
+        // With width 4, one step inside the first pixel center maps to x = eps.
+        let grid = TestTensor::<4>::from_data([[[[-0.75 + eps / 2.0, 0.0]]]], (&device, dtype));
+        let options = GridSampleOptions::new(GridSampleMode::Bilinear)
+            .with_padding_mode(GridSamplePaddingMode::Reflection);
+        let output = input.grid_sample_2d(grid, options);
+
+        output
+            .into_data()
+            .assert_eq(&TensorData::from([[[[eps]]]]), false);
+    }
 }
 
 /// Tests nearest grid_sample_2d on coordinates that fall exactly halfway between two pixels.

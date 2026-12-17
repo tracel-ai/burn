@@ -17,8 +17,10 @@ model
     .expect("Should be able to save the model");
 ```
 
-Note that the `.bpk` file extension is appended automatically when the path has none, so only the
-file path and base name need to be provided.
+`model.save_file(path)` is shorthand for `model.into_record().save(path)`. Both write `model.bpk`
+when given `"model"`. `ModuleRecord::load("model")` falls back to `model.bpk` only when the `model`
+path is absent. Pass `"model.bpk"` to load that checkpoint directly. Both saving and loading use
+a path with an explicit extension as given.
 
 Now that you have a trained model saved to your disk, you can just as easily load it back.
 
@@ -30,6 +32,11 @@ let record = ModuleRecord::load(model_path)
 // Apply the loaded weights to a model.
 model = model.load_record(record);
 ```
+
+Parameter names are relative to the module you save. For the [`Head` enum](./building-blocks/module.md),
+saving `Head::Small(linear)` records `Small.weight`, while saving `linear` directly records `weight`.
+Load the first checkpoint into a `Head::Small` value and the second into a `Linear`. Loading the
+wrapped checkpoint directly into a `Linear` reports `weight` as missing.
 
 The record is backend-independent: weights saved with one backend can be loaded on another. If you
 need to convert precision, call `model.cast(dtype)` before taking the record, or use
@@ -428,6 +435,56 @@ let adapter = HalfPrecisionAdapter::new()
     .with_module("CustomLayer");
 ```
 
+#### Quantized SafeTensors Checkpoints
+
+A checkpoint quantized to a block format, such as FP8 codes with one scale per block, stores each
+weight as two entries linked only by their names: `layer.weight` (`F8_E4M3`) beside `layer.scale`
+(`F8_E8M0`). Burn's `SafetensorsStore` has no way to know these groupings, until a `TensorGrouping` says which entries form one quantized tensor. The store reads each group as one `QFloat` tensor
+that keeps the file's exact bytes:
+
+```rust, ignore
+use burn::tensor::quantization::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype};
+use burn_store::{
+    QuantizedGroup, SafetensorsDtype, SafetensorsEntry, SafetensorsStore, SafetensorsStoreError,
+    TensorGrouping,
+};
+
+/// Each FP8 `<p>.weight` read with its `<p>.scale`, one `ue8m0` scale per 32×32 block.
+struct WeightWithScale;
+
+impl TensorGrouping for WeightWithScale {
+    fn group(
+        &self,
+        entries: &[SafetensorsEntry],
+    ) -> Result<Vec<QuantizedGroup>, SafetensorsStoreError> {
+        let scheme = QuantScheme::default()
+            .with_value(QuantValue::E4M3)
+            .with_store(QuantStore::Native)
+            .with_levels([BlockScale::per_block([32, 32], ScaleDtype::UE8M0)]);
+        Ok(entries
+            .iter()
+            .filter(|entry| entry.dtype == SafetensorsDtype::F8_E4M3)
+            .filter_map(|entry| {
+                let prefix = entry.name.strip_suffix(".weight")?;
+                Some(QuantizedGroup {
+                    name: entry.name.clone(),
+                    codes: entry.name.clone(),
+                    scales: format!("{prefix}.scale"),
+                    coarser_scales: None,
+                    scheme,
+                    shape: entry.shape.clone(),
+                })
+            })
+            .collect())
+    }
+}
+
+let mut store = SafetensorsStore::from_file("model.safetensors").with_grouping(WeightWithScale);
+model.load_from(&mut store)?;
+```
+
+The default grouping, `NoGrouping`, groups nothing.
+
 #### Direct Tensor Access
 
 Inspect tensors without loading into a model:
@@ -480,6 +537,7 @@ model2.apply(snapshots, Some(filter), None, false);
 | **Adapters**  | `with_from_adapter(adapter)`           | Loading transformations              |
 |               | `with_to_adapter(adapter)`             | Saving transformations               |
 |               | `HalfPrecisionAdapter::new()`          | F32/F16 mixed-precision              |
+| **Grouping**  | `with_grouping(grouping)`              | Read split quantized entries         |
 | **Config**    | `allow_partial(bool)`                  | Continue on missing tensors          |
 |               | `with_top_level_key(key)`              | Access nested dict (PyTorch)         |
 |               | `skip_enum_variants(bool)`             | Skip enum variants in paths          |
