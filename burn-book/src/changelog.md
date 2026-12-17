@@ -889,6 +889,10 @@ whose tensors are split over `devices` (crate `burn-shard`).
   directions. ([#6647](https://github.com/tracel-ai/burn/pull/6647))
   [@laggui](https://github.com/laggui)
 
+- Fix `matmul` and the ops built on it, such as `linear`, `attention` and `deform_conv2d`, and their
+  gradients, panicking on `Flex32` tensors on CubeCL backends. The output keeps the `Flex32` dtype.
+  [@kongxinjun](https://github.com/kongxinjun)
+
 #### Grid sampling
 
 - Fix coordinate gradients at the first and last pixel centers for bilinear `grid_sample_2d` with

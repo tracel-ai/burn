@@ -21,7 +21,7 @@ use crate::{
     tune::{FusionInputGen, TuneInput},
 };
 use burn_backend::cubecl::autotune::{RACED_PRIORITY, raced_group};
-use burn_backend::cubecl::dtype_to_storage_type;
+use burn_backend::cubecl::dtype_to_tile_storage_type;
 use burn_fusion::stream::Context;
 use cubecl::{
     AutotuneKey, CubeTuneId,
@@ -125,7 +125,7 @@ fn unfused_key(
     hw: &Hardware,
 ) -> MatmulKey {
     let op = &info.matmul.op;
-    let out = dtype_to_storage_type(context.tensors[&op.out.id].dtype);
+    let out = dtype_to_tile_storage_type(context.tensors[&op.out.id].dtype);
     let lhs = TraceOperand::new(context, &op.lhs).key(out);
     let rhs = TraceOperand::new(context, &op.rhs).key(out);
     MatmulKey::from_metadata(

@@ -13,7 +13,7 @@ use crate::{
     tensor::CubeTensor,
 };
 use burn_backend::DType;
-use burn_backend::cubecl::dtype_to_storage_type;
+use burn_backend::cubecl::dtype_to_tile_storage_type;
 use cubecl::ir::ElemType;
 use cubecl::std::tensor::TensorHandle;
 use cubecl::tile::{Dimension, launch::Decline};
@@ -83,7 +83,7 @@ pub(crate) fn launch(
     );
     let (lhs, lhs_deq) = call_input(lhs, [M, K], out_dtype).map_err(invalid)?;
     let (rhs, rhs_deq) = call_input(rhs, [K, N], out_dtype).map_err(invalid)?;
-    let out_elem = dtype_to_storage_type(out_dtype);
+    let out_elem = dtype_to_tile_storage_type(out_dtype);
     let out_handle = handle_of(out);
     let dequantizer: Arc<dyn TensorDequantizer + Send + Sync> = Arc::new(BurnDequantizer {
         lhs: lhs_deq,
@@ -224,7 +224,7 @@ fn handle_of(tensor: CubeTensor) -> TensorHandle {
         tensor.handle,
         shape,
         strides,
-        dtype_to_storage_type(tensor.dtype),
+        dtype_to_tile_storage_type(tensor.dtype),
     )
 }
 

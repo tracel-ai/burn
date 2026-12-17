@@ -2,7 +2,7 @@
 
 use super::TileFusedMatmulError;
 use crate::CubeFusionHandle;
-use burn_backend::cubecl::dtype_to_storage_type;
+use burn_backend::cubecl::{dtype_to_storage_type, dtype_to_tile_storage_type};
 use burn_fusion::stream::Context;
 use burn_ir::TensorIr;
 use burn_std::{DType, quantization::QParamTensor};
@@ -35,7 +35,7 @@ impl<'a> TraceOperand<'a> {
     pub(super) fn key(&self, fallback_elem: ElemType) -> (Metadata, OperandKind, ElemType, u64) {
         let (kind, elem) = match self.tensor.dtype {
             DType::QFloat(scheme) => (OperandKind::Quantized(scheme), fallback_elem),
-            dtype => (OperandKind::Float, dtype_to_storage_type(dtype)),
+            dtype => (OperandKind::Float, dtype_to_tile_storage_type(dtype)),
         };
         let start_bytes = self.handle.handle.offset_start.unwrap_or(0);
         (
@@ -56,7 +56,7 @@ impl<'a> TraceOperand<'a> {
         let (tensor, handle) = (self.tensor, self.handle);
         let values = handle.clone().binding(tensor.shape.clone());
         let DType::QFloat(scheme) = tensor.dtype else {
-            let elem = dtype_to_storage_type(tensor.dtype);
+            let elem = dtype_to_tile_storage_type(tensor.dtype);
             return Ok(StoredTensor::plain(PlainTensor::new(values, elem)));
         };
         let qparams = handle
