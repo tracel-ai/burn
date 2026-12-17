@@ -20,23 +20,11 @@ use crate::{
     stream::{StreamId, execution::Operation},
 };
 
-impl<B: FusionBackend> QTensorOps<Self> for Fusion<B> {
-    fn q_from_data(data: TensorData, device: &Device<Self>) -> QuantizedTensor<Self> {
-        let client = get_client::<B>(device);
-        let dtype = data.dtype();
-        let tensor = B::q_from_data(data, device);
-        let shape = burn_backend::TensorMetadata::shape(&tensor);
-
-        let handle = B::quantized_tensor_handle(tensor);
-        let id = client.register_tensor_handle(handle);
-
-        FusionTensor::new(id, shape, dtype, client, StreamId::current())
-    }
-
-    fn quantize(
+impl<B: FusionBackend> Fusion<B> {
+    fn register_quantize(
         tensor: FloatTensor<Self>,
         scheme: &QuantScheme,
-        qparams: QuantizationParametersPrimitive<Self>,
+        qparams: QuantizeParamsIr,
     ) -> QuantizedTensor<Self> {
         #[derive(new, Debug)]
         struct QuantizeOp<B: FusionBackend> {
@@ -67,16 +55,9 @@ impl<B: FusionBackend> QTensorOps<Self> for Fusion<B> {
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
-        let qparams = QuantizationParametersIr {
-            scales: qparams.scales.into_ir(),
-            coarser: qparams.coarser.map(|coarser| coarser.into_ir()),
-        };
-        let desc = QuantizeOpIr::create(
-            tensor.into_ir(),
-            QuantizeParamsIr::Explicit(qparams),
-            *scheme,
-            || client.create_empty_handle(),
-        );
+        let desc = QuantizeOpIr::create(tensor.into_ir(), qparams, *scheme, || {
+            client.create_empty_handle()
+        });
 
         client
             .register(
@@ -85,6 +66,36 @@ impl<B: FusionBackend> QTensorOps<Self> for Fusion<B> {
                 QuantizeOp::<B>::new(desc),
             )
             .output()
+    }
+}
+
+impl<B: FusionBackend> QTensorOps<Self> for Fusion<B> {
+    fn q_from_data(data: TensorData, device: &Device<Self>) -> QuantizedTensor<Self> {
+        let client = get_client::<B>(device);
+        let dtype = data.dtype();
+        let tensor = B::q_from_data(data, device);
+        let shape = burn_backend::TensorMetadata::shape(&tensor);
+
+        let handle = B::quantized_tensor_handle(tensor);
+        let id = client.register_tensor_handle(handle);
+
+        FusionTensor::new(id, shape, dtype, client, StreamId::current())
+    }
+
+    fn quantize(
+        tensor: FloatTensor<Self>,
+        scheme: &QuantScheme,
+        qparams: QuantizationParametersPrimitive<Self>,
+    ) -> QuantizedTensor<Self> {
+        let qparams = QuantizationParametersIr {
+            scales: qparams.scales.into_ir(),
+            coarser: qparams.coarser.map(|coarser| coarser.into_ir()),
+        };
+        Self::register_quantize(tensor, scheme, QuantizeParamsIr::Explicit(qparams))
+    }
+
+    fn quantize_dynamic(tensor: FloatTensor<Self>, scheme: &QuantScheme) -> QuantizedTensor<Self> {
+        Self::register_quantize(tensor, scheme, QuantizeParamsIr::Dynamic)
     }
 
     fn dequantize(tensor: QuantizedTensor<Self>, dtype: FloatDType) -> FloatTensor<Self> {

@@ -104,7 +104,7 @@ pub fn compute_range<B: Backend>(
 }
 
 /// Symmetric dynamic quantization only needs the largest magnitude in each block.
-pub(crate) fn compute_dynamic_q_params<B: Backend>(
+pub fn compute_dynamic_q_params<B: Backend>(
     scheme: &QuantScheme,
     tensor: B::FloatTensorPrimitive,
 ) -> QuantizationParametersPrimitive<B> {

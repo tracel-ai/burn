@@ -1,7 +1,7 @@
 use super::*;
 use burn_cubecl_fusion::inspect::inspect_external_writes;
 use burn_fusion::inspect::FusionInspector;
-use burn_ir::{FloatOperationIr, OperationIr};
+use burn_ir::{FloatOperationIr, OperationIr, QuantizeParamsIr};
 use burn_tensor::quantization::{
     BlockScale, BlockSize, QuantScheme, QuantStore, QuantValue, ScaleDtype,
 };
@@ -76,7 +76,10 @@ fn check_moment_launch(
     for op in &block.operations {
         match op {
             OperationIr::Float(_, FloatOperationIr::Dequantize(_)) => reads += 1,
-            OperationIr::Float(_, FloatOperationIr::Quantize(_)) => stores += 1,
+            OperationIr::Float(_, FloatOperationIr::Quantize(desc)) => {
+                assert_eq!(desc.qparams, QuantizeParamsIr::Dynamic);
+                stores += 1;
+            }
             _ => (),
         }
     }
@@ -178,14 +181,24 @@ fn two_moments_share_one_launch_with_independent_block_scales() {
 }
 
 #[test]
-fn quantize_without_float_outputs_respects_runtime_scale_arithmetic() {
+fn only_dynamic_quantization_fuses_calibration_and_packing() {
     use burn_tensor::quantization::QuantizationParameters;
     let stream = test_stream();
     stream.executes(|| {
         let device = burn_tensor::Device::default();
         let scheme = row_scheme().with_levels([BlockScale::per_tensor(ScaleDtype::F32)]);
+        let input = || TestTensor::<1>::from_data([-127., 0.75, 8., 2.], (&device, DType::F32));
+        let writes = inspect_external_writes(stream);
+        let stored = input().mul_scalar(1.0).quantize_dynamic(&scheme);
+        assert_eq!(
+            stored.dequantize().into_data().iter::<f32>().nth(1),
+            Some(1.)
+        );
+        assert_eq!(writes(), [0]);
+
+        // Explicit scales stay explicit even when they reproduce the default calibration.
         for (factor, expected) in [(2., 1.), (4., 0.)] {
-            let input = TestTensor::<1>::from_data([-127., 0.75, 8., 2.], (&device, DType::F32));
+            let input = input();
             device.sync().unwrap();
             let writes = inspect_external_writes(stream);
             let moment = input.mul_scalar(1.0);
@@ -199,12 +212,7 @@ fn quantize_without_float_outputs_respects_runtime_scale_arithmetic() {
             );
             let data = stored.dequantize().into_data();
             assert_eq!(data.iter::<f32>().nth(1).unwrap(), expected);
-            // On replay the second graph carries a different scalar under the same relative id.
-            if factor == 2. {
-                assert_eq!(writes(), [0]);
-            } else {
-                assert!(writes().is_empty());
-            }
+            assert!(writes().is_empty());
         }
     });
 }

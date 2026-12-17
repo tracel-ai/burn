@@ -5,7 +5,7 @@ use burn_tensor::{
     kind::Autodiff,
     module,
     quantization::{
-        BlockScale, Calibration, QuantScheme, QuantValue, ScaleDtype, compute_q_params,
+        BlockScale, BlockSize, Calibration, QuantScheme, QuantValue, ScaleDtype, compute_q_params,
         compute_range,
     },
     s,
@@ -616,19 +616,22 @@ fn a_quantized_tensor_on_a_sharded_compute_device_reports_its_sharding() {
 }
 
 #[test]
-fn a_tensor_split_by_whole_blocks_quantizes_on_each_member() {
-    let scheme = QuantScheme::default().with_levels([BlockScale::per_block([4], ScaleDtype::F32)]);
-    let data = values([4, 8], 1);
-    let expected = Tensor::<2>::from_data(data.clone(), &one_member())
-        .quantize_dynamic(&scheme)
-        .into_data();
+fn split_tensors_quantize_with_local_or_shared_block_scales() {
+    for size in [BlockSize::from([4]), BlockSize::ROW] {
+        let scheme =
+            QuantScheme::default().with_levels([BlockScale::per_block(size, ScaleDtype::F32)]);
+        let data = values([4, 8], 1);
+        let expected = Tensor::<2>::from_data(data.clone(), &one_member())
+            .quantize_dynamic(&scheme)
+            .into_data();
 
-    for sharding in [Split { dim: 0 }, Split { dim: 1 }] {
-        let quantized =
-            sharded::<2>(data.clone(), &sharded_compute(2), sharding).quantize_dynamic(&scheme);
+        for sharding in [Split { dim: 0 }, Split { dim: 1 }] {
+            let quantized =
+                sharded::<2>(data.clone(), &sharded_compute(2), sharding).quantize_dynamic(&scheme);
 
-        assert_eq!(quantized.sharding(), Some(sharding));
-        assert_eq!(quantized.into_data(), expected, "{sharding:?}");
+            assert_eq!(quantized.sharding(), Some(sharding));
+            assert_eq!(quantized.into_data(), expected, "{sharding:?}, {size:?}");
+        }
     }
 }
 

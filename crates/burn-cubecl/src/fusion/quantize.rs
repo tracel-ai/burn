@@ -18,13 +18,9 @@ use burn_cubecl_fusion::{
     },
     optim::{CubeOptimization, FusedOperation},
 };
-use burn_fusion::{
-    FuserProperties, FuserStatus, OperationFuser,
-    stream::{Context, ScalarId},
-};
+use burn_fusion::{FuserProperties, FuserStatus, OperationFuser, stream::Context};
 use burn_ir::{
-    BaseOperationIr, FloatOperationIr, NumericOperationIr, OperationIr, ScalarIr, TensorId,
-    TensorIr, TensorStatus,
+    FloatOperationIr, OperationIr, QuantizeOpIr, QuantizeParamsIr, TensorId, TensorStatus,
 };
 use burn_std::quantization::inner_level;
 use serde::{Deserialize, Serialize};
@@ -33,26 +29,13 @@ use serde::{Deserialize, Serialize};
 pub(super) struct QuantizeFuser {
     device: CubeDevice,
     producer: TraceOperationFuser,
-    // Only include a calibration in the fused prefix once its quantize operation matches.
-    pending: Vec<OperationIr>,
     stores: Vec<Store>,
-    store_ops: usize,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Store {
     local: FuseArg,
     output: TensorId,
-    reduction: Reduction,
-    multiplier: u64,
-    divisor: u64,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-enum Reduction {
-    Tensor,
-    Row,
-    Split { view: TensorId },
 }
 
 impl QuantizeFuser {
@@ -66,94 +49,35 @@ impl QuantizeFuser {
         Self {
             device,
             producer: TraceOperationFuser::new(bindings, settings),
-            pending: Vec::new(),
             stores: Vec::new(),
-            store_ops: 0,
         }
     }
 
-    fn store(&mut self, op: &burn_ir::QuantizeOpIr) -> Option<Store> {
-        use BaseOperationIr::Reshape;
-        use NumericOperationIr::{DivScalar, MaxAbs, MaxAbsDim, MulScalar};
-        use OperationIr::{BaseFloat, NumericFloat};
-
-        let burn_ir::QuantizeParamsIr::Explicit(qparams) = &op.qparams else {
-            return None;
-        };
+    fn store(&mut self, op: &QuantizeOpIr) -> Option<Store> {
         let scheme = op.scheme;
         if !matches!(scheme.store, QuantStore::PackedU32(0) | QuantStore::Native)
             || !matches!(scheme.value, QuantValue::Q8S | QuantValue::Q8F)
             || scheme.levels().count() != 1
             || inner_level(&scheme).dtype != ScaleDtype::F32
-            || qparams.coarser.is_some()
+            || !matches!(op.qparams, QuantizeParamsIr::Dynamic)
             || op.tensor.dtype != DType::F32
             || op.tensor.status != TensorStatus::ReadWrite
         {
             return None;
         }
 
-        let [
-            range @ ..,
-            NumericFloat(DType::F32, MulScalar(mul)),
-            NumericFloat(DType::F32, DivScalar(div)),
-        ] = self.pending.as_slice()
-        else {
-            return None;
-        };
-        let (ScalarIr::UInt(multiplier), ScalarIr::UInt(divisor)) = (&mul.rhs, &div.rhs) else {
-            return None;
-        };
-        // Every intermediate must be private to this chain. In particular an explicit scale
-        // retained by the caller needs its own output, which this optimization doesn't emit.
-        let consumes = |input: &TensorIr, output: &TensorIr| {
-            input.id == output.id && input.status == TensorStatus::ReadWrite
-        };
-        if !consumes(&qparams.scales, &div.out) || !consumes(&div.lhs, &mul.out) {
-            return None;
-        }
-        let reduction = match range {
-            [NumericFloat(DType::F32, MaxAbs(r))]
-                if r.input.id == op.tensor.id && consumes(&mul.lhs, &r.out) =>
-            {
-                Reduction::Tensor
-            }
-            [NumericFloat(DType::F32, MaxAbsDim(r))]
-                if r.input.id == op.tensor.id
-                    && r.axis + 1 == r.input.shape.rank()
-                    && consumes(&mul.lhs, &r.out) =>
-            {
-                Reduction::Row
-            }
-            [
-                BaseFloat(Reshape(split)),
-                NumericFloat(DType::F32, MaxAbsDim(r)),
-                BaseFloat(Reshape(grid)),
-            ] if split.input.id == op.tensor.id
-                && r.axis + 1 == r.input.shape.rank()
-                && consumes(&r.input, &split.out)
-                && consumes(&grid.input, &r.out)
-                && consumes(&mul.lhs, &grid.out) =>
-            {
-                Reduction::Split { view: split.out.id }
-            }
-            _ => return None,
-        };
         // Each quantized output binds its codes and scales separately.
         let bindings = 2 * (self.stores.len() as u32 + 1);
         let local = self.producer.local_output(&op.tensor, bindings)?;
         Some(Store {
             local,
             output: op.out.id,
-            reduction,
-            multiplier: *multiplier,
-            divisor: *divisor,
         })
     }
 }
 
 impl OperationFuser<CubeOptimization> for QuantizeFuser {
     fn fuse(&mut self, op: &OperationIr) {
-        use NumericOperationIr::{DivScalar, MaxAbs, MaxAbsDim, MulScalar};
         if self.status() == FuserStatus::Closed {
             return;
         }
@@ -161,24 +85,11 @@ impl OperationFuser<CubeOptimization> for QuantizeFuser {
             OperationIr::Float(_, FloatOperationIr::Quantize(desc)) => {
                 if let Some(store) = self.store(desc) {
                     self.stores.push(store);
-                    self.store_ops += self.pending.len() + 1;
-                    self.pending.clear();
                 } else {
                     self.producer.close();
                 }
             }
-            OperationIr::NumericFloat(_, MaxAbs(_) | MaxAbsDim(_))
-            | OperationIr::BaseFloat(BaseOperationIr::Reshape(_))
-                if self.producer.len() > 0 && self.pending.len() < 3 =>
-            {
-                self.pending.push(op.clone())
-            }
-            OperationIr::NumericFloat(_, MulScalar(_) | DivScalar(_))
-                if !self.pending.is_empty() && self.pending.len() < 5 =>
-            {
-                self.pending.push(op.clone())
-            }
-            _ if self.pending.is_empty() && self.stores.is_empty() => self.producer.fuse(op),
+            _ if self.stores.is_empty() => self.producer.fuse(op),
             _ => self.producer.close(),
         }
     }
@@ -196,9 +107,7 @@ impl OperationFuser<CubeOptimization> for QuantizeFuser {
 
     fn reset(&mut self) {
         self.producer.reset();
-        self.pending.clear();
         self.stores.clear();
-        self.store_ops = 0;
     }
 
     fn status(&self) -> FuserStatus {
@@ -216,7 +125,7 @@ impl OperationFuser<CubeOptimization> for QuantizeFuser {
     }
 
     fn len(&self) -> usize {
-        self.producer.len() + self.store_ops
+        self.producer.len() + self.stores.len()
     }
 
     fn clone_dyn(&self) -> Box<dyn OperationFuser<CubeOptimization>> {
@@ -237,8 +146,7 @@ pub(super) struct QuantizeState {
 }
 
 impl Store {
-    /// Relative IR folds scalar values and dimensions into ids. Check the actual graph
-    /// on every replay before consuming an input or allocating a packed tensor.
+    /// Relative dimensions can change on replay. Check packing before consuming inputs.
     fn geometry(&self, context: &Context<CubeFusionHandle>) -> Option<(usize, QuantScheme)> {
         let output = &context.tensors[&self.output];
         let DType::QFloat(scheme) = output.dtype else {
@@ -246,42 +154,19 @@ impl Store {
         };
         let shape = &output.shape;
         let last = *shape.last()?;
-        let (min, max) = scheme.value.range();
-        let scalar = |value| context.scalars.get(&ScalarId { value });
-        if scalar(self.multiplier) != Some(&ScalarIr::Float(2.0))
-            || scalar(self.divisor) != Some(&ScalarIr::Float((max - min) as f64))
-            || shape.num_elements() == 0
-            || !last.is_multiple_of(4)
+        if shape.num_elements() == 0 || !last.is_multiple_of(4) {
+            return None;
+        }
+        let size = inner_level(&scheme).size;
+        if size == BlockSize::TENSOR {
+            return Some((shape.num_elements(), scheme));
+        }
+        let block = size.values(shape.as_slice());
+        let (&width, other) = block.split_last()?;
+        if !other.iter().all(|&b| b == 1) || !width.is_multiple_of(4) || !last.is_multiple_of(width)
         {
             return None;
         }
-
-        let size = inner_level(&scheme).size;
-        let width = match self.reduction {
-            Reduction::Tensor if size == BlockSize::TENSOR => shape.num_elements(),
-            Reduction::Row | Reduction::Split { .. } => {
-                let block = size.values(shape.as_slice());
-                let (&width, other) = block.split_last()?;
-                if !other.iter().all(|&b| b == 1)
-                    || !width.is_multiple_of(4)
-                    || !last.is_multiple_of(width)
-                {
-                    return None;
-                }
-                match self.reduction {
-                    Reduction::Row if width == last => (),
-                    Reduction::Split { view } => {
-                        let split = &context.tensors[&view].shape;
-                        if split.last() != Some(&width) {
-                            return None;
-                        }
-                    }
-                    _ => return None,
-                }
-                width
-            }
-            _ => return None,
-        };
         Some((width, scheme))
     }
 }

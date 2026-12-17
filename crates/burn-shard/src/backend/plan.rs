@@ -1,6 +1,9 @@
 use burn_backend::{DType, ops::attention::AttentionShapes};
 use burn_ir::{AttentionOpIr, CustomOpIr, OperationIr, TensorId, TensorIr};
-use burn_std::{Slice, params_shape, quantization::BlockExtent};
+use burn_std::{
+    Slice, params_shape,
+    quantization::{BlockExtent, QuantScheme},
+};
 
 use super::{CustomOpPlan, classify::OpClass, custom_ops::CustomOpRuleMap, shardings::Shardings};
 use crate::{
@@ -9,6 +12,16 @@ use crate::{
     OpOutputs, OpSharding, PerChannelRule, ReduceRule, ReducedDims, ReductionKind, ReshapeRule,
     Resharding, Sharding, ShardingError, SpatialRule,
 };
+
+/// A whole-axis scale must see every shard along that axis. Fixed-size blocks that
+/// straddle a split are handled by the usual quantized layout check.
+pub(super) fn shares_scales(sharding: Sharding, rank: usize, scheme: &QuantScheme) -> bool {
+    sharding.split_dim().is_some_and(|dim| {
+        scheme
+            .levels()
+            .any(|level| level.size.extents_in_rank(rank).nth(dim) == Some(BlockExtent::WholeAxis))
+    })
+}
 
 /// Where each tensor of one op must be for the op to run on every member, where its outputs land,
 /// and when the members run it.
@@ -204,8 +217,8 @@ impl TensorShardings<'_> {
         inputs_kept && outputs_kept
     }
 
-    /// Whether each member's part of a quantized output holds the whole's scales. A quantize
-    /// reads its scales. An op that only moves values may requantize them, which keeps the scale
+    /// Whether each member's part of a quantized output holds the whole's scales. Quantization
+    /// checks this in its own rule. Moving values may requantize them, which keeps the scale
     /// of every block of a few values but not one over a whole axis, drawn from one member's part.
     /// Any other op may quantize its result by another scheme than its output's.
     fn keeps_scales(kind: OpKind, out: &TensorIr) -> bool {
@@ -453,26 +466,27 @@ impl TensorShardings<'_> {
         )
     }
 
-    /// A quantize keeps its input's split, each member quantizing its own blocks by its part of
-    /// the block scales. A per-tensor scale, of one element, is whole on every member.
+    /// Keep the split when each member can compute its own scales or read them from the grid.
     fn quantize(&self, input: &TensorIr, params: &[&TensorIr], out: &TensorIr) -> Option<OpPlan> {
         let DType::QFloat(scheme) = out.dtype else {
             return None;
         };
-        // Scales of another shape than the block grid are read in block order, which a split
-        // cannot follow.
-        let grid = params_shape(&input.shape, &scheme);
-        let [scales, global @ ..] = params else {
-            return None;
-        };
-        if scales.shape != grid || global.iter().any(|scale| scale.shape.num_elements() != 1) {
-            return None;
-        }
         let num_dims = input.shape.num_dims();
         let sharding = match self.sharding(input) {
             Sharding::PartialSum => Sharding::Replicated,
             sharding => sharding,
         };
+        if let [scales, global @ ..] = params {
+            // Explicit scales must follow the block grid for a split to preserve their order.
+            if scales.shape != params_shape(&input.shape, &scheme)
+                || global.iter().any(|scale| scale.shape.num_elements() != 1)
+            {
+                return None;
+            }
+        } else if shares_scales(sharding, num_dims, &scheme) {
+            // A replayed dynamic op can reach the planner without passing through ShardChannel.
+            return None;
+        }
         let params = params.iter().map(|param| {
             (
                 *param,
