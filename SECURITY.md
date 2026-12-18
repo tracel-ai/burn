@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Only the latest released version of Burn is supported with security updates.
+Security fixes target the latest stable minor release of Burn. Backports to older releases are considered on a case-by-case basis.
 
 ## Reporting a Vulnerability
 
