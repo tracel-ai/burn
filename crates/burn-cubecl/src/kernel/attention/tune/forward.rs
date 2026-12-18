@@ -189,9 +189,11 @@ const MICROKERNEL_GROUP: &str = "microkernel";
 const SHUFFLE_GROUP: &str = "shuffle";
 const FRAGMENT_GROUP: &str = "fragment";
 
-/// Fragment-based split-K kernel raced in its own group during single-query decode.
-const ONE_QUERY_FRAGMENT_KERNELS: [AttentionKernel; 1] =
-    [AttentionKernel::HypercubeFragmentPartial];
+/// Fragment-based split-K kernels raced in their own group during single-query decode.
+const ONE_QUERY_FRAGMENT_KERNELS: [AttentionKernel; 2] = [
+    AttentionKernel::HypercubeLastArrivalFragment,
+    AttentionKernel::HypercubeFragmentPartial,
+];
 
 /// Builds `[sequence_count * sequence_page_count]` page indices spanning distinct pool pages
 /// across every sequence's active window so split-K candidates measure at DRAM bandwidth.
