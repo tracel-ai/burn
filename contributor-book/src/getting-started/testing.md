@@ -93,10 +93,13 @@ By default the fused group runs first, followed by the unfused group. Use `--fus
 
 Use `--suite` to run a single backend integration target. The Vulkan workflow runs attention in
 a separate job for each fusion mode and the remaining targets in one job covering both modes.
-Run the same groups from the repository root with autotune races disabled as in CI.
+The isolated jobs set `BURN_TEST_MEASURE_PEAKS=1` to call `Device::measure_device_peaks()`
+once before the first test. This lets the candidate ranking use cached throughput measurements
+with autotune races disabled. Omit the variable to skip calibration locally.
 
 ```sh
 export CUBECL_AUTOTUNE_RACE=0
+export BURN_TEST_MEASURE_PEAKS=1
 cargo xtask test --release --ci gpu --backend vulkan --suite attention --fusion true
 cargo xtask test --release --ci gpu --backend vulkan --suite attention --fusion false
 cargo xtask test --release --ci gpu --backend vulkan --exclude-suite attention

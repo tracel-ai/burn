@@ -34,6 +34,17 @@ fn init_device_settings() {
                 .int_dtype(<IntElem as Element>::dtype()),
         )
         .unwrap();
+
+    // Populate the throughput cache before any test can elect an attention kernel.
+    #[cfg(feature = "vulkan")]
+    if env!("CARGO_CRATE_NAME") == "attention"
+        && std::env::var("BURN_TEST_MEASURE_PEAKS").as_deref() == Ok("1")
+    {
+        let start = std::time::Instant::now();
+        eprintln!("Measuring device peaks before Vulkan attention tests");
+        device.measure_device_peaks();
+        eprintln!("Device peak measurement took {:.2?}", start.elapsed());
+    }
 }
 
 /// Collection of types used across tests

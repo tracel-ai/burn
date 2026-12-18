@@ -102,9 +102,11 @@ jobs:
             args: --exclude-suite attention
           - backend: vulkan
             suffix: -attention-fusion
+            measure_peaks: "1"
             args: --suite attention --fusion true
           - backend: vulkan
             suffix: -attention-no-fusion
+            measure_peaks: "1"
             args: --suite attention --fusion false
     needs: [prepare-checks]
     timeout-minutes: 120
@@ -142,6 +144,8 @@ jobs:
         if: matrix.backend == 'cuda'
         run: echo 'LD_LIBRARY_PATH=/usr/local/cuda/lib64' >> "$GITHUB_ENV"
       - name: Tests (burn-${{ matrix.backend }})
+        env:
+          BURN_TEST_MEASURE_PEAKS: ${{ matrix.measure_peaks }}
         run: >-
           cargo xtask test ${{ env.TEST_RELEASE_FLAG }} --ci gpu --backend ${{ matrix.backend }}
           ${{ matrix.args }} ${{ env.TEST_KEEP_GOING_FLAG }}
