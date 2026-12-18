@@ -539,11 +539,12 @@ pub trait OperationFuser<O>: Send {
     fn reset(&mut self);
     /// Return the builder [status](FuserStatus).
     fn status(&self) -> FuserStatus;
-    /// Whether to finish this search before starting an independent block.
+    /// Horizontal fusion combines independent computations in one kernel.
     ///
-    /// A fuser with a complete set of outputs can still accept connected operations,
-    /// but merging unrelated work into its inputs may force intermediate writes.
-    fn finish_before_independent_ops(&self) -> bool {
+    /// Return `true` to ask the planner to keep independent work separate when
+    /// merging it could force intermediate writes. Operations that share tensors
+    /// with the current block can still join it.
+    fn prefers_no_horizontal_fusion(&self) -> bool {
         false
     }
     /// Return the builder [properties](FuserProperties).

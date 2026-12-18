@@ -214,9 +214,9 @@ impl<O: NumOperations> Block<O> {
     }
 
     /// Only a fuser covering the entire block can request a search boundary.
-    pub fn finish_before_independent_ops(&self) -> bool {
+    pub fn prefers_no_horizontal_fusion(&self) -> bool {
         self.builders.iter().any(|builder| {
-            builder.finish_before_independent_ops() && builder.len() == self.operations.len()
+            builder.prefers_no_horizontal_fusion() && builder.len() == self.operations.len()
         })
     }
 

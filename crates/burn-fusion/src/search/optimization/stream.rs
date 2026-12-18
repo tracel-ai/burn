@@ -195,7 +195,7 @@ impl<O: NumOperations> StreamOptimizer<O> {
 
         // Leave the independent operation for the next search. Otherwise a reverse
         // merge can prepend it to a completed block and spill its result.
-        if self.blocks.iter().any(Block::finish_before_independent_ops) {
+        if self.blocks.iter().any(Block::prefers_no_horizontal_fusion) {
             return false;
         }
 

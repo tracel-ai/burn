@@ -143,7 +143,7 @@ impl OperationFuser<CubeOptimization> for QuantizeFuser {
         self.producer.status()
     }
 
-    fn finish_before_independent_ops(&self) -> bool {
+    fn prefers_no_horizontal_fusion(&self) -> bool {
         !self.stores.is_empty()
     }
 
