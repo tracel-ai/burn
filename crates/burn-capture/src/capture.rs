@@ -49,8 +49,35 @@ impl CaptureDevice {
         &self,
         capture: impl FnOnce(CaptureScope) -> CompletedCaptureScope,
     ) -> Result<CapturedGraph, CaptureError> {
+        self.record(false, capture)
+    }
+
+    /// Record a training step, allowing symbolic autodiff only for this session.
+    #[doc(hidden)]
+    pub fn capture_training_scope(
+        &self,
+        capture: impl FnOnce(CaptureScope) -> CompletedCaptureScope,
+    ) -> Result<CapturedGraph, CaptureError> {
+        self.record(true, capture)
+    }
+
+    /// Check whether tensor creation can attach autodiff in the active scope.
+    #[doc(hidden)]
+    pub fn supports_autodiff(&self) -> bool {
+        burn_router::get_client::<CaptureChannel>(self).supports_autodiff()
+    }
+
+    fn record(
+        &self,
+        training: bool,
+        capture: impl FnOnce(CaptureScope) -> CompletedCaptureScope,
+    ) -> Result<CapturedGraph, CaptureError> {
         let session = Arc::new(CaptureSession::default());
-        let client = CaptureClient::new(*self, session.clone());
+        let client = CaptureClient {
+            device: *self,
+            session: session.clone(),
+            training,
+        };
         // Bind this reusable device to the new session client for exactly this scope. BackendRouter
         // operations call `get_client`, which now finds this client instead of trying the channel's
         // intentionally unsupported unscoped initialization path.
@@ -282,13 +309,23 @@ impl CaptureScopeGuard {
             .into_iter()
             .map(|id| state.resolve_alias(id))
             .collect();
-        let known: HashSet<_> = state
-            .operations
-            .iter()
-            .flat_map(OperationIr::nodes)
-            .map(|tensor| tensor.id)
-            .chain(state.values.keys().copied())
-            .collect();
+        // Training graphs return every parameter and optimizer buffer. Collect all
+        // consumption information while visiting the graph once, including inputs
+        // that cannot be returned after their last read-write use.
+        let mut known = HashSet::new();
+        let mut consumed = HashSet::new();
+        for operation in &state.operations {
+            if let OperationIr::Drop(tensor) = operation {
+                consumed.insert(tensor.id);
+            }
+            for tensor in operation.nodes() {
+                known.insert(tensor.id);
+                if tensor.status == TensorStatus::ReadWrite {
+                    consumed.insert(tensor.id);
+                }
+            }
+        }
+        known.extend(state.values.keys().copied());
         for (boundary, ids) in [("input", &inputs), ("output", &outputs)] {
             let mut unique = HashSet::new();
             if let Some(id) = ids.iter().find(|id| !unique.insert(**id)) {
@@ -306,27 +343,21 @@ impl CaptureScopeGuard {
         }
 
         let inferred = GraphIr::classify(&state.operations);
+        let inferred_inputs: HashSet<_> = inferred.inputs.iter().copied().collect();
+        let declared: HashSet<_> = inputs.iter().copied().collect();
         for &id in &inputs {
-            if !inferred.inputs.contains(&id) && !state.values.contains_key(&id) {
+            if !inferred_inputs.contains(&id) && !state.values.contains_key(&id) {
                 return Err(CaptureError::InvalidInput { tensor: id });
             }
         }
         for &id in &inferred.inputs {
-            if !inputs.contains(&id) && !state.values.contains_key(&id) {
+            if !declared.contains(&id) && !state.values.contains_key(&id) {
                 return Err(CaptureError::UndeclaredInput { tensor: id });
             }
         }
+        let live: HashSet<_> = inferred.outputs.into_iter().collect();
         for &id in &outputs {
-            // Returning a graph input directly is valid. A computed output, however, must not have
-            // been consumed in place or explicitly dropped according to boundary classification.
-            let consumed = state.operations.iter().any(|operation| {
-                matches!(operation, OperationIr::Drop(tensor) if tensor.id == id)
-                    || operation
-                        .nodes()
-                        .into_iter()
-                        .any(|tensor| tensor.id == id && tensor.status == TensorStatus::ReadWrite)
-            });
-            if consumed || (!inferred.inputs.contains(&id) && !inferred.outputs.contains(&id)) {
+            if consumed.contains(&id) || (!inferred_inputs.contains(&id) && !live.contains(&id)) {
                 return Err(CaptureError::InvalidOutput { tensor: id });
             }
         }
@@ -574,12 +605,15 @@ impl IrVisitorMut for AliasVisitor<'_> {
 #[derive(Clone)]
 pub struct CaptureClient {
     device: CaptureDevice,
+    training: bool,
     session: Arc<CaptureSession>,
 }
 
 impl CaptureClient {
-    fn new(device: CaptureDevice, session: Arc<CaptureSession>) -> Self {
-        Self { device, session }
+    /// Whether tensors on this session may participate in a symbolic backward pass.
+    #[doc(hidden)]
+    pub fn supports_autodiff(&self) -> bool {
+        self.training
     }
 
     fn state(&self) -> &Mutex<CaptureState> {

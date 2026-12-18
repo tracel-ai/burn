@@ -1,3 +1,9 @@
+#[cfg(all(feature = "capture", feature = "std"))]
+mod capture;
+#[cfg(all(feature = "capture", feature = "std"))]
+#[doc(hidden)]
+pub use capture::TrainingGraphPlan;
+
 use burn_core as burn;
 use burn_core::module::ParamGroup;
 

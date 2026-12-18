@@ -1,9 +1,9 @@
 use burn_core as burn;
 
-use super::Optimizer;
 use super::decay::{WeightDecay, WeightDecayConfig};
 use super::module_optimizer::ModuleOptimizer;
 use super::momentum::{Momentum, MomentumConfig, MomentumState};
+use super::{Optimizer, update_value::UpdateValue};
 use crate::LearningRate;
 use crate::RecordState;
 use burn::config::Config;
@@ -56,13 +56,51 @@ impl SgdConfig {
 impl Optimizer for Sgd {
     type State<const D: usize> = SgdState<D>;
 
+    #[cfg(all(feature = "std", feature = "capture"))]
+    fn graph(&self) -> Option<crate::OptimizerGraph> {
+        Some(crate::OptimizerGraph::new(self))
+    }
+
     fn step<const D: usize>(
         &self,
         lr: LearningRate,
         tensor: Tensor<D>,
-        mut grad: Tensor<D>,
+        grad: Tensor<D>,
         state: Option<Self::State<D>>,
     ) -> (Tensor<D>, Option<Self::State<D>>) {
+        self.update(UpdateValue::Scalar(&lr), tensor, grad, state)
+    }
+
+    fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> {
+        super::precision::move_state(state, device)
+    }
+}
+
+#[cfg(all(feature = "std", feature = "capture"))]
+impl crate::CapturableOptimizer<1> for Sgd {
+    fn graph_inputs(&self, lr: LearningRate, _: usize) -> [f64; 1] {
+        [lr]
+    }
+
+    fn apply_graph<const D: usize>(
+        &self,
+        [lr]: [Tensor<D>; 1],
+        tensor: Tensor<D>,
+        grad: Tensor<D>,
+        state: Option<SgdState<D>>,
+    ) -> (Tensor<D>, Option<SgdState<D>>) {
+        self.update(UpdateValue::Input(&lr), tensor, grad, state)
+    }
+}
+
+impl Sgd {
+    fn update<const D: usize>(
+        &self,
+        lr: UpdateValue<'_, D>,
+        tensor: Tensor<D>,
+        mut grad: Tensor<D>,
+        state: Option<SgdState<D>>,
+    ) -> (Tensor<D>, Option<SgdState<D>>) {
         let mut state_momentum = None;
 
         if let Some(state) = state {
@@ -80,13 +118,7 @@ impl Optimizer for Sgd {
         }
 
         let state = SgdState::new(state_momentum);
-        let delta = grad.mul_scalar(lr);
-
-        (tensor - delta, Some(state))
-    }
-
-    fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> {
-        super::precision::move_state(state, device)
+        (tensor - lr.multiply(grad), Some(state))
     }
 }
 

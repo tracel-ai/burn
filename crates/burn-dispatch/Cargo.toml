@@ -54,7 +54,7 @@ remote = ["std", "burn-remote", "burn-remote/iroh", "burn-router", "dep:rmp-serd
 remote-server = ["remote", "burn-remote/server"]
 # Add the legacy WebSocket transport.
 remote-websocket = ["remote", "burn-remote/websocket"]
-capture = ["burn-capture"]
+capture = ["burn-capture", "burn-ir", "burn-router", "burn-cubecl?/capture"]
 # Experimental: tensors split over several devices.
 shard = ["std", "burn-shard", "burn-router", "burn-ir"]
 

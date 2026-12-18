@@ -362,10 +362,19 @@ impl CubeTensor {
     /// place writes rows. The elementwise kernels write its tiles in place all the same, through
     /// its buffer bound untiled at its physical shape (`kernel::memory_order`).
     ///
-    /// Never while the client captures: whether another clone of the handle is still alive
-    /// depends on timing, and a recorded run must allocate exactly what its planning runs did.
+    /// Planning and recording must make identical allocation decisions. Only a
+    /// closed fusion step pins all external inputs across both phases.
     pub fn can_mut(&self) -> bool {
-        self.handle.can_mut() && !self.meta.is_tiled() && !self.client.is_capturing()
+        if !self.handle.can_mut() || self.meta.is_tiled() {
+            return false;
+        }
+        if !self.client.is_capturing() {
+            return true;
+        }
+        #[cfg(feature = "fusion")]
+        return burn_fusion::in_private_step();
+        #[cfg(not(feature = "fusion"))]
+        false
     }
 
     /// Assert that both tensors are on the same device.

@@ -133,7 +133,7 @@ cpu = ["burn-core/cpu", "burn-linalg?/cpu", "burn-signal?/cpu", "burn-vision?/cp
 
 # Backend extensions
 extension = ["burn-core/extension"]
-capture = ["burn-core/capture", "burn-linalg?/capture", "burn-signal?/capture"]
+capture = ["burn-core/capture", "burn-optim?/capture", "burn-train?/capture", "burn-linalg?/capture", "burn-signal?/capture"]
 # Experimental: tensors split over several devices, for tensor parallelism.
 shard = ["burn-core/shard"]
 

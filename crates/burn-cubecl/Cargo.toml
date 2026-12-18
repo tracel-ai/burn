@@ -60,6 +60,7 @@ autotune-checks = [
 ]
 
 fusion = ["burn-fusion", "burn-cubecl-fusion"]
+capture = ["burn-fusion?/capture", "burn-cubecl-fusion?/capture"]
 fusion-experimental = ["fusion"]
 
 template = ["dep:text_placeholder"]

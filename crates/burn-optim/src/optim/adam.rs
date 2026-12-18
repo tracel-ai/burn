@@ -10,6 +10,7 @@ use super::{
     Optimizer,
     decay::{WeightDecay, WeightDecayConfig},
     module_optimizer::ModuleOptimizer,
+    update_value::UpdateValue,
 };
 use crate::LearningRate;
 
@@ -64,6 +65,11 @@ impl Optimizer for Adam {
         Some(self)
     }
 
+    #[cfg(all(feature = "std", feature = "capture"))]
+    fn graph(&self) -> Option<crate::OptimizerGraph> {
+        Some(crate::OptimizerGraph::new(self))
+    }
+
     fn step<const D: usize>(
         &self,
         lr: LearningRate,
@@ -85,6 +91,12 @@ pub struct AdamStep {
     lr: LearningRate,
     scale: f32,
     epsilon: f32,
+}
+
+impl AdamStep {
+    fn values(&self) -> [f64; 3] {
+        [self.lr, self.scale.into(), self.epsilon.into()]
+    }
 }
 
 impl PreparedOptimizer for Adam {
@@ -109,21 +121,59 @@ impl PreparedOptimizer for Adam {
         &self,
         step: &AdamStep,
         tensor: Tensor<D>,
+        grad: Tensor<D>,
+        state: Option<AdamState<D>>,
+    ) -> (Tensor<D>, Option<AdamState<D>>) {
+        self.update(
+            step.values().each_ref().map(UpdateValue::Scalar),
+            tensor,
+            grad,
+            state,
+        )
+    }
+}
+
+#[cfg(all(feature = "std", feature = "capture"))]
+impl crate::CapturableOptimizer<3> for Adam {
+    fn graph_inputs(&self, lr: LearningRate, update: usize) -> [f64; 3] {
+        self.prepare(lr, update).values()
+    }
+
+    fn update_count<const D: usize>(state: &mut AdamState<D>) -> Option<&mut usize> {
+        Some(&mut state.momentum.time)
+    }
+
+    fn apply_graph<const D: usize>(
+        &self,
+        inputs: [Tensor<D>; 3],
+        tensor: Tensor<D>,
+        grad: Tensor<D>,
+        state: Option<AdamState<D>>,
+    ) -> (Tensor<D>, Option<AdamState<D>>) {
+        self.update(
+            inputs.each_ref().map(UpdateValue::Input),
+            tensor,
+            grad,
+            state,
+        )
+    }
+}
+
+impl Adam {
+    fn update<const D: usize>(
+        &self,
+        [lr, scale, epsilon]: [UpdateValue<'_, D>; 3],
+        tensor: Tensor<D>,
         mut grad: Tensor<D>,
-        state: Option<Self::State<D>>,
-    ) -> (Tensor<D>, Option<Self::State<D>>) {
+        state: Option<AdamState<D>>,
+    ) -> (Tensor<D>, Option<AdamState<D>>) {
         if let Some(weight_decay) = &self.weight_decay {
             grad = weight_decay.transform(grad, tensor.clone());
         }
-
-        let (grad, state_momentum) = self
-            .momentum
-            .transform(grad, state.map(|s| s.momentum), step);
-
-        let state = AdamState::new(state_momentum);
-        let delta = grad.mul_scalar(step.lr);
-
-        (tensor - delta, Some(state))
+        let (grad, momentum) =
+            self.momentum
+                .transform(grad, state.map(|s| s.momentum), scale, epsilon);
+        (tensor - lr.multiply(grad), Some(AdamState::new(momentum)))
     }
 }
 
@@ -200,7 +250,8 @@ impl AdaptiveMomentum {
         &self,
         grad: Tensor<D>,
         momentum_state: Option<AdaptiveMomentumState<D>>,
-        step: &AdamStep,
+        scale: UpdateValue<'_, D>,
+        epsilon: UpdateValue<'_, D>,
     ) -> (Tensor<D>, AdaptiveMomentumState<D>) {
         let state = if let Some(mut state) = momentum_state {
             let factor = 1.0 - self.beta_1;
@@ -248,11 +299,7 @@ impl AdaptiveMomentum {
             &state.moment_2
         };
 
-        let grad = state
-            .moment_1
-            .clone()
-            .mul_scalar(step.scale)
-            .div(v_to_use.clone().sqrt().add_scalar(step.epsilon));
+        let grad = scale.multiply(state.moment_1.clone()) / epsilon.add_to(v_to_use.clone().sqrt());
         (grad, state)
     }
 }

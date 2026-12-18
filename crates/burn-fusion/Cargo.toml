@@ -15,6 +15,7 @@ version.workspace = true
 workspace = true
 
 [features]
+capture = ["std"]
 default = ["std"]
 std = ["serde/std"]
 doc = ["default"]

@@ -455,17 +455,25 @@ impl DispatchTensor {
 impl DispatchTensorKind {
     #[cfg(feature = "capture")]
     pub(crate) fn assert_autodiff_supported(&self) {
-        assert!(
-            !matches!(self, Self::Capture(_)),
-            "Capture does not support autodiff"
-        );
+        if let Self::Capture(tensor) = self {
+            let supported = match tensor {
+                BackendTensor::Float(t) | BackendTensor::Int(t) | BackendTensor::Bool(t) => {
+                    t.client.supports_autodiff()
+                }
+                BackendTensor::Quantized(_) => false,
+            };
+            assert!(
+                supported,
+                "Capture does not support autodiff outside a training scope"
+            );
+        }
     }
 
     /// Wraps a tracked tensor as a dispatch kind.
     ///
     /// # Panics
     ///
-    /// Capture tensors do not support autodiff.
+    /// Panics for capture tensors outside a training scope.
     pub fn autodiff(tensor: FloatTensor<Autodiff<Dispatch>>) -> Self {
         #[cfg(feature = "capture")]
         tensor.primitive().kind.assert_autodiff_supported();

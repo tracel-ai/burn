@@ -38,6 +38,15 @@ cargo run -p text-classification --example db-pedia-train --release --features f
 cargo run -p text-classification --example db-pedia-infer --release --features flex  # Run inference db pedia dataset
 ```
 
+## Captured AG News training
+
+Enable graph capture for the full learner run, including validation and checkpointing.
+Use one CUDA device and the default FP32 optimizer configuration.
+
+```bash
+CUDA_VISIBLE_DEVICES=0 cargo run -p text-classification --example ag-news-train --release --features cuda,capture
+```
+
 ## Profiling
 
 The `profile` example measures where the AG News classifier's inference spends its device time,

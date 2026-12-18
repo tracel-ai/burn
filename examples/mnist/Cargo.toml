@@ -11,6 +11,7 @@ workspace = true
 
 [features]
 default = ["burn/default", "burn/tui"]
+capture = ["burn/capture"]
 flex = ["burn/flex"]
 wgpu = ["burn/wgpu"]
 metal = ["burn/metal"]
@@ -29,3 +30,7 @@ burn = { workspace = true, features = [
 
 log = { workspace = true }
 rand.workspace = true
+
+[[example]]
+name = "captured-sgd"
+required-features = ["capture"]

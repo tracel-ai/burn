@@ -6,7 +6,9 @@ use burn_backend::{TensorData, backend::ExecutionError};
 use burn_ir::{HandleContainer, OperationIr, TensorError, TensorId, TensorIr, TensorStatus};
 
 pub struct FusionServer<R: FusionRuntime> {
-    streams: MultiStream<R>,
+    pub(crate) streams: MultiStream<R>,
+    #[cfg(feature = "capture")]
+    pub(crate) recordings: std::collections::HashMap<StreamId, crate::Recording<R>>,
     pub(crate) handles: HandleContainer<R::FusionHandle>,
 }
 
@@ -17,11 +19,23 @@ where
     pub fn new(device: R::FusionDevice) -> Self {
         Self {
             streams: MultiStream::new(device.clone()),
+            #[cfg(feature = "capture")]
+            recordings: Default::default(),
             handles: HandleContainer::new(),
         }
     }
 
     pub fn register(&mut self, stream: StreamId, repr: OperationIr, operation: UnfusedOp<R>) {
+        #[cfg(feature = "capture")]
+        if !self.recordings.is_empty()
+            && let Some(rec) = self.recordings.get_mut(&stream)
+        {
+            if let Some((repr, operation)) = rec.enqueue(repr, operation, &self.handles) {
+                self.streams
+                    .register(stream, repr, operation, &mut self.handles);
+            }
+            return;
+        }
         self.streams
             .register(stream, repr, operation, &mut self.handles)
     }
@@ -41,11 +55,24 @@ where
     }
 
     pub fn drain_stream(&mut self, id: StreamId) {
+        #[cfg(feature = "capture")]
+        if !self.recordings.is_empty()
+            && let Some(mut rec) = self.recordings.remove(&id)
+        {
+            rec.flush(self);
+            self.recordings.insert(id, rec);
+        }
         self.streams.drain(&mut self.handles, id)
     }
 
     /// Drain every stream, as [`drain_stream`](Self::drain_stream) drains one.
     pub fn drain_streams(&mut self) {
+        #[cfg(feature = "capture")]
+        if !self.recordings.is_empty() {
+            for id in self.recordings.keys().copied().collect::<Vec<_>>() {
+                self.drain_stream(id);
+            }
+        }
         self.streams.drain_all(&mut self.handles)
     }
 

@@ -19,6 +19,7 @@ vulkan = ["burn/vulkan"]
 flex = ["burn/flex"]
 remote = ["burn/remote-websocket"]
 cuda = ["burn/cuda"]
+capture = ["burn/capture"]
 rocm = ["burn/rocm"]
 metal = ["burn/metal"]
 # DDP (distributed data-parallel) training. The distributed runtime is always available with

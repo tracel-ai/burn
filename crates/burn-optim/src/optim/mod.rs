@@ -12,6 +12,8 @@ mod adan;
 mod base;
 mod grad_accum;
 mod grads;
+#[cfg(all(feature = "std", feature = "capture"))]
+mod graph;
 mod lamb;
 mod lbfgs;
 mod lion;
@@ -23,6 +25,7 @@ mod prepared;
 mod rmsprop;
 mod sgd;
 mod state;
+mod update_value;
 mod visitor;
 
 pub use adafactor::*;
@@ -34,6 +37,8 @@ pub use base::*;
 pub use burn_derive::{RecordState, StateMappable};
 pub use grad_accum::*;
 pub use grads::*;
+#[cfg(all(feature = "std", feature = "capture"))]
+pub use graph::*;
 pub use lamb::*;
 pub use lbfgs::*;
 pub use lion::*;

@@ -21,6 +21,7 @@
 //!
 //! # Feature flags
 //!
+//! - `capture`: with `std`, record updates for opt-in optimizers with a single learning rate schedule.
 //! - `std` (default): standard library support. Without it the crate is `no_std` with `alloc`.
 
 #[macro_use]

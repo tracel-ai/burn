@@ -23,6 +23,8 @@ doc = [
 ]
 std = ["burn-core/std", "burn-pack/std", "num-traits/std", "serde/std", "log"]
 
+capture = ["burn-core/capture"]
+
 # collective = ["burn-collective"]
 
 [dependencies]

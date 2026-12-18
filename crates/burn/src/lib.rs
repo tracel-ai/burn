@@ -159,7 +159,8 @@
 //!   - `linalg`: Enables linear algebra operations, and the `burn::nn` items built on them
 //!     (orthogonal initialization, cosine similarity and pairwise distance modules, cosine
 //!     embedding and triplet margin losses)
-//!   - `capture`: Makes the non-executing graph capture backend available.
+//!   - `capture`: Enables operation graph capture. With `std`, use `tensor::capture_fn` for inference,
+//!     or `train::SupervisedTraining::with_graph_capture` with `train` for supervised training.
 //!   - `shard`: Makes the experimental `Device::shard_options` available, to make a device whose
 //!     tensors can be split over several devices for tensor parallelism.
 //!   - `ir`: Makes Burn's operation intermediate representation available.

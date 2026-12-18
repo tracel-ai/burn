@@ -541,6 +541,15 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
 
 #### Graph capture
 
+- Enable [training graphs](./advanced/training-graphs.md) with
+  `SupervisedTraining::with_graph_capture()` for single-device SGD and Adam.
+  Recurring batch shapes and gradient accumulation share model and optimizer state.
+  Custom learning rate schedulers run once per optimizer update. Custom optimizers can opt
+  into replay with `CapturableOptimizer` and `Optimizer::graph`.
+
+- Add [`capture_fn`](./advanced/inference-graphs.md) and `CapturedFn<I, O>` for replaying fixed-shape
+  inference with fresh inputs. Derive `GraphValue` for custom batches and predictions.
+
 - Add `CaptureScope::input`, `CaptureScope::complete_with`, and `Tensor::capture_id` helpers for
   declaring graph inputs and outputs. ([#5990](https://github.com/tracel-ai/burn/pull/5990))
 

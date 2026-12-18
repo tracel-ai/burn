@@ -282,7 +282,9 @@ fn expand_creation(
                 let __strategy = __device.checkpointing;
                 let #device = &*__device.inner;
                 #[cfg(feature = "capture")]
-                assert!(!matches!(#device, crate::DispatchDevice::Capture(_)), "Capture does not support autodiff");
+                if let crate::DispatchDevice::Capture(recorder) = #device {
+                    assert!(recorder.supports_autodiff(), "Capture does not support autodiff outside a training scope");
+                }
                 #autodiff_arm
             },
             #[allow(unreachable_patterns)]

@@ -17,6 +17,7 @@ use burn_std::ExecutionError;
 /// - FBetaScore (via ConfusionStatsInput)
 /// - MatthewsCorrelationCoefficient (via ConfusionStatsInput, single-label only)
 /// - Loss.
+#[cfg_attr(feature = "capture", derive(burn_core::tensor::GraphValue))]
 #[derive(new)]
 pub struct ClassificationOutput {
     /// The loss.
@@ -96,6 +97,7 @@ impl Adaptor<ConfusionStatsInput> for ClassificationOutput {
 /// - Recall (via ConfusionStatsInput)
 /// - FBetaScore (via ConfusionStatsInput)
 /// - Loss
+#[cfg_attr(feature = "capture", derive(burn_core::tensor::GraphValue))]
 #[derive(new)]
 pub struct MultiLabelClassificationOutput {
     /// The loss.

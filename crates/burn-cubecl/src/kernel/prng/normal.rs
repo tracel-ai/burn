@@ -13,17 +13,20 @@ pub fn random_normal(
     key: RandomKey,
 ) -> CubeTensor {
     let client = device.client();
-    let output = empty_device_dtype(client.clone(), device.clone(), shape, dtype);
+    let output = empty_device_dtype(client, device.clone(), shape, dtype);
 
+    fill_normal(&output, mean, std, key);
+    output
+}
+
+pub(crate) fn fill_normal(output: &CubeTensor, mean: f32, std: f32, key: RandomKey) {
     cubek::random::random_normal(
-        &client,
+        &output.client,
         mean,
         std,
         output.clone().binding(),
-        dtype_to_storage_type(dtype),
+        dtype_to_storage_type(output.dtype),
         key.seed(),
     )
     .unwrap_or_else(|why| panic!("no random kernel serves this output: {why}"));
-
-    output
 }

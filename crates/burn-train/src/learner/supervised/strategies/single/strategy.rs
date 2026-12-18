@@ -7,12 +7,26 @@ use burn_core::{data::dataloader::Progress, tensor::Device};
 
 /// Simplest learning strategy possible, with only a single devices doing both the training and
 /// validation.
-pub struct SingleDeviceTrainingStrategy {
+pub struct SingleDeviceTrainingStrategy<M: LearnerModel> {
     device: Device,
+    #[cfg(feature = "capture")]
+    capture: Option<super::capture::Factory<M>>,
+    marker: core::marker::PhantomData<fn() -> M>,
 }
-impl SingleDeviceTrainingStrategy {
+impl<M: LearnerModel> SingleDeviceTrainingStrategy<M> {
     pub fn new(device: Device) -> Self {
-        Self { device }
+        Self {
+            device,
+            marker: core::marker::PhantomData,
+            #[cfg(feature = "capture")]
+            capture: None,
+        }
+    }
+
+    #[cfg(feature = "capture")]
+    pub(crate) fn with_capture(mut self, capture: Option<super::capture::Factory<M>>) -> Self {
+        self.capture = capture;
+        self
     }
 }
 
@@ -42,7 +56,7 @@ impl Iterator for TrainingLoop {
     }
 }
 
-impl<M: LearnerModel> SupervisedLearningStrategy<M> for SingleDeviceTrainingStrategy {
+impl<M: LearnerModel> SupervisedLearningStrategy<M> for SingleDeviceTrainingStrategy<M> {
     fn fit(
         &self,
         training_components: TrainingComponents<M>,
@@ -58,8 +72,14 @@ impl<M: LearnerModel> SupervisedLearningStrategy<M> for SingleDeviceTrainingStra
         let mut checkpointer = training_components.checkpointer;
         let mut early_stopping = training_components.early_stopping;
 
-        let epoch_train: SingleDeviceTrainEpoch<M> =
-            SingleDeviceTrainEpoch::new(dataloader_train, training_components.grad_accumulation);
+        let mut epoch_train = SingleDeviceTrainEpoch {
+            dataloader: dataloader_train,
+            grad_accumulation: training_components.grad_accumulation,
+            #[cfg(feature = "capture")]
+            capture: self.capture,
+            #[cfg(feature = "capture")]
+            replay: None,
+        };
         let epoch_valid: SingleDeviceValidEpoch<M> =
             SingleDeviceValidEpoch::new(dataloader_valid.clone());
 

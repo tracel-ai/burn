@@ -303,8 +303,9 @@ macro_rules! float_to_device_arms {
         #[allow(unreachable_patterns)]
         match ($tensor.kind, $device) {
             #[cfg(all(feature = "autodiff", feature = "capture"))]
-            ($crate::DispatchTensorKind::Autodiff(..), $crate::DispatchDevice::Autodiff(device))
-                if matches!(&*device.inner, $crate::DispatchDevice::Capture(_)) =>
+            ($crate::DispatchTensorKind::Autodiff(kind), $crate::DispatchDevice::Autodiff(device))
+                if matches!(&*device.inner, $crate::DispatchDevice::Capture(_))
+                    && !matches!(kind.primitive().kind, $crate::DispatchTensorKind::Capture(_)) =>
             {
                 panic!("Cannot move a tensor to a capture device with autodiff enabled; remove autodiff with without_autodiff() before the transfer.")
             }

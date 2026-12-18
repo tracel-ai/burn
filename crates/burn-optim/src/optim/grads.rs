@@ -72,6 +72,11 @@ impl GradientsParams {
         self.container.register(id, value)
     }
 
+    #[cfg(all(feature = "std", feature = "capture"))]
+    pub(crate) fn ids(&self) -> Vec<&ParamId> {
+        self.container.ids()
+    }
+
     /// The number of gradients tensors registered.
     pub fn len(&self) -> usize {
         self.container.len()
