@@ -1,6 +1,6 @@
 use burn_core as burn;
 
-use crate::{RecordState, StateMappable};
+use crate::{PreparedOptimizer, RecordState, StateMappable, StepContext, StepScalar};
 
 use burn::config::Config;
 use burn::tensor::Device;
@@ -60,9 +60,45 @@ pub struct AdamRecord<Component: StateMappable> {
 impl Optimizer for Adam {
     type State<const D: usize> = AdamState<D>;
 
+    fn group_optimizer(&self) -> Option<&dyn crate::GroupOptimizer> {
+        Some(self)
+    }
+
     fn step<const D: usize>(
         &self,
         lr: LearningRate,
+        tensor: Tensor<D>,
+        grad: Tensor<D>,
+        state: Option<Self::State<D>>,
+    ) -> (Tensor<D>, Option<Self::State<D>>) {
+        self.step_prepared(lr, tensor, grad, state)
+    }
+
+    fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> {
+        super::precision::move_state(state, device)
+    }
+}
+
+impl PreparedOptimizer for Adam {
+    type Step = [StepScalar; 3];
+
+    fn time<const D: usize>(state: &Self::State<D>) -> usize {
+        state.momentum.time
+    }
+
+    fn prepare(&self, context: StepContext) -> Self::Step {
+        context.values(|lr, time| {
+            let time = time as i32;
+            let m = &self.momentum;
+            let root = (1.0 - m.beta_2.powi(time)).sqrt();
+            let scale = root / (1.0 - m.beta_1.powi(time));
+            [lr, scale as f64, (m.epsilon * root) as f64]
+        })
+    }
+
+    fn apply<const D: usize>(
+        &self,
+        [lr, scale, epsilon]: &Self::Step,
         tensor: Tensor<D>,
         mut grad: Tensor<D>,
         state: Option<Self::State<D>>,
@@ -77,16 +113,14 @@ impl Optimizer for Adam {
             grad = weight_decay.transform(grad, tensor.clone());
         }
 
-        let (grad, state_momentum) = self.momentum.transform(grad, state_momentum);
+        let (grad, state_momentum) = self
+            .momentum
+            .transform(grad, state_momentum, scale, epsilon);
 
         let state = AdamState::new(state_momentum);
-        let delta = grad.mul_scalar(lr);
+        let delta = grad * lr;
 
         (tensor - delta, Some(state))
-    }
-
-    fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> {
-        super::precision::move_state(state, device)
     }
 }
 
@@ -159,33 +193,37 @@ struct AdaptiveMomentum {
 }
 
 impl AdaptiveMomentum {
+    fn update_moments<const D: usize>(
+        &self,
+        grad: Tensor<D>,
+        first: Tensor<D>,
+        second: Tensor<D>,
+        maximum: Option<Tensor<D>>,
+    ) -> (Tensor<D>, Tensor<D>, Option<Tensor<D>>) {
+        let first = first
+            .mul_scalar(self.beta_1)
+            .add(grad.clone().mul_scalar(1.0 - self.beta_1));
+        let second = second
+            .mul_scalar(self.beta_2)
+            .add(grad.square().mul_scalar(1.0 - self.beta_2));
+        let maximum = if self.amsgrad {
+            Some(maximum.map_or_else(|| second.clone(), |old| old.max_pair(second.clone())))
+        } else {
+            maximum
+        };
+        (first, second, maximum)
+    }
+
     pub fn transform<const D: usize>(
         &self,
         grad: Tensor<D>,
         momentum_state: Option<AdaptiveMomentumState<D>>,
+        scale: &StepScalar,
+        epsilon: &StepScalar,
     ) -> (Tensor<D>, AdaptiveMomentumState<D>) {
         let state = if let Some(mut state) = momentum_state {
-            let factor = 1.0 - self.beta_1;
-            state.moment_1 = state
-                .moment_1
-                .mul_scalar(self.beta_1)
-                .add(grad.clone().mul_scalar(factor));
-
-            let factor = 1.0 - self.beta_2;
-            state.moment_2 = state
-                .moment_2
-                .mul_scalar(self.beta_2)
-                .add(grad.square().mul_scalar(factor));
-            if self.amsgrad {
-                let max_v = state
-                    .max_moment_2
-                    .take()
-                    .unwrap_or_else(|| state.moment_2.clone());
-
-                let new_max = max_v.max_pair(state.moment_2.clone());
-                state.max_moment_2 = Some(new_max);
-            }
-
+            (state.moment_1, state.moment_2, state.max_moment_2) =
+                self.update_moments(grad, state.moment_1, state.moment_2, state.max_moment_2);
             state.time += 1;
 
             state
@@ -204,22 +242,13 @@ impl AdaptiveMomentum {
             }
         };
 
-        let time = state.time as i32;
-        let bias_correction2_sqrt = (1.0 - self.beta_2.powi(time)).sqrt();
-        let combined_factor = bias_correction2_sqrt / (1.0 - self.beta_1.powi(time));
-
         let v_to_use = if self.amsgrad {
             state.max_moment_2.as_ref().unwrap_or(&state.moment_2)
         } else {
             &state.moment_2
         };
 
-        let grad = state.moment_1.clone().mul_scalar(combined_factor).div(
-            v_to_use
-                .clone()
-                .sqrt()
-                .add_scalar(self.epsilon * bias_correction2_sqrt),
-        );
+        let grad = state.moment_1.clone() * scale / (v_to_use.clone().sqrt() + epsilon);
         (grad, state)
     }
 }

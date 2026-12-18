@@ -332,3 +332,36 @@ optional new state. `to_device` moves every tensor in that state to the requeste
 A custom optimizer can keep encoded statistics in its own state and operate on them directly.
 To use Burn’s float or quantized storage policies, derive `StateMappable` on the state and
 implement `MappableOptimizer` for the optimizer.
+
+### Group updates
+
+Existing implementations of `Optimizer::step` keep working eagerly. Choose one of two
+extensions to process parameters together. Both opt in by returning `Some(self)` from
+`Optimizer::group_optimizer`.
+
+- Implement `GroupOptimizer::step_group` for updates that depend on several parameters.
+  The `GroupUpdate` includes only active parameters, with their effective learning rates,
+  clipped gradients and restored state. For example, combine `p.flat_grad().sum()` across
+  members and use `group.step_each` with the result. This path runs eagerly and requires native
+  optimizer precision. Explicit precision policies wrap the individual `Optimizer::step`.
+- Implement `PreparedOptimizer` for an update that shares host arithmetic across parameters.
+  Burn supplies the group implementation, caches the values by learning rate and completed
+  update count during the module walk, and skips parameters without gradients.
+
+For a prepared optimizer, implement `MappableOptimizer` to visit the state tensors and
+delegate `Optimizer::step` to `self.step_prepared(lr, tensor, grad, state)`. For example, an
+optimizer that scales the learning rate by the inverse square root of the update number
+can prepare its multiplier like this.
+
+```rust,ignore
+type Step = [StepScalar; 1];
+
+fn prepare(&self, context: StepContext) -> Self::Step {
+    context.values(|lr, time| [lr / (time as f64).sqrt()])
+}
+```
+
+In `apply`, destructure the borrowed step as `[rate]` and use `tensor - grad * rate`.
+Advance the parameter's count and return its updated state. Implement `time` to read that
+count. If a parameter misses an update, its count stays unchanged. On the next step Burn
+prepares separate values for parameters with different counts.
