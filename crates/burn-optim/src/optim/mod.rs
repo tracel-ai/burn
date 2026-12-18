@@ -27,7 +27,7 @@ mod visitor;
 
 pub use adafactor::*;
 pub use adagrad::{AccumulatorRecord, AdaGrad, AdaGradConfig, AdaGradState, LrDecayState};
-pub use adam::{Adam, AdamConfig, AdamState, AdaptiveMomentumState, MomentRecord};
+pub use adam::{Adam, AdamConfig, AdamState, AdamStep, AdaptiveMomentumState, MomentRecord};
 pub use adamw::{AdamW, AdamWConfig, AdamWState};
 pub use adan::*;
 pub use base::*;

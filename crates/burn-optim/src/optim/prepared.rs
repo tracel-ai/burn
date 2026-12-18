@@ -1,65 +1,23 @@
 //! Prepare host values once per distinct learning rate and parameter age.
 use crate::{
-    DynOptimizer, DynState, GroupOptimizer, GroupStepper, GroupUpdate, LearningRate,
-    MappableOptimizer, Optimizer, dispatch_rank,
+    DynOptimizer, DynState, GroupOptimizer, GroupStepper, GroupUpdate, LearningRate, Optimizer,
+    dispatch_rank,
 };
 use alloc::{boxed::Box, collections::BTreeMap};
 use burn_core::tensor::{Device, Tensor};
-use core::ops::{Add, Mul};
-
-/// A value shared by the tensor operations of one optimizer update.
-///
-/// Use `tensor * &value` or `tensor + &value` to apply it without allocating a tensor.
-#[derive(Clone)]
-pub struct StepScalar(f64);
-
-impl<const D: usize> Mul<&StepScalar> for Tensor<D> {
-    type Output = Self;
-    fn mul(self, rhs: &StepScalar) -> Self {
-        self.mul_scalar(rhs.0)
-    }
-}
-
-impl<const D: usize> Add<&StepScalar> for Tensor<D> {
-    type Output = Self;
-    fn add(self, rhs: &StepScalar) -> Self {
-        self.add_scalar(rhs.0)
-    }
-}
-
-/// Inputs for a shared optimizer update.
-pub struct StepContext {
-    lr: LearningRate,
-    time: usize,
-}
-
-impl StepContext {
-    fn eager(lr: LearningRate, time: usize) -> Self {
-        Self { lr, time }
-    }
-
-    /// Compute a fixed number of values from the effective learning rate and
-    /// one-based update number. The closure must be pure. For optimizers that
-    /// omit [PreparedOptimizer::time], the update number is always one.
-    pub fn values<const N: usize>(
-        self,
-        compute: impl FnOnce(LearningRate, usize) -> [f64; N],
-    ) -> [StepScalar; N] {
-        compute(self.lr, self.time).map(StepScalar)
-    }
-}
 
 /// A per-parameter update with shared scalar preparation.
 ///
 /// Return `Some(self)` from [Optimizer::group_optimizer] and delegate
 /// [Optimizer::step] to [Self::step_prepared]. The module then prepares
 /// values once for each (learning rate, update count) pair.
-pub trait PreparedOptimizer: MappableOptimizer {
-    /// Shared values, for example `[StepScalar; 3]` for Adam.
+pub trait PreparedOptimizer: Optimizer {
+    /// Values shared by parameters with the same rate and update count.
     type Step: Clone + Send + Sync + 'static;
 
-    /// Describe the shared values using [StepContext::values].
-    fn prepare(&self, context: StepContext) -> Self::Step;
+    /// Prepare values from the effective learning rate and one-based update number.
+    /// The update number is always one if [Self::time] uses its default.
+    fn prepare(&self, lr: LearningRate, update: usize) -> Self::Step;
 
     /// Apply the prepared values using tensor operations, advancing the state.
     fn apply<const D: usize>(
@@ -85,7 +43,7 @@ pub trait PreparedOptimizer: MappableOptimizer {
         state: Option<Self::State<D>>,
     ) -> (Tensor<D>, Option<Self::State<D>>) {
         let time = state.as_ref().map_or(0, Self::time::<D>);
-        let step = self.prepare(StepContext::eager(lr, time + 1));
+        let step = self.prepare(lr, time + 1);
         self.apply(&step, tensor, grad, state)
     }
 }
@@ -111,7 +69,7 @@ impl<O: PreparedOptimizer> GroupStepper for PreparedGroup<'_, O> {
             .entry((lr.to_bits(), time))
             .or_insert_with(|| Bound {
                 optimizer: self.optimizer.clone(),
-                step: self.optimizer.prepare(StepContext::eager(lr, time + 1)),
+                step: self.optimizer.prepare(lr, time + 1),
             })
     }
 }
@@ -161,7 +119,7 @@ impl<O: PreparedOptimizer> Optimizer for Bound<O> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{GradientsParams, ModuleLearningRate, ModuleOptimizer, OptimizerStateMapper};
+    use crate::{GradientsParams, ModuleLearningRate, ModuleOptimizer};
     use alloc::sync::Arc;
     use burn_core::module::ParamGroup;
     use burn_nn::LinearConfig;
@@ -197,21 +155,12 @@ mod tests {
         }
     }
 
-    impl MappableOptimizer for Counting {
-        fn map_state<const D: usize, M: OptimizerStateMapper>(
-            state: Self::State<D>,
-            _: &M,
-        ) -> Self::State<D> {
-            state
-        }
-    }
-
     impl PreparedOptimizer for Counting {
-        type Step = [StepScalar; 1];
+        type Step = f64;
 
-        fn prepare(&self, context: StepContext) -> Self::Step {
+        fn prepare(&self, lr: LearningRate, update: usize) -> Self::Step {
             self.0.fetch_add(1, Ordering::Relaxed);
-            context.values(|lr, time| [lr * time as f64])
+            lr * update as f64
         }
 
         fn time<const D: usize>(state: &Self::State<D>) -> usize {
@@ -220,13 +169,13 @@ mod tests {
 
         fn apply<const D: usize>(
             &self,
-            [factor]: &Self::Step,
+            &factor: &Self::Step,
             tensor: Tensor<D>,
             grad: Tensor<D>,
             state: Option<Self::State<D>>,
         ) -> (Tensor<D>, Option<Self::State<D>>) {
             let time = state.map_or(1, |s| s.time + 1);
-            (tensor - grad * factor, Some(Count { time }))
+            (tensor - grad.mul_scalar(factor), Some(Count { time }))
         }
     }
 

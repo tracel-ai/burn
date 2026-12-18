@@ -348,20 +348,21 @@ extensions to process parameters together. Both opt in by returning `Some(self)`
   Burn supplies the group implementation, caches the values by learning rate and completed
   update count during the module walk, and skips parameters without gradients.
 
-For a prepared optimizer, implement `MappableOptimizer` to visit the state tensors and
-delegate `Optimizer::step` to `self.step_prepared(lr, tensor, grad, state)`. For example, an
-optimizer that scales the learning rate by the inverse square root of the update number
-can prepare its multiplier like this.
+For a prepared optimizer, delegate `Optimizer::step` to
+`self.step_prepared(lr, tensor, grad, state)`. Choose a `Step` type for the values you
+want to share. Adam uses `AdamStep` to keep the learning rate, bias correction scale
+and adjusted epsilon together. An optimizer that only scales the learning rate by
+the inverse square root of the update number can use a single value.
 
 ```rust,ignore
-type Step = [StepScalar; 1];
+type Step = LearningRate;
 
-fn prepare(&self, context: StepContext) -> Self::Step {
-    context.values(|lr, time| [lr / (time as f64).sqrt()])
+fn prepare(&self, lr: LearningRate, update: usize) -> Self::Step {
+    lr / (update as f64).sqrt()
 }
 ```
 
-In `apply`, destructure the borrowed step as `[rate]` and use `tensor - grad * rate`.
+In `apply`, use the prepared rate with `tensor - grad.mul_scalar(*rate)`.
 Advance the parameter's count and return its updated state. Implement `time` to read that
 count. If a parameter misses an update, its count stays unchanged. On the next step Burn
 prepares separate values for parameters with different counts.
