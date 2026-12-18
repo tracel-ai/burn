@@ -4,10 +4,7 @@ use burn_tensor::{
     Shards, ShardsError, Tensor, TensorData, Tolerance, Transaction, activation,
     kind::Autodiff,
     module,
-    quantization::{
-        BlockScale, BlockSize, Calibration, QuantScheme, QuantValue, ScaleDtype, compute_q_params,
-        compute_range,
-    },
+    quantization::{BlockScale, BlockSize, QuantScheme, QuantValue, ScaleDtype},
     s,
     shard::{DimSplit, ShardError},
 };
@@ -675,6 +672,8 @@ fn a_split_tensor_quantizes_on_each_member_by_one_shared_scale() {
 #[cfg(not(any(feature = "test-cuda", feature = "test-mixed-runtimes")))]
 #[test]
 fn a_tensor_quantized_by_scales_of_another_grid_matches_one_device() {
+    use burn_tensor::quantization::{Calibration, compute_q_params, compute_range};
+
     let scheme = QuantScheme::default().with_levels([BlockScale::per_block([4], ScaleDtype::F32)]);
     let data = values([2, 8], 1);
     let quantize = |device: &Device, tensor: Tensor<2>| {
