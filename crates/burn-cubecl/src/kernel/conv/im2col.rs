@@ -260,7 +260,7 @@ fn from_handle(
 /// stride of 2 is such a shape.
 ///
 /// The shapes are NHWC, as everything below `conv/base.rs` is.
-fn check_pointwise<const N: usize>(
+pub(crate) fn check_pointwise<const N: usize>(
     kernel_shape: &[usize],
     options: &ConvOptions<N>,
 ) -> Result<(), ConvSetupError> {
