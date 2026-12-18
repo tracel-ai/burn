@@ -38,8 +38,10 @@ See CONTRIBUTING.md#changelog for entry guidance. -->
   function to return a single element, and keep captured parameter graphs so a loss containing first
   and second derivatives can be backpropagated in one `backward()`. Vector inputs need explicit
   scalarization, and nesting a transform over a vector input does not compute a Hessian. The input
-  defines the caller's scope and must already be autodiff-enabled. Captured float operands at or
-  below that scope are promoted; operands from unrelated scopes are rejected.
+  defines the caller's scope; plain inputs are normalized with the default autodiff strategy, while
+  existing autodiff associations and strategies are preserved. Mixed partials through captured
+  variables can be computed by backpropagating from the returned derivative. Captured float operands
+  at or below that scope are promoted; operands from unrelated scopes are rejected.
   ([#1942](https://github.com/tracel-ai/burn/issues/1942))
 
 - **Breaking:** `DispatchAutodiffContext` gains a `Scoped(ScopeId, strategy)` variant for

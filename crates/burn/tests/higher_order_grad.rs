@@ -3,7 +3,9 @@
 
 use core::cell::Cell;
 
-use burn::tensor::{Device, Tensor, grad, module::layer_norm, value_and_grad};
+use burn::tensor::{
+    Device, GradientCheckpointingStrategy, Tensor, grad, module::layer_norm, value_and_grad,
+};
 
 fn device() -> Device {
     Device::flex().autodiff()
@@ -103,6 +105,37 @@ fn second_derivative_loss_trains_captured_parameters() {
 
     assert_close(&second_data, &[4.0]);
     assert_close(&values(weight_grad), &[2.0]);
+}
+
+#[test]
+fn captured_variable_mixed_partials_match_both_orders() {
+    let device = device();
+
+    let x = Tensor::<1>::from_data([2.0f32], &device);
+    let y = Tensor::<1>::from_data([3.0f32], &device).require_grad();
+    let df_dx = {
+        let y = y.clone();
+        grad(move |x: Tensor<1>| (x.clone() * x.clone() * y.clone() * y.clone()).sum())
+    }(x);
+    let df_dx_data = values(df_dx.clone());
+    let grads = df_dx.sum().backward();
+    let df_dxdy = y.grad(&grads).expect("mixed partial through captured y");
+
+    assert_close(&df_dx_data, &[36.0]);
+    assert_close(&values(df_dxdy), &[24.0]);
+
+    let x = Tensor::<1>::from_data([2.0f32], &device).require_grad();
+    let y = Tensor::<1>::from_data([3.0f32], &device);
+    let df_dy = {
+        let x = x.clone();
+        grad(move |y: Tensor<1>| (x.clone() * x.clone() * y.clone() * y.clone()).sum())
+    }(y);
+    let df_dy_data = values(df_dy.clone());
+    let grads = df_dy.sum().backward();
+    let df_dydx = x.grad(&grads).expect("mixed partial through captured x");
+
+    assert_close(&df_dy_data, &[24.0]);
+    assert_close(&values(df_dydx), &[24.0]);
 }
 
 #[test]
@@ -231,11 +264,19 @@ fn scoped_gradients_work_with_gradient_checkpointing() {
     let device = Device::flex().autodiff().gradient_checkpointing();
     let weight = Tensor::<1>::from_data([2.0f32], &device).require_grad();
     let input = Tensor::<1>::from_data([3.0f32], &device);
+    assert_eq!(
+        input.gradient_checkpointing_strategy(),
+        Some(GradientCheckpointingStrategy::Balanced)
+    );
     let transform = {
         let weight = weight.clone();
         grad(move |x: Tensor<1>| (x.clone() * x * weight.clone()).sum())
     };
     let derivative = transform(input);
+    assert_eq!(
+        derivative.gradient_checkpointing_strategy(),
+        Some(GradientCheckpointingStrategy::Balanced)
+    );
     let loss = derivative.clone().sum();
     let grads = loss.backward();
     let weight_grad = weight.grad(&grads).expect("weight gradient");
@@ -371,8 +412,54 @@ fn non_scalar_output_panics_with_a_clear_message() {
 }
 
 #[test]
-#[should_panic(expected = "autodiff-enabled input")]
-fn disabled_input_panics_with_a_clear_message() {
-    let input = Tensor::<1>::from_data([1.0f32, 2.0], &Device::flex());
-    let _ = grad(|x: Tensor<1>| (x.clone() * x).sum())(input);
+fn plain_input_uses_default_caller_level() {
+    let input = Tensor::<1>::from_data([2.0f32], &Device::flex());
+    assert!(!input.is_autodiff());
+
+    let derivative = grad(|x: Tensor<1>| (x.clone() * x.clone() * x).sum())(input);
+
+    assert!(derivative.is_autodiff());
+    assert_eq!(
+        derivative.gradient_checkpointing_strategy(),
+        Some(GradientCheckpointingStrategy::Disabled)
+    );
+    assert_close(&values(derivative), &[12.0]);
+}
+
+#[test]
+fn plain_input_supports_nested_transforms() {
+    let input = Tensor::<1>::from_data([2.0f32], &Device::flex());
+
+    let second = grad(grad(|x: Tensor<1>| (x.clone() * x.clone() * x).sum()))(input);
+
+    assert!(second.is_autodiff());
+    assert_close(&values(second), &[12.0]);
+}
+
+#[test]
+fn plain_input_preserves_captured_parameter_history() {
+    let device = device();
+    let weight = Tensor::<1>::from_data([2.0f32], &device).require_grad();
+    let input = Tensor::<1>::from_data([3.0f32], &Device::flex());
+
+    let derivative = {
+        let weight = weight.clone();
+        grad(move |x: Tensor<1>| (x.clone() * x * weight.clone()).sum())(input)
+    };
+    let grads = derivative.sum().backward();
+    let weight_grad = weight.grad(&grads).expect("weight gradient");
+
+    assert_close(&values(weight_grad), &[6.0]);
+}
+
+#[test]
+fn plain_input_supports_value_and_grad() {
+    let input = Tensor::<1>::from_data([1.0f32, 2.0, 3.0], &Device::flex());
+
+    let (value, derivative) = value_and_grad(|x: Tensor<1>| (x.clone() * x).sum())(input);
+
+    assert!(value.is_autodiff());
+    assert!(derivative.is_autodiff());
+    assert_close(&values(value), &[14.0]);
+    assert_close(&values(derivative), &[2.0, 4.0, 6.0]);
 }

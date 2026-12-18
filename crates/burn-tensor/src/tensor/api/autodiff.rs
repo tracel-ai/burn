@@ -293,19 +293,28 @@ impl<const D: usize, K: Autodiff> Tensor<D, K> {
 /// history. A loss built from the returned derivative can therefore be backpropagated to model
 /// parameters with a single [`Tensor::backward`].
 ///
-/// The input must already be associated with autodiff, but it doesn't need to be marked with
-/// [`Tensor::require_grad`]. The transform adds an autodiff level above the input's current level
-/// for the call and returns its derivative at the caller's level. The input's level is the caller's
-/// level; a captured tensor at a higher autodiff level is rejected. Calls can be nested and the
-/// transform can be reused with different inputs.
+/// The input doesn't need to be marked with [`Tensor::require_grad`]. If it isn't already
+/// associated with autodiff, the transform enables autodiff with [`Tensor::autodiff`] using the
+/// default gradient-checkpointing strategy; that association is the caller's level. If the input is
+/// already associated with autodiff, its current strategy and graph are preserved. The transform
+/// adds an autodiff level above that caller level for the call and returns its derivative at the
+/// caller's level. For a plain input, the returned derivative is therefore autodiff-associated at
+/// the implicit caller level. Calls can be nested and the transform can be reused with different
+/// inputs.
+///
+/// A captured tensor at a higher autodiff level is rejected. Captured tracked tensors keep their
+/// gradient history, so a mixed partial through a captured variable can be computed by
+/// differentiating the returned derivative with the enclosing graph's backward pass. The transform
+/// itself differentiates only its argument. Callers that need a non-default checkpointing strategy
+/// should establish the autodiff association and strategy before calling the transform.
 ///
 /// # Panics
 ///
-/// Panics if the input is not associated with autodiff, if `f` returns more than one element, if
-/// the returned derivative has no path back to the input, or if operands belong to scopes that
-/// cannot be aligned to the input's level (a captured tensor above it, or operands from different
-/// active scopes). Nested transforms over a vector input panic instead of computing a Hessian: a
-/// gradient must itself be scalar to be differentiated by another derivative transform.
+/// Panics if `f` returns more than one element, if the returned derivative has no path back to the
+/// input, or if operands belong to scopes that cannot be aligned to the input's level (a captured
+/// tensor above it, or operands from different active scopes). Nested transforms over a vector input
+/// panic instead of computing a Hessian: a gradient must itself be scalar to be differentiated by
+/// another derivative transform.
 ///
 /// # Examples
 ///
@@ -357,11 +366,9 @@ fn eval_grad<F, const D: usize>(f: &F, x: Tensor<D>) -> (Tensor<1>, Tensor<D>)
 where
     F: Fn(Tensor<D>) -> Tensor<1>,
 {
-    assert!(
-        x.is_autodiff(),
-        "grad requires an autodiff-enabled input; create it on a device with autodiff enabled or \
-         call Tensor::autodiff first"
-    );
+    // Plain inputs acquire the default autodiff caller level. Existing associations keep their
+    // strategy and graph because Tensor::autodiff is idempotent.
+    let x = x.autodiff();
 
     // The caller-level tensor is not marked requiring gradients. The new scope level is the leaf
     // that the transform differentiates, so the caller keeps its existing graph state.

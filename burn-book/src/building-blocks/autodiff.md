@@ -109,9 +109,17 @@ further nesting works while intermediate results remain scalar. Nested transform
 input do not compute a Hessian, and inputs need explicit scalarization for per-element second
 derivatives.
 
-The input must already be associated with autodiff, but it does not need to be marked with
-`require_grad()`. The input's autodiff level is the caller's level; a transform does not discover
-an enclosing scope.
+The input does not need to be marked with `require_grad()`. If it is not already associated with
+autodiff, the transform enables it with `Tensor::autodiff` using the default gradient-checkpointing
+strategy; that association is the caller's level. Existing autodiff inputs keep their strategy and
+graph. A plain input therefore returns an autodiff-associated derivative at the implicit caller
+level. Callers that need a non-default checkpointing strategy must establish the autodiff
+association and strategy before calling the transform.
+
+The transform differentiates only its explicit argument. Captured tracked tensors keep their
+gradient history, so a mixed partial through a captured variable can be computed by differentiating
+the returned derivative with the enclosing graph's `backward()` pass. This is not the same as a
+transform that takes several independent inputs.
 
 - Captured float tensors at the input's level or below keep their gradient history. Dispatch aligns
   float operands (direct, borrowed, extension-field, and `Option`/`Vec`) to the deepest level.
