@@ -1258,7 +1258,7 @@ version 14).
 - `BatchNorm` now updates `running_var` with the unbiased batch variance, scaled by `m / (m - 1)`
   for `m` values per channel, as PyTorch does. Training outputs are unchanged, but evaluation
   outputs of a freshly trained model differ slightly, most when `m` is small. A single value per
-  channel is left uncorrected. ([#6917](https://github.com/tracel-ai/burn/issues/6917))
+  channel is left uncorrected. ([#6946](https://github.com/tracel-ai/burn/pull/6946) [@mal0ware](https://github.com/mal0ware))
 
 #### Batch normalization without `std`
 
