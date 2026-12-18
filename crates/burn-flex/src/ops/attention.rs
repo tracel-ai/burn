@@ -1062,7 +1062,7 @@ fn naive_attention_head<T: FlashGemm>(
 // dtype-specific kernels (f16/f64). Generic attention semantics (causal,
 // custom scale, softcap, cross-attention, bool mask, additive bias,
 // multi-batch/multi-head, single-element) live in
-// crates/burn-backend-tests/tests/tensor/float/module/attention.rs, which
+// crates/burn-backend-tests/tests/attention/forward.rs, which
 // exercises every backend. When adding new tests, keep them here only if
 // they probe flex internals; otherwise add them to that suite.
 #[cfg(test)]
@@ -1213,7 +1213,7 @@ mod tests {
         // attention suite uses small shapes), so the flash entry needs a
         // direct call to stay covered. General broadcast semantics for the
         // main `attention()` path live in
-        // crates/burn-backend-tests/tests/tensor/float/module/attention.rs.
+        // crates/burn-backend-tests/tests/attention/forward.rs.
         let batch = 2;
         let heads = 2;
         let seq_q = 3;
