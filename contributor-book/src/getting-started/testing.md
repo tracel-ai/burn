@@ -103,9 +103,10 @@ tests, which enable the same CubeCL test runtime while leaving backend fusion of
 
 CUDA, Vulkan and WGPU correctness jobs share a fresh CubeCL environment across test binaries
 for each run attempt, backend and fusion mode. This applies to both PRs and nightlies.
-With autotune races disabled, `Device::measure_device_peaks()` populates the throughput cache
-before candidate ranking. Later binaries reuse those measurements. CUDA also reuses compiled
-kernels. The gather tuning and execution mode tests bypass the autotune cache.
+With `CUBECL_AUTOTUNE_RACE=0`, xtask runs the ignored `measure_device_peaks` test in
+`device_queries` once before each group. It populates the throughput cache after the test
+harness starts, so CUDA can use LLVM. The suite reuses those measurements and, on CUDA,
+compiled kernels. The gather tuning and execution mode tests bypass the autotune cache.
 
 Metal nightlies share environments too, but keep autotune races enabled and skip upfront
 measurement.

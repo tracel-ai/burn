@@ -152,6 +152,15 @@ fn a_cubecl_device_names_its_hardware() {
     }
 }
 
+/// Populate the shared throughput cache before running the correctness suites.
+/// Run after process startup so CUDA can use LLVM's initialized runtime.
+#[cfg(all(feature = "cube", feature = "shared-environment"))]
+#[test]
+#[ignore = "run separately by xtask before GPU correctness tests"]
+fn measure_device_peaks() {
+    Device::default().measure_device_peaks();
+}
+
 /// Every key is answered, in order: a peak, or why there is none — a matrix tile no hardware
 /// implements is unsupported rather than a failure of the others.
 #[test]

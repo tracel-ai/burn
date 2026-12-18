@@ -11,7 +11,7 @@ fn init_device_settings() {
         feature = "shared-environment",
         not(target_family = "wasm")
     ))]
-    let measure_peaks = {
+    {
         use cubek::cubecl::config::{CubeClRuntimeConfig, RuntimeConfig};
 
         let mut config = CubeClRuntimeConfig::from_current_dir().override_from_env();
@@ -23,10 +23,8 @@ fn init_device_settings() {
         if cfg!(feature = "cuda") {
             config.compilation.cache = true;
         }
-        let measure_peaks = config.autotune.disable_races;
         CubeClRuntimeConfig::set(config);
-        measure_peaks
-    };
+    }
 
     let mut device = burn_tensor::Device::default();
     device
@@ -36,17 +34,6 @@ fn init_device_settings() {
                 .int_dtype(<IntElem as Element>::dtype()),
         )
         .unwrap();
-
-    #[cfg(all(
-        feature = "cube",
-        feature = "shared-environment",
-        not(target_family = "wasm")
-    ))]
-    if measure_peaks {
-        // With races off, ranking can only use cached peaks. The first binary
-        // measures them and subsequent binaries reuse the same environment.
-        device.measure_device_peaks();
-    }
 }
 
 /// Collection of types used across tests

@@ -102,7 +102,7 @@ fn set_burn_device(device: &str) {
 
 const BACKEND_SUITES: [&str; 3] = ["burn-backend-tests", "burn-linalg", "burn-signal"];
 
-/// One Cargo invocation per backend and fusion mode. Qualify features so adding
+/// One test group per backend and fusion mode. Qualify features so adding
 /// unit-test packages cannot enable their namesake features on other packages.
 struct BackendTests {
     device: &'static str,
@@ -231,9 +231,28 @@ impl BackendTests {
             self.features
                 .push("burn-backend-tests/shared-environment".into());
         }
+        let features = self.features.iter().map(String::as_str).collect::<Vec<_>>();
+        if environment.is_some() && std::env::var("CUBECL_AUTOTUNE_RACE").as_deref() == Ok("0") {
+            // Use the same features as the suite so Cargo can reuse the build.
+            runner.test_group(
+                &self.packages,
+                &features,
+                &[
+                    "--test",
+                    "device_queries",
+                    "--",
+                    "--ignored",
+                    "--exact",
+                    "measure_device_peaks",
+                ],
+                release,
+                &format!("{device} device peaks ({mode})"),
+                environment.as_deref(),
+            )?;
+        }
         runner.test_group(
             &self.packages,
-            &self.features.iter().map(String::as_str).collect::<Vec<_>>(),
+            &features,
             targets,
             release,
             &format!("{device} tests ({mode})"),
@@ -847,6 +866,7 @@ mod tests {
                 }
                 let targets = tests.integration_tests(&metadata);
                 assert!(targets.contains("attention"));
+                assert!(targets.contains("device_queries"));
                 assert!(targets.contains("tensor") && targets.contains("backend"));
                 assert_eq!(
                     targets.contains("bool_transfer"),
