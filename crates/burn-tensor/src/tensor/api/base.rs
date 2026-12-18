@@ -1915,20 +1915,17 @@ where
         Tensor::new(K::mask_select(self.primitive, mask.primitive).await)
     }
 
-    /// Replaces the elements selected by `mask` with consecutive values from `source`
-    /// in row-major order. The other elements keep their values.
+    /// Replaces elements where `mask` is `true` with consecutive values from `source`
+    /// in the same row-major order as [`mask_select`](Self::mask_select).
+    /// The output keeps the input shape and all unselected values.
     ///
-    /// # Assumptions
+    /// The mask must have the same shape as the input and `source` must contain exactly
+    /// one element per `true` entry. All three tensors must be on the same device.
+    /// Quantized tensors are dequantized before assignment, and the input and source
+    /// dtypes must match after dequantization.
     ///
-    /// The mask has the input shape, without broadcasting. The source has one element
-    /// per true entry, as returned by [`mask_select`](Self::mask_select). All tensors
-    /// are on the same device and the input and source dtypes match after dequantization.
-    ///
-    /// # Guarantees
-    ///
-    /// The output keeps the input shape. Quantized inputs are dequantized before assignment.
-    /// For tracked floats, gradients flow to `source` at selected positions and to the
-    /// original tensor everywhere else.
+    /// On an autodiff backend, gradients flow to `source` at selected positions and to
+    /// the input everywhere else.
     ///
     /// Computing the indices synchronizes with the device and may read the entire mask
     /// back to the host. This operation does not support graph capture.
@@ -1939,7 +1936,7 @@ where
     /// index the flattened input, or the mask cannot be read synchronously (e.g. on
     /// wasm). For asynchronous reads, use [`mask_scatter_async`](Self::mask_scatter_async).
     ///
-    /// # Examples
+    /// # Example
     ///
     /// ```rust
     /// use burn_tensor::{Bool, Tensor};
@@ -1956,17 +1953,12 @@ where
         )
     }
 
-    /// Asynchronous version of [`mask_scatter`](Self::mask_scatter).
+    /// Asynchronous version of [`mask_scatter`](Self::mask_scatter) for backends where
+    /// the mask cannot be read synchronously (e.g. wasm). The same input requirements
+    /// apply, and the result and gradients are identical.
     ///
-    /// # Assumptions
-    ///
-    /// The same input requirements as [`mask_scatter`](Self::mask_scatter) apply.
-    /// Graph capture is unsupported.
-    ///
-    /// # Guarantees
-    ///
-    /// Produces the same result and gradients as [`mask_scatter`](Self::mask_scatter).
-    /// Reading the mask still synchronizes with the device, but the wait is non-blocking.
+    /// Reading the mask still synchronizes with the device and may copy the entire mask
+    /// to the host. This operation does not support graph capture.
     ///
     /// # Panics
     ///
