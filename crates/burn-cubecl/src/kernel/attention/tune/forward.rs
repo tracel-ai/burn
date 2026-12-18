@@ -307,15 +307,14 @@ fn one_query_shuffle_kernels(predictor: &Predictor) -> Vec<AttentionKernel> {
 
 fn one_query_fragment_launchers(predictor: &Predictor) -> Vec<AttentionCandidateLauncher> {
     let mut launchers = AttentionCandidateLauncher::list(&ONE_QUERY_FRAGMENT_KERNELS, predictor);
-    let staged_decode =
-        AttentionCandidateLauncher::list(&[AttentionKernel::CubeStaged], predictor)
-            .into_iter()
-            .filter(|launcher| match launcher.candidate.settings() {
-                AttentionRoutineSettings::CubeStaged(s) => {
-                    s.queries == QueryOrder::LastFirst && s.microkernel.is_decode_held_query()
-                }
-                _ => false,
-            });
+    let staged_decode = AttentionCandidateLauncher::list(&[AttentionKernel::CubeStaged], predictor)
+        .into_iter()
+        .filter(|launcher| match launcher.candidate.settings() {
+            AttentionRoutineSettings::CubeStaged(s) => {
+                s.queries == QueryOrder::LastFirst && s.microkernel.is_decode_held_query()
+            }
+            _ => false,
+        });
     launchers.extend(staged_decode);
     launchers
 }
