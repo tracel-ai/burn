@@ -18,11 +18,13 @@ use crate::tune::Predictor;
 pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> MatmulTunables {
     let hw = predictor.hardware().clone();
     let mut autotune = candidate_list();
-    let microkernel = autotune.group_ending_alone("microkernel", groups.few_rows);
+    let shuffles = autotune.group_ending_alone("microkernel", groups.few_rows);
+    let staged = autotune.group_ending_alone("staged", groups.few_rows);
     let block_scaled_group = autotune.group_ending_alone("block-scaled", groups.few_rows);
     let autotune = few_rows::listed(
         autotune.bounded(roofline::few_rows),
-        &microkernel,
+        &shuffles,
+        &staged,
         &predictor,
     );
     block_scaled::listed(&hw)

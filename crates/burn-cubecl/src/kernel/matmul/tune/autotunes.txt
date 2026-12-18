@@ -1,24 +1,24 @@
 # m2-pro
-few-rows: 103 candidates, checksum 67236d4889098a588b025b682348e22a
-many-rows: 483 candidates, checksum 488bb03067903a3eadd5e9dbabf904c2
+few-rows: 158 candidates, checksum 36bca7f91c092fe81ff370dd232e1084
+many-rows: 353 candidates, checksum b38dff34f7243011cfb286db92f78e87
 block-scaled: 3 candidates, checksum 9a4110b46f9bef3d73428ad067cf07d3
-few-rows-block-scaled: 104 candidates, checksum 618a0b1994cbe965b6343715d601a226
+few-rows-block-scaled: 159 candidates, checksum 990a77a1b72953e0c85f4a60049acc78
 
 # h100
-few-rows: 103 candidates, checksum 67236d4889098a588b025b682348e22a
-many-rows: 497 candidates, checksum a7f689379d83b4a1cda13e0bd08fea84
+few-rows: 162 candidates, checksum a0a0a047203c6817cc0cd7759ffd9f74
+many-rows: 747 candidates, checksum eb57282e0811fd35c52eff5a4b2e8a1b
 block-scaled: 3 candidates, checksum 9a4110b46f9bef3d73428ad067cf07d3
-few-rows-block-scaled: 104 candidates, checksum 618a0b1994cbe965b6343715d601a226
+few-rows-block-scaled: 163 candidates, checksum 939c8b0382ef78449deec239a2cba1b
 
 # h100 with nvfp4
-few-rows: 103 candidates, checksum 67236d4889098a588b025b682348e22a
-many-rows: 497 candidates, checksum a7f689379d83b4a1cda13e0bd08fea84
+few-rows: 162 candidates, checksum a0a0a047203c6817cc0cd7759ffd9f74
+many-rows: 747 candidates, checksum eb57282e0811fd35c52eff5a4b2e8a1b
 block-scaled: 21 candidates, checksum 3886c344f905d3d6f5ed1f6c3eb6a48b
-few-rows-block-scaled: 122 candidates, checksum 65fcc1f5cc2b16073eea0332ddfe1771
+few-rows-block-scaled: 181 candidates, checksum 4b685e4f6cf61ad7de2144097bc48be
 
 # wgpu without subgroups
-few-rows: 110 candidates, checksum d81c6d10a3708835abfecda553b8846e
-many-rows: 266 candidates, checksum 5d9cb9f2bb7c6ff6b654ca6d1a28158b
+few-rows: 151 candidates, checksum bafdb840a23f8641c1ed753a07d2d727
+many-rows: 214 candidates, checksum e1a56469de4ca6194e65dcd7c2809362
 block-scaled: 3 candidates, checksum 9a4110b46f9bef3d73428ad067cf07d3
-few-rows-block-scaled: 111 candidates, checksum c769c7349731678e639e4dd4b6537682
+few-rows-block-scaled: 152 candidates, checksum 6748a9e89e74f5c1ce697c5ee4fe2f8a
 

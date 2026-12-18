@@ -32,6 +32,9 @@ pub struct Block<O> {
     /// For each builder, the index into `operations` of the operation on which it reported
     /// [Closed](FuserStatus::Closed); `None` while it is still open.
     closed_at: Vec<Option<usize>>,
+    /// Whether this block collects standalone external [`OperationIr::Drop`] operations (drops of
+    /// tensors untouched by any other block in the segment).
+    standalone_drops: bool,
     /// The start position in the relative execution stream.
     pub start_pos: usize,
     /// The end position in the relative execution stream.
@@ -143,9 +146,45 @@ impl<O: NumOperations> Block<O> {
             constituents: SubGraph::empty(),
             ordering: Vec::new(),
             closed_at: vec![None; builders.len()],
+            standalone_drops: false,
             start_pos: usize::MAX,
             end_pos: usize::MIN,
         }
+    }
+
+    /// Create a block dedicated to standalone external [`OperationIr::Drop`] operations that do not
+    /// reference any tensor in the segment's other blocks.
+    pub fn new_standalone_drops() -> Self {
+        Self {
+            builders: Vec::new(),
+            operations: Vec::new(),
+            ids: HashSet::new(),
+            produced: HashSet::new(),
+            read: HashSet::new(),
+            freed: HashSet::new(),
+            constituents: SubGraph::empty(),
+            ordering: Vec::new(),
+            closed_at: Vec::new(),
+            standalone_drops: true,
+            start_pos: usize::MAX,
+            end_pos: usize::MIN,
+        }
+    }
+
+    /// Whether this block holds only [`OperationIr::Drop`] operations (handle releases that never
+    /// fuse into compute kernels and produce no tensors).
+    pub fn is_drop_only(&self) -> bool {
+        self.standalone_drops
+            || (!self.operations.is_empty()
+                && self
+                    .operations
+                    .iter()
+                    .all(|op| matches!(op, OperationIr::Drop(_))))
+    }
+
+    /// Whether this block is the dedicated collector for external drops unrelated to other blocks.
+    pub fn is_standalone_drops(&self) -> bool {
+        self.standalone_drops
     }
 
     /// Sort the [blocks](Block) based on the start position.
@@ -158,6 +197,12 @@ impl<O: NumOperations> Block<O> {
     /// `fresh_builders` are the builders as a new search starts them: they tell, after an
     /// unfusable head, which operations no builder would even start on.
     pub fn optimize(self, fresh_builders: &[Box<dyn OperationFuser<O>>]) -> BlockOptimization<O> {
+        if self.is_drop_only() {
+            let strategy = ExecutionStrategy::Operations {
+                ordering: Arc::new(self.ordering.clone()),
+            };
+            return BlockOptimization::new(strategy, self.ordering);
+        }
         match find_best_optimization_index(&self.builders) {
             BestOptimization::Found { index, score } => self.finish_optimization(index, score),
             BestOptimization::NotFound => self.settle_unfused_head(fresh_builders),
@@ -589,6 +634,7 @@ impl<O> Clone for Block<O> {
             constituents: self.constituents.clone(),
             ordering: self.ordering.clone(),
             closed_at: self.closed_at.clone(),
+            standalone_drops: self.standalone_drops,
             start_pos: self.start_pos,
             end_pos: self.end_pos,
         }

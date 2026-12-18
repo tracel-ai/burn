@@ -139,24 +139,44 @@ impl<O: NumOperations> BlocksOptimizer<O> {
 
         Block::sort(&mut self.blocks);
 
-        // Seed constituents so the guard can reason about the original dependency DAG through the
-        // recursive merging, then reject any contraction that would create a cycle.
+        // Seed constituents over ALL blocks so the guard sees every dependency edge (including
+        // write-after-read edges into dependent drop-only blocks), while only merging compute
+        // blocks.
         for (i, block) in self.blocks.iter_mut().enumerate() {
             block.seed_constituent(i);
         }
-        let blocks = self.blocks.iter().collect::<Vec<_>>();
-        let guard = Dag::new(&blocks).reachability();
+        let all_blocks = self.blocks.iter().collect::<Vec<_>>();
+        let guard = Dag::new(&all_blocks).reachability();
 
-        match merge_blocks(&blocks, false, &guard) {
+        let mergeable_indices: Vec<usize> = self
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| (!b.is_drop_only()).then_some(i))
+            .collect();
+        if mergeable_indices.len() <= 1 {
+            return self;
+        }
+        let mergeable: Vec<&Block<O>> =
+            mergeable_indices.iter().map(|&i| &self.blocks[i]).collect();
+
+        match merge_blocks(&mergeable, false, &guard) {
             MergeBlocksResult::Full(block) => {
-                self.blocks = vec![block];
+                for &i in mergeable_indices.iter().rev() {
+                    self.blocks.remove(i);
+                }
+                self.blocks.push(block);
+                Block::sort(&mut self.blocks);
             }
             MergeBlocksResult::Partial {
                 mut merged,
                 mut failed,
             } => {
-                merged.append(&mut failed);
-                self.blocks = merged;
+                for &i in mergeable_indices.iter().rev() {
+                    self.blocks.remove(i);
+                }
+                self.blocks.append(&mut merged);
+                self.blocks.append(&mut failed);
                 Block::sort(&mut self.blocks);
             }
             MergeBlocksResult::Fail => {}

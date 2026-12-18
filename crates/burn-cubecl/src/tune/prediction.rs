@@ -31,6 +31,7 @@ use cubecl::std::throughput::{
     compute_bound, measure_cache_read, measure_launch_overhead, measure_shared_read, memory_bound,
 };
 use cubecl::throughput::{MemoryAccess, ResourceBound, ThroughputKey};
+use cubecl::tile::launch::MoveFill;
 use cubecl::tile::stage::Pipelining;
 use cubecl::tune::Work;
 use cubek::std::Hardware;
@@ -255,13 +256,22 @@ impl Peaks {
         let shared =
             optional_time(staged / lanes_filled, self.shared_bytes_per_s)?.mul_f64(stretch);
 
+        // A unit-filled decoded ring decodes each stage in the contraction's own instruction
+        // stream (see `CubeStaging::overlap`), so deeper rings do not create extra independent
+        // streams beyond the cubes resident on a worker.
+        let stream_pipelining =
+            if staging.filled_by_units() && matches!(staging.fill, MoveFill::Decoded { .. }) {
+                Pipelining::SINGLE
+            } else {
+                staging.pipelining
+            };
         Some(Prediction {
             memory,
             cache,
             compute,
             shared,
             launch_overhead: self.launch_overhead,
-            streams: residency.streams(cubes, staging.pipelining),
+            streams: residency.streams(cubes, stream_pipelining),
             // A kernel whose registers spill is not ranked down here: the estimate cannot tell
             // one that spills from one just under the register file, the fastest often being
             // the latter, so the race refuses the kernels the compiler reports spilling.

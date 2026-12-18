@@ -56,6 +56,16 @@ impl<O: NumOperations> StreamOptimizer<O> {
             return;
         }
 
+        if matches!(operation, OperationIr::Drop(_)) {
+            let nodes = operation.nodes();
+            let touches_existing = self.blocks.iter().any(|b| b.contains_tensors(&nodes));
+            if !touches_existing {
+                self.register_external_drop(operation);
+                self.length += 1;
+                return;
+            }
+        }
+
         if self.blocks.is_empty() {
             self.on_new_block(operation);
             self.length += 1;
@@ -168,25 +178,48 @@ impl<O: NumOperations> StreamOptimizer<O> {
         if self.stopped {
             return false;
         }
-        if self.blocks.is_empty() {
-            return true;
-        }
-
-        let mut num_stopped = 0;
-
+        let mut has_compute_block = false;
         for block in self.blocks.iter() {
-            if !block.still_optimizing() {
-                num_stopped += 1
+            if block.is_drop_only() {
+                continue;
+            }
+            has_compute_block = true;
+            if block.still_optimizing() {
+                return true;
             }
         }
+        !has_compute_block
+    }
 
-        num_stopped < self.blocks.len()
+    fn compute_block_count(&self) -> usize {
+        self.blocks.iter().filter(|b| !b.is_drop_only()).count()
+    }
+
+    fn register_external_drop(&mut self, operation: &OperationIr) {
+        if let Some(block) = self.blocks.iter_mut().find(|b| b.is_standalone_drops()) {
+            block.register(operation, self.length, true);
+        } else {
+            let mut block = Block::new_standalone_drops();
+            block.register(operation, self.length, true);
+            self.blocks.push(block);
+        }
+        let length = self.length;
+        let num_blocks = self.blocks.len();
+        log_fusion(FusionLogLevel::Full, || {
+            format!(
+                "[stream] op {length} {} → standalone drop block (total: {num_blocks})",
+                operation.name()
+            )
+        });
     }
 
     fn register_max_block(&mut self, operation: &OperationIr, max_blocks: usize) -> bool {
         if max_blocks == 1 {
-            // Register in the single block with a force.
-            self.register_inner(operation, true);
+            // Register in the single compute block with a force, or create one if only drop blocks
+            // exist so far.
+            if self.register_inner(operation, true) == 0 {
+                self.on_new_block(operation);
+            }
             return true;
         }
         let added_count = self.register_inner(operation, false);
@@ -196,14 +229,14 @@ impl<O: NumOperations> StreamOptimizer<O> {
             return true;
         }
 
-        if added_count == 0 && self.blocks.len() < max_blocks {
+        if added_count == 0 && self.compute_block_count() < max_blocks {
             self.on_new_block(operation);
             return true;
         }
 
         self.merge_blocks(operation, true);
 
-        if self.blocks.len() >= max_blocks {
+        if self.compute_block_count() >= max_blocks {
             self.stopped = true;
             return false;
         }
@@ -231,8 +264,12 @@ impl<O: NumOperations> StreamOptimizer<O> {
     }
 
     fn register_inner(&mut self, operation: &OperationIr, force: bool) -> usize {
+        let is_drop = matches!(operation, OperationIr::Drop(_));
         let mut added_count = 0;
         for block in self.blocks.iter_mut() {
+            if !is_drop && block.is_drop_only() {
+                continue;
+            }
             match block.register(operation, self.length, force) {
                 RegistrationResult::Accepted => {
                     added_count += 1;
@@ -261,6 +298,9 @@ impl<O: NumOperations> StreamOptimizer<O> {
         let mut block_merges = Vec::new();
 
         for (i, block) in self.blocks.iter().enumerate() {
+            if block.is_drop_only() {
+                continue;
+            }
             if all || block.contains_tensors(&nodes) {
                 block_merges.push(i);
             }
@@ -343,14 +383,17 @@ impl<O: NumOperations> StreamOptimizer<O> {
     /// it cannot create a cycle, except through an in-place output that re-produces an upstream
     /// tensor; that case is caught by the defensive acyclicity check.
     fn on_dependent_op(&mut self, operation: &OperationIr) {
-        // Dependent blocks count toward the cap. With no room left, try to free a slot by
-        // force-merging mergeable blocks; if that fails, stop the segment (the op is deferred).
-        if let Some(max_blocks) = self.max_blocks
-            && self.blocks.len() >= max_blocks
+        let is_drop = matches!(operation, OperationIr::Drop(_));
+        // Dependent compute blocks count toward the cap; drop-only blocks release handles without
+        // competing for compute fusion slots. With no room left for a compute block, try to free a
+        // slot by force-merging mergeable compute blocks; if that fails, stop the segment.
+        if !is_drop
+            && let Some(max_blocks) = self.max_blocks
+            && self.compute_block_count() >= max_blocks
         {
             self.merge_blocks(operation, true);
 
-            if self.blocks.len() >= max_blocks {
+            if self.compute_block_count() >= max_blocks {
                 let length = self.length;
                 log_fusion(FusionLogLevel::Medium, || {
                     format!(
@@ -884,5 +927,125 @@ mod tests {
 
         assert!(opt.stopped);
         assert_eq!(opt.blocks.len(), 2, "the cyclic block was rejected");
+    }
+
+    fn drop_tensor(id: u64) -> OperationIr {
+        let mut t = crate::search::testing::tensor(id);
+        t.status = TensorStatus::ReadWrite;
+        OperationIr::Drop(t)
+    }
+
+    /// Leading and interleaved external drops (freeing tensors untouched by the current segment)
+    /// coalesce into one drop-only block, never consume `max_blocks` slots, and never break fusion
+    /// of compute blocks around them.
+    #[test]
+    fn external_drops_do_not_consume_max_blocks_or_stop_fusion() {
+        let d0 = drop_tensor(900);
+        let d1 = drop_tensor(901);
+        let d2 = drop_tensor(902);
+        let d3 = drop_tensor(903);
+        let a1 = add(100, 101, 102);
+        let a2 = add(102, 103, 104);
+        let b1 = add(200, 201, 202);
+        let b2 = add(202, 203, 204);
+
+        let ops = vec![
+            d0.clone(),
+            a1.clone(),
+            d1.clone(),
+            d2.clone(),
+            b1.clone(),
+            d3.clone(),
+            a2.clone(),
+            b2.clone(),
+        ];
+
+        let mut opt = optimizer(vec![
+            vec![a1.clone(), a2.clone()],
+            vec![b1.clone(), b2.clone()],
+        ]);
+        opt.max_blocks = Some(2);
+
+        for (idx, op) in ops.iter().enumerate() {
+            opt.register(op);
+            if idx + 1 < ops.len() {
+                assert!(
+                    opt.still_optimizing(),
+                    "external drop must not prematurely stop optimization at op {idx}"
+                );
+            }
+        }
+        assert!(!opt.stopped);
+
+        let res = opt.optimize(&ops);
+        assert_eq!(res.ordering.len(), ops.len());
+        assert!(is_valid_execution_order(res.ordering.iter().map(|&pos| {
+            OperationNode {
+                operation: &ops[pos],
+                position: pos,
+            }
+        })));
+        // Both compute chains fused despite max_blocks=2 and 4 external drops.
+        match res.strategy {
+            ExecutionStrategy::Composed(parts) => {
+                let opt_count = parts
+                    .iter()
+                    .filter(|p| matches!(p.as_ref(), ExecutionStrategy::Optimization { .. }))
+                    .count();
+                assert_eq!(opt_count, 2, "both A and B chains must fuse");
+            }
+            other => panic!("expected Composed strategy with 2 optimizations, got {other:?}"),
+        }
+    }
+
+    /// A dependent drop on a tensor read by two unmerged blocks at `max_blocks` must stay
+    /// ordered after both readers without prematurely stopping the segment.
+    #[test]
+    fn dependent_drop_at_max_blocks_stays_after_readers_without_stopping() {
+        // Block A reads 50; Block B produces 204; dependent Block C reads 50 and 204.
+        // Then Drop(50) touches both Block A and Block C at max_blocks=3.
+        let a1 = add(50, 101, 102);
+        let a2 = add(102, 103, 104);
+        let b1 = add(200, 201, 202);
+        let b2 = add(202, 203, 204);
+        let c1 = add(50, 204, 300);
+        let c2 = add(300, 301, 302);
+        let drop_shared = drop_tensor(50);
+
+        let ops = vec![
+            a1.clone(),
+            a2.clone(),
+            b1.clone(),
+            b2.clone(),
+            c1.clone(),
+            c2.clone(),
+            drop_shared.clone(),
+        ];
+
+        let mut opt = optimizer(vec![
+            vec![a1.clone(), a2.clone()],
+            vec![b1.clone(), b2.clone()],
+            vec![c1.clone(), c2.clone()],
+        ]);
+        opt.max_blocks = Some(3);
+
+        for op in &ops {
+            opt.register(op);
+        }
+        assert!(!opt.stopped, "dependent drop must not trip max_blocks");
+
+        let res = opt.optimize(&ops);
+        assert_eq!(res.ordering.len(), ops.len());
+        assert!(is_valid_execution_order(res.ordering.iter().map(|&pos| {
+            OperationNode {
+                operation: &ops[pos],
+                position: pos,
+            }
+        })));
+        // Drop(50) (index 6) must execute after every reader of 50 (indices 0 and 4).
+        let drop_pos = res.ordering.iter().position(|&p| p == 6).unwrap();
+        let a1_pos = res.ordering.iter().position(|&p| p == 0).unwrap();
+        let c1_pos = res.ordering.iter().position(|&p| p == 4).unwrap();
+        assert!(drop_pos > a1_pos && drop_pos > c1_pos);
     }
 }

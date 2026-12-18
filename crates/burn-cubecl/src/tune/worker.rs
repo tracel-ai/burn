@@ -31,7 +31,7 @@ impl WorkerLimits {
     }
 
     /// The limits for the compile target `fingerprint` names (`hip-kernel_gfx1151`, `ptx_sm90`,
-    /// `ptx_sm121a`).
+    /// `ptx_sm121a`, `msl_Apple M2 Pro`).
     fn of_target(fingerprint: &str) -> Option<Self> {
         if let Some(arch) = fingerprint.strip_prefix("hip-kernel_gfx11") {
             return Some(Self::rdna3(arch));
@@ -39,12 +39,27 @@ impl WorkerLimits {
         if fingerprint.starts_with("hip-kernel_gfx120") {
             return Some(Self::rdna4());
         }
+        if fingerprint.starts_with("msl_Apple M") {
+            return Some(Self::apple_silicon());
+        }
         let sm: u32 = fingerprint
             .strip_prefix("ptx_sm")?
             .trim_end_matches(|c: char| c.is_ascii_alphabetic())
             .parse()
             .ok()?;
         Self::nvidia(sm)
+    }
+
+    /// An Apple Silicon GPU core (`msl_Apple M*`): 1024 resident threads across 32-wide SIMD
+    /// groups, 32 KiB of threadgroup memory, 256 KiB of 32-bit registers and 128 FP32 ALU lanes.
+    fn apple_silicon() -> Self {
+        Self {
+            units_count: 1024,
+            cubes_count: 32,
+            registers_count: 64 * 1024,
+            shared_memory_bytes: 32 * 1024,
+            lanes_count: 128,
+        }
     }
 
     /// An RDNA3 or RDNA3.5 work-group processor, the worker HIP counts. The register file is 1536
@@ -139,6 +154,14 @@ mod tests {
             WorkerLimits::of_target("ptx_sm121a").map(|limits| limits.cubes_count),
             Some(24)
         );
+    }
+
+    #[test]
+    fn apple_silicon_is_read_off_the_msl_target() {
+        let m2 = WorkerLimits::of_target("msl_Apple M2 Pro").expect("apple silicon");
+        assert_eq!(m2.units_count, 1024);
+        assert_eq!(m2.shared_memory_bytes, 32 * 1024);
+        assert_eq!(m2.lanes_count, 128);
     }
 
     #[test]
