@@ -8,8 +8,8 @@ use crate::tune::Predictor;
 use cubecl::tune::TuneGroup;
 use cubek::matmul::kernels::{
     CubeShuffleMatmulRoutine, CubeStagedMatmulRoutine, HypercubeLastArrivalMatmulRoutine,
-    HypercubeShuffleLastArrivalMatmulRoutine,
-    MatmulKey, PlaneShuffleMatmulRoutine, UnitWholeKMatmulRoutine,
+    HypercubeShuffleLastArrivalMatmulRoutine, MatmulKey, PlaneShuffleMatmulRoutine,
+    UnitWholeKMatmulRoutine,
 };
 
 /// The few-rows autotune's candidates on `hw`. Against float inputs the plane and cube shuffles and
