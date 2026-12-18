@@ -17,7 +17,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 
 use crate::module::{Module, ModuleMapper, ModuleVisitor, Param, ParamGroup, ParamId};
 use crate::tensor::{Bool, DType, Device, Float, Int, Shape, Tensor, TensorData, kind::Basic};
@@ -36,13 +36,12 @@ pub enum DTypePolicy {
     CastToModule,
 }
 
-/// Error returned by [`ModuleRecord`] save/load and [`Module`] apply operations.
+/// Error returned by [`ModuleRecord`] operations and [`Module`] apply operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordError {
     /// An I/O or format error occurred while reading or writing the record.
     Io(String),
-    /// Validation failed while applying the record: a shape mismatch, missing tensors when
-    /// partial loading is disabled, or unused record tensors when unused entries are disallowed.
+    /// Validation failed while changing tensor paths or applying the record.
     Validation(String),
 }
 
@@ -121,6 +120,48 @@ impl ModuleRecord {
     /// Whether the record holds no tensors.
     pub fn is_empty(&self) -> bool {
         self.tensors.is_empty()
+    }
+
+    /// Iterate over the parameter paths stored in the record.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.tensors.iter().map(|tensor| tensor.path.as_str())
+    }
+
+    /// Remove a dot-separated path prefix from each matching parameter path.
+    ///
+    /// For example, removing `"Small"` changes `"Small.weight"` to `"weight"`, while
+    /// `"SmallExtra.weight"` is unchanged. A path equal to the prefix becomes the root path
+    /// (the empty string). An empty prefix leaves the record unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RecordError::Validation`] if two parameters would have the same path.
+    pub fn strip_path_prefix(mut self, prefix: &str) -> Result<Self, RecordError> {
+        if prefix.is_empty() {
+            return Ok(self);
+        }
+
+        for tensor in &mut self.tensors {
+            if tensor.path == prefix {
+                tensor.path.clear();
+            } else if let Some(suffix) = tensor.path.strip_prefix(prefix)
+                && suffix.starts_with('.')
+            {
+                tensor.path.replace_range(..prefix.len() + 1, "");
+            }
+        }
+
+        let mut names = HashSet::with_capacity(self.len());
+        for name in self.names() {
+            if !names.insert(name) {
+                return Err(RecordError::Validation(format!(
+                    "Duplicate tensor path {name:?} after removing prefix {prefix:?}"
+                )));
+            }
+        }
+        drop(names);
+
+        Ok(self)
     }
 
     /// Set the dtype policy used when loading into a module.
@@ -449,6 +490,88 @@ mod tests {
                 bias: Param::from_data(bias, device),
             }
         }
+    }
+
+    #[derive(Module, Debug)]
+    enum Head {
+        Small(Tiny),
+    }
+
+    #[test]
+    fn load_a_wrapped_checkpoint_into_its_inner_module() {
+        let device = Device::flex();
+        let expected = Tiny::new([[1.0, 2.0], [3.0, 4.0]], [5.0, 6.0], &device);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("model.bpk");
+        Head::Small(expected.clone()).save_file(&path).unwrap();
+
+        let record = ModuleRecord::load(&path).unwrap();
+        assert_eq!(
+            record.names().collect::<HashSet<_>>(),
+            HashSet::from(["Small.weight", "Small.bias"])
+        );
+        let fresh = || Tiny::new([[0.0; 2]; 2], [0.0; 2], &device);
+        assert!(matches!(
+            fresh().try_load_record(record.clone()),
+            Err(RecordError::Validation(message)) if message.contains("Missing tensors")
+        ));
+        let Head::Small(wrapped) = Head::Small(fresh())
+            .try_load_record(record.clone())
+            .unwrap();
+        assert_eq!(weights(&wrapped), weights(&expected));
+
+        let record = record.strip_path_prefix("Small").unwrap();
+        let inner = fresh().try_load_record(record).unwrap();
+        assert_eq!(weights(&inner), weights(&expected));
+        assert_eq!(inner.weight.id, expected.weight.id);
+        assert_eq!(inner.bias.id, expected.bias.id);
+    }
+
+    #[test]
+    fn removes_only_the_requested_path_segments() {
+        let device = Device::flex();
+        let mut record = Tiny::new([[0.0; 2]; 2], [0.0; 2], &device).into_record();
+        record.tensors[0].path = "head.Small".into();
+        record.tensors[1].path = "head.SmallExtra.bias".into();
+        let mut nested = record.tensors[0].clone();
+        nested.path = "head.Small.inner.weight".into();
+        record.tensors.push(nested);
+
+        let record = record.strip_path_prefix("").unwrap();
+        assert_eq!(
+            record.names().collect::<Vec<_>>(),
+            [
+                "head.Small",
+                "head.SmallExtra.bias",
+                "head.Small.inner.weight"
+            ]
+        );
+        let record = record.strip_path_prefix("head.Small").unwrap();
+        assert_eq!(
+            record.names().collect::<Vec<_>>(),
+            ["", "head.SmallExtra.bias", "inner.weight"]
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_paths_after_stripping_a_prefix() {
+        let device = Device::flex();
+        let mut record = Tiny::new([[0.0; 2]; 2], [0.0; 2], &device)
+            .into_record()
+            .allow_unused(true);
+        let mut other_weight = record
+            .tensors
+            .iter()
+            .find(|tensor| tensor.path == "weight")
+            .unwrap()
+            .clone();
+        other_weight.path = "Small.weight".into();
+        record.tensors.push(other_weight);
+
+        assert!(matches!(
+            record.strip_path_prefix("Small"),
+            Err(RecordError::Validation(message)) if message.contains("\"weight\"")
+        ));
     }
 
     #[derive(Module, Debug)]
