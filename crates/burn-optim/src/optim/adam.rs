@@ -1,6 +1,6 @@
 use burn_core as burn;
 
-use crate::{RecordState, StateMappable};
+use crate::{PreparedOptimizer, RecordState, StateMappable};
 
 use burn::config::Config;
 use burn::tensor::Device;
@@ -60,33 +60,70 @@ pub struct AdamRecord<Component: StateMappable> {
 impl Optimizer for Adam {
     type State<const D: usize> = AdamState<D>;
 
+    fn group_optimizer(&self) -> Option<&dyn crate::GroupOptimizer> {
+        Some(self)
+    }
+
     fn step<const D: usize>(
         &self,
         lr: LearningRate,
         tensor: Tensor<D>,
-        mut grad: Tensor<D>,
+        grad: Tensor<D>,
         state: Option<Self::State<D>>,
     ) -> (Tensor<D>, Option<Self::State<D>>) {
-        let mut state_momentum = None;
-
-        if let Some(state) = state {
-            state_momentum = Some(state.momentum);
-        }
-
-        if let Some(weight_decay) = &self.weight_decay {
-            grad = weight_decay.transform(grad, tensor.clone());
-        }
-
-        let (grad, state_momentum) = self.momentum.transform(grad, state_momentum);
-
-        let state = AdamState::new(state_momentum);
-        let delta = grad.mul_scalar(lr);
-
-        (tensor - delta, Some(state))
+        self.step_prepared(lr, tensor, grad, state)
     }
 
     fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> {
         super::precision::move_state(state, device)
+    }
+}
+
+/// Learning rate and bias corrections shared by Adam parameters at the same update.
+#[derive(Clone, Debug)]
+pub struct AdamStep {
+    lr: LearningRate,
+    scale: f32,
+    epsilon: f32,
+}
+
+impl PreparedOptimizer for Adam {
+    type Step = AdamStep;
+
+    fn time<const D: usize>(state: &Self::State<D>) -> usize {
+        state.momentum.time
+    }
+
+    fn prepare(&self, lr: LearningRate, update: usize) -> AdamStep {
+        let time = update as i32;
+        let m = &self.momentum;
+        let root = (1.0 - m.beta_2.powi(time)).sqrt();
+        AdamStep {
+            lr,
+            scale: root / (1.0 - m.beta_1.powi(time)),
+            epsilon: m.epsilon * root,
+        }
+    }
+
+    fn apply<const D: usize>(
+        &self,
+        step: &AdamStep,
+        tensor: Tensor<D>,
+        mut grad: Tensor<D>,
+        state: Option<Self::State<D>>,
+    ) -> (Tensor<D>, Option<Self::State<D>>) {
+        if let Some(weight_decay) = &self.weight_decay {
+            grad = weight_decay.transform(grad, tensor.clone());
+        }
+
+        let (grad, state_momentum) = self
+            .momentum
+            .transform(grad, state.map(|s| s.momentum), step);
+
+        let state = AdamState::new(state_momentum);
+        let delta = grad.mul_scalar(step.lr);
+
+        (tensor - delta, Some(state))
     }
 }
 
@@ -163,6 +200,7 @@ impl AdaptiveMomentum {
         &self,
         grad: Tensor<D>,
         momentum_state: Option<AdaptiveMomentumState<D>>,
+        step: &AdamStep,
     ) -> (Tensor<D>, AdaptiveMomentumState<D>) {
         let state = if let Some(mut state) = momentum_state {
             let factor = 1.0 - self.beta_1;
@@ -204,22 +242,17 @@ impl AdaptiveMomentum {
             }
         };
 
-        let time = state.time as i32;
-        let bias_correction2_sqrt = (1.0 - self.beta_2.powi(time)).sqrt();
-        let combined_factor = bias_correction2_sqrt / (1.0 - self.beta_1.powi(time));
-
         let v_to_use = if self.amsgrad {
             state.max_moment_2.as_ref().unwrap_or(&state.moment_2)
         } else {
             &state.moment_2
         };
 
-        let grad = state.moment_1.clone().mul_scalar(combined_factor).div(
-            v_to_use
-                .clone()
-                .sqrt()
-                .add_scalar(self.epsilon * bias_correction2_sqrt),
-        );
+        let grad = state
+            .moment_1
+            .clone()
+            .mul_scalar(step.scale)
+            .div(v_to_use.clone().sqrt().add_scalar(step.epsilon));
         (grad, state)
     }
 }

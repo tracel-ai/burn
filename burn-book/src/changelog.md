@@ -1593,6 +1593,10 @@ See [optimizer-step metrics](./building-blocks/metric.md#optimizer-step-metrics)
 
 #### Optimizers
 
+- Add [group updates](./building-blocks/optimizer.md#group-updates) with `GroupOptimizer` and
+  share scalar calculations across parameters with `PreparedOptimizer`. Existing per-parameter
+  optimizers continue to work unchanged.
+
 - **Breaking:** Configure gradient clipping on `ModuleOptimizer` after `init()`. Replace
   `with_grad_clipping(Some(GradientClippingConfig::Norm(limit))).init()` with
   `init().with_grad_clipping(GradientClipping::Norm(limit))`. SGD's old setter was

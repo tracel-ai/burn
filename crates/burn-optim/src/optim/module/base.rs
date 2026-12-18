@@ -1,7 +1,7 @@
 use alloc::sync::Arc;
 use core::any::Any;
 
-use crate::{RecordState, StateSink, StateSource};
+use crate::{GroupOptimizer, RecordState, StateSink, StateSource};
 use burn_core as burn;
 use burn_core::tensor::kind::BridgeTensor;
 
@@ -19,6 +19,12 @@ pub trait Optimizer: Send + Sync + Clone + 'static {
     /// It implements [`RecordState`] (which itself requires `Send + Sync + 'static`) so it can be
     /// decomposed into named tensors and scalars for the burnpack format.
     type State<const D: usize>: Clone + RecordState;
+
+    /// Return `Some(self)` to update a whole group together. By default the
+    /// module streams each active parameter directly to [`Self::step`].
+    fn group_optimizer(&self) -> Option<&dyn GroupOptimizer> {
+        None
+    }
 
     /// The optimizer step is performed for one tensor at a time with its gradient and state.
     ///
@@ -86,7 +92,7 @@ impl DynState {
 /// Dispatch a runtime `rank` to a body parameterized by a `const D: usize`.
 macro_rules! dispatch_rank {
     ($rank:expr, $d:ident => $body:block) => {
-        dispatch_rank!($rank, $d => $body, other => panic!("Unsupported tensor rank for optimizer state: {other}"))
+        $crate::optim::dispatch_rank!($rank, $d => $body, other => panic!("Unsupported tensor rank for optimizer state: {other}"))
     };
     ($rank:expr, $d:ident => $body:block, $other:pat => $fallback:expr) => {
         match $rank {
@@ -131,9 +137,16 @@ macro_rules! dispatch_rank {
     };
 }
 
+pub(crate) use dispatch_rank;
+
 /// Object-safe view over an [`Optimizer`], allowing [`ModuleOptimizer`](crate::optim::ModuleOptimizer)
 /// to stay non-generic. Rank-generic operations are dispatched on a runtime rank.
 pub trait DynOptimizer: Send + Sync {
+    /// Select group execution when the optimizer provides it.
+    fn group_optimizer_dyn(&self) -> Option<&dyn GroupOptimizer> {
+        None
+    }
+
     /// Perform an optimizer step for a single parameter of the given `rank`.
     fn step_dyn(
         &self,
@@ -171,6 +184,10 @@ pub trait DynOptimizer: Send + Sync {
 }
 
 impl<O: Optimizer> DynOptimizer for O {
+    fn group_optimizer_dyn(&self) -> Option<&dyn GroupOptimizer> {
+        self.group_optimizer()
+    }
+
     fn step_dyn(
         &self,
         rank: usize,
