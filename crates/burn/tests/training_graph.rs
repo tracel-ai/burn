@@ -284,3 +284,189 @@ mod supervised {
         assert!((resumed - eager).abs() < 1e-5, "{resumed} vs {eager}");
     }
 }
+
+mod optimizer_extension {
+    use super::*;
+    use burn::{
+        lr_scheduler::module_lr_scheduler::ModuleLrScheduler,
+        nn::{Linear, LinearConfig},
+        optim::{
+            AdamConfig, CapturableOptimizer, GradientsParams, GroupOptimizer, MappableOptimizer,
+            ModuleOptimizer, Optimizer, OptimizerGraph, OptimizerStateMapper, PreparedOptimizer,
+            RecordState, TrainingGraphPlan,
+        },
+        tensor::GraphSession,
+    };
+
+    // The eager step is an ordinary Rust value. Graph support is optional.
+    #[derive(Clone)]
+    struct Scaled {
+        capture: bool,
+    }
+
+    #[derive(Clone, RecordState)]
+    struct Count {
+        updates: usize,
+    }
+
+    impl Optimizer for Scaled {
+        type State<const D: usize> = Count;
+
+        fn group_optimizer(&self) -> Option<&dyn GroupOptimizer> {
+            Some(self)
+        }
+
+        fn graph(&self) -> Option<OptimizerGraph> {
+            self.capture.then(|| OptimizerGraph::new(self))
+        }
+
+        fn step<const D: usize>(
+            &self,
+            lr: f64,
+            tensor: Tensor<D>,
+            grad: Tensor<D>,
+            state: Option<Count>,
+        ) -> (Tensor<D>, Option<Count>) {
+            self.step_prepared(lr, tensor, grad, state)
+        }
+
+        fn to_device<const D: usize>(state: Count, _: &Device) -> Count {
+            state
+        }
+    }
+
+    impl Scaled {
+        fn update<const D: usize>(
+            tensor: Tensor<D>,
+            delta: Tensor<D>,
+            state: Option<Count>,
+        ) -> (Tensor<D>, Option<Count>) {
+            let updates = state.map_or(1, |s| s.updates + 1);
+            (tensor - delta, Some(Count { updates }))
+        }
+    }
+
+    impl PreparedOptimizer for Scaled {
+        type Step = f64;
+
+        fn time<const D: usize>(state: &Count) -> usize {
+            state.updates
+        }
+
+        fn prepare(&self, lr: f64, update: usize) -> f64 {
+            lr * update as f64
+        }
+
+        fn apply<const D: usize>(
+            &self,
+            &factor: &f64,
+            tensor: Tensor<D>,
+            grad: Tensor<D>,
+            state: Option<Count>,
+        ) -> (Tensor<D>, Option<Count>) {
+            Self::update(tensor, grad.mul_scalar(factor), state)
+        }
+    }
+
+    impl MappableOptimizer for Scaled {
+        fn map_state<const D: usize, M: OptimizerStateMapper>(state: Count, _: &M) -> Count {
+            state
+        }
+    }
+
+    impl CapturableOptimizer<1> for Scaled {
+        fn graph_inputs(&self, lr: f64, update: usize) -> [f64; 1] {
+            [self.prepare(lr, update)]
+        }
+
+        fn update_count<const D: usize>(state: &mut Count) -> Option<&mut usize> {
+            Some(&mut state.updates)
+        }
+
+        fn apply_graph<const D: usize>(
+            &self,
+            [factor]: [Tensor<D>; 1],
+            tensor: Tensor<D>,
+            grad: Tensor<D>,
+            state: Option<Count>,
+        ) -> (Tensor<D>, Option<Count>) {
+            Self::update(tensor, grad * factor, state)
+        }
+    }
+
+    fn gradient(model: &Linear, weight: Tensor<2>) -> GradientsParams {
+        let mut grads = GradientsParams::new();
+        let bias = weight.clone().sum_dim(0).reshape([1]);
+        grads.register(model.weight.id, weight);
+        grads.register(model.bias.as_ref().unwrap().id, bias);
+        grads
+    }
+
+    #[test]
+    fn custom_optimizer_replays_host_values_and_resumes_at_the_next_update() {
+        let _guard = CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
+        let device = Device::default();
+        let model = LinearConfig::new(2, 1).init(&device.clone().autodiff());
+        let initial = model.bias.as_ref().unwrap().val().into_scalar::<f32>();
+        let ones = || Tensor::<2>::ones([2, 1], &device);
+        let scheduler = ModuleLrScheduler::new(0.5);
+        let warm = |capture| {
+            let mut optimizer = ModuleOptimizer::from(Scaled { capture });
+            let model = optimizer.step(0.5, model.clone(), gradient(&model, ones()));
+            (model, optimizer)
+        };
+        let (eager, optimizer) = warm(false);
+        assert!(TrainingGraphPlan::new(&eager, &optimizer, &scheduler, false).is_none());
+
+        let (model, optimizer) = warm(true);
+        let (mut plan, state) =
+            TrainingGraphPlan::new(&model, &optimizer, &scheduler, false).unwrap();
+        let mut session = GraphSession::new(&device, state).unwrap();
+        let mut recordings = 0;
+        for (updates, rate) in [0.25, 0.125].into_iter().enumerate() {
+            session
+                .step_with_inputs(
+                    ones(),
+                    plan.inputs(rate, updates),
+                    |state, batch, inputs| {
+                        recordings += 1;
+                        plan.batch(
+                            state,
+                            inputs,
+                            |model| (gradient(model, batch.inner()), model.weight.val()),
+                            |model, optimizer, grads| optimizer.step(rate, model, grads),
+                        )
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(recordings, 1);
+        #[cfg(all(feature = "cuda", not(feature = "flex")))]
+        assert!(
+            session.capture_error().is_none(),
+            "{:?}",
+            session.capture_error()
+        );
+        let (model, mut optimizer) = plan.restore(session.snapshot().unwrap(), 2);
+        let grads = gradient(&model, ones());
+        let model = optimizer.step(0.25, model, grads);
+        let expected = initial - 2.0 * (0.5 + 2.0 * 0.25 + 3.0 * 0.125 + 4.0 * 0.25);
+        assert!((model.bias.unwrap().val().into_scalar::<f32>() - expected).abs() < 1e-6);
+    }
+
+    #[test]
+    fn adam_with_different_parameter_counts_declines_replay() {
+        let _guard = CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
+        let device = Device::default();
+        let model = LinearConfig::new(2, 1).init(&device.clone().autodiff());
+        let ones = || Tensor::<2>::ones([2, 1], &device);
+        let mut optimizer = AdamConfig::new().init();
+        let mut partial = GradientsParams::new();
+        partial.register(model.weight.id, ones());
+        let model = optimizer.step(0.1, model, partial);
+        let grads = gradient(&model, ones());
+        let model = optimizer.step(0.1, model, grads);
+        let scheduler = ModuleLrScheduler::new(0.1);
+        assert!(TrainingGraphPlan::new(&model, &optimizer, &scheduler, false).is_none());
+    }
+}

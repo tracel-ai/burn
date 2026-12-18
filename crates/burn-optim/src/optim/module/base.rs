@@ -26,6 +26,13 @@ pub trait Optimizer: Send + Sync + Clone + 'static {
         None
     }
 
+    /// Opt into supervised graph replay with a [crate::CapturableOptimizer].
+    /// By default, the learner continues eagerly.
+    #[cfg(all(feature = "std", feature = "capture"))]
+    fn graph(&self) -> Option<crate::OptimizerGraph> {
+        None
+    }
+
     /// The optimizer step is performed for one tensor at a time with its gradient and state.
     ///
     /// Note that the state is passed as parameter, so implementations don't have to handle
@@ -147,6 +154,12 @@ pub trait DynOptimizer: Send + Sync {
         None
     }
 
+    #[cfg(all(feature = "std", feature = "capture"))]
+    #[doc(hidden)]
+    fn graph_dyn(&self) -> Option<crate::OptimizerGraph> {
+        None
+    }
+
     /// Perform an optimizer step for a single parameter of the given `rank`.
     fn step_dyn(
         &self,
@@ -186,6 +199,11 @@ pub trait DynOptimizer: Send + Sync {
 impl<O: Optimizer> DynOptimizer for O {
     fn group_optimizer_dyn(&self) -> Option<&dyn GroupOptimizer> {
         self.group_optimizer()
+    }
+
+    #[cfg(all(feature = "std", feature = "capture"))]
+    fn graph_dyn(&self) -> Option<crate::OptimizerGraph> {
+        self.graph()
     }
 
     fn step_dyn(

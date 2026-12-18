@@ -1,11 +1,9 @@
 use burn_core as burn;
 
-use crate::{PreparedOptimizer, StepContext, StepScalar};
-
-use super::Optimizer;
 use super::decay::{WeightDecay, WeightDecayConfig};
 use super::module_optimizer::ModuleOptimizer;
 use super::momentum::{Momentum, MomentumConfig, MomentumState};
+use super::{Optimizer, update_value::UpdateValue};
 use crate::LearningRate;
 use crate::RecordState;
 use burn::config::Config;
@@ -58,8 +56,9 @@ impl SgdConfig {
 impl Optimizer for Sgd {
     type State<const D: usize> = SgdState<D>;
 
-    fn group_optimizer(&self) -> Option<&dyn crate::GroupOptimizer> {
-        Some(self)
+    #[cfg(all(feature = "std", feature = "capture"))]
+    fn graph(&self) -> Option<crate::OptimizerGraph> {
+        Some(crate::OptimizerGraph::new(self))
     }
 
     fn step<const D: usize>(
@@ -69,7 +68,7 @@ impl Optimizer for Sgd {
         grad: Tensor<D>,
         state: Option<Self::State<D>>,
     ) -> (Tensor<D>, Option<Self::State<D>>) {
-        self.step_prepared(lr, tensor, grad, state)
+        self.update(UpdateValue::Scalar(&lr), tensor, grad, state)
     }
 
     fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> {
@@ -77,42 +76,49 @@ impl Optimizer for Sgd {
     }
 }
 
-impl PreparedOptimizer for Sgd {
-    type Step = [StepScalar; 1];
-
-    fn prepare(&self, context: StepContext<'_>) -> Self::Step {
-        context.values(|lr, _| [lr])
+#[cfg(all(feature = "std", feature = "capture"))]
+impl crate::CapturableOptimizer<1> for Sgd {
+    fn graph_inputs(&self, lr: LearningRate, _: usize) -> [f64; 1] {
+        [lr]
     }
 
-    fn apply<const D: usize>(
+    fn apply_graph<const D: usize>(
         &self,
-        [lr]: &Self::Step,
+        [lr]: [Tensor<D>; 1],
         tensor: Tensor<D>,
         grad: Tensor<D>,
-        state: Option<Self::State<D>>,
-    ) -> (Tensor<D>, Option<Self::State<D>>) {
-        let (direction, momentum) = self.direction(&tensor, grad, state.and_then(|s| s.momentum));
-        (tensor - direction * lr, Some(SgdState::new(momentum)))
+        state: Option<SgdState<D>>,
+    ) -> (Tensor<D>, Option<SgdState<D>>) {
+        self.update(UpdateValue::Input(&lr), tensor, grad, state)
     }
 }
 
 impl Sgd {
-    fn direction<const D: usize>(
+    fn update<const D: usize>(
         &self,
-        tensor: &Tensor<D>,
+        lr: UpdateValue<'_, D>,
+        tensor: Tensor<D>,
         mut grad: Tensor<D>,
-        state: Option<MomentumState<D>>,
-    ) -> (Tensor<D>, Option<MomentumState<D>>) {
+        state: Option<SgdState<D>>,
+    ) -> (Tensor<D>, Option<SgdState<D>>) {
+        let mut state_momentum = None;
+
+        if let Some(state) = state {
+            state_momentum = state.momentum;
+        }
+
         if let Some(weight_decay) = &self.weight_decay {
             grad = weight_decay.transform(grad, tensor.clone());
         }
-        match &self.momentum {
-            Some(momentum) => {
-                let (grad, next) = momentum.transform(grad, state);
-                (grad, Some(next))
-            }
-            None => (grad, state),
+
+        if let Some(momentum) = &self.momentum {
+            let (grad_out, state) = momentum.transform(grad, state_momentum);
+            state_momentum = Some(state);
+            grad = grad_out;
         }
+
+        let state = SgdState::new(state_momentum);
+        (tensor - lr.multiply(grad), Some(state))
     }
 }
 

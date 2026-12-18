@@ -32,11 +32,4 @@ pub trait GroupOptimizer: Send + Sync {
     fn streaming(&self) -> Option<Box<dyn GroupStepper + '_>> {
         None
     }
-
-    /// Provide graph bindings for an initialized group when supported.
-    #[cfg(all(feature = "capture", feature = "std"))]
-    #[doc(hidden)]
-    fn graph(&self) -> Option<alloc::sync::Arc<dyn crate::optim::UpdateGraph>> {
-        None
-    }
 }

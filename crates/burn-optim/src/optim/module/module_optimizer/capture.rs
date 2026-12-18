@@ -8,16 +8,15 @@ use burn_core::{
     module::{Module, ModuleMapper, Param, ParamId},
     tensor::{Bool, DType, GraphTensors, GraphValue, Int, Tensor, TensorData},
 };
-use std::sync::Arc;
 
 /// Layout of one learner's model, gradients, optimizer statistics and update clock.
 #[doc(hidden)]
 pub struct TrainingGraphPlan<M> {
     template: M,
     optimizer: ModuleOptimizer,
-    algorithm: Arc<dyn UpdateGraph>,
+    algorithm: Box<dyn UpdateGraph>,
     double: bool,
-    initial_time: usize,
+    initial_time: Option<usize>,
     accumulate: bool,
     ids: Vec<ParamId>,
 }
@@ -42,14 +41,14 @@ impl<M: Module> TrainingGraphPlan<M> {
         {
             return None;
         }
-        let algorithm = group.optim.group_optimizer_dyn()?.graph()?;
+        let algorithm = group.optim.graph_dyn()?.0;
         let template = model.valid();
         let mut plan = Self {
             template,
             optimizer: optimizer.clone(),
             algorithm,
             double: false,
-            initial_time: 0,
+            initial_time: None,
             accumulate,
             ids: Vec::new(),
         };
@@ -78,12 +77,7 @@ impl<M: Module> TrainingGraphPlan<M> {
 
     /// Prepare the next update from the same learning rate as eager training.
     pub fn inputs(&self, lr: f64, updates: usize) -> TensorData {
-        // A zero count after warm-up means that the optimizer ignores time.
-        let time = if self.initial_time == 0 {
-            1
-        } else {
-            self.initial_time + updates + 1
-        };
+        let time = self.initial_time.map_or(1, |start| start + updates + 1);
         self.algorithm.inputs(lr, time, self.double)
     }
 
@@ -170,7 +164,7 @@ impl<M: Module> TrainingGraphPlan<M> {
             algorithm: self.algorithm.as_ref(),
             ids: self.ids.iter(),
             gradients: self.accumulate.then_some(&mut grads),
-            time: self.initial_time + updates,
+            time: self.initial_time.map(|start| start + updates),
         };
         let model = self.template.valid().map(&mut reader).train();
         assert!(
@@ -219,7 +213,8 @@ struct Write<'a> {
     ids: Vec<ParamId>,
     gradients: Option<GradientsParams>,
     accumulate: bool,
-    time: Option<usize>,
+    // No parameter visited yet, or a common (possibly absent) counter.
+    time: Option<Option<usize>>,
     supported: bool,
     double: bool,
 }
@@ -265,7 +260,7 @@ struct Read<'a> {
     algorithm: &'a dyn UpdateGraph,
     ids: std::slice::Iter<'a, ParamId>,
     gradients: Option<&'a mut GradientsParams>,
-    time: usize,
+    time: Option<usize>,
 }
 
 impl ModuleMapper for Read<'_> {

@@ -74,14 +74,25 @@ for Adam with the Noam schedule.
 
 ## Writing an optimizer
 
-Use the [prepared optimizer interface](../building-blocks/optimizer.md#group-updates)
-to share update values across parameters and replay tensor operations. Implement
-`time` and `set_time` if the update depends on the parameter's step count. The learner
-uses these methods to restore that count when it exports the model and optimizer.
-Replay requires a common count after warm-up.
+Custom optimizers run eagerly by default. [Shared preparation](../building-blocks/optimizer.md#group-updates)
+and replay are independent. Adam uses both. SGD supports replay with an ordinary per-parameter
+update.
 
-Keep changing host calculations inside the closure passed to `values`. It must return a
-fixed, nonempty array. After warm-up the optimizer must return `Some(state)` with a stable
-tensor layout for every active parameter. Use `Some(())` for a stateless update. The update
-count is the only host field that can change during replay. Compute gradient-dependent
-quantities with tensor operations inside `apply`.
+To opt in, implement `MappableOptimizer` to expose the tensors in your state and
+`CapturableOptimizer<N>` to describe the update. Return `Some(OptimizerGraph::new(self))`
+from `Optimizer::graph` when the current configuration supports replay.
+
+- `graph_inputs(lr, update)` returns a fixed, nonempty array of host values. Reuse
+  `PreparedOptimizer::prepare` here if your optimizer already computes those values.
+- `apply_graph` receives those values in the same order as broadcastable singleton tensors
+  with the parameter's rank and dtype. Use them for all changing inputs and compute
+  gradient-dependent quantities with tensor operations. Rust arithmetic in this method
+  only runs during recording.
+- If the update depends on a step count, return a mutable reference to the completed
+  update count from `update_count`. Burn uses it to compute the next one-based update
+  number and to restore the count after replay. Parameters with different counts after
+  warm-up stay in eager execution. Without a counter, `graph_inputs` receives update 1.
+
+Return `Some(state)` with a stable tensor layout for every active parameter after warm-up.
+Use `Some(())` for a stateless update. The update count is the only host field that can
+change during replay.
