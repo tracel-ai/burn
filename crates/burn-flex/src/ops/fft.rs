@@ -13,6 +13,7 @@ use alloc::borrow::Cow;
 use alloc::vec;
 use alloc::vec::Vec;
 use burn_std::{Bytes, Shape};
+use num_traits::AsPrimitive;
 
 use crate::layout::{contiguous_strides_usize, slice_base_offset};
 use crate::{FlexTensor, Layout};
@@ -48,193 +49,96 @@ const fn const_cos(x: f64) -> f64 {
 }
 
 // ============================================================================
-// Compile-time twiddle table
+// Twiddle tables
 // ============================================================================
 
-struct TwiddleTable<const M: usize> {
-    re: [f32; M],
-    im: [f32; M],
-    offsets: [usize; 18],
-    num_stages: usize,
+// Each radix-2 stage of length 2h contributes h entries starting at h - 1.
+// Smaller FFTs therefore borrow a prefix of the largest precomputed table.
+const STATIC_FFT_SIZE: usize = 65_536;
+const TWIDDLE_COUNT: usize = STATIC_FFT_SIZE - 1;
+
+struct TwiddleTable<T> {
+    re: [T; TWIDDLE_COUNT],
+    im: [T; TWIDDLE_COUNT],
 }
 
-const fn make_twiddle_table<const N: usize, const M: usize>() -> TwiddleTable<M> {
-    let mut re = [0.0f32; M];
-    let mut im = [0.0f32; M];
-    let mut offsets = [0usize; 18];
-    let num_stages = N.trailing_zeros() as usize;
-    let mut pos = 0usize;
-    let mut len = 2usize;
-    let mut stage = 0usize;
-    while stage < num_stages {
-        offsets[stage] = pos;
-        let half = len / 2;
-        let angle_step = -2.0 * PI / len as f64;
-        let mut k = 0usize;
-        while k < half {
-            let angle = angle_step * k as f64;
-            re[pos] = const_cos(angle) as f32;
-            im[pos] = const_sin(angle) as f32;
-            pos += 1;
-            k += 1;
-        }
-        len <<= 1;
-        stage += 1;
-    }
-    offsets[num_stages] = pos;
-    TwiddleTable {
-        re,
-        im,
-        offsets,
-        num_stages,
-    }
-}
-
-macro_rules! def_twiddle {
-    ($name:ident, $n:expr) => {
-        static $name: TwiddleTable<{ $n - 1 }> = make_twiddle_table::<$n, { $n - 1 }>();
-    };
-}
-
-def_twiddle!(TW_2, 2);
-def_twiddle!(TW_4, 4);
-def_twiddle!(TW_8, 8);
-def_twiddle!(TW_16, 16);
-def_twiddle!(TW_32, 32);
-def_twiddle!(TW_64, 64);
-def_twiddle!(TW_128, 128);
-def_twiddle!(TW_256, 256);
-def_twiddle!(TW_512, 512);
-def_twiddle!(TW_1024, 1024);
-def_twiddle!(TW_2048, 2048);
-def_twiddle!(TW_4096, 4096);
-def_twiddle!(TW_8192, 8192);
-def_twiddle!(TW_16384, 16384);
-def_twiddle!(TW_32768, 32768);
-def_twiddle!(TW_65536, 65536);
-
-enum TwiddleRef {
-    Static {
-        re: &'static [f32],
-        im: &'static [f32],
-        offsets: &'static [usize],
-    },
-    Owned {
-        re: Vec<f32>,
-        im: Vec<f32>,
-        offsets: Vec<usize>,
-    },
-}
-
-impl TwiddleRef {
-    fn re(&self) -> &[f32] {
-        match self {
-            Self::Static { re, .. } => re,
-            Self::Owned { re, .. } => re,
-        }
-    }
-    fn im(&self) -> &[f32] {
-        match self {
-            Self::Static { im, .. } => im,
-            Self::Owned { im, .. } => im,
-        }
-    }
-    fn offsets(&self) -> &[usize] {
-        match self {
-            Self::Static { offsets, .. } => offsets,
-            Self::Owned { offsets, .. } => offsets,
-        }
-    }
-}
-
-fn get_twiddles(n: usize) -> TwiddleRef {
-    macro_rules! match_static {
-        ($($size:expr => $table:ident),+ $(,)?) => {
-            match n {
-                0 | 1 => TwiddleRef::Static { re: &[], im: &[], offsets: &[0] },
-                $($size => TwiddleRef::Static {
-                    re: &$table.re, im: &$table.im,
-                    offsets: &$table.offsets[..$table.num_stages + 1],
-                },)+
-                _ => {
-                    let (re, im, offsets) = precompute_twiddles_runtime(n);
-                    TwiddleRef::Owned { re, im, offsets }
-                }
-            }
-        };
-    }
-    match_static!(
-        2 => TW_2, 4 => TW_4, 8 => TW_8, 16 => TW_16,
-        32 => TW_32, 64 => TW_64, 128 => TW_128, 256 => TW_256,
-        512 => TW_512, 1024 => TW_1024, 2048 => TW_2048, 4096 => TW_4096,
-        8192 => TW_8192, 16384 => TW_16384, 32768 => TW_32768, 65536 => TW_65536,
-    )
-}
-
-fn precompute_twiddles_runtime(n: usize) -> (Vec<f32>, Vec<f32>, Vec<usize>) {
-    let (re, im, offsets) = precompute_twiddles_f64(n);
-    let re = re.iter().map(|&v| v as f32).collect();
-    let im = im.iter().map(|&v| v as f32).collect();
-    (re, im, offsets)
-}
-
-/// Largest size whose f64 twiddles are built at compile time (64 KiB in total).
-const F64_TABLE_SIZE: usize = 4096;
-
-const fn make_f64_twiddles<const M: usize>() -> ([f64; M], [f64; M]) {
-    let mut re = [0.0f64; M];
-    let mut im = [0.0f64; M];
-    let mut pos = 0usize;
-    let mut len = 2usize;
-    while pos < M {
-        let half = len / 2;
-        let angle_step = -2.0 * PI / len as f64;
-        let mut k = 0usize;
-        while k < half {
-            let angle = angle_step * k as f64;
-            re[pos] = const_cos(angle);
-            im[pos] = const_sin(angle);
-            pos += 1;
-            k += 1;
-        }
-        len <<= 1;
-    }
-    (re, im)
-}
-
-static TW_F64: ([f64; F64_TABLE_SIZE - 1], [f64; F64_TABLE_SIZE - 1]) = make_f64_twiddles();
-
-/// Full-precision twiddles for the f64 kernels, laid out like [`TwiddleTable`].
-///
-/// The table for size `n / 2` is a prefix of the table for size `n`, so every size up to
-/// [`F64_TABLE_SIZE`] borrows from one static table. Larger sizes are generated on each call.
-#[allow(clippy::type_complexity)]
-fn precompute_twiddles_f64(n: usize) -> (Cow<'static, [f64]>, Cow<'static, [f64]>, Vec<usize>) {
-    let num_stages = n.trailing_zeros() as usize;
-    // Stage `s` has `2^s` entries and starts at `2^s - 1`.
-    let offsets = (0..=num_stages).map(|s| (1 << s) - 1).collect();
-    let total = n.saturating_sub(1);
-
-    if n <= F64_TABLE_SIZE {
-        let re = Cow::Borrowed(&TW_F64.0[..total]);
-        let im = Cow::Borrowed(&TW_F64.1[..total]);
-        return (re, im, offsets);
-    }
-
-    let mut re = Vec::with_capacity(total);
-    let mut im = Vec::with_capacity(total);
+static TW_F64: TwiddleTable<f64> = {
+    let mut re = [0.0; TWIDDLE_COUNT];
+    let mut im = [0.0; TWIDDLE_COUNT];
     let mut len = 2;
-    for _ in 0..num_stages {
+    while len <= STATIC_FFT_SIZE {
         let half = len / 2;
-        let angle_step = -2.0 * core::f64::consts::PI / len as f64;
-        for k in 0..half {
+        let angle_step = -2.0 * PI / len as f64;
+        let mut k = 0;
+        while k < half {
             let angle = angle_step * k as f64;
-            re.push(const_cos(angle));
-            im.push(const_sin(angle));
+            re[half - 1 + k] = const_cos(angle);
+            im[half - 1 + k] = const_sin(angle);
+            k += 1;
         }
-        len <<= 1;
+        len *= 2;
     }
-    (re.into(), im.into(), offsets)
+    TwiddleTable { re, im }
+};
+
+static TW_F32: TwiddleTable<f32> = {
+    let mut re = [0.0; TWIDDLE_COUNT];
+    let mut im = [0.0; TWIDDLE_COUNT];
+    let mut i = 0;
+    while i < TWIDDLE_COUNT {
+        re[i] = TW_F64.re[i] as f32;
+        im[i] = TW_F64.im[i] as f32;
+        i += 1;
+    }
+    TwiddleTable { re, im }
+};
+
+struct Twiddles<T: Clone + 'static> {
+    re: Cow<'static, [T]>,
+    im: Cow<'static, [T]>,
+}
+
+impl<T: Copy + 'static> TwiddleTable<T>
+where
+    f64: AsPrimitive<T>,
+{
+    /// Returns all stages for a power-of-two FFT, generating only missing stages.
+    fn for_size(&'static self, n: usize) -> Twiddles<T> {
+        let count = n - 1;
+        if n <= STATIC_FFT_SIZE {
+            return Twiddles {
+                re: Cow::Borrowed(&self.re[..count]),
+                im: Cow::Borrowed(&self.im[..count]),
+            };
+        }
+
+        let mut re = Vec::with_capacity(count);
+        let mut im = Vec::with_capacity(count);
+        re.extend_from_slice(&self.re);
+        im.extend_from_slice(&self.im);
+        let mut half = STATIC_FFT_SIZE;
+        while half < n {
+            let angle_step = -PI / half as f64;
+            for k in 0..half {
+                let angle = angle_step * k as f64;
+                re.push(const_cos(angle).as_());
+                im.push(const_sin(angle).as_());
+            }
+            half *= 2;
+        }
+        Twiddles {
+            re: re.into(),
+            im: im.into(),
+        }
+    }
+}
+
+impl<T: Clone> Twiddles<T> {
+    /// The last stage supplies the twiddles for real FFT packing and unpacking.
+    fn last_stage(&self) -> (&[T], &[T]) {
+        let start = self.re.len() / 2;
+        (&self.re[start..], &self.im[start..])
+    }
 }
 
 // ============================================================================
@@ -406,7 +310,7 @@ fn complex_fft_8(re: &mut [f32], im: &mut [f32]) {
 
 /// Complex FFT of size n (power of 2) using precomputed twiddles.
 #[inline]
-fn complex_fft(re: &mut [f32], im: &mut [f32], n: usize, tw: &TwiddleRef) {
+fn complex_fft(re: &mut [f32], im: &mut [f32], n: usize, tw: &Twiddles<f32>) {
     match n {
         0 | 1 => return,
         2 => {
@@ -426,10 +330,7 @@ fn complex_fft(re: &mut [f32], im: &mut [f32], n: usize, tw: &TwiddleRef) {
 
     bit_reverse_permute(re, im, n);
 
-    let tw_re = tw.re();
-    let tw_im = tw.im();
-    let offsets = tw.offsets();
-    let num_stages = offsets.len() - 1;
+    let num_stages = n.trailing_zeros() as usize;
 
     // For odd number of stages, do one radix-2 pass first so the
     // remaining stages can be processed in radix-4 pairs.
@@ -452,11 +353,11 @@ fn complex_fft(re: &mut [f32], im: &mut [f32], n: usize, tw: &TwiddleRef) {
 
     #[cfg(feature = "simd")]
     {
-        simd_fft::radix4_simd(re, im, n, tw_re, tw_im, offsets, start_stage, num_stages);
+        simd_fft::radix4_simd(re, im, n, &tw.re, &tw.im, start_stage, num_stages);
     }
     #[cfg(not(feature = "simd"))]
     {
-        radix4_scalar(re, im, n, tw_re, tw_im, offsets, start_stage, num_stages);
+        radix4_scalar(re, im, n, &tw.re, &tw.im, start_stage, num_stages);
     }
 }
 
@@ -468,14 +369,12 @@ fn complex_fft(re: &mut [f32], im: &mut [f32], n: usize, tw: &TwiddleRef) {
 /// 3. Apply W_{4q}^k to c and d; d also gets -i rotation
 /// 4. Outer butterflies: p0=a+tc, p2=a-tc, p1=b+(-i*td), p3=b-(-i*td)
 #[cfg(not(feature = "simd"))]
-#[allow(clippy::too_many_arguments)]
 fn radix4_scalar(
     re: &mut [f32],
     im: &mut [f32],
     n: usize,
     tw_re: &[f32],
     tw_im: &[f32],
-    offsets: &[usize],
     start_stage: usize,
     num_stages: usize,
 ) {
@@ -483,8 +382,8 @@ fn radix4_scalar(
     while stage + 1 < num_stages {
         let quarter = 1 << stage;
         let group_size = quarter << 2;
-        let tw_off_inner = offsets[stage]; // W_{2q}^k
-        let tw_off_outer = offsets[stage + 1]; // W_{4q}^k
+        let tw_off_inner = quarter - 1; // W_{2q}^k
+        let tw_off_outer = 2 * quarter - 1; // W_{4q}^k
 
         let mut group_start = 0;
         while group_start < n {
@@ -593,14 +492,12 @@ mod simd_fft {
 
     /// SIMD radix-4 butterfly passes (pairs of radix-2 stages).
     #[macerator::with_simd]
-    #[allow(clippy::too_many_arguments)]
     pub fn radix4_simd<S: Simd>(
         re: &mut [f32],
         im: &mut [f32],
         n: usize,
         tw_re: &[f32],
         tw_im: &[f32],
-        offsets: &[usize],
         start_stage: usize,
         num_stages: usize,
     ) {
@@ -610,8 +507,8 @@ mod simd_fft {
         while stage + 1 < num_stages {
             let quarter = 1 << stage;
             let group_size = quarter << 2;
-            let tw_off_inner = offsets[stage];
-            let tw_off_outer = offsets[stage + 1];
+            let tw_off_inner = quarter - 1;
+            let tw_off_outer = 2 * quarter - 1;
 
             if quarter >= lanes {
                 let mut group_start = 0;
@@ -802,9 +699,7 @@ fn rfft_fiber(
     sig_len: usize,
     out_re: &mut [f32],
     out_im: &mut [f32],
-    tw_half: &TwiddleRef,
-    unpack_tw_re: &[f32],
-    unpack_tw_im: &[f32],
+    tw: &Twiddles<f32>,
     z_re: &mut [f32],
     z_im: &mut [f32],
 ) {
@@ -845,7 +740,8 @@ fn rfft_fiber(
         }
     }
 
-    complex_fft(z_re, z_im, half, tw_half);
+    complex_fft(z_re, z_im, half, tw);
+    let (unpack_tw_re, unpack_tw_im) = tw.last_stage();
     unpack_rfft(z_re, z_im, half, unpack_tw_re, unpack_tw_im, out_re, out_im);
 }
 
@@ -897,17 +793,7 @@ pub fn rfft_f32(tensor: FlexTensor, dim: usize, n: Option<usize>) -> (FlexTensor
     }
 
     let half = n / 2;
-    let tw_half = get_twiddles(half);
-
-    let tw_full = get_twiddles(n);
-    let full_offsets = tw_full.offsets();
-    let last_stage_off = if full_offsets.len() >= 2 {
-        full_offsets[full_offsets.len() - 2]
-    } else {
-        0
-    };
-    let unpack_tw_re = &tw_full.re()[last_stage_off..];
-    let unpack_tw_im = &tw_full.im()[last_stage_off..];
+    let tw = TW_F32.for_size(n);
 
     let mut re_out = vec![0.0f32; total_out];
     let mut im_out = vec![0.0f32; total_out];
@@ -935,9 +821,7 @@ pub fn rfft_f32(tensor: FlexTensor, dim: usize, n: Option<usize>) -> (FlexTensor
                     sig_len,
                     &mut fiber_re,
                     &mut fiber_im,
-                    &tw_half,
-                    unpack_tw_re,
-                    unpack_tw_im,
+                    &tw,
                     &mut z_re,
                     &mut z_im,
                 );
@@ -973,9 +857,7 @@ pub fn rfft_f32(tensor: FlexTensor, dim: usize, n: Option<usize>) -> (FlexTensor
             sig_len,
             &mut fiber_re,
             &mut fiber_im,
-            &tw_half,
-            unpack_tw_re,
-            unpack_tw_im,
+            &tw,
             &mut z_re_buf,
             &mut z_im_buf,
         );
@@ -999,11 +881,7 @@ fn rfft_fiber_f64(
     half: usize,
     out_re: &mut [f64],
     out_im: &mut [f64],
-    tw_re: &[f64],
-    tw_im: &[f64],
-    tw_offsets: &[usize],
-    unpack_re: &[f64],
-    unpack_im: &[f64],
+    tw: &Twiddles<f64>,
     z_re: &mut [f64],
     z_im: &mut [f64],
 ) {
@@ -1035,7 +913,8 @@ fn rfft_fiber_f64(
         }
     }
 
-    fft_f64_inplace(z_re, z_im, half, tw_re, tw_im, tw_offsets);
+    fft_f64_inplace(z_re, z_im, half, tw);
+    let (unpack_re, unpack_im) = tw.last_stage();
 
     out_re[0] = z_re[0] + z_im[0];
     out_im[0] = 0.0;
@@ -1094,16 +973,7 @@ pub fn rfft_f64(tensor: FlexTensor, dim: usize, n: Option<usize>) -> (FlexTensor
     let out_strides = contiguous_strides_usize(&out_shape);
     let half = n / 2;
 
-    let (tw_re, tw_im, offsets) = precompute_twiddles_f64(n);
-    let last_stage_off = if offsets.len() >= 2 {
-        offsets[offsets.len() - 2]
-    } else {
-        0
-    };
-    let unpack_re = &tw_re[last_stage_off..];
-    let unpack_im = &tw_im[last_stage_off..];
-    // The N/2-point FFT uses every stage but the last.
-    let tw_half_offsets = &offsets[..offsets.len().saturating_sub(1)];
+    let tw = TW_F64.for_size(n);
 
     let mut re_out = vec![0.0f64; total_out];
     let mut im_out = vec![0.0f64; total_out];
@@ -1131,11 +1001,7 @@ pub fn rfft_f64(tensor: FlexTensor, dim: usize, n: Option<usize>) -> (FlexTensor
                     half,
                     &mut fiber_re,
                     &mut fiber_im,
-                    &tw_re,
-                    &tw_im,
-                    tw_half_offsets,
-                    unpack_re,
-                    unpack_im,
+                    &tw,
                     &mut z_re,
                     &mut z_im,
                 );
@@ -1172,11 +1038,7 @@ pub fn rfft_f64(tensor: FlexTensor, dim: usize, n: Option<usize>) -> (FlexTensor
             half,
             &mut fiber_re,
             &mut fiber_im,
-            &tw_re,
-            &tw_im,
-            tw_half_offsets,
-            unpack_re,
-            unpack_im,
+            &tw,
             &mut z_re,
             &mut z_im,
         );
@@ -1192,14 +1054,7 @@ pub fn rfft_f64(tensor: FlexTensor, dim: usize, n: Option<usize>) -> (FlexTensor
 }
 
 /// f64 complex FFT (scalar radix-2).
-fn fft_f64_inplace(
-    re: &mut [f64],
-    im: &mut [f64],
-    n: usize,
-    tw_re: &[f64],
-    tw_im: &[f64],
-    offsets: &[usize],
-) {
+fn fft_f64_inplace(re: &mut [f64], im: &mut [f64], n: usize, tw: &Twiddles<f64>) {
     if n <= 1 {
         return;
     }
@@ -1220,15 +1075,15 @@ fn fft_f64_inplace(
     }
 
     // Scalar radix-2 passes
-    let num_stages = offsets.len() - 1;
     let mut len = 2;
-    for &tw_off in &offsets[..num_stages] {
+    while len <= n {
         let half = len / 2;
+        let tw_off = half - 1;
         let mut start = 0;
         while start < n {
             for k in 0..half {
-                let wr = tw_re[tw_off + k];
-                let wi = tw_im[tw_off + k];
+                let wr = tw.re[tw_off + k];
+                let wi = tw.im[tw_off + k];
                 let even = start + k;
                 let odd = even + half;
                 let t_re = wr * re[odd] - wi * im[odd];
@@ -1273,7 +1128,7 @@ pub fn rfft_bf16(tensor: FlexTensor, dim: usize, n: Option<usize>) -> (FlexTenso
 /// Conjugates input, runs the forward FFT (with SIMD), conjugates
 /// output, and scales by 1/N.
 #[inline]
-fn inverse_complex_fft(re: &mut [f32], im: &mut [f32], n: usize, tw: &TwiddleRef) {
+fn inverse_complex_fft(re: &mut [f32], im: &mut [f32], n: usize, tw: &Twiddles<f32>) {
     if n <= 1 {
         return;
     }
@@ -1354,9 +1209,7 @@ fn irfft_fiber(
     spec_bins: usize,
     signal_out: &mut [f32],
     out_stride: usize,
-    tw_half: &TwiddleRef,
-    unpack_tw_re: &[f32],
-    unpack_tw_im: &[f32],
+    tw: &Twiddles<f32>,
     z_re: &mut [f32],
     z_im: &mut [f32],
     spec_re: &mut [f32],
@@ -1382,6 +1235,7 @@ fn irfft_fiber(
         }
     }
 
+    let (unpack_tw_re, unpack_tw_im) = tw.last_stage();
     repack_irfft(
         spec_re,
         spec_im,
@@ -1393,7 +1247,7 @@ fn irfft_fiber(
     );
 
     // Inverse complex FFT of size N/2
-    inverse_complex_fft(z_re, z_im, half, tw_half);
+    inverse_complex_fft(z_re, z_im, half, tw);
 
     // De-interleave: signal[2k] = z_re[k], signal[2k+1] = z_im[k]
     if out_stride == 1 {
@@ -1470,19 +1324,7 @@ pub fn irfft_f32(
     let in_strides = contiguous_strides_usize(&shape);
     let out_strides = contiguous_strides_usize(&out_shape);
 
-    // Twiddles for N/2-point inverse complex FFT
-    let tw_half = get_twiddles(half);
-
-    // Unpack twiddles: last stage of size-N table (same as rfft)
-    let tw_full = get_twiddles(n);
-    let full_offsets = tw_full.offsets();
-    let last_stage_off = if full_offsets.len() >= 2 {
-        full_offsets[full_offsets.len() - 2]
-    } else {
-        0
-    };
-    let unpack_tw_re = &tw_full.re()[last_stage_off..];
-    let unpack_tw_im = &tw_full.im()[last_stage_off..];
+    let tw = TW_F32.for_size(n);
 
     let mut signal_out = vec![0.0f32; total_out];
     let in_stride = in_strides[dim];
@@ -1510,9 +1352,7 @@ pub fn irfft_f32(
                     spec_bins,
                     &mut fiber_out,
                     1,
-                    &tw_half,
-                    unpack_tw_re,
-                    unpack_tw_im,
+                    &tw,
                     &mut z_re,
                     &mut z_im,
                     &mut spec_re,
@@ -1559,9 +1399,7 @@ pub fn irfft_f32(
             spec_bins,
             &mut fiber_out,
             1,
-            &tw_half,
-            unpack_tw_re,
-            unpack_tw_im,
+            &tw,
             &mut z_re,
             &mut z_im,
             &mut spec_re,
@@ -1638,11 +1476,8 @@ pub fn irfft_f64(
     let in_stride = in_strides[dim];
     let out_stride = out_strides[dim];
 
-    let (tw_re, tw_im, offsets) = precompute_twiddles_f64(fft_size);
-    let last_stage_off = offsets[offsets.len() - 2];
-    let unpack_re = &tw_re[last_stage_off..];
-    let unpack_im = &tw_im[last_stage_off..];
-    let tw_half_offsets = &offsets[..offsets.len() - 1];
+    let tw = TW_F64.for_size(fft_size);
+    let (unpack_re, unpack_im) = tw.last_stage();
 
     // Fills `z_re`/`z_im` (length N/2) with the even and odd samples of one fiber.
     let fiber = |fiber_idx: usize, z_re: &mut [f64], z_im: &mut [f64]| {
@@ -1676,7 +1511,7 @@ pub fn irfft_f64(
         for v in z_im.iter_mut() {
             *v = -*v;
         }
-        fft_f64_inplace(z_re, z_im, half, &tw_re, &tw_im, tw_half_offsets);
+        fft_f64_inplace(z_re, z_im, half, &tw);
         let scale = 1.0 / half as f64;
         for v in z_re.iter_mut() {
             *v *= scale;
@@ -1997,7 +1832,7 @@ mod tests {
     fn forward_complex_fft_impulse() {
         // DFT of impulse [1,0,0,...,0] should be all 1s
         for &n in &[4, 8, 16, 32, 64] {
-            let tw = get_twiddles(n);
+            let tw = TW_F32.for_size(n);
             let mut re = vec![0.0f32; n];
             let mut im = vec![0.0f32; n];
             re[0] = 1.0;
@@ -2014,7 +1849,7 @@ mod tests {
     #[test]
     fn inverse_complex_fft_roundtrip() {
         for &n in &[4, 8, 16, 32, 64, 256] {
-            let tw = get_twiddles(n);
+            let tw = TW_F32.for_size(n);
             let mut re: Vec<f32> = (0..n).map(|i| (i as f32 * 0.3).sin()).collect();
             let mut im = vec![0.0f32; n];
             let orig_re = re.clone();
@@ -2064,29 +1899,48 @@ mod tests {
         assert_approx(signal, &[1.0, 1.0, 1.0, 1.0], 1e-5);
     }
 
-    /// f64 input must stay accurate to f64 precision, not f32 (#6810).
+    #[test]
+    fn rfft_f32_runtime_twiddles() {
+        // A shifted impulse has unit magnitude and a known phase at every bin.
+        let n = 2 * STATIC_FFT_SIZE;
+        let mut data = vec![0.0; n];
+        data[3] = 1.0;
+        let (re, im) = rfft_f32(make_f32(data, vec![n]), 0, None);
+        let re = re.storage::<f32>();
+        let im = im.storage::<f32>();
+        for k in 0..=n / 2 {
+            let angle = -2.0 * PI * (3 * k) as f64 / n as f64;
+            assert!((re[k] - angle.cos() as f32).abs() < 1e-6);
+            assert!((im[k] - angle.sin() as f32).abs() < 1e-6);
+        }
+    }
+
     #[test]
     fn rfft_irfft_f64_keep_f64_precision() {
-        for n in [8usize, 64, 1024, 8192] {
+        let mut planner = realfft::RealFftPlanner::<f64>::new();
+        for n in [8usize, 64, 1024, STATIC_FFT_SIZE, 2 * STATIC_FFT_SIZE] {
             let data: Vec<f64> = (0..n).map(|i| (i as f64 * 0.37).sin()).collect();
             let (re, im) = rfft_f64(make_f64(data.clone(), vec![n]), 0, None);
 
-            let (mut exp_re, mut exp_im) = (Vec::new(), Vec::new());
-            for k in 0..=n / 2 {
-                let (mut sum_re, mut sum_im) = (0.0, 0.0);
-                for (t, &x) in data.iter().enumerate() {
-                    let angle = -2.0 * std::f64::consts::PI * (k * t % n) as f64 / n as f64;
-                    sum_re += x * angle.cos();
-                    sum_im += x * angle.sin();
-                }
-                exp_re.push(sum_re);
-                exp_im.push(sum_im);
-            }
+            let fft = planner.plan_fft_forward(n);
+            let mut spectrum = fft.make_output_vec();
+            fft.process(&mut data.clone(), &mut spectrum).unwrap();
+            let (exp_re, exp_im): (Vec<_>, Vec<_>) =
+                spectrum.into_iter().map(|v| (v.re, v.im)).unzip();
             assert_approx_f64(re.clone(), &exp_re, 1e-10);
             assert_approx_f64(im.clone(), &exp_im, 1e-10);
 
             assert_approx_f64(irfft_f64(re, im, 0, None), &data, 1e-12);
         }
+    }
+
+    #[test]
+    fn irfft_f64_pads_missing_bins() {
+        let dc = 4.0 + 2.0f64.powi(-32);
+        let re = make_f64(vec![dc, 1.0], vec![2]);
+        let im = make_f64(vec![0.0, 2.0], vec![2]);
+        let expected = [0.5, -1.0, -0.5, 1.0].map(|v| dc / 4.0 + v);
+        assert_approx_f64(irfft_f64(re, im, 0, Some(4)), &expected, 1e-12);
     }
 
     /// Several fibers along a non-last dim, large enough for the rayon path.
