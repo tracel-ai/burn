@@ -100,6 +100,26 @@ macro_rules! dequant_op_flow {
     }};
 }
 
+/// Calibrate with backend reductions, then quantize with explicit scales. Routers can
+/// use this decomposition when a block spans devices and needs a shared peak.
+///
+/// # Panics
+///
+/// The scheme must be supported by the backend and its blocks must tile the input.
+pub fn quantize_dynamic_default<B: Backend>(
+    tensor: FloatTensor<B>,
+    scheme: &QuantScheme,
+) -> QuantizedTensor<B> {
+    // A doubled peak can overflow F16 and its scale can underflow. Keep the input
+    // and scales at the same precision for kernels that read both as one type.
+    let tensor = match tensor.dtype() {
+        DType::F16 | DType::BF16 => B::float_cast(tensor, FloatDType::F32),
+        _ => tensor,
+    };
+    let qparams = compute_dynamic_q_params::<B>(scheme, tensor.clone());
+    B::quantize(tensor, scheme, qparams)
+}
+
 /// Operations on quantized tensors.
 ///
 /// # Return Type Semantics
@@ -145,8 +165,7 @@ pub trait QTensorOps<B: Backend> {
 
     /// Dynamically convert the tensor to a lower precision data type based on the quantization scheme.
     fn quantize_dynamic(tensor: FloatTensor<B>, scheme: &QuantScheme) -> QuantizedTensor<B> {
-        let qparams = compute_dynamic_q_params::<B>(scheme, tensor.clone());
-        Self::quantize(tensor, scheme, qparams)
+        quantize_dynamic_default::<B>(tensor, scheme)
     }
 
     /// Moves a tensor that is already quantized to `scheme`, as [`QuantConversion::between`] its

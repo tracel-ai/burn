@@ -1,5 +1,5 @@
 use burn_tensor::{
-    Bool, Device, Distribution, Int, Sharding,
+    Bool, Device, Distribution, FloatDType, Int, Sharding,
     Sharding::{PartialSum, Replicated, ReplicatedSplit, Split},
     Shards, ShardsError, Tensor, TensorData, Tolerance, Transaction, activation,
     kind::Autodiff,
@@ -632,6 +632,26 @@ fn split_tensors_quantize_with_local_or_shared_block_scales() {
             assert_eq!(quantized.sharding(), Some(sharding));
             assert_eq!(quantized.into_data(), expected, "{sharding:?}, {size:?}");
         }
+    }
+}
+
+#[test]
+fn f16_row_calibration_preserves_large_peaks_and_small_scales_across_splits() {
+    let scheme = QuantScheme::default()
+        .with_value(QuantValue::Q8S)
+        .with_levels([BlockScale::per_block(BlockSize::ROW, ScaleDtype::F32)]);
+    // Both peaks are exactly representable in F16. Twice the first and the second
+    // divided by 127 are outside its range.
+    let data = TensorData::from([[40_000.0f32; 8], [2.0f32.powi(-20); 8]]);
+    let expected = Tensor::<2>::from_data(data.clone(), &one_member())
+        .quantize_dynamic(&scheme)
+        .into_data();
+    let device = sharded_compute(2);
+    for dim in [0, 1] {
+        let actual = sharded::<2>(data.clone(), &device, Split { dim })
+            .cast(FloatDType::F16)
+            .quantize_dynamic(&scheme);
+        assert_eq!(actual.into_data(), expected, "split along dimension {dim}");
     }
 }
 

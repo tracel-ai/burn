@@ -1,8 +1,8 @@
 use burn_backend::ops::ReadFuture;
 use burn_backend::{
     DType, FloatDType, Shape, Slice, TensorData, TensorPrimitive,
-    ops::{FloatTensorOps, QTensorOps},
-    quantization::{QuantScheme, QuantizationParametersPrimitive, compute_dynamic_q_params},
+    ops::{FloatTensorOps, QTensorOps, quantize_dynamic_default},
+    quantization::{QuantScheme, QuantizationParametersPrimitive},
     tensor::{Device, FloatTensor, IntTensor, QuantizedTensor},
 };
 use burn_ir::{
@@ -52,8 +52,7 @@ impl<R: RouterChannel> QTensorOps<Self> for BackendRouter<R> {
 
     fn quantize_dynamic(tensor: FloatTensor<Self>, scheme: &QuantScheme) -> QuantizedTensor<Self> {
         if R::requires_shared_calibration(&tensor, scheme) {
-            let params = compute_dynamic_q_params::<Self>(scheme, tensor.clone());
-            return Self::quantize(tensor, scheme, params);
+            return quantize_dynamic_default::<Self>(tensor, scheme);
         }
         Self::register_quantize(tensor, scheme, QuantizeParamsIr::Dynamic)
     }
