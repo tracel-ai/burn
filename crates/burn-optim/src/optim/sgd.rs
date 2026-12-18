@@ -80,7 +80,7 @@ impl Optimizer for Sgd {
 impl PreparedOptimizer for Sgd {
     type Step = [StepScalar; 1];
 
-    fn prepare(&self, context: StepContext) -> Self::Step {
+    fn prepare(&self, context: StepContext<'_>) -> Self::Step {
         context.values(|lr, _| [lr])
     }
 

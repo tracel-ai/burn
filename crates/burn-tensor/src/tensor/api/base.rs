@@ -1678,7 +1678,24 @@ where
     /// capture device with autodiff enabled.
     #[must_use]
     pub fn to_device(self, device: &Device) -> Self {
-        let target_device = device.clone().with_autodiff_context_from(&self.device());
+        let source = self.device();
+        #[cfg(all(feature = "capture", feature = "autodiff", feature = "std"))]
+        if source.is_autodiff()
+            && source == *device
+            && matches!(
+                self.primitive.as_dispatch().kind.concrete(),
+                burn_dispatch::DispatchTensorKind::Capture(_)
+            )
+        {
+            if burn_dispatch::Dispatch::is_tracked(self.primitive.as_dispatch()) {
+                // Even an identity transfer creates a non-leaf on the tape.
+                return Self::new(K::to_device(self.primitive, device));
+            }
+            // A layer can align its running statistics to the input device. Symbolic tensors
+            // already in this training scope stay there without a cross-backend transfer.
+            return self;
+        }
+        let target_device = device.clone().with_autodiff_context_from(&source);
         Self::new(K::to_device(self.primitive, &target_device))
     }
 

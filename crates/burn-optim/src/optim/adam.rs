@@ -86,7 +86,11 @@ impl PreparedOptimizer for Adam {
         state.momentum.time
     }
 
-    fn prepare(&self, context: StepContext) -> Self::Step {
+    fn set_time<const D: usize>(state: &mut Self::State<D>, time: usize) {
+        state.momentum.time = time;
+    }
+
+    fn prepare(&self, context: StepContext<'_>) -> Self::Step {
         context.values(|lr, time| {
             let time = time as i32;
             let m = &self.momentum;

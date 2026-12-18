@@ -102,6 +102,9 @@ pub fn train<D: TextClassificationDataset + 'static>(
         .num_epochs(config.num_epochs)
         .summary();
 
+    #[cfg(feature = "capture")]
+    let training = training.with_graph_capture();
+
     // Train the model
     let result = training.launch(Learner::new(model, optim, lr_scheduler));
 

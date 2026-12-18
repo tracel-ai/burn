@@ -54,6 +54,8 @@ pub struct SupervisedTraining<M: LearnerModel> {
     directory: PathBuf,
     grad_accumulation: Option<usize>,
     grad_checkpointing: bool,
+    #[cfg(feature = "capture")]
+    capture: Option<crate::single::capture::Factory<M>>,
     renderer: Option<Box<dyn MetricsRenderer + 'static>>,
     metrics: MetricsTraining<TrainingModelOutput<M>, InferenceModelOutput<M>>,
     learning_rate_metric: bool,
@@ -94,6 +96,8 @@ impl<M: LearnerModel> SupervisedTraining<M> {
             directory,
             grad_accumulation: None,
             grad_checkpointing: false,
+            #[cfg(feature = "capture")]
+            capture: None,
             metrics: MetricsTraining::default(),
             learning_rate_metric: false,
             event_store: LogEventStore::default(),
@@ -238,6 +242,26 @@ impl<M: LearnerModel> SupervisedTraining<M> {
             "Gradient accumulation must be greater than zero."
         );
         self.grad_accumulation = Some(accumulation);
+        self
+    }
+
+    /// Record training steps on one device, reusing graphs for recurring batch shapes.
+    ///
+    /// The first optimizer update runs eagerly to initialize or restore optimizer state.
+    /// Later updates reuse the model, optimizer and accumulated gradients across recordings.
+    /// A new shape can run eagerly without discarding the existing recordings.
+    ///
+    /// Use tensor-only steps with stable parameter participation. Rust side effects and
+    /// branches in the step run only when recording or executing eagerly. Use the supplied
+    /// learning rate unchanged in custom optimization hooks. Multi-device strategies,
+    /// gradient checkpointing and unsupported optimizer policies continue eagerly.
+    #[cfg(feature = "capture")]
+    pub fn with_graph_capture(mut self) -> Self
+    where
+        TrainingModelInput<M>: burn_core::tensor::GraphValue,
+        TrainingModelOutput<M>: burn_core::tensor::GraphValue,
+    {
+        self.capture = Some(crate::single::capture::initialize);
         self
     }
 
@@ -455,6 +479,24 @@ impl<M: LearnerModel> SupervisedTraining<M> {
             )),
         ));
 
+        // A multi-device request can resolve to a single available device.
+        let training_strategy = match training_strategy {
+            TrainingStrategy::Default(ExecutionStrategy::MultiDevice(devices, _))
+                if devices.len() == 1 =>
+            {
+                TrainingStrategy::Default(ExecutionStrategy::SingleDevice(devices[0].clone()))
+            }
+            strategy => strategy,
+        };
+        #[cfg(feature = "capture")]
+        if self.capture.is_some()
+            && !matches!(
+                &training_strategy,
+                TrainingStrategy::Default(ExecutionStrategy::SingleDevice(_))
+            )
+        {
+            log::warn!("Graph capture requires the single-device strategy. Running eagerly.");
+        }
         match training_strategy {
             TrainingStrategy::Custom(learning_paradigm) => learning_paradigm.train(
                 learner,
@@ -468,6 +510,8 @@ impl<M: LearnerModel> SupervisedTraining<M> {
                         device,
                         self.grad_checkpointing,
                     ));
+                    #[cfg(feature = "capture")]
+                    let single_device = single_device.with_capture(self.capture);
                     single_device.train(
                         learner,
                         self.dataloader_train,
@@ -476,20 +520,13 @@ impl<M: LearnerModel> SupervisedTraining<M> {
                     )
                 }
                 ExecutionStrategy::MultiDevice(devices, multi_device_optim) => {
-                    let strategy: Box<dyn SupervisedLearningStrategy<M>> = match devices.len() == 1
-                    {
-                        true => Box::new(SingleDeviceTrainingStrategy::new(autodiff_device(
-                            devices[0].clone(),
-                            self.grad_checkpointing,
-                        ))),
-                        false => Box::new(MultiDeviceLearningStrategy::new(
-                            devices
-                                .into_iter()
-                                .map(|d| autodiff_device(d, self.grad_checkpointing))
-                                .collect(),
-                            multi_device_optim,
-                        )),
-                    };
+                    let strategy = MultiDeviceLearningStrategy::new(
+                        devices
+                            .into_iter()
+                            .map(|d| autodiff_device(d, self.grad_checkpointing))
+                            .collect(),
+                        multi_device_optim,
+                    );
                     strategy.train(
                         learner,
                         self.dataloader_train,

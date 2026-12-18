@@ -1,7 +1,7 @@
 use crate::{Tensor, bridge::BridgeTensor, kind::Basic};
 use std::collections::VecDeque;
 
-/// A tensor or a fixed collection of tensors accepted or returned by [`capture_fn`](crate::capture_fn).
+/// A tensor or a fixed collection of tensors used as graph inputs, state or outputs.
 ///
 /// Derive `GraphValue` on named or tuple structs whose fields are themselves graph values.
 /// Each field keeps the same rank, shape, dtype and device across replays.
@@ -20,7 +20,7 @@ pub trait GraphValue: Sized {
 }
 
 /// Tensor storage used by the `GraphValue` derive.
-#[derive(Default)]
+#[derive(Default, Clone)]
 #[doc(hidden)]
 pub struct GraphTensors(pub(super) VecDeque<BridgeTensor>);
 

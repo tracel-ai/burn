@@ -7,35 +7,75 @@ use alloc::{boxed::Box, collections::BTreeMap};
 use burn_core::tensor::{Device, Tensor};
 use core::ops::{Add, Mul};
 
+#[cfg(all(feature = "std", feature = "capture"))]
+mod capture;
+#[cfg(all(feature = "std", feature = "capture"))]
+pub use capture::UpdateGraph;
+
 /// A value shared by the tensor operations of one optimizer update.
 ///
-/// Use `tensor * &value` or `tensor + &value` to apply it without allocating a tensor.
+/// Use `tensor * &value` or `tensor + &value`. Eager updates use ordinary
+/// scalar operations. A recorded update reads the current value on device.
 #[derive(Clone)]
-pub struct StepScalar(f64);
+pub struct StepScalar(Value);
+
+#[derive(Clone)]
+enum Value {
+    Native(f64),
+    #[cfg(all(feature = "std", feature = "capture"))]
+    Input(alloc::boxed::Box<Tensor<1>>),
+}
 
 impl<const D: usize> Mul<&StepScalar> for Tensor<D> {
     type Output = Self;
     fn mul(self, rhs: &StepScalar) -> Self {
-        self.mul_scalar(rhs.0)
+        match &rhs.0 {
+            Value::Native(v) => self.mul_scalar(*v),
+            #[cfg(all(feature = "std", feature = "capture"))]
+            Value::Input(v) => {
+                let dtype = self.dtype();
+                self * v.as_ref().clone().cast(dtype).reshape([1usize; D])
+            }
+        }
     }
 }
 
 impl<const D: usize> Add<&StepScalar> for Tensor<D> {
     type Output = Self;
     fn add(self, rhs: &StepScalar) -> Self {
-        self.add_scalar(rhs.0)
+        match &rhs.0 {
+            Value::Native(v) => self.add_scalar(*v),
+            #[cfg(all(feature = "std", feature = "capture"))]
+            Value::Input(v) => {
+                let dtype = self.dtype();
+                self + v.as_ref().clone().cast(dtype).reshape([1usize; D])
+            }
+        }
     }
 }
 
 /// Inputs for a shared optimizer update.
-pub struct StepContext {
-    lr: LearningRate,
-    time: usize,
+pub struct StepContext<'a>(Source<'a>);
+
+type ValueSink<'a> = &'a mut dyn FnMut(&[f64]);
+
+enum Source<'a> {
+    Host {
+        lr: LearningRate,
+        time: usize,
+        output: Option<ValueSink<'a>>,
+    },
+    #[cfg(all(feature = "std", feature = "capture"))]
+    Inputs(&'a Tensor<1>),
 }
 
-impl StepContext {
+impl StepContext<'_> {
     fn eager(lr: LearningRate, time: usize) -> Self {
-        Self { lr, time }
+        Self(Source::Host {
+            lr,
+            time,
+            output: None,
+        })
     }
 
     /// Compute a fixed number of values from the effective learning rate and
@@ -45,7 +85,23 @@ impl StepContext {
         self,
         compute: impl FnOnce(LearningRate, usize) -> [f64; N],
     ) -> [StepScalar; N] {
-        compute(self.lr, self.time).map(StepScalar)
+        match self.0 {
+            Source::Host { lr, time, output } => {
+                let values = compute(lr, time);
+                if let Some(output) = output {
+                    output(&values);
+                }
+                values.map(|v| StepScalar(Value::Native(v)))
+            }
+            #[cfg(all(feature = "std", feature = "capture"))]
+            Source::Inputs(inputs) => {
+                assert_eq!(inputs.dims(), [N]);
+                core::array::from_fn(|i| {
+                    let range = i..i + 1;
+                    StepScalar(Value::Input(Box::new(inputs.clone().slice([range]))))
+                })
+            }
+        }
     }
 }
 
@@ -54,12 +110,18 @@ impl StepContext {
 /// Return `Some(self)` from [Optimizer::group_optimizer] and delegate
 /// [Optimizer::step] to [Self::step_prepared]. The module then prepares
 /// values once for each (learning rate, update count) pair.
+///
+/// For replay, keep all changing host arithmetic inside [StepContext::values].
+/// Call it once with a nonempty array. Return `Some(state)` for each active
+/// parameter, using `Some(())` for stateless updates. The state must have a
+/// stable tensor layout after initialization. The only
+/// changing host field allowed in state is the count exposed by [Self::time].
 pub trait PreparedOptimizer: MappableOptimizer {
     /// Shared values, for example `[StepScalar; 3]` for Adam.
     type Step: Clone + Send + Sync + 'static;
 
     /// Describe the shared values using [StepContext::values].
-    fn prepare(&self, context: StepContext) -> Self::Step;
+    fn prepare(&self, context: StepContext<'_>) -> Self::Step;
 
     /// Apply the prepared values using tensor operations, advancing the state.
     fn apply<const D: usize>(
@@ -71,10 +133,14 @@ pub trait PreparedOptimizer: MappableOptimizer {
     ) -> (Tensor<D>, Option<Self::State<D>>);
 
     /// Completed updates to this parameter. Return zero for count-independent
-    /// updates. A positive count must increase by one on each update.
+    /// updates. A positive count must increase by one on each update and be
+    /// restored by [Self::set_time].
     fn time<const D: usize>(_state: &Self::State<D>) -> usize {
         0
     }
+
+    /// Restore the completed update count when materializing a snapshot.
+    fn set_time<const D: usize>(_state: &mut Self::State<D>, _time: usize) {}
 
     /// Run the same update for an individual parameter.
     fn step_prepared<const D: usize>(
@@ -133,9 +199,14 @@ impl<O: PreparedOptimizer> GroupOptimizer for O {
             steps: BTreeMap::new(),
         }))
     }
+
+    #[cfg(all(feature = "std", feature = "capture"))]
+    fn graph(&self) -> Option<alloc::sync::Arc<dyn UpdateGraph>> {
+        Some(alloc::sync::Arc::new(self.clone()))
+    }
 }
 
-// Delegate rank dispatch and state handling to the existing per-parameter implementation.
+// Reuse the existing rank dispatch and checkpoint representation in both modes.
 #[derive(Clone)]
 struct Bound<O: PreparedOptimizer> {
     optimizer: O,
@@ -209,13 +280,17 @@ mod tests {
     impl PreparedOptimizer for Counting {
         type Step = [StepScalar; 1];
 
-        fn prepare(&self, context: StepContext) -> Self::Step {
+        fn prepare(&self, context: StepContext<'_>) -> Self::Step {
             self.0.fetch_add(1, Ordering::Relaxed);
             context.values(|lr, time| [lr * time as f64])
         }
 
         fn time<const D: usize>(state: &Self::State<D>) -> usize {
             state.time
+        }
+
+        fn set_time<const D: usize>(state: &mut Self::State<D>, time: usize) {
+            state.time = time;
         }
 
         fn apply<const D: usize>(
@@ -254,5 +329,51 @@ mod tests {
         }
         let actual = model.bias.unwrap().val().into_scalar::<f32>();
         assert!((actual - (initial - 2.5)).abs() < 1e-6);
+    }
+
+    #[cfg(all(feature = "std", feature = "capture"))]
+    #[test]
+    fn custom_optimizer_replays_host_values_and_resumes_at_the_next_update() {
+        use crate::{TrainingGraphPlan, lr_scheduler::module_lr_scheduler::ModuleLrScheduler};
+        use burn_core::tensor::GraphSession;
+
+        let device = Device::default();
+        let model = LinearConfig::new(1, 1)
+            .with_bias(false)
+            .init(&device.clone().autodiff());
+        let id = model.weight.id;
+        let initial = model.weight.val().into_scalar::<f32>();
+        let gradient = |value| {
+            let mut grads = GradientsParams::new();
+            grads.register::<2>(id, value);
+            grads
+        };
+        let ones = || Tensor::<2>::ones([1, 1], &device);
+        let mut optimizer = ModuleOptimizer::from(Counting::default());
+        let model = optimizer.step(0.5, model, gradient(ones()));
+        let scheduler = ModuleLrScheduler::new(0.5);
+        let (mut plan, state) =
+            TrainingGraphPlan::new(&model, &optimizer, &scheduler, false).unwrap();
+        let mut session = GraphSession::new(&device, state).unwrap();
+        for (updates, rate) in [0.25, 0.125].into_iter().enumerate() {
+            session
+                .step_with_inputs(
+                    ones(),
+                    plan.inputs(rate, updates),
+                    |state, batch, inputs| {
+                        plan.batch(
+                            state,
+                            inputs,
+                            |model| (gradient(batch.inner()), model.weight.val()),
+                            |model, optimizer, grads| optimizer.step(rate, model, grads),
+                        )
+                    },
+                )
+                .unwrap();
+        }
+        let (model, mut optimizer) = plan.restore(session.snapshot().unwrap(), 2);
+        let model = optimizer.step(0.25, model, gradient(ones()));
+        let expected = initial - (0.5 + 2.0 * 0.25 + 3.0 * 0.125 + 4.0 * 0.25);
+        assert!((model.weight.val().into_scalar::<f32>() - expected).abs() < 1e-6);
     }
 }

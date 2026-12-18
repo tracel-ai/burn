@@ -2,7 +2,7 @@
 
 use burn::{
     nn::{Initializer, LinearConfig},
-    tensor::{Device, GraphValue, Tensor, capture_fn},
+    tensor::{CapturedFn, Device, GraphValue, Tensor, capture_fn},
 };
 
 #[derive(GraphValue)]
@@ -13,7 +13,7 @@ struct Batch {
 #[test]
 fn captured_linear_remains_usable_after_the_model_is_dropped() {
     let device = Device::flex();
-    let mut graph = {
+    let mut graph: CapturedFn<Batch, Tensor<2>> = {
         let model = LinearConfig::new(2, 1)
             .with_initializer(Initializer::Ones)
             .init(&device);

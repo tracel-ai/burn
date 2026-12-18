@@ -35,8 +35,7 @@ impl<M> GradientsAccumulator<M> {
     where
         M: Module,
     {
-        let mut visitor = ModuleGradsAccumulator::<M>::new(&mut self.grads, grads);
-        module.visit(&mut visitor);
+        self.grads.accumulate(module, grads);
     }
 
     /// Return the accumulated gradients and reset the accumulator state.
@@ -45,6 +44,12 @@ impl<M> GradientsAccumulator<M> {
         core::mem::swap(&mut self.grads, &mut grads);
 
         grads
+    }
+}
+
+impl GradientsParams {
+    pub(super) fn accumulate<M: Module>(&mut self, module: &M, grads: Self) {
+        module.visit(&mut ModuleGradsAccumulator::<M>::new(self, grads));
     }
 }
 

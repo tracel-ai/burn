@@ -737,3 +737,105 @@ impl<R: FusionRuntime + 'static> ServerHandle<R> {
         self.handle.flush_queue();
     }
 }
+
+#[cfg(feature = "capture")]
+/// Observes a single eager invocation on the current stream.
+pub struct RecordingGuard<R: FusionRuntime> {
+    client: Option<GlobalFusionClient<R>>,
+    stream: StreamId,
+}
+
+#[cfg(feature = "capture")]
+impl<R: FusionRuntime> Drop for RecordingGuard<R> {
+    fn drop(&mut self) {
+        if let Some(client) = self.client.take() {
+            let stream = self.stream;
+            let _ = client.server.submit_blocking(move |s| {
+                if let Some(mut rec) = s.recordings.remove(&stream) {
+                    rec.flush(s);
+                }
+            });
+        }
+    }
+}
+
+#[cfg(feature = "capture")]
+impl<R: FusionRuntime> RecordingGuard<R> {
+    /// Stop observing operations, retaining only the requested results.
+    pub fn finish(
+        mut self,
+        outputs: Vec<TensorIr>,
+        state_len: usize,
+    ) -> Result<crate::Recording<R>, ExecutionError> {
+        let stream = self.stream;
+        self.client
+            .take()
+            .unwrap()
+            .server
+            .submit_blocking(move |s| {
+                let mut rec = s.recordings.remove(&stream).unwrap();
+                rec.warmup(s, &outputs, state_len);
+                rec.finish(outputs, &s.handles)
+            })
+            .map_err(crate::backend::server_error)?
+    }
+}
+
+#[cfg(feature = "capture")]
+impl<R: FusionRuntime> GlobalFusionClient<R> {
+    /// Observe this stream while the first update runs normally.
+    pub fn record_step(&self, inputs: Vec<TensorId>) -> Result<RecordingGuard<R>, ExecutionError> {
+        let stream = StreamId::current();
+        self.server
+            .submit_blocking(move |s| {
+                if s.recordings.contains_key(&stream) {
+                    return Err(ExecutionError::with_context("Nested fusion recording"));
+                }
+                s.drain_stream(stream);
+                s.recordings
+                    .insert(stream, crate::Recording::new(stream, inputs));
+                Ok(())
+            })
+            .map_err(crate::backend::server_error)??;
+        Ok(RecordingGuard {
+            client: Some(self.clone()),
+            stream,
+        })
+    }
+
+    /// Submit the retained eager operations as a single call with private bindings.
+    ///
+    /// # Safety
+    ///
+    /// All bindings must belong to this client and recording stream, in draw
+    /// then input order with matching metadata. Draws must be fresh private
+    /// allocations, since their last consumer may overwrite them. The trailing
+    /// state slots must be distinct private allocations of the hardware graph.
+    pub unsafe fn execute_step(
+        &self,
+        recording: &crate::Recording<R>,
+        bindings: Vec<TensorId>,
+        state_len: usize,
+    ) -> Result<Vec<FusionTensor<R>>, ExecutionError>
+    where
+        R::FusionHandle: Sync,
+    {
+        let ids = self
+            .server
+            .submit_blocking(|s| {
+                let results = recording.execute(s, &bindings, state_len)?;
+                Ok::<_, ExecutionError>(
+                    results
+                        .into_iter()
+                        .map(|h| {
+                            let id = self.create_empty_handle();
+                            s.handles.register_handle(id, h);
+                            id
+                        })
+                        .collect(),
+                )
+            })
+            .map_err(crate::backend::server_error)??;
+        Ok(recording.tensors(self, ids))
+    }
+}

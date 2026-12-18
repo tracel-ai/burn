@@ -14,10 +14,13 @@ pub struct SingleDeviceValidEpoch<M: LearnerModel> {
 }
 
 /// A training epoch.
-#[derive(new)]
 pub struct SingleDeviceTrainEpoch<M: LearnerModel> {
-    dataloader: TrainLoader<M>,
-    grad_accumulation: Option<usize>,
+    pub(super) dataloader: TrainLoader<M>,
+    pub(super) grad_accumulation: Option<usize>,
+    #[cfg(feature = "capture")]
+    pub(super) capture: Option<super::capture::Factory<M>>,
+    #[cfg(feature = "capture")]
+    pub(super) replay: Option<Box<dyn super::capture::Replay<M>>>,
 }
 
 impl<M: LearnerModel> SingleDeviceValidEpoch<M> {
@@ -92,7 +95,7 @@ impl<M: LearnerModel> SingleDeviceTrainEpoch<M> {
     ///
     /// The trained model and the optimizer.
     pub fn run(
-        &self,
+        &mut self,
         learner: &mut Learner<M>,
         global_progress: &Progress,
         processor: &mut SupervisedTrainingEventProcessor<M>,
@@ -102,7 +105,8 @@ impl<M: LearnerModel> SingleDeviceTrainEpoch<M> {
         log::info!("Executing training step for epoch {}", epoch,);
 
         // Single device / dataloader
-        let mut iterator = self.dataloader.iter();
+        let loader = self.dataloader.clone();
+        let mut iterator = loader.iter();
         interrupter.fail_on_error(processor.process_train(LearnerEvent::StartSplit {
             epoch_number: epoch,
             progress: iterator.progress(),
@@ -124,47 +128,36 @@ impl<M: LearnerModel> SingleDeviceTrainEpoch<M> {
             log::info!("Iteration {iteration}");
 
             let progress = iterator.progress();
-            let item = learner.train_step(item);
-
-            match self.grad_accumulation {
-                Some(accumulation) => {
-                    accumulator.accumulate(&learner.model(), item.grads);
-                    accumulation_current += 1;
-
-                    if accumulation <= accumulation_current {
-                        let grads = accumulator.grads();
-
-                        learner.lr_step();
-                        learner.optimizer_step(grads);
-                        interrupter.fail_on_error(processor.process_train(
-                            LearnerEvent::OptimizerStep(
-                                crate::metric::optimizer::OptimizerStepOutput::new(
-                                    learner.lr_current(),
-                                ),
-                            ),
-                        ));
-                        accumulation_current = 0;
+            let mut eager = |batch| {
+                let output = learner.train_step(batch);
+                if self.grad_accumulation.is_some() {
+                    accumulator.accumulate(&learner.model(), output.grads);
+                    (output.item, None)
+                } else {
+                    (output.item, Some(output.grads))
+                }
+            };
+            #[cfg(feature = "capture")]
+            let (item, grads) = match &mut self.replay {
+                Some(graph) => match graph.batch(learner, item) {
+                    Ok(output) => (output, None),
+                    Err(error) => {
+                        interrupter.fail(crate::TrainingError::Graph(error));
+                        break;
                     }
-                }
-                None => {
-                    learner.lr_step();
-                    learner.optimizer_step(item.grads);
-                    interrupter.fail_on_error(processor.process_train(
-                        LearnerEvent::OptimizerStep(
-                            crate::metric::optimizer::OptimizerStepOutput::new(
-                                learner.lr_current(),
-                            ),
-                        ),
-                    ));
-                }
+                },
+                None => eager(item),
+            };
+            #[cfg(not(feature = "capture"))]
+            let (item, grads) = eager(item);
+            accumulation_current += 1;
+            if accumulation_current >= self.grad_accumulation.unwrap_or(1) {
+                self.update(learner, grads, &mut accumulator, processor, interrupter);
+                accumulation_current = 0;
             }
 
-            let item = TrainingItem::new(
-                item.item,
-                progress,
-                Some(iteration),
-                Some(learner.lr_current()),
-            );
+            let item =
+                TrainingItem::new(item, progress, Some(iteration), Some(learner.lr_current()));
 
             interrupter.fail_on_error(processor.process_train(LearnerEvent::ProcessedItem(item)));
 
@@ -175,12 +168,11 @@ impl<M: LearnerModel> SingleDeviceTrainEpoch<M> {
         // Drain pending reports before deciding whether to apply the final window.
         interrupter.fail_on_error(processor.flush());
         if accumulation_current > 0 && !interrupter.should_stop() {
-            let grads = accumulator.grads();
-            learner.lr_step();
-            learner.optimizer_step(grads);
-            interrupter.fail_on_error(processor.process_train(LearnerEvent::OptimizerStep(
-                crate::metric::optimizer::OptimizerStepOutput::new(learner.lr_current()),
-            )));
+            self.update(learner, None, &mut accumulator, processor, interrupter);
+        }
+        #[cfg(feature = "capture")]
+        if let Some(graph) = &mut self.replay {
+            interrupter.fail_on_error(graph.export(learner).map_err(crate::TrainingError::Graph));
         }
 
         let mut progress = iterator.progress();
@@ -190,5 +182,43 @@ impl<M: LearnerModel> SingleDeviceTrainEpoch<M> {
         interrupter
             .fail_on_error(processor.process_train(LearnerEvent::EndSplit { epoch, progress }));
         interrupter.fail_on_error(processor.flush());
+    }
+
+    fn update(
+        &mut self,
+        learner: &mut Learner<M>,
+        grads: Option<burn_optim::GradientsParams>,
+        accumulator: &mut GradientsAccumulator<M>,
+        processor: &mut SupervisedTrainingEventProcessor<M>,
+        interrupter: &Interrupter,
+    ) {
+        #[cfg(feature = "capture")]
+        if let Some(graph) = &mut self.replay {
+            if let Err(error) = graph.update(learner) {
+                interrupter.fail(crate::TrainingError::Graph(error));
+                return;
+            }
+        } else {
+            learner.lr_step();
+            learner.optimizer_step(grads.unwrap_or_else(|| accumulator.grads()));
+            if let Some(initialize) = self.capture.take() {
+                match initialize(learner, self.grad_accumulation.is_some()) {
+                    Ok(Some(graph)) => self.replay = Some(graph),
+                    Ok(None) => log::warn!(
+                        "Unsupported training configuration for graph capture. Running eagerly."
+                    ),
+                    Err(error) => interrupter.fail(crate::TrainingError::Graph(error)),
+                }
+            }
+        }
+        #[cfg(not(feature = "capture"))]
+        {
+            learner.lr_step();
+            learner.optimizer_step(grads.unwrap_or_else(|| accumulator.grads()));
+        }
+
+        interrupter.fail_on_error(processor.process_train(LearnerEvent::OptimizerStep(
+            crate::metric::optimizer::OptimizerStepOutput::new(learner.lr_current()),
+        )));
     }
 }

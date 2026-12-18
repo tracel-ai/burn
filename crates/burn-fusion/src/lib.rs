@@ -34,7 +34,11 @@ pub(crate) mod search;
 mod backend;
 mod op;
 mod ops;
+#[cfg(feature = "capture")]
+mod recording;
 mod server;
+#[cfg(feature = "capture")]
+pub use recording::{Recording, feedback_output, in_private_step, reusable_input};
 mod tensor;
 
 pub mod observer;

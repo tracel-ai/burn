@@ -41,7 +41,7 @@ impl<'a> InputPlanner<'a> {
 
                     let mut new_strides = handle.strides.clone();
 
-                    self.analyze(plan, pos, tensor_relative, &handle);
+                    self.analyze(plan, pos, tensor_relative, &handle, tensor_global.id);
 
                     if tensor_global.shape.rank() < plan.rank {
                         let num_elem: usize = tensor_global.shape.iter().product();
@@ -107,6 +107,7 @@ impl<'a> InputPlanner<'a> {
         pos: usize,
         tensor_relative: &'a TensorIr,
         handle: &CubeFusionHandle,
+        global: burn_ir::TensorId,
     ) {
         if !self
             .resources
@@ -123,7 +124,7 @@ impl<'a> InputPlanner<'a> {
             }
 
             if !is_a_view {
-                self.analyze_normal(plan, pos, tensor_relative, handle);
+                self.analyze_normal(plan, pos, tensor_relative, handle, global);
             }
         }
     }
@@ -135,6 +136,7 @@ impl<'a> InputPlanner<'a> {
         pos: usize,
         tensor_relative: &'a TensorIr,
         handle: &CubeFusionHandle,
+        global: burn_ir::TensorId,
     ) {
         enum BlockInplaceSelection {
             Notinit,
@@ -170,12 +172,7 @@ impl<'a> InputPlanner<'a> {
                 // TODO: Autotune trials run on forked contexts whose extra handle clone
                 // makes `can_mut()` false, so trials never alias: the tuner measures the
                 // non-aliased kernel while the winner then executes the aliased one.
-                // Whether another clone of the handle is still alive depends on timing, and a
-                // capture's recorded run must allocate exactly what its planning runs did.
-                if self.blocks[idx].settings.inplace
-                    && handle.handle.can_mut()
-                    && !handle.client.is_capturing()
-                {
+                if self.blocks[idx].settings.inplace && can_reuse(handle, global) {
                     block_plan.potential_inplaces.push(PotentialInplace {
                         input_pos: pos,
                         tensor_relative,
@@ -253,4 +250,16 @@ impl<'a> InputPlanner<'a> {
 
         false
     }
+}
+
+fn can_reuse(handle: &CubeFusionHandle, global: burn_ir::TensorId) -> bool {
+    #[cfg(feature = "capture")]
+    if burn_fusion::in_private_step() {
+        // Closed training steps pin their inputs. Only reuse a pinned allocation
+        // when the recording proves that no other read or view can observe it.
+        return handle.handle.can_mut() || burn_fusion::reusable_input(global);
+    }
+    #[cfg(not(feature = "capture"))]
+    let _ = global;
+    handle.handle.can_mut() && !handle.client.is_capturing()
 }

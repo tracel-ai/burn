@@ -13,19 +13,27 @@ pub fn random_uniform(
     key: RandomKey,
 ) -> CubeTensor {
     let client = device.client();
-    let output = empty_device_dtype(client.clone(), device.clone(), shape, dtype);
+    let output = empty_device_dtype(client, device.clone(), shape, dtype);
 
+    fill_uniform(&output, lower_bound, upper_bound, key);
+    output
+}
+
+pub(crate) fn fill_uniform(
+    output: &CubeTensor,
+    lower_bound: f32,
+    upper_bound: f32,
+    key: RandomKey,
+) {
     cubek::random::random_uniform(
-        &client,
+        &output.client,
         lower_bound,
         upper_bound,
         output.clone().binding(),
-        dtype_to_storage_type(dtype),
+        dtype_to_storage_type(output.dtype),
         key.seed(),
     )
     .unwrap_or_else(|why| panic!("no random kernel serves this output: {why}"));
-
-    output
 }
 
 /// Pseudo-random generator for uniform distribution, based on

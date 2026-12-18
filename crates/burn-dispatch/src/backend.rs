@@ -475,7 +475,7 @@ fn require_distributed_kind(kind: &DispatchTensorKind) {
 }
 
 #[cfg(feature = "autodiff")]
-// Capture does not support autodiff. Without an execution backend, the dispatch
+// Without an execution backend, some of the dispatch
 // arms below only panic, leaving gradient arguments unused and return code unreachable.
 #[cfg_attr(not(executing_backend), allow(unused_variables, unreachable_code))]
 impl AutodiffBackend for Dispatch {

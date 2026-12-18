@@ -260,3 +260,152 @@ fn inference_refreshes_a_view_and_preserves_earlier_predictions() {
     );
     assert_eq!(third.into_data().try_to_vec::<f32>().unwrap(), [1.; 4]);
 }
+
+#[cfg(all(feature = "cube", feature = "std"))]
+#[test]
+#[serial_test::serial]
+fn training_replays_backward_and_exchanges_state_without_aliasing() {
+    use burn_tensor::{Device, Tensor, capture_train_fn};
+
+    let device = Device::default();
+    let value = |x: f32| Tensor::<1>::from_floats([x], &device);
+    let mut graph = capture_train_fn(&device, (value(2.), value(3.)), value(1.), |(a, b), x| {
+        let a = a.autodiff().require_grad();
+        let loss = (a.clone() * x).square();
+        let grad = a.grad(&loss.backward()).unwrap();
+        ((b, a.inner() - grad * 0.125), loss)
+    })
+    .unwrap();
+    assert!(graph.is_hardware(), "{:?}", graph.capture_error());
+    let first = graph.state().unwrap();
+    let second = graph.replay(value(2.)).unwrap();
+    let third = graph.replay(value(1.)).unwrap();
+    let (a, b) = graph.state().unwrap();
+    drop(graph);
+    assert_eq!(first.0.into_scalar::<f32>(), 3.);
+    assert_eq!(first.1.into_scalar::<f32>(), 1.5);
+    assert_eq!(second.into_scalar::<f32>(), 36.);
+    assert_eq!(third.into_scalar::<f32>(), 2.25);
+    assert_eq!(a.into_scalar::<f32>(), 0.);
+    assert_eq!(b.into_scalar::<f32>(), 1.125);
+}
+
+#[cfg(all(feature = "cube", feature = "std"))]
+#[test]
+#[serial_test::serial]
+fn training_preserves_metrics_that_view_the_previous_state() {
+    use burn_tensor::{Device, Tensor, capture_train_fn};
+
+    let device = Device::default();
+    let state = Tensor::<2>::from_floats([[1., 2.], [3., 4.]], &device);
+    let batch = Tensor::<2>::ones([2, 2], &device);
+    let mut graph = capture_train_fn(&device, state, batch.clone(), |state, delta| {
+        let previous = state.clone().transpose();
+        (state + delta, previous)
+    })
+    .unwrap();
+    assert!(graph.is_hardware(), "{:?}", graph.capture_error());
+    let first = graph.output().unwrap();
+    let second = graph.replay(batch).unwrap();
+    assert_eq!(
+        first.into_data().try_to_vec::<f32>().unwrap(),
+        [1., 3., 2., 4.]
+    );
+    assert_eq!(
+        second.into_data().try_to_vec::<f32>().unwrap(),
+        [2., 4., 3., 5.]
+    );
+}
+
+#[cfg(all(feature = "cube", feature = "std", feature = "fusion"))]
+#[test]
+#[serial_test::serial]
+fn eager_training_gives_repeated_inputs_independent_state_slots() {
+    use burn_tensor::{Device, Tensor, capture_train_fn};
+
+    let device = Device::default();
+    let value = |x: f32| Tensor::<1>::from_floats([x], &device);
+    let shared = value(2.);
+    let mut calls = 0;
+    let mut graph = capture_train_fn(
+        &device,
+        (shared.clone(), shared.clone()),
+        shared.clone(),
+        |(a, b), x| {
+            calls += 1;
+            assert_eq!(a.device(), device);
+            let next = a + x.inner();
+            ((next.clone(), b * 3.), next)
+        },
+    )
+    .unwrap();
+    assert!(graph.is_hardware(), "{:?}", graph.capture_error());
+    let first = graph.output().unwrap();
+    graph.advance(value(5.)).unwrap();
+    graph.advance(value(-1.)).unwrap();
+    let (a, b) = graph.state().unwrap();
+    assert_eq!(calls, 1);
+    assert_eq!(shared.into_scalar::<f32>(), 2.);
+    assert_eq!(first.into_scalar::<f32>(), 4.);
+    assert_eq!(a.into_scalar::<f32>(), 8.);
+    assert_eq!(b.into_scalar::<f32>(), 54.);
+}
+
+#[cfg(all(feature = "cube", feature = "std", feature = "fusion"))]
+#[test]
+#[serial_test::serial]
+fn eager_training_retains_a_constant_metric_and_reads_strided_state() {
+    use burn_tensor::{Device, Tensor, capture_train_fn};
+
+    let device = Device::default();
+    let state = Tensor::<2>::from_floats([[1., 2.], [3., 4.]], &device).transpose();
+    let metric = Tensor::<1>::from_floats([7.], &device);
+    let batch = Tensor::<2>::ones([2, 2], &device);
+    let mut graph = capture_train_fn(&device, state, batch.clone(), |s, x| {
+        (s + x.inner(), metric)
+    })
+    .unwrap();
+    assert!(graph.is_hardware(), "{:?}", graph.capture_error());
+    assert_eq!(graph.replay(batch).unwrap().into_scalar::<f32>(), 7.);
+    assert_eq!(
+        graph
+            .state()
+            .unwrap()
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap(),
+        [3., 5., 4., 6.]
+    );
+}
+
+#[cfg(all(feature = "cube", feature = "std"))]
+#[test]
+#[serial_test::serial]
+fn training_feeds_back_a_transpose_even_when_the_storage_is_unchanged() {
+    use burn_tensor::{Device, Tensor, capture_train_fn};
+
+    let device = Device::default();
+    let state = Tensor::<2>::from_floats([[1., 2.], [3., 4.]], &device);
+    let batch = Tensor::<1>::ones([1], &device);
+    let mut graph = capture_train_fn(&device, state, batch.clone(), |s, x| {
+        (s.transpose(), x.inner())
+    })
+    .unwrap();
+    assert!(graph.is_hardware(), "{:?}", graph.capture_error());
+    graph.advance(batch.clone()).unwrap();
+    let second = graph.state().unwrap();
+    graph.advance(batch).unwrap();
+    assert_eq!(
+        second.into_data().try_to_vec::<f32>().unwrap(),
+        [1., 2., 3., 4.]
+    );
+    assert_eq!(
+        graph
+            .state()
+            .unwrap()
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap(),
+        [1., 3., 2., 4.]
+    );
+}

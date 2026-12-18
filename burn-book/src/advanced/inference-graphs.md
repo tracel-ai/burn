@@ -25,9 +25,10 @@ fn predict(device: &Device, first: Batch, next: Batch) -> Result<(Tensor<2>, Ten
 }
 ```
 
-Here both fields have shape `[batch_size, 2]`. Each field must keep its original shape, dtype and
-device. A different batch size needs a separate graph or an ordinary forward pass. The first
-batch runs during capture. Call `output()` to keep its prediction. Returned tensors stay valid
+Here `capture_fn` returns a `CapturedFn<Batch, Tensor<2>>`. Both input fields have shape
+`[batch_size, 2]`. Each field must keep its original shape, dtype and device.
+A different batch size needs a separate graph or an ordinary forward pass. The first batch runs
+during capture. Call `output()` to keep its prediction. Returned tensors stay valid
 after the next replay and after dropping the graph.
 
 For a model in inference mode, the closure can be as simple as `|batch| model.forward(batch)`.

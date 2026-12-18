@@ -520,11 +520,11 @@ impl<'a> OutputPlanner<'a> {
             &self.blocks[block_idx].settings,
             &self.blocks[block_idx].ops,
         );
-        let kind = block
+        let mut candidates = block
             .potential_inplaces
             .iter()
             .enumerate()
-            .find(|(_pos, pi)| {
+            .filter(|(_pos, pi)| {
                 pi.tensor_relative.dtype == tensor_global.dtype
                     && pi.tensor_relative.shape == output.tensor_relative.shape
                     // The candidate only has to be *dense*, not contiguous. Requiring
@@ -557,8 +557,27 @@ impl<'a> OutputPlanner<'a> {
                         !matches!(ref_layout_setting, RefLayoutSetting::SameAsBlock { .. })
                             && is_contiguous(&tensor_global.shape, &pi.strides)
                     }
-            })
-            .map(|(pos, _)| OutputKind::Inplace { input_pos: pos })
+            });
+        #[cfg(not(feature = "capture"))]
+        let selected = candidates.next().map(|(pos, _)| pos);
+        #[cfg(feature = "capture")]
+        let selected = if burn_fusion::in_private_step() {
+            candidates
+                .filter_map(|(pos, pi)| {
+                    let input = plan.handle_inputs[pi.input_pos].as_normal()?;
+                    match burn_fusion::feedback_output(input.global_ir.id) {
+                        Some(target) if target == tensor_global.id => Some((0, pos)),
+                        Some(_) => None,
+                        None => Some((1, pos)),
+                    }
+                })
+                .min()
+                .map(|(_, pos)| pos)
+        } else {
+            candidates.next().map(|(pos, _)| pos)
+        };
+        let kind = selected
+            .map(|pos| OutputKind::Inplace { input_pos: pos })
             .unwrap_or(OutputKind::Normal);
 
         (kind, block_idx)

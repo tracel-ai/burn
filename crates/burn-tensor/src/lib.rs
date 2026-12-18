@@ -39,7 +39,8 @@
 //! - `autodiff`, `fusion`: backend decorators.
 //! - `external`: run an application-provided backend in the current process.
 //! - `remote`, `remote-server`, `remote-websocket`: devices hosted by another machine.
-//! - `capture`: record operation graphs. With `std`, use `capture_fn` for inference replay.
+//! - `capture`: record operation graphs. With `std`, use `capture_fn` for inference replay or
+//!   enable `train` in Burn for supervised training graphs.
 //! - `extension`: access to backend primitives for backend extensions.
 //!
 //! # Note for contributors: `*_impl` helpers
@@ -130,4 +131,7 @@ pub(crate) use burn_backend::TensorPrimitive;
 #[cfg(all(feature = "capture", feature = "std"))]
 mod inference;
 #[cfg(all(feature = "capture", feature = "std"))]
-pub use inference::{GraphTensors, GraphValue, InferenceGraph, capture_fn};
+pub use inference::{CapturedFn, GraphTensors, GraphValue, capture_fn};
+#[cfg(all(feature = "capture", feature = "std", feature = "autodiff"))]
+#[doc(hidden)]
+pub use inference::{GraphSession, TrainingGraph, capture_train_fn};

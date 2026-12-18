@@ -52,37 +52,16 @@ where
     F: FnMut() -> T,
 {
     let dispatch = device.as_dispatch();
-    let closer = CaptureCloser { device: dispatch };
-    let hardware = plan_runs(dispatch, &mut closure);
-    let (hardware, output) = match hardware.and_then(|()| Dispatch::graph_start_capture(dispatch)) {
-        // Record the closure's launches into a graph.
-        Ok(()) => {
-            let recorded = closure();
-            // A failed stop still resets the stream out of capture mode (the
-            // backend guarantees this even on error), so re-running the closure
-            // on replay stays correct; we lose the graph, not stream health. The
-            // recorded run's launches went into the graph refused, so the output
-            // comes from a run that executes.
-            match Dispatch::graph_stop_capture(dispatch).and_then(|graph| {
-                // Neither the planning runs nor the recorded one ran anything, so the graph
-                // replays once: `capture` hands back what one run of the closure computes, with
-                // its effects on what it writes, as an eager run would.
-                //
-                // Safety: every buffer the graph touches is alive — the closure owns what it
-                // reads and `recorded` is what it writes — and this replay is issued on the
-                // capture stream, before anything else can touch them.
-                unsafe { Dispatch::graph_replay(dispatch, &graph) }.map(|()| graph)
-            }) {
-                Ok(graph) => (Ok(graph), recorded),
-                Err(error) => (Err(error), closure()),
-            }
-        }
-        // No hardware graph support, or a planning run that failed: fall back to re-running the
-        // closure.
+    let recorded = record_launches(dispatch, &mut closure).and_then(|(graph, output)| {
+        // Planning and recording submit no work. The public API promises one execution.
+        // Safety: the closure owns the inputs, output is live, and replay uses this stream.
+        unsafe { Dispatch::graph_replay(dispatch, &graph) }?;
+        Ok((graph, output))
+    });
+    let (hardware, output) = match recorded {
+        Ok((graph, output)) => (Ok(graph), output),
         Err(error) => (Err(error), closure()),
     };
-    // Every path above ended the capture, or never had one to end.
-    core::mem::forget(closer);
 
     Graph {
         device: device.clone(),
@@ -90,6 +69,24 @@ where
         closure,
         hardware,
     }
+}
+
+/// Record without submitting the graph. The returned output holds the recording's
+/// bindings and is only readable after a successful replay.
+pub(crate) fn record_launches<T>(
+    device: &DispatchDevice,
+    mut closure: impl FnMut() -> T,
+) -> Result<(BackendGraph<Dispatch>, T), ExecutionError> {
+    let closer = CaptureCloser { device };
+    let result = plan_runs(device, &mut closure)
+        .and_then(|()| Dispatch::graph_start_capture(device))
+        .and_then(|()| {
+            let bindings = closure();
+            Dispatch::graph_stop_capture(device).map(|graph| (graph, bindings))
+        });
+    // Each error path already ended the capture or never entered it.
+    core::mem::forget(closer);
+    result
 }
 
 /// Ends the capture [`capture`] prepared should the closure panic: left prepared, the device

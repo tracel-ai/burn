@@ -4,6 +4,7 @@ use burn_core::tensor::Tensor;
 use burn_std::ExecutionError;
 
 /// Regression output adapted for loss, MAE, MSE, and R² metrics.
+#[cfg_attr(feature = "capture", derive(burn_core::tensor::GraphValue))]
 #[derive(new)]
 pub struct RegressionOutput {
     /// The loss.

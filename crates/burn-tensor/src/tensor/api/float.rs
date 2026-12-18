@@ -1328,6 +1328,10 @@ fn int_impl(p: BridgeTensor, device: Device) -> BridgeTensor {
 }
 
 fn random_like_impl(p: &BridgeTensor, distribution: Distribution) -> BridgeTensor {
+    #[cfg(all(feature = "capture", feature = "autodiff", feature = "std"))]
+    if let Some(value) = crate::inference::trace::random_like(p.as_dispatch(), distribution) {
+        return BridgeTensor::float(value);
+    }
     let device = p.as_dispatch().device();
     BridgeTensor::float(Dispatch::float_random(
         p.shape(),

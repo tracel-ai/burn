@@ -15,6 +15,7 @@ version.workspace = true
 workspace = true
 
 [features]
+capture = ["burn-fusion/capture"]
 default = ["autotune", "std", "cubecl/default", "burn-fusion/default"]
 
 autotune = []

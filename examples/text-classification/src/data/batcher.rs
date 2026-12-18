@@ -27,6 +27,7 @@ pub struct TextClassificationBatcher {
 
 /// Struct for training batch in text classification task
 #[derive(Debug, Clone, new)]
+#[cfg_attr(feature = "capture", derive(burn::tensor::GraphValue))]
 pub struct TextClassificationTrainingBatch {
     pub tokens: Tensor<2, Int>,    // Tokenized text
     pub labels: Tensor<1, Int>,    // Labels of the text

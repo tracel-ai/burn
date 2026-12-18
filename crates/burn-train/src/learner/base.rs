@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex};
 /// Learner struct encapsulating all components necessary to train a Neural Network model.
 pub struct Learner<M: LearnerModel> {
     pub(crate) model: M,
-    optim: ModuleOptimizer,
-    lr_scheduler: ModuleLrScheduler,
+    pub(crate) optim: ModuleOptimizer,
+    pub(crate) lr_scheduler: ModuleLrScheduler,
     lr_module: ModuleLearningRate,
 }
 
