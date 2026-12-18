@@ -30,22 +30,30 @@ pub(crate) fn record_inplace_alias() {
     INPLACE_ALIAS_COUNT.fetch_add(1, Ordering::Relaxed);
 }
 
-static EXTERNAL_WRITES: LazyLock<Mutex<HashMap<StreamId, Vec<usize>>>> =
-    LazyLock::new(Default::default);
-
-/// Track successful launches that write external bindings. Call the returned function
-/// after synchronizing to retrieve the number of ordinary trace writes in each launch.
-pub fn inspect_external_writes(stream: StreamId) -> impl FnOnce() -> Vec<usize> {
-    EXTERNAL_WRITES.lock().unwrap().insert(stream, Vec::new());
-    move || EXTERNAL_WRITES.lock().unwrap().remove(&stream).unwrap()
+/// Number of trace outputs written by a successful launch.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TraceWrites {
+    /// Only ordinary trace outputs.
+    Ordinary(usize),
+    /// The runner also writes its own output bindings.
+    External(usize),
 }
 
-pub(crate) fn record_external_writes(count: usize) {
-    if let Some(writes) = EXTERNAL_WRITES
-        .lock()
-        .unwrap()
-        .get_mut(&StreamId::current())
-    {
-        writes.push(count);
+static TRACE_WRITES: LazyLock<Mutex<HashMap<StreamId, Vec<TraceWrites>>>> =
+    LazyLock::new(Default::default);
+
+/// Track successful launches on a stream. Call the returned function after synchronizing.
+pub fn inspect_trace_writes(stream: StreamId) -> impl FnOnce() -> Vec<TraceWrites> {
+    TRACE_WRITES.lock().unwrap().insert(stream, Vec::new());
+    move || TRACE_WRITES.lock().unwrap().remove(&stream).unwrap()
+}
+
+pub(crate) fn record_trace_writes(count: usize, external: bool) {
+    if let Some(writes) = TRACE_WRITES.lock().unwrap().get_mut(&StreamId::current()) {
+        writes.push(if external {
+            TraceWrites::External(count)
+        } else {
+            TraceWrites::Ordinary(count)
+        });
     }
 }

@@ -252,8 +252,10 @@ let precision = OptimizerPrecision::new(FloatDType::F32).with_state_storage(sche
 
 The fused path supports a shared Q8S or Q8F scheme with one F32 scale per block. Each
 block must fit one workgroup and contain a multiple of four values along the last axis.
-Native I8 storage also works on supported devices. Other valid configurations keep the
-portable update.
+Native I8 storage also works on supported devices. If a block is too large to pack in
+the same kernel, CubeCL can still fuse the elementwise update and quantize the resulting
+floating-point moments separately. When the moments use different schemes, the first can
+still be packed during the update.
 
 For a single parameter group, pass the policy directly to
 `optimizer.with_group(selector, config.build(), precision)`. To also clip that group's gradients,

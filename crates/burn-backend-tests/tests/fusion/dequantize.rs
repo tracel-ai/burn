@@ -1,5 +1,5 @@
 use super::*;
-use burn_cubecl_fusion::inspect::inspect_external_writes;
+use burn_cubecl_fusion::inspect::{TraceWrites, inspect_trace_writes};
 use burn_fusion::inspect::FusionInspector;
 use burn_ir::{FloatOperationIr, OperationIr, QuantizeParamsIr};
 use burn_tensor::quantization::{
@@ -54,7 +54,7 @@ fn dequantize_is_unchanged_by_input_drop() {
 fn check_moment_launch(
     device: &burn_tensor::Device,
     inspector: FusionInspector,
-    writes: Vec<usize>,
+    writes: Vec<TraceWrites>,
     moments: usize,
 ) {
     // Each moment binds old and new codes and scales. The gradient, old and new
@@ -85,7 +85,7 @@ fn check_moment_launch(
     }
     assert_eq!((reads, stores), (moments, moments));
     // Weights are the sole ordinary output. No floating-point moment leaves the kernel.
-    assert_eq!(writes, [1], "{reports:#?}");
+    assert_eq!(writes, [TraceWrites::External(1)], "{reports:#?}");
 }
 
 #[test]
@@ -106,7 +106,7 @@ fn compressed_moment_update_fuses_with_row_calibration() {
         device.sync().unwrap();
 
         let inspector = FusionInspector::install(stream);
-        let writes = inspect_external_writes(stream);
+        let writes = inspect_trace_writes(stream);
         let updated = moment.cast(FloatDType::F32).mul_scalar(0.5) + grad.mul_scalar(0.5);
         let weights = weights - updated.clone().mul_scalar(0.5);
         let stored = updated.quantize_dynamic(&scheme);
@@ -156,7 +156,7 @@ fn two_moments_share_one_launch_with_independent_block_scales() {
         let weights = TestTensor::<2>::ones([2, 24], options);
         device.sync().unwrap();
         let inspector = FusionInspector::install(stream);
-        let writes = inspect_external_writes(stream);
+        let writes = inspect_trace_writes(stream);
         let m = first.cast(FloatDType::F32).mul_scalar(0.5) + grad.clone().mul_scalar(0.5);
         let v = second.cast(FloatDType::F32).mul_scalar(0.75) + grad.square().mul_scalar(0.25);
         let weights = weights - m.clone() / v.clone().sqrt().add_scalar(1.);
@@ -188,19 +188,20 @@ fn only_dynamic_quantization_fuses_calibration_and_packing() {
         let device = burn_tensor::Device::default();
         let scheme = row_scheme().with_levels([BlockScale::per_tensor(ScaleDtype::F32)]);
         let input = || TestTensor::<1>::from_data([-127., 0.75, 8., 2.], (&device, DType::F32));
-        let writes = inspect_external_writes(stream);
+        let writes = inspect_trace_writes(stream);
         let stored = input().mul_scalar(1.0).quantize_dynamic(&scheme);
+        device.sync().unwrap();
+        assert_eq!(writes(), [TraceWrites::External(0)]);
         assert_eq!(
             stored.dequantize().into_data().iter::<f32>().nth(1),
             Some(1.)
         );
-        assert_eq!(writes(), [0]);
 
         // Explicit scales stay explicit even when they reproduce the default calibration.
         for (factor, expected) in [(2., 1.), (4., 0.)] {
             let input = input();
             device.sync().unwrap();
-            let writes = inspect_external_writes(stream);
+            let writes = inspect_trace_writes(stream);
             let moment = input.mul_scalar(1.0);
             let scales = moment.clone().max_abs().mul_scalar(factor).div_scalar(254.);
             let stored = moment.quantize(
@@ -212,7 +213,11 @@ fn only_dynamic_quantization_fuses_calibration_and_packing() {
             );
             let data = stored.dequantize().into_data();
             assert_eq!(data.iter::<f32>().nth(1).unwrap(), expected);
-            assert!(writes().is_empty());
+            assert!(
+                writes()
+                    .iter()
+                    .all(|w| matches!(w, TraceWrites::Ordinary(_)))
+            );
         }
     });
 }
@@ -242,17 +247,107 @@ fn packed_update_spans_multiple_words_per_unit() {
                 continue;
             }
             let expected = input(-1.).quantize_dynamic(&scheme).into_data();
-            let writes = inspect_external_writes(stream);
+            let writes = inspect_trace_writes(stream);
             let packed = input(1.).neg().quantize_dynamic(&scheme).into_data();
             let launches = writes();
             if let Some(caps) = device.capabilities() {
                 let hw = &caps.properties.hardware;
                 if hw.max_units_per_cube.min(hw.max_cube_dim.0) >= 256 {
-                    assert_eq!(launches, [0]);
+                    assert_eq!(launches, [TraceWrites::External(0)]);
                 }
             }
             assert_eq!(packed.as_bytes(), expected.as_bytes());
         }
+    });
+}
+
+#[test]
+fn oversized_rows_replay_the_fused_producer_before_packing() {
+    let stream = test_stream();
+    stream.executes(|| {
+        let device = burn_tensor::Device::default();
+        // The same relative shape goes from one packed word to more than
+        // 32 words per unit, beyond the packed kernel's private storage limit.
+        for (width, expected) in [
+            (4, TraceWrites::External(0)),
+            (32_772, TraceWrites::Ordinary(1)),
+        ] {
+            let data = |pattern: [f32; 4]| {
+                TestTensor::<2>::from_data(
+                    TensorData::new(pattern.repeat(2 * width / pattern.len()), [2, width]),
+                    (&device, DType::F32),
+                )
+            };
+            let reference = data([-254., 6., 10., 2.])
+                .quantize_dynamic(&row_scheme())
+                .into_data();
+            let input = data([-128., 2., 4., 0.]);
+            device.sync().unwrap();
+            let writes = inspect_trace_writes(stream);
+            let packed = input
+                .add_scalar(1.)
+                .mul_scalar(2.)
+                .quantize_dynamic(&row_scheme());
+            device.sync().unwrap();
+            assert_eq!(writes(), [expected]);
+            assert_eq!(packed.into_data().as_bytes(), reference.as_bytes());
+        }
+    });
+}
+
+#[test]
+fn a_different_second_scheme_keeps_the_first_packed_store() {
+    let stream = test_stream();
+    stream.executes(|| {
+        let device = burn_tensor::Device::default();
+        let tensor_scheme = row_scheme().with_levels([BlockScale::per_tensor(ScaleDtype::F32)]);
+        let data = [[-127., 4., 6., 0.], [254., -8., 10., 0.]];
+        let input = TestTensor::<2>::from_data(data, (&device, DType::F32));
+        device.sync().unwrap();
+        let writes = inspect_trace_writes(stream);
+        let first = input.neg();
+        let second = first.clone().mul_scalar(2.);
+        let rows = first.quantize_dynamic(&row_scheme());
+        let tensor = second.quantize_dynamic(&tensor_scheme);
+        device.sync().unwrap();
+        // The producer packs the first output and writes the second for its own calibration.
+        assert_eq!(writes(), [TraceWrites::External(1)]);
+        for (packed, factor, scheme) in [(rows, -1., row_scheme()), (tensor, -2., tensor_scheme)] {
+            let reference = TestTensor::<2>::from_data(
+                data.map(|row| row.map(|x| x * factor)),
+                (&device, DType::F32),
+            )
+            .quantize_dynamic(&scheme);
+            assert_eq!(
+                packed.into_data().as_bytes(),
+                reference.into_data().as_bytes()
+            );
+        }
+    });
+}
+
+#[test]
+fn rectangular_blocks_leave_the_producer_to_elementwise_fusion() {
+    let stream = test_stream();
+    stream.executes(|| {
+        let device = burn_tensor::Device::default();
+        let scheme = row_scheme().with_levels([BlockScale::per_block([2, 4], ScaleDtype::F32)]);
+        let data = |x| TestTensor::<2>::from_data([[x; 8]; 4], (&device, DType::F32));
+        let expected = data(6.).quantize_dynamic(&scheme).into_data();
+        let input = data(2.);
+        device.sync().unwrap();
+        let inspector = FusionInspector::install(stream);
+        let packed = input
+            .add_scalar(1.)
+            .mul_scalar(2.)
+            .quantize_dynamic(&scheme);
+        device.sync().unwrap();
+        let reports = inspector.drain();
+        let mut fused = reports.iter().flat_map(|report| report.fused_blocks());
+        let producer = fused.next().expect("fused producer");
+        assert_eq!(producer.fuser_name(), Some("ElementWise"), "{reports:#?}");
+        assert_eq!(producer.operations.len(), 2);
+        assert_eq!(packed.into_data().as_bytes(), expected.as_bytes());
     });
 }
 

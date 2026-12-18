@@ -147,6 +147,12 @@ fn peak(a: f32, b: f32) -> f32 {
     select(f32::is_nan(a), a, select(f32::is_nan(b), b, f32::max(a, b)))
 }
 
+/// # Safety
+///
+/// Launch at least `blocks` cubes of exactly `units` threads, a power of two.
+/// Each source has a matching packed buffer of `blocks * words` u32s and a
+/// scale buffer of `blocks` f32s, in source order. The trace must cover
+/// `blocks * words * 4` contiguous values at vector width 1, 2 or 4.
 #[cube(launch_unchecked, address_type = "dynamic")]
 fn quantize(
     inputs: &GlobalArgs,

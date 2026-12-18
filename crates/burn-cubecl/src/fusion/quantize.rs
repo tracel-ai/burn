@@ -5,7 +5,7 @@ mod kernel;
 use crate::CubeDevice;
 use burn_backend::{
     DType,
-    quantization::{BlockSize, QuantScheme, QuantStore, QuantValue, ScaleDtype},
+    quantization::{BlockExtent, BlockSize, QuantScheme, QuantStore, QuantValue, ScaleDtype},
 };
 use burn_cubecl_fusion::{
     CubeFusionHandle, FallbackOperation,
@@ -16,7 +16,7 @@ use burn_cubecl_fusion::{
         settings::{FuseSettings, RefLayoutSetting},
         trace::FuseTrace,
     },
-    optim::{CubeOptimization, FusedOperation},
+    optim::{CubeOptimization, FusedOperation, elemwise::ElemwiseRunner},
 };
 use burn_fusion::{FuserProperties, FuserStatus, OperationFuser, stream::Context};
 use burn_ir::{
@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 pub(super) struct QuantizeFuser {
     device: CubeDevice,
     producer: TraceOperationFuser,
+    fallback: Option<(QuantScheme, FuseTrace)>,
     stores: Vec<Store>,
 }
 
@@ -49,16 +50,34 @@ impl QuantizeFuser {
         Self {
             device,
             producer: TraceOperationFuser::new(bindings, settings),
+            fallback: None,
             stores: Vec::new(),
         }
     }
 
+    // Shape entries are relative ids here. Only fixed extents can rule out
+    // four-value words before the launch sees the actual dimensions.
+    fn packable(size: BlockSize, rank: usize) -> bool {
+        if size == BlockSize::TENSOR {
+            return true;
+        }
+        let mut axes = size.extents_in_rank(rank);
+        let aligned = match axes.next_back() {
+            Some(BlockExtent::WholeAxis) => true,
+            Some(BlockExtent::Values(width)) => width.get().is_multiple_of(4),
+            None => false,
+        };
+        aligned && axes.all(|axis| axis == BlockExtent::VALUE)
+    }
+
     fn store(&mut self, op: &QuantizeOpIr) -> Option<Store> {
         let scheme = op.scheme;
-        if !matches!(scheme.store, QuantStore::PackedU32(0) | QuantStore::Native)
+        if self.producer.len() == 0
+            || !matches!(scheme.store, QuantStore::PackedU32(0) | QuantStore::Native)
             || !matches!(scheme.value, QuantValue::Q8S | QuantValue::Q8F)
             || scheme.levels().count() != 1
             || inner_level(&scheme).dtype != ScaleDtype::F32
+            || !Self::packable(inner_level(&scheme).size, op.tensor.shape.num_dims())
             || !matches!(op.qparams, QuantizeParamsIr::Dynamic)
             || op.tensor.dtype != DType::F32
             || op.tensor.status != TensorStatus::ReadWrite
@@ -66,6 +85,13 @@ impl QuantizeFuser {
             return None;
         }
 
+        // Keep the producer's ordinary writes before local_output consumes them.
+        // All packed stores in a launch must share a scheme.
+        match &self.fallback {
+            Some((first, _)) if *first != scheme => return None,
+            None => self.fallback = Some((scheme, self.producer.finish())),
+            _ => {}
+        }
         // Each quantized output binds its codes and scales separately.
         let bindings = 2 * (self.stores.len() as u32 + 1);
         let local = self.producer.local_output(&op.tensor, bindings)?;
@@ -95,10 +121,12 @@ impl OperationFuser<CubeOptimization> for QuantizeFuser {
     }
 
     fn finish(&mut self) -> CubeOptimization {
+        let (_, trace_fallback) = self.fallback.as_ref().expect("at least one store");
         CubeOptimization::new(QuantizeOptimization {
             device: self.device.clone(),
             state: QuantizeState {
                 trace: self.producer.finish(),
+                trace_fallback: trace_fallback.clone(),
                 stores: self.stores.clone(),
                 len: self.len(),
             },
@@ -107,6 +135,7 @@ impl OperationFuser<CubeOptimization> for QuantizeFuser {
 
     fn reset(&mut self) {
         self.producer.reset();
+        self.fallback = None;
         self.stores.clear();
     }
 
@@ -141,6 +170,7 @@ pub(super) struct QuantizeOptimization {
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct QuantizeState {
     trace: FuseTrace,
+    trace_fallback: FuseTrace,
     stores: Vec<Store>,
     len: usize,
 }
@@ -215,10 +245,23 @@ impl FusedOperation for QuantizeOptimization {
         context: &mut Context<CubeFusionHandle>,
         fallback: &dyn Fn(usize) -> Box<dyn FallbackOperation>,
     ) {
-        if self.launch(context).is_none() {
-            for index in 0..self.state.len {
-                fallback(index).run(context);
-            }
+        if self.launch(context).is_some() {
+            return;
+        }
+        // Relative shapes can outgrow the packed kernel on replay. Only replay
+        // the stores individually when the ordinary producer can still launch.
+        let state = &self.state;
+        let producer = FuseTraceLauncher::new(&state.trace_fallback, &ElemwiseRunner);
+        let start = if producer
+            .launch(&self.device.client(), &self.device, context)
+            .is_ok()
+        {
+            state.len - state.stores.len()
+        } else {
+            0
+        };
+        for index in start..state.len {
+            fallback(index).run(context);
         }
     }
 

@@ -189,9 +189,7 @@ impl<'a> LaunchPlanExecutor<'a> {
         })?;
 
         #[cfg(feature = "test-util")]
-        if runner.has_external_writes() {
-            crate::inspect::record_external_writes(num_writes);
-        }
+        crate::inspect::record_trace_writes(num_writes, runner.has_external_writes());
         self.drop_unused_handles(context);
         Ok(tune_output)
     }
