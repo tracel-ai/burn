@@ -41,3 +41,15 @@ fn should_support_bool_mask_fill_ops() {
 
     output.into_data().assert_eq(&expected, false);
 }
+
+#[test]
+fn mask_scatter_replaces_true_and_false() {
+    let tensor = TestTensorBool::<1>::from([true, false, false]);
+    let mask = TestTensorBool::<1>::from([true, false, true]);
+    let source = TestTensorBool::<1>::from([false, true]);
+
+    tensor
+        .mask_scatter(mask, source)
+        .into_data()
+        .assert_eq(&TensorData::from([false, false, true]), false);
+}

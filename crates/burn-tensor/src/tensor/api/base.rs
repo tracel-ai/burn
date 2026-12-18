@@ -1907,8 +1907,80 @@ where
     ///
     /// If `mask` does not have the same shape as the tensor.
     pub async fn mask_select_async(self, mask: Tensor<D, Bool>) -> Tensor<1, K> {
-        check!(TensorCheck::mask_select(&self.shape(), &mask.shape()));
+        check!(TensorCheck::mask_shape(
+            "Mask Select",
+            &self.shape(),
+            &mask.shape()
+        ));
         Tensor::new(K::mask_select(self.primitive, mask.primitive).await)
+    }
+
+    /// Replaces elements where `mask` is `true` with consecutive values from `source`
+    /// in the same row-major order as [`mask_select`](Self::mask_select).
+    /// The output keeps the input shape and all unselected values.
+    ///
+    /// The mask must have the same shape as the input and `source` must contain exactly
+    /// one element per `true` entry. All three tensors must be on the same device.
+    /// Quantized tensors are dequantized before assignment, and the input and source
+    /// dtypes must match after dequantization.
+    ///
+    /// On an autodiff backend, gradients flow to `source` at selected positions and to
+    /// the input everywhere else.
+    ///
+    /// Computing the indices synchronizes with the device and may read the entire mask
+    /// back to the host. This operation does not support graph capture.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the input requirements are violated, no supported integer dtype can
+    /// index the flattened input, or the mask cannot be read synchronously (e.g. on
+    /// wasm). For asynchronous reads, use [`mask_scatter_async`](Self::mask_scatter_async).
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use burn_tensor::{Bool, Tensor};
+    ///
+    /// let tensor = Tensor::<1>::from([1., 2., 3., 4.]);
+    /// let mask = Tensor::<1, Bool>::from([false, true, true, false]);
+    /// let source = Tensor::<1>::from([10., 20.]);
+    /// let output = tensor.mask_scatter(mask, source);
+    /// // [1., 10., 20., 4.]
+    /// ```
+    pub fn mask_scatter(self, mask: Tensor<D, Bool>, source: Tensor<1, K>) -> Self {
+        crate::try_read_sync(self.mask_scatter_async(mask, source)).expect(
+            "Failed to read tensor data synchronously. Try using mask_scatter_async instead.",
+        )
+    }
+
+    /// Asynchronous version of [`mask_scatter`](Self::mask_scatter) for backends where
+    /// the mask cannot be read synchronously (e.g. wasm). The same input requirements
+    /// apply, and the result and gradients are identical.
+    ///
+    /// Reading the mask still synchronizes with the device and may copy the entire mask
+    /// to the host. This operation does not support graph capture.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the input requirements are violated or no supported integer dtype
+    /// can index the flattened input.
+    pub async fn mask_scatter_async(self, mask: Tensor<D, Bool>, source: Tensor<1, K>) -> Self {
+        check!(TensorCheck::mask_scatter(&self, &mask, &source));
+        let shape = self.shape();
+        let flat_shape = [shape.num_elements()];
+        let indices = mask.reshape(flat_shape).flat_indices().await;
+        let count = indices.dims()[0];
+        check!(TensorCheck::mask_scatter_source(source.len(), count));
+
+        // A packed axis may no longer exist after flattening.
+        let flat = Self::new(self.primitive.dequantize()).reshape(flat_shape);
+        let output = if count == 0 {
+            // scatter_nd rejects empty indices. Keep the empty source in the autodiff graph.
+            flat.scatter(0, indices.squeeze_dim(1), source, IndexingUpdateOp::Assign)
+        } else {
+            flat.scatter_nd(indices, source, IndexingUpdateOp::Assign)
+        };
+        output.reshape(shape)
     }
 
     /// Gather tensor elements corresponding to the given indices from the specified dim.

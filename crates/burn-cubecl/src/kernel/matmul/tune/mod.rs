@@ -35,4 +35,4 @@ mod tests;
 #[cfg(any(feature = "fusion", test))]
 pub use base::fastest_routine;
 pub use base::{MatmulAutotuneGroups, MatmulTuneCall, launch_tuned};
-pub use roofline::matmul_ceiling;
+pub use roofline::{block_scaled_arithmetic, matmul_ceiling, problem_pricing_element};
