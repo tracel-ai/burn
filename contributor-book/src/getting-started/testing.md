@@ -101,14 +101,14 @@ Keep CubeCL and CubeK features aligned across the two builds so Cargo can reuse 
 The fused build includes `burn-cubecl` unit tests. The other includes `burn-cubecl-fusion` unit
 tests, which enable the same CubeCL test runtime while leaving backend fusion off.
 
-Scheduled GPU and Metal jobs share a fresh CubeCL environment across binaries for each run attempt,
-backend, and fusion mode. This reuses matching autotune results, throughput measurements, and CUDA
-kernel artifacts. The gather tuning and execution mode tests bypass the autotune cache.
+CUDA, Vulkan and WGPU correctness jobs share a fresh CubeCL environment across test binaries
+for each run attempt, backend and fusion mode. This applies to both PRs and nightlies.
+With autotune races disabled, `Device::measure_device_peaks()` populates the throughput cache
+before candidate ranking. Later binaries reuse those measurements. CUDA also reuses compiled
+kernels. The gather tuning and execution mode tests bypass the autotune cache.
 
-Vulkan PR runs also share an environment per fusion mode. With autotune races disabled, the
-first Vulkan backend test binary calls `Device::measure_device_peaks()` to populate the throughput
-cache before ranking kernels. Later binaries reuse those measurements. Both fusion modes run in
-one job, including the `attention` target.
+Metal nightlies share environments too, but keep autotune races enabled and skip upfront
+measurement.
 
 To reproduce a nightly GPU run locally, use a fresh environment prefix.
 

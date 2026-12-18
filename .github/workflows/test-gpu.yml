@@ -63,6 +63,7 @@ env:
 
   # Test in release mode (make it an empty string to test in debug mode)
   TEST_RELEASE_FLAG: "--release"
+  BURN_TEST_ENVIRONMENT: ${{ (github.event_name == 'schedule' || inputs.pr_number) && format('gpu-{0}-{1}', github.run_id, github.run_attempt) || '' }}
   TEST_KEEP_GOING_FLAG: ${{ (github.event_name == 'schedule' || inputs.pr_number) && '--keep-going' || '' }}
   # Correctness tests use the first viable candidate. Manual runs without a PR keep races.
   CUBECL_AUTOTUNE_RACE: ${{ (github.event_name == 'schedule' || inputs.pr_number) && '0' || '' }}
@@ -114,8 +115,6 @@ jobs:
         "@gpu:true",
       ]
     env:
-      # Vulkan PRs also share device peak measurements across test binaries.
-      BURN_TEST_ENVIRONMENT: ${{ (github.event_name == 'schedule' || (inputs.pr_number && matrix.backend == 'vulkan')) && format('gpu-{0}-{1}', github.run_id, github.run_attempt) || '' }}
       # disable incremental compilation (reduces artifact size)
       CARGO_PROFILE_TEST_INCREMENTAL: "false"
     steps:
