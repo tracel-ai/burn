@@ -33,7 +33,7 @@ static TUNER: LocalTuner<ReduceKey, CubeTuneId> = local_tuner!("reduce");
 pub(crate) struct ReduceTuneInputs {
     /// The operands, given no workspace.
     pub tensors: ReduceTensors,
-    /// The workspace a routine that declines without one is tried again with.
+    /// The workspace allocated for a routine that takes one.
     pub scratch: ReduceScratch,
 }
 
@@ -46,13 +46,14 @@ impl ReduceTuneInputs {
     }
 
     fn launch(&self, candidate: &ReduceCandidate) -> Result<(), String> {
-        candidate
-            .launch(&self.tensors)
-            .or_else(|_| {
+        let result = match candidate.takes_workspace() {
+            true => {
                 let workspace = self.scratch.allocate(self.tensors.client());
                 candidate.launch(&self.tensors.with_workspace(workspace))
-            })
-            .map_err(|decline| decline.to_string())
+            }
+            false => candidate.launch(&self.tensors),
+        };
+        result.map_err(|decline| decline.to_string())
     }
 }
 

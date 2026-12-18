@@ -228,9 +228,7 @@ impl BoolTensorOps<Flex> for Flex {
                 crate::simd::bool_not_u8(slice, &mut out);
                 out
             }
-            None => StridedIter::new(tensor.layout())
-                .map(|idx| (storage[idx] == 0) as u8)
-                .collect(),
+            None => StridedIter::map_view(tensor.layout(), storage, move |x| (x == 0) as u8),
         };
 
         crate::ops::comparison::make_bool_tensor(result, shape, out_dtype)
@@ -333,9 +331,7 @@ impl BoolTensorOps<Flex> for Flex {
                 .iter()
                 .map(|&v| (v == rhs_val) as u8)
                 .collect(),
-            None => StridedIter::new(lhs.layout())
-                .map(|idx| (storage[idx] == rhs_val) as u8)
-                .collect(),
+            None => StridedIter::map_view(lhs.layout(), storage, move |x| (x == rhs_val) as u8),
         };
 
         crate::ops::comparison::make_bool_tensor(result, shape, out_dtype)
@@ -526,8 +522,7 @@ fn bool_binary_op_simd(lhs: FlexTensor, rhs: FlexTensor, op: BoolBinaryOp) -> Fl
             // Strided/broadcast fallback: collapsed loop nest with an
             // autovectorized bitwise inner loop. Separate zip_map calls
             // per op keep the closures monomorphized. StridedIter only
-            // remains for layouts the nest can't handle (negative
-            // strides, rank > 8).
+            // remains for layouts above ZIP_MAX_RANK.
             let zipped = match op {
                 BoolBinaryOp::And => crate::zip::zip_map(
                     lhs_storage,

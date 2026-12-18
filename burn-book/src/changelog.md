@@ -471,6 +471,10 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
   related lane ops) above 64K elements instead of 4M, keeping cheap rounding and arithmetic ops at
   4M. ([#6586](https://github.com/tracel-ai/burn/issues/6586))
 
+#### Flex strided operations
+
+- Speed up Flex CPU arithmetic, comparisons, and unary operations on strided views.
+
 #### Flex tensor allocation
 
 - Halve peak memory and speed up Flex CPU `zeros` and `repeat_dim` by allocating the output once.
@@ -1072,6 +1076,10 @@ own a random generator.
   positions. CubeCL also fuses these gathers with compatible element-wise operations.
   Larger indices are still rejected. Third-party backends must accept these shapes in
   `*_gather` and `*_scatter`. ([#6381](https://github.com/tracel-ai/burn/pull/6381))
+
+- Add `Tensor::mask_scatter` and `mask_scatter_async` to replace selected elements in row-major
+  order with values from a 1D tensor. Both synchronize with the device to find the selected
+  positions. ([#6515](https://github.com/tracel-ai/burn/pull/6515)) [@Yunt1](https://github.com/Yunt1)
 
 #### Tensor length
 
@@ -1746,6 +1754,12 @@ Real FFTs and their inverses now accept arbitrary sizes, removing the power-of-t
 Complex inverse FFT (`ifft`) is also available.
 ([#5840](https://github.com/tracel-ai/burn/pull/5840),
 [#5757](https://github.com/tracel-ai/burn/pull/5757))
+
+##### Flex FFTs
+
+- On Flex, `rfft` and `irfft` now preserve `f64` precision. Large transforms generate fewer
+  coefficients at runtime by reusing precomputed values for both `f32` and `f64`.
+  ([#6814](https://github.com/tracel-ai/burn/pull/6814))
 
 ##### Inverse STFT length
 

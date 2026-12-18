@@ -21,7 +21,7 @@ use cubek::matmul::kernels::{
 pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> MatmulTunables {
     let hw = predictor.hardware().clone();
     let mut autotune = candidate_list();
-    let microkernel = autotune.group("microkernel", groups.many_rows);
+    let microkernel = autotune.group_ending_alone("microkernel", groups.many_rows);
     autotune
         .bounded(roofline::many_rows)
         .identified(

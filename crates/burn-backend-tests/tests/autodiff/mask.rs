@@ -78,3 +78,37 @@ fn should_diff_mask_where() {
         .into_data()
         .assert_approx_eq::<FloatElem>(&expected, tolerance);
 }
+
+#[test]
+fn mask_scatter_routes_gradients_to_input_and_source() {
+    let device = AutodiffDevice::new();
+    let input = TestTensor::<2>::from_data([[1., 2.], [3., 4.]], &device).require_grad();
+    let mask = TestTensorBool::<2>::from_data([[false, true], [true, false]], &device);
+    let source = TestTensor::<1>::from_data([5., 6.], &device).require_grad();
+
+    let output = input.clone().mask_scatter(mask, source.clone());
+    let grads = (output.clone() * output).sum().backward();
+
+    input
+        .grad(&grads)
+        .unwrap()
+        .into_data()
+        .assert_eq(&TensorData::from([[2., 0.], [0., 8.]]), false);
+    source
+        .grad(&grads)
+        .unwrap()
+        .into_data()
+        .assert_eq(&TensorData::from([10., 12.]), false);
+}
+
+#[test]
+fn mask_scatter_keeps_empty_source_gradient() {
+    let device = AutodiffDevice::new();
+    let input = TestTensor::<1>::from_data([1., 2.], &device);
+    let mask = TestTensorBool::<1>::from_data([false, false], &device);
+    let source = TestTensor::<1>::zeros([0], &device).require_grad();
+
+    let grads = input.mask_scatter(mask, source.clone()).sum().backward();
+
+    assert_eq!(source.grad(&grads).unwrap().dims(), [0]);
+}

@@ -1,8 +1,10 @@
-use super::conv_tile_autotune;
+use super::{conv_tile_autotune, staged_supports_elements};
 use crate::{ops::numeric::empty_device_dtype, tensor::CubeTensor};
+use burn_backend::DType;
 use burn_backend::cubecl::dtype_to_storage_type;
 use burn_backend::ops::{ConvOptions, conv::calculate_conv_output_sizes};
 use burn_std::Shape;
+use cubecl::tile::launch::Decline;
 use cubek::{
     convolution::{
         EndPadding, SpatialWindow, components::ConvSetupError, kernels::tiled::ConvTensors,
@@ -42,12 +44,28 @@ fn windows<const N: usize>(options: &ConvOptions<N>) -> Option<[SpatialWindow; N
     Some(windows)
 }
 
-fn elems(lhs: &CubeTensor, rhs: &CubeTensor, out: &CubeTensor) -> MatmulElems {
+fn elems(lhs: DType, rhs: DType, out: DType) -> MatmulElems {
     MatmulElems::from_globals(&MatmulGlobalElems {
-        lhs: dtype_to_storage_type(lhs.dtype),
-        rhs: dtype_to_storage_type(rhs.dtype),
-        out: dtype_to_storage_type(out.dtype),
+        lhs: dtype_to_storage_type(lhs),
+        rhs: dtype_to_storage_type(rhs),
+        out: dtype_to_storage_type(out),
     })
+}
+
+/// Whether the channel counts describe a depthwise convolution (one input and one output channel
+/// per group across more than one group), which staged convolutions decline.
+fn is_depthwise_channels(
+    groups: usize,
+    input_channels: usize,
+    output_channels: usize,
+    filter_count: usize,
+    per_group_channels: usize,
+) -> bool {
+    groups > 1
+        && per_group_channels == 1
+        && filter_count == groups
+        && output_channels == groups
+        && input_channels == groups
 }
 
 /// The channels-last forward convolution on the tile path.
@@ -56,21 +74,43 @@ fn elems(lhs: &CubeTensor, rhs: &CubeTensor, out: &CubeTensor) -> MatmulElems {
 ///
 /// Whatever the tile path declines, in which case nothing was launched.
 pub(crate) fn conv_tile<const N: usize>(
-    input: CubeTensor,
-    weight: CubeTensor,
-    bias: Option<CubeTensor>,
-    options: ConvOptions<N>,
+    input: &CubeTensor,
+    weight: &CubeTensor,
+    bias: Option<&CubeTensor>,
+    options: &ConvOptions<N>,
 ) -> Result<CubeTensor, ConvSetupError> {
-    let kernel = &weight.meta.shape()[1..N + 1];
+    let windows = windows(options).ok_or(ConvSetupError::Unknown)?;
+    let input_shape = input.meta.shape();
+    let weight_shape = weight.meta.shape();
+    if is_depthwise_channels(
+        options.groups,
+        input_shape[N + 1],
+        weight_shape[0],
+        weight_shape[0],
+        weight_shape[N + 1],
+    ) {
+        return Err(Decline::Unserved {
+            why: "depthwise convolution is unserved by staged convolution",
+        }
+        .into());
+    }
+    let dtypes = elems(input.dtype, weight.dtype, input.dtype);
+    if !staged_supports_elements(&input.client, &dtypes) {
+        return Err(Decline::Unserved {
+            why: "the device offers no matrix instruction for these convolution elements",
+        }
+        .into());
+    }
+    let kernel = &weight_shape[1..N + 1];
     let mut shape = calculate_conv_output_sizes(
         kernel,
         &options.stride,
         &options.padding,
         &options.dilation,
-        &input.meta.shape()[1..N + 1],
+        &input_shape[1..N + 1],
     );
-    shape.insert(0, input.meta.shape()[0]);
-    shape.push(weight.meta.shape()[0]);
+    shape.insert(0, input_shape[0]);
+    shape.push(weight_shape[0]);
     let out = empty_device_dtype(
         input.client.clone(),
         input.device.clone(),
@@ -78,14 +118,13 @@ pub(crate) fn conv_tile<const N: usize>(
         input.dtype,
     );
     let client = input.client.clone();
-    let dtypes = elems(&input, &weight, &out);
     let tensors = ConvTensors::forward(
         &client,
-        binding(input),
-        binding(weight),
-        bias.map(binding),
+        binding(input.clone()),
+        binding(weight.clone()),
+        bias.cloned().map(binding),
         out.clone().binding(),
-        &windows(&options).ok_or(ConvSetupError::Unknown)?,
+        &windows,
         dtypes,
     )?;
     conv_tile_autotune(tensors)?;
@@ -98,29 +137,62 @@ pub(crate) fn conv_tile<const N: usize>(
 ///
 /// Whatever the tile path declines, in which case nothing was launched.
 pub(crate) fn wgrad_tile<const N: usize>(
-    input: CubeTensor,
-    out_grad: CubeTensor,
-    weight_shape: Shape,
-    options: ConvOptions<N>,
+    input: &CubeTensor,
+    out_grad: &CubeTensor,
+    weight_shape: &Shape,
+    options: &ConvOptions<N>,
 ) -> Result<CubeTensor, ConvSetupError> {
+    let windows = windows(options).ok_or(ConvSetupError::Unknown)?;
+    if is_depthwise_channels(
+        options.groups,
+        input.meta.shape()[N + 1],
+        out_grad.meta.shape()[N + 1],
+        weight_shape[0],
+        weight_shape[N + 1],
+    ) {
+        return Err(Decline::Unserved {
+            why: "depthwise convolution is unserved by staged convolution",
+        }
+        .into());
+    }
+    let dtypes = elems(input.dtype, out_grad.dtype, out_grad.dtype);
+    if !staged_supports_elements(&input.client, &dtypes) {
+        return Err(Decline::Unserved {
+            why: "the device offers no matrix instruction for these convolution elements",
+        }
+        .into());
+    }
     let weight_grad = empty_device_dtype(
         input.client.clone(),
         input.device.clone(),
-        weight_shape,
+        weight_shape.clone(),
         out_grad.dtype,
     );
     let client = input.client.clone();
-    let dtypes = elems(&input, &out_grad, &weight_grad);
     let tensors = ConvTensors::backward_weight(
         &client,
-        binding(input),
-        binding(out_grad),
+        binding(input.clone()),
+        binding(out_grad.clone()),
         weight_grad.clone().binding(),
-        &windows(&options).ok_or(ConvSetupError::Unknown)?,
+        &windows,
         dtypes,
     )?;
     conv_tile_autotune(tensors)?;
     Ok(weight_grad)
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn depthwise_channels_matches_only_one_channel_per_group_across_multiple_groups() {
+        assert!(!is_depthwise_channels(1, 32, 64, 64, 32));
+        assert!(!is_depthwise_channels(1, 1, 1, 1, 1));
+        assert!(!is_depthwise_channels(4, 32, 64, 64, 8));
+        assert!(!is_depthwise_channels(4, 4, 8, 8, 1));
+        assert!(is_depthwise_channels(32, 32, 32, 32, 1));
+    }
 }
 
 #[cfg(all(test, feature = "cuda"))]
@@ -141,8 +213,8 @@ mod tests {
         let shape = weight.meta.shape().clone();
 
         for result in [
-            conv_tile(input.clone(), weight, None, options.clone()),
-            wgrad_tile(input, grad, shape, options),
+            conv_tile(&input, &weight, None, &options),
+            wgrad_tile(&input, &grad, &shape, &options),
         ] {
             assert!(matches!(
                 result,
