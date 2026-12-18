@@ -13,7 +13,7 @@ use cubecl::{CubeTuneId, Device};
 use cubek::attention::{
     Attention, AttentionCandidate, AttentionKernel, AttentionKey, AttentionPagePool,
     AttentionPrepared, AttentionRace, AttentionRoutineSettings, AttentionStrategy,
-    AttentionTensors, AttentionWorkspace, AttentionWorkspaceBytes,
+    AttentionTensors, AttentionWorkspace, AttentionWorkspaceBytes, QueryOrder,
 };
 use cubek::std::tensor::PlainTensor;
 
@@ -305,6 +305,21 @@ fn one_query_shuffle_kernels(predictor: &Predictor) -> Vec<AttentionKernel> {
     )
 }
 
+fn one_query_fragment_launchers(predictor: &Predictor) -> Vec<AttentionCandidateLauncher> {
+    let mut launchers = AttentionCandidateLauncher::list(&ONE_QUERY_FRAGMENT_KERNELS, predictor);
+    let staged_decode =
+        AttentionCandidateLauncher::list(&[AttentionKernel::CubeStaged], predictor)
+            .into_iter()
+            .filter(|launcher| match launcher.candidate.settings() {
+                AttentionRoutineSettings::CubeStaged(s) => {
+                    s.queries == QueryOrder::LastFirst && s.microkernel.is_decode_held_query()
+                }
+                _ => false,
+            });
+    launchers.extend(staged_decode);
+    launchers
+}
+
 fn candidates_of(launchers: &[AttentionCandidateLauncher]) -> Vec<AttentionCandidate> {
     launchers
         .iter()
@@ -344,8 +359,7 @@ fn one_query_tunables(
 ) -> TunableSet<AttentionKey, AttentionTuneInputs, ()> {
     let shuffle_launchers =
         AttentionCandidateLauncher::list(&one_query_shuffle_kernels(predictor), predictor);
-    let fragment_launchers =
-        AttentionCandidateLauncher::list(&ONE_QUERY_FRAGMENT_KERNELS, predictor);
+    let fragment_launchers = one_query_fragment_launchers(predictor);
     let mut race_candidates = candidates_of(&shuffle_launchers);
     race_candidates.extend(candidates_of(&fragment_launchers));
     let mut autotune = forward_autotune(race_candidates).read_cold(one_query_roofline);
@@ -586,8 +600,7 @@ mod tests {
                 &predictor,
             )
             .len();
-            let fragment_count =
-                AttentionCandidateLauncher::list(&ONE_QUERY_FRAGMENT_KERNELS, &predictor).len();
+            let fragment_count = one_query_fragment_launchers(&predictor).len();
             let built = tunables(AttentionRace::OneQuery, &predictor, GroupPriority::DEFAULT);
             // Candidates: shuffle + fragment + floor (`unit_lead`) + group layout marker.
             assert_eq!(built.len(), shuffle_count + fragment_count + 2);
@@ -622,14 +635,13 @@ mod tests {
             offering(devices::m2_pro()),
         ] {
             let predictor = Predictor::described(hw);
-            let prepared =
-                AttentionCandidateLauncher::list(&ONE_QUERY_FRAGMENT_KERNELS, &predictor)
-                    .iter()
-                    .filter(|launcher| {
-                        launcher.blueprint(&decode_key).is_some()
-                            && launcher.priority(&decode_key) > CandidatePriority::LAST
-                    })
-                    .count();
+            let prepared = one_query_fragment_launchers(&predictor)
+                .iter()
+                .filter(|launcher| {
+                    launcher.blueprint(&decode_key).is_some()
+                        && launcher.priority(&decode_key) > CandidatePriority::LAST
+                })
+                .count();
             assert!(prepared > 0);
         }
 
@@ -639,12 +651,52 @@ mod tests {
             devices::cpu_12(),
         ] {
             let predictor = Predictor::described(hw);
-            for launcher in
-                AttentionCandidateLauncher::list(&ONE_QUERY_FRAGMENT_KERNELS, &predictor)
-            {
+            for launcher in one_query_fragment_launchers(&predictor) {
                 assert!(launcher.blueprint(&decode_key).is_none());
                 assert_eq!(launcher.priority(&decode_key), CandidatePriority::LAST);
             }
+        }
+    }
+
+    #[test]
+    fn one_query_fragment_launchers_include_ten_decode_cube_staged_settings_on_manual_mma() {
+        let mma_hw = devices::offering_mma(
+            devices::rtx_pro_6000(),
+            [MmaConfig {
+                a_type: F16,
+                b_type: F16,
+                cd_type: F32,
+                m: 16,
+                n: 8,
+                k: 16,
+            }],
+        );
+        let mma_predictor = Predictor::described(mma_hw);
+        let staged_on_mma: Vec<_> = one_query_fragment_launchers(&mma_predictor)
+            .into_iter()
+            .filter(|launcher| launcher.strategy().kernel() == AttentionKernel::CubeStaged)
+            .collect();
+        assert_eq!(staged_on_mma.len(), 10);
+        let decode_key = key(32, 8, 1);
+        assert!(
+            staged_on_mma.iter().all(|launcher| {
+                launcher.blueprint(&decode_key).is_some()
+                    && launcher.priority(&decode_key) > CandidatePriority::LAST
+            }),
+            "all ten decode CubeStaged candidates should prepare and rank above LAST"
+        );
+
+        for non_mma in [
+            offering(devices::m2_pro()),
+            devices::wgpu_no_subgroups(),
+            devices::cpu_12(),
+        ] {
+            let predictor = Predictor::described(non_mma);
+            let staged_count = one_query_fragment_launchers(&predictor)
+                .into_iter()
+                .filter(|launcher| launcher.strategy().kernel() == AttentionKernel::CubeStaged)
+                .count();
+            assert_eq!(staged_count, 0);
         }
     }
 

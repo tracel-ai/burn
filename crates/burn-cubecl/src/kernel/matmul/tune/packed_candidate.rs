@@ -6,9 +6,11 @@ use super::roofline;
 use crate::tune::{Arithmetic, CandidateIdentity, CandidatePriority, Predictor, TuneCandidate};
 use cubek::matmul::kernels::{
     CandidateGroup, MatmulCandidate, MatmulKey, MatmulPrepared, MatmulRoutine,
-    MatmulRoutineProblem, MatmulRoutineSettings,
+    MatmulRoutineProblem, MatmulRoutineSettings, OperandKey,
 };
 use cubek::microkernel::matmul::MatmulMicrokernel;
+use cubek::std::Hardware;
+use cubek::std::matmul_dimensions::{K, M, N};
 use cubek::std::routine::{EstimatedProblem, Routine};
 
 /// Which matrix instruction family prices a packed candidate's arithmetic in the predictor.
@@ -158,6 +160,16 @@ where
 }
 
 impl<R: Routine> MatmulPackedTuneCandidate<R> {
+    fn evaluation_key(&self, key: &MatmulKey) -> Option<MatmulKey> {
+        if !key.is_packed() {
+            return None;
+        }
+        match self.activation_decoded {
+            true => activation_decoded_key(self.predictor.hardware(), key),
+            false => Some(key.clone()),
+        }
+    }
+
     fn arithmetic(&self, problem: &MatmulRoutineProblem) -> Arithmetic {
         let hw = self.predictor.hardware();
         match self.pricing {
@@ -167,6 +179,21 @@ impl<R: Routine> MatmulPackedTuneCandidate<R> {
             PackedPricing::BlockScaled => roofline::block_scaled_arithmetic(hw, problem),
         }
     }
+}
+
+/// Key seen by an activation-decoded packed candidate after decoding `lhs` to `key.elements.out`:
+/// `None` unless both operands are block-packed (the exact precondition of
+/// [`MatmulCandidate::launch_activation_decoded`]).
+fn activation_decoded_key(hw: &Hardware, key: &MatmulKey) -> Option<MatmulKey> {
+    let lhs_blocks = matches!(key.lhs.packing([M, K], hw), Some(Some(_)));
+    let rhs_blocks = matches!(key.rhs.packing([K, N], hw), Some(Some(_)));
+    if !lhs_blocks || !rhs_blocks {
+        return None;
+    }
+    let mut decoded = key.clone();
+    decoded.elements.lhs = key.elements.out;
+    decoded.lhs = OperandKey::float(Some(K), key.lhs.batching);
+    Some(decoded)
 }
 
 impl<R> TuneCandidate for MatmulPackedTuneCandidate<R>
@@ -183,18 +210,20 @@ where
     }
 
     /// Its estimate on the packed problem the key describes, timed at the device's peaks, on the
-    /// largest matrix instruction the device offers the product's contraction element. Last where
-    /// the routine declines that problem, which it then does at launch before compiling anything;
-    /// first where the key states no packed problem a read takes, nothing about the launch being
-    /// known before it runs.
+    /// largest matrix instruction the device offers the product's contraction element. Activation-
+    /// decoded candidates evaluate against the decoded-lhs `float × packed` key and return last on
+    /// keys whose operands are not both block-packed. Last where the routine declines that problem,
+    /// which it then does at launch before compiling anything; first where a non-activation-decoded
+    /// key states no packed problem a read takes, nothing about the launch being known before it
+    /// runs.
     fn priority(&self, key: &MatmulKey) -> CandidatePriority {
-        if !key.is_packed() {
+        let Some(key) = self.evaluation_key(key) else {
             return CandidatePriority::LAST;
-        }
+        };
         let Some(problem) = key.to_problem(self.predictor.hardware()) else {
             return CandidatePriority::FIRST;
         };
-        let Some(prepared) = self.candidate.prepare(key) else {
+        let Some(prepared) = self.candidate.prepare(&key) else {
             return CandidatePriority::LAST;
         };
         let mut estimate = prepared.estimate(&problem);
@@ -535,5 +564,111 @@ mod tests {
                 .any(|candidate| candidate.blueprint(&key).is_some()),
             "at least one block-scaled hypercube setting should prepare an NVFP4 decode key"
         );
+    }
+
+    #[test]
+    fn activation_decoded_priority_is_last_when_lhs_is_not_block_packed() {
+        let hw = devices::offering_mma(
+            devices::rtx_pro_6000(),
+            [MmaConfig {
+                a_type: BF16,
+                b_type: BF16,
+                cd_type: F32_ELEM,
+                m: 16,
+                n: 8,
+                k: 16,
+            }],
+        );
+        let predictor = Predictor::described(hw.clone());
+        let shuffle_decoded = MatmulPackedTuneCandidate::of_activation_decoded(
+            cubek::matmul::kernels::CubeShuffleMatmulRoutine,
+            cubek::matmul::kernels::CubeShuffleMatmulRoutine::packed_settings(&hw),
+            &predictor,
+        );
+        let float_by_packed = packed_key();
+        let fp8_by_packed = fp8_packed_key();
+        assert!(
+            shuffle_decoded
+                .iter()
+                .all(|c| c.priority(&float_by_packed) == CandidatePriority::LAST),
+            "activation-decoded candidates must rank LAST on float x packed"
+        );
+        assert!(
+            shuffle_decoded
+                .iter()
+                .all(|c| c.priority(&fp8_by_packed) == CandidatePriority::LAST),
+            "activation-decoded candidates must rank LAST on scales-along FP8 x packed"
+        );
+    }
+
+    #[test]
+    fn activation_decoded_priority_ranks_shuffles_and_sizes_workspace_on_packed_pair() {
+        use cubek::matmul::kernels::{
+            CubeShuffleMatmulRoutine, HypercubeShuffleLastArrivalMatmulRoutine,
+        };
+
+        let hw = devices::offering_mma(
+            devices::rtx_pro_6000(),
+            [MmaConfig {
+                a_type: BF16,
+                b_type: BF16,
+                cd_type: F32_ELEM,
+                m: 16,
+                n: 8,
+                k: 16,
+            }],
+        );
+        let predictor = Predictor::described(hw.clone());
+        let mut key = nvfp4_pair_key();
+        key.m_count = 16;
+        key.n_count = 1024;
+        key.has_workspace = true;
+
+        let cube_candidates = MatmulPackedTuneCandidate::of_activation_decoded(
+            CubeShuffleMatmulRoutine,
+            CubeShuffleMatmulRoutine::packed_settings(&hw),
+            &predictor,
+        );
+        assert!(
+            cube_candidates
+                .iter()
+                .any(|c| c.priority(&key) > CandidatePriority::LAST),
+            "CubeShuffle activation-decoded should rank above LAST on nvfp4 x nvfp4 decode"
+        );
+
+        let hypercube_candidates = MatmulPackedTuneCandidate::of_activation_decoded(
+            HypercubeShuffleLastArrivalMatmulRoutine,
+            HypercubeShuffleLastArrivalMatmulRoutine::packed_settings(&hw),
+            &predictor,
+        );
+        assert!(
+            hypercube_candidates
+                .iter()
+                .any(|c| c.priority(&key) > CandidatePriority::LAST),
+            "HypercubeShuffleLastArrival activation-decoded should rank above LAST on nvfp4 x nvfp4 decode"
+        );
+
+        // Decoded key yields a float x packed problem that sizes a HypercubeShuffleLastArrival
+        // workspace, while the raw packed x packed problem declines it.
+        let raw_problem = key.to_problem(&hw).expect("raw packed pair problem");
+        let decoded_problem = activation_decoded_key(&hw, &key)
+            .expect("decoded key for packed pair")
+            .to_problem(&hw)
+            .expect("decoded float x packed problem");
+        let setting = HypercubeShuffleLastArrivalMatmulRoutine::packed_settings(&hw)
+            .into_iter()
+            .next()
+            .expect("packed settings on RTX PRO 6000");
+        assert!(
+            HypercubeShuffleLastArrivalMatmulRoutine::workspace_bytes(&hw, &raw_problem, &setting)
+                .is_none()
+        );
+        let ws_bytes = HypercubeShuffleLastArrivalMatmulRoutine::workspace_bytes(
+            &hw,
+            &decoded_problem,
+            &setting,
+        )
+        .expect("decoded problem should size a workspace");
+        assert!(ws_bytes.partials_bytes > 0 && ws_bytes.arrivals_bytes > 0);
     }
 }
