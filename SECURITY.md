@@ -16,4 +16,4 @@ When reporting a vulnerability, please include as much of the following as possi
 - Steps to reproduce or a minimal proof of concept
 - Affected Burn version(s) and backend(s), if applicable
 
-We will review your report and coordinate a fix and disclosure timeline with you.
+Maintainers will triage your report and, where appropriate, coordinate a fix and disclosure with you.
