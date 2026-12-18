@@ -12,7 +12,7 @@ use cubek::convolution::{
 use crate::{
     CubeAutotuneKey, CubeTuneId,
     kernel::conv::{
-        ConvAutotuneKey, conv_direct, conv_im2col, conv_im2col_1x1,
+        ConvAutotuneKey, conv_direct, conv_im2col, conv_im2col_1x1, conv_tile,
         forward::depthwise::conv_depthwise, forward::implicit_gemm::*, unit::conv_unit,
     },
     tensor::CubeTensor,
@@ -118,6 +118,15 @@ pub fn conv_autotune<const N: usize>(
                         conv_depthwise::<N>(input, weight, bias, options, DEPTHWISE_4X2_SCALAR)
                     },
                 )
+                .group(&raced, |_| RACED_PRIORITY),
+            )
+            // Reached by a pointwise convolution only, which skips the tile path's first try
+            // to race it here against the matmul below. Any other shape it serves never
+            // gets this far.
+            .with(
+                Tunable::new("conv_tile", |(input, weight, bias, options)| {
+                    conv_tile::<N>(&input, &weight, bias.as_ref(), &options)
+                })
                 .group(&raced, |_| RACED_PRIORITY),
             )
             .with(
