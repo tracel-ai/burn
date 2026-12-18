@@ -8,6 +8,12 @@ Register new test modules in the corresponding `mod.rs` or `tests/common/tensor.
 executables reuse those modules across precisions; backend features select which runtime to test.
 Backend-specific implementation tests also live alongside the backend code.
 
+Attention has its own integration test target in `tests/attention.rs`. Add forward, KV cache and
+gradient cases under `tests/attention/`. The target runs F32 and supported F16 cases in one
+process. Pass the dtype explicitly when creating float tensors, using `float_options::<FloatElem>()`
+on the default device or `(&device, FloatElem::dtype())` on a specific device. Backward tests use
+`autodiff_device()` to run with and without gradient checkpointing.
+
 Run the relevant shared suites using the backend aliases defined in
 [`crates/burn-backend-tests/.cargo/config.toml`](https://github.com/tracel-ai/burn/blob/main/crates/burn-backend-tests/.cargo/config.toml).
 Start from the repository root and change into the crate directory so Cargo discovers its aliases:
@@ -16,6 +22,7 @@ Start from the repository root and change into the crate directory so Cargo disc
 cd crates/burn-backend-tests
 cargo test-flex --test tensor
 cargo test-flex --test autodiff
+cargo test-flex --test attention
 ```
 
 These aliases run in release mode and select the backend features explicitly. Omit `--test` to run
@@ -82,8 +89,21 @@ signal suites alongside the `burn-core` and `burn-vision` unit tests in both fus
 The fused build also runs the `burn-nn`, `burn-optim`, and runtime unit tests (`burn-cuda` for CUDA,
 `burn-wgpu` for the others). Only `wgpu` runs CPU/WGSL boolean transfers.
 By default the fused group runs first, followed by the unfused group. Use `--fusion true` or
-`--fusion false` to run one group. Metal uses these flags to split the nightly across two jobs
-and keeps Cargo's default target selection for integration tests and doctests.
+`--fusion false` to run one group.
+
+Use `--suite` to run a single backend integration target. The Vulkan workflow runs attention in
+a separate job for each fusion mode and the remaining targets in one job covering both modes.
+Run the same groups from the repository root with autotune races disabled as in CI.
+
+```sh
+export CUBECL_AUTOTUNE_RACE=0
+cargo xtask test --release --ci gpu --backend vulkan --suite attention --fusion true
+cargo xtask test --release --ci gpu --backend vulkan --suite attention --fusion false
+cargo xtask test --release --ci gpu --backend vulkan --exclude-suite attention
+```
+
+Metal runs each fusion mode in its own job. Its default Cargo target selection includes
+additional integration tests and doctests, so `--exclude-suite` is unavailable for `wgpu-msl`.
 
 The `ci:test-gpu` label requests the CUDA, Vulkan, and WGPU suites on a PR. For these three
 backends, both nightly and PR runs set
@@ -94,8 +114,8 @@ Keep CubeCL and CubeK features aligned across the two builds so Cargo can reuse 
 The fused build includes `burn-cubecl` unit tests. The other includes `burn-cubecl-fusion` unit
 tests, which enable the same CubeCL test runtime while leaving backend fusion off.
 
-Scheduled GPU and Metal jobs share a fresh CubeCL environment across binaries for each run attempt,
-backend, and fusion mode. This reuses matching autotune results, throughput measurements, and CUDA
+Within each scheduled GPU or Metal job, binaries share a fresh CubeCL environment for each run
+attempt, backend, and fusion mode. This reuses matching autotune results, throughput measurements, and CUDA
 kernel artifacts. The gather tuning and execution mode tests bypass the autotune cache.
 
 To reproduce a nightly CUDA run locally, use a fresh environment prefix.
@@ -111,7 +131,7 @@ can be uploaded. The coverage upload job combines the three reports.
 
 ## Autodiff
 
-Shared backward tests live in
+Shared backward tests for operations other than attention live in
 [`crates/burn-backend-tests/tests/autodiff`](https://github.com/tracel-ai/burn/tree/main/crates/burn-backend-tests/tests/autodiff)
 and are registered through `tests/common/autodiff.rs`. Graph engine unit tests also live in
 `burn-autodiff`. For operations with multiple differentiable inputs, verify every input gradient.
@@ -146,9 +166,9 @@ matching semantics and dtypes, and compare with an appropriate tolerance as desc
 
 ## Precision
 
-Shared suites define `FloatElem` and `IntElem` aliases for each test executable and configure the
-device defaults before creating tensors. They are not associated types of a `TestBackend`. Use the
-aliases in expected data and use `.elem()` when a literal needs conversion.
+The tensor and autodiff suites define `FloatElem` and `IntElem` aliases for each test executable
+and configure the device defaults before creating tensors. Use the aliases in expected data and
+use `.elem()` when a literal needs conversion.
 
 For approximate floating-point comparisons, follow nearby tests:
 

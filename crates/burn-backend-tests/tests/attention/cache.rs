@@ -1,4 +1,6 @@
-use super::*;
+use super::FloatElem;
+use crate::backend::*;
+use crate::float_options;
 use burn_tensor::Distribution;
 use burn_tensor::TensorData;
 use burn_tensor::Tolerance;
@@ -30,7 +32,7 @@ impl CacheCall {
             TestTensor::<4>::random(
                 [batch, heads, seq, Self::HEAD_DIM],
                 Distribution::Uniform(-1., 1.),
-                &Default::default(),
+                float_options::<FloatElem>(),
             )
         };
         Self {

@@ -7,7 +7,6 @@ mod adaptive_avgpool2d;
 mod adaptive_avgpool3d;
 mod add;
 mod aggregation;
-mod attention;
 mod avgpool1d;
 mod avgpool2d;
 mod avgpool3d;

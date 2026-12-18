@@ -21,6 +21,12 @@ pub struct BurnTestCmdArgs {
     /// Run only the fused (true) or unfused (false) GPU group. Defaults to both.
     #[arg(long, requires = "backend")]
     fusion: Option<bool>,
+    /// Run only the named backend integration test target.
+    #[arg(long, requires = "backend", conflicts_with = "exclude_suite")]
+    suite: Option<String>,
+    /// Omit a backend integration test target handled by a separate GPU job.
+    #[arg(long, requires = "backend")]
+    exclude_suite: Option<String>,
     /// Finish independent GPU test suites before reporting failures.
     #[arg(long, conflicts_with = "miri")]
     pub keep_going: bool,
@@ -215,6 +221,38 @@ impl BackendTests {
             .collect()
     }
 
+    fn gpu_targets<'a>(
+        &self,
+        metadata: &'a cargo_metadata::Metadata,
+        args: &BurnTestCmdArgs,
+    ) -> anyhow::Result<Vec<&'a str>> {
+        let mut suites = self.integration_tests(metadata);
+        if let Some(name) = args.suite.as_deref() {
+            let suite = suites
+                .get(name)
+                .with_context(|| format!("Unknown backend suite: {name}"))?;
+            return Ok(vec!["--test", *suite]);
+        }
+
+        // Metal also covers core and vision integration tests and doctests,
+        // which require Cargo's default target selection.
+        if args.backend == Some(GpuBackend::WgpuMsl) {
+            anyhow::ensure!(
+                args.exclude_suite.is_none(),
+                "--exclude-suite would omit Metal doctests"
+            );
+            return Ok(Vec::new());
+        }
+        if let Some(name) = args.exclude_suite.as_deref() {
+            anyhow::ensure!(suites.remove(name), "Unknown backend suite: {name}");
+        }
+        let mut targets = vec!["--lib", "--bins", "--examples"];
+        for suite in suites {
+            targets.extend(["--test", suite]);
+        }
+        Ok(targets)
+    }
+
     fn run(
         mut self,
         runner: &mut TestRunner,
@@ -382,15 +420,7 @@ fn handle_gpu_tests(
     let threads = args.threads.map(|n| n.to_string());
     for &fusion in args.fusion_modes() {
         let tests = BackendTests::gpu(backend, fusion, args);
-        let mut targets = Vec::new();
-        // Metal also covers core and vision integration tests and doctests,
-        // which require Cargo's default target selection.
-        if backend != GpuBackend::WgpuMsl {
-            targets.extend(["--lib", "--bins", "--examples"]);
-            for target in tests.integration_tests(&metadata) {
-                targets.extend(["--test", target]);
-            }
-        }
+        let mut targets = tests.gpu_targets(&metadata, args)?;
         if let Some(jobs) = &jobs {
             targets.extend(["--jobs", jobs]);
         }
@@ -428,23 +458,13 @@ fn run_macos_standard_tests(release: bool) -> anyhow::Result<()> {
         run_process("cargo", &args, None, None, description)
     };
 
-    // The full attention and KV-cache suites run nightly.
+    // The separate attention target runs nightly.
     run_tests(
-        &[
-            "--test",
-            "tensor",
-            "--test",
-            "tensor_f16",
-            "--",
-            "--skip",
-            "::module::attention::",
-            "--skip",
-            "::module::attention_cache::",
-        ],
+        &["--test", "tensor", "--test", "tensor_f16"],
         "Metal tensor tests",
     )?;
 
-    // Attention and convolution backward account for most slow autodiff cases.
+    // Convolution backward accounts for most remaining slow autodiff cases.
     run_tests(
         &[
             "--test",
@@ -452,8 +472,6 @@ fn run_macos_standard_tests(release: bool) -> anyhow::Result<()> {
             "--test",
             "autodiff_f16",
             "--",
-            "--skip",
-            "::attention::",
             "--skip",
             "::conv1d::",
             "--skip",
@@ -813,6 +831,26 @@ mod tests {
             let args = gpu_args(&["--backend", "wgpu-msl", "--fusion", flag]);
             assert_eq!(args.fusion_modes(), &[expected]);
         }
+    }
+
+    #[test]
+    fn separate_attention_job_partitions_the_vulkan_targets() {
+        let metadata = cargo_metadata::MetadataCommand::new()
+            .no_deps()
+            .exec()
+            .unwrap();
+        let targets = |flags: &[&str]| {
+            let args = gpu_args(&[&["--backend", "vulkan"][..], flags].concat());
+            BackendTests::gpu(GpuBackend::Vulkan, true, &args).gpu_targets(&metadata, &args)
+        };
+        let mut all = targets(&[]).unwrap();
+        let attention = targets(&["--suite", "attention"]).unwrap();
+        assert_eq!(attention, ["--test", "attention"]);
+        let start = all.windows(2).position(|pair| pair == attention).unwrap();
+        all.drain(start..start + 2);
+        assert_eq!(targets(&["--exclude-suite", "attention"]).unwrap(), all);
+        assert!(targets(&["--exclude-suite", "unknown"]).is_err());
+        assert!(targets(&["--suite", "unknown"]).is_err());
     }
 
     #[test]

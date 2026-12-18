@@ -90,17 +90,28 @@ jobs:
         run: echo
 
   linux-std-gpu-tests:
-    name: linux-std-${{ matrix.backend }}-tests
+    name: linux-std-${{ matrix.backend }}${{ matrix.suffix }}-tests
     strategy:
       fail-fast: false
       matrix:
-        backend: [cuda, vulkan, wgpu]
+        # Vulkan F16 attention can take most of a job's two-hour budget across both modes.
+        include:
+          - backend: cuda
+          - backend: wgpu
+          - backend: vulkan
+            args: --exclude-suite attention
+          - backend: vulkan
+            suffix: -attention-fusion
+            args: --suite attention --fusion true
+          - backend: vulkan
+            suffix: -attention-no-fusion
+            args: --suite attention --fusion false
     needs: [prepare-checks]
     timeout-minutes: 120
     # '@id:' label must be unique within this workflow
     runs-on:
       [
-        "@id:burn-${{ matrix.backend }}-job-${{github.run_id}}-${{github.run_attempt}}",
+        "@id:burn-${{ matrix.backend }}${{ matrix.suffix }}-job-${{github.run_id}}-${{github.run_attempt}}",
         "@max-lifetime-secs:10800",
         "@pr_number:${{ inputs.pr_number }}",
         "@organization:tracel-ai",
@@ -133,4 +144,4 @@ jobs:
       - name: Tests (burn-${{ matrix.backend }})
         run: >-
           cargo xtask test ${{ env.TEST_RELEASE_FLAG }} --ci gpu --backend ${{ matrix.backend }}
-          ${{ env.TEST_KEEP_GOING_FLAG }}
+          ${{ matrix.args }} ${{ env.TEST_KEEP_GOING_FLAG }}

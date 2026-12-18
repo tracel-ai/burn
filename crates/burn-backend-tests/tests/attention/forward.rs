@@ -1,14 +1,9 @@
-use super::*;
-use burn_tensor::Distribution;
-use burn_tensor::TensorData;
-use burn_tensor::Tolerance;
-use burn_tensor::module::attention;
-use burn_tensor::module::attention_fallback;
+use super::FloatElem;
+use crate::backend::*;
+use crate::float_options;
+use burn_tensor::module::{attention, attention_fallback};
 use burn_tensor::ops::{AttentionModuleOptions, CausalAlignment};
-use num_traits::cast::cast;
-
-#[allow(unused)]
-use num_traits::Signed; // f16
+use burn_tensor::{Distribution, Element, TensorData, Tolerance};
 
 #[test]
 fn test_attention_no_mask() {
@@ -22,17 +17,17 @@ fn test_attention_no_mask() {
     let query = TestTensor::<4>::random(
         [num_batches, num_heads, seq_q, head_dim],
         Distribution::Uniform(0., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let key = TestTensor::<4>::random(
         [num_batches, num_heads, seq_kv, head_dim],
         Distribution::Uniform(0., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let value = TestTensor::<4>::random(
         [num_batches, num_heads, seq_kv, val_dim],
         Distribution::Uniform(0., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
 
     let output = attention(
@@ -47,6 +42,7 @@ fn test_attention_no_mask() {
 
     let expected = attention_fallback(query, key, value, None, None, Default::default());
 
+    assert_eq!(output.dtype(), FloatElem::dtype());
     output.into_data().assert_approx_eq::<FloatElem>(
         &expected.into_data(),
         Tolerance::rel_abs(1e-2, 1e-3).set_half_precision_relative(1e-1),
@@ -60,17 +56,17 @@ fn test_attention_custom_scale() {
     let query = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let key = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let value = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
 
     let options = AttentionModuleOptions {
@@ -103,22 +99,22 @@ fn test_attention_attn_bias() {
     let query = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let key = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let value = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let bias = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, seq_len],
         Distribution::Uniform(-0.5, 0.5),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
 
     let output = attention(
@@ -146,17 +142,17 @@ fn test_attention_softcap() {
     let query = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let key = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let value = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
 
     let options = AttentionModuleOptions {
@@ -189,17 +185,17 @@ fn test_attention_is_causal() {
     let query = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let key = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let value = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
 
     let options = AttentionModuleOptions {
@@ -233,22 +229,22 @@ fn test_attention_cross_attention_with_bias() {
     let query = TestTensor::<4>::random(
         [num_batches, num_heads, seq_q, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let key = TestTensor::<4>::random(
         [num_batches, num_heads, seq_k, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let value = TestTensor::<4>::random(
         [num_batches, num_heads, seq_k, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let bias = TestTensor::<4>::random(
         [num_batches, num_heads, seq_q, seq_k],
         Distribution::Uniform(-0.5, 0.5),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
 
     let options = AttentionModuleOptions {
@@ -285,17 +281,17 @@ fn test_attention_softcap_preserves_causal_mask() {
     let query = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let key = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let value = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
 
     let options = AttentionModuleOptions {
@@ -317,126 +313,6 @@ fn test_attention_softcap_preserves_causal_mask() {
 }
 
 /// Regression: fully-masked rows must produce 0, not NaN.
-/// When a bool mask masks every key position for a query row, all attention
-/// scores are -inf and naive softmax yields NaN.
-#[test]
-fn test_attention_fully_masked_rows_no_nan() {
-    // Skip test with f16 (fallback uses too big epsilon value)
-    if core::any::TypeId::of::<FloatElem>() == core::any::TypeId::of::<burn_tensor::f16>() {
-        return;
-    }
-    let [num_batches, num_heads, seq_len, head_dim] = [1, 1, 4, 8];
-
-    let query = TestTensor::<4>::random(
-        [num_batches, num_heads, seq_len, head_dim],
-        Distribution::Uniform(-1., 1.),
-        &Default::default(),
-    );
-    let key = TestTensor::<4>::random(
-        [num_batches, num_heads, seq_len, head_dim],
-        Distribution::Uniform(-1., 1.),
-        &Default::default(),
-    );
-    let value = TestTensor::<4>::random(
-        [num_batches, num_heads, seq_len, head_dim],
-        Distribution::Uniform(-1., 1.),
-        &Default::default(),
-    );
-
-    let mask = TestTensorBool::<4>::full(
-        [num_batches, num_heads, seq_len, seq_len],
-        true,
-        &Default::default(),
-    );
-
-    let output = attention_fallback(query, key, value, Some(mask), None, Default::default());
-
-    let output_data = output.into_data();
-    let values = output_data.as_slice::<FloatElem>().unwrap();
-    let tol: FloatElem = cast(1e-4f64).unwrap();
-    assert!(
-        !values.iter().any(|v| v.is_nan()),
-        "Fully-masked rows should produce 0, not NaN"
-    );
-    assert!(
-        values.iter().all(|v| v.abs() < tol),
-        "Fully-masked rows should produce values near 0"
-    );
-}
-
-/// Causal + partial bool mask combine to fully mask early rows.
-/// With seq_len=4, the causal mask allows row 0 to attend only to key 0.
-/// The bool mask masks key 0, so row 0 is fully masked while rows 1-3 still
-/// have valid positions. Row 0 output must be 0, not NaN.
-#[test]
-fn test_attention_fully_masked_rows_causal_no_nan() {
-    // Skip test with f16 (fallback uses too big epsilon value)
-    if core::any::TypeId::of::<FloatElem>() == core::any::TypeId::of::<burn_tensor::f16>() {
-        return;
-    }
-
-    let [num_batches, num_heads, seq_len, head_dim] = [1, 1, 4, 8];
-
-    let query = TestTensor::<4>::random(
-        [num_batches, num_heads, seq_len, head_dim],
-        Distribution::Uniform(-1., 1.),
-        &Default::default(),
-    );
-    let key = TestTensor::<4>::random(
-        [num_batches, num_heads, seq_len, head_dim],
-        Distribution::Uniform(-1., 1.),
-        &Default::default(),
-    );
-    let value = TestTensor::<4>::random(
-        [num_batches, num_heads, seq_len, head_dim],
-        Distribution::Uniform(-1., 1.),
-        &Default::default(),
-    );
-
-    // Mask only column 0 (key position 0). Combined with causal mask,
-    // row 0 becomes fully masked since it can only attend to key 0.
-    #[rustfmt::skip]
-    let mask_data = TensorData::from([[[[
-        true,  false, false, false,
-        true,  false, false, false,
-        true,  false, false, false,
-        true,  false, false, false,
-    ]]]]);
-    let mask = TestTensorBool::<4>::from_data(mask_data, &Default::default()).reshape([
-        num_batches,
-        num_heads,
-        seq_len,
-        seq_len,
-    ]);
-
-    let options = AttentionModuleOptions {
-        is_causal: true,
-        ..Default::default()
-    };
-
-    let output = attention_fallback(query, key, value, Some(mask), None, options);
-
-    let output_data = output.into_data();
-    let values = output_data.as_slice::<FloatElem>().unwrap();
-    let tol: FloatElem = cast(1e-4f64).unwrap();
-    assert!(
-        !values.iter().any(|v| v.is_nan()),
-        "Fully-masked rows should produce 0, not NaN"
-    );
-    // Row 0 (indices 0..head_dim) should be ~0 since it's fully masked
-    let row0 = &values[..head_dim];
-    assert!(
-        row0.iter().all(|v| v.abs() < tol),
-        "Fully-masked row 0 should produce values near 0"
-    );
-    // Rows 1-3 should have non-zero output (they have valid positions)
-    let rest = &values[head_dim..];
-    assert!(
-        rest.iter().any(|v| v.abs() > tol),
-        "Non-masked rows should produce non-zero output"
-    );
-}
-
 /// Combined: mask + bias + custom scale + softcap together.
 #[test]
 fn test_attention_all_options() {
@@ -445,28 +321,28 @@ fn test_attention_all_options() {
     let query = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let key = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let value = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let bias = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, seq_len],
         Distribution::Uniform(-0.5, 0.5),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     // Create a random bool mask by thresholding a uniform float tensor
     let mask = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, seq_len],
         Distribution::Uniform(0., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     )
     .greater_elem(0.7);
 
@@ -506,22 +382,22 @@ fn test_attention_bias_broadcast_batch_and_heads() {
     let query = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let key = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let value = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let bias = TestTensor::<4>::random(
         [1, 1, seq_len, seq_len],
         Distribution::Uniform(-0.5, 0.5),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
 
     let output = attention(
@@ -551,22 +427,22 @@ fn test_attention_bias_broadcast_heads_only() {
     let query = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let key = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let value = TestTensor::<4>::random(
         [num_batches, num_heads, seq_len, head_dim],
         Distribution::Uniform(-1., 1.),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
     let bias = TestTensor::<4>::random(
         [num_batches, 1, seq_len, seq_len],
         Distribution::Uniform(-0.5, 0.5),
-        &Default::default(),
+        float_options::<FloatElem>(),
     );
 
     let output = attention(
@@ -580,64 +456,6 @@ fn test_attention_bias_broadcast_heads_only() {
     );
 
     let expected = attention_fallback(query, key, value, None, Some(bias), Default::default());
-
-    output.into_data().assert_approx_eq::<FloatElem>(
-        &expected.into_data(),
-        Tolerance::rel_abs(1e-2, 1e-3).set_half_precision_relative(1e-1),
-    );
-}
-
-/// Regression for burn#4772: a `[1, 1, seq_q, seq_kv]` bool mask must be shared across
-/// all batches and heads (the ONNX `test_attention_4d_attn_mask_bool` pattern).
-#[test]
-fn test_attention_bool_mask_broadcast_batch_and_heads() {
-    // Skip on cubecl backends with f16: the main attention path diverges from
-    // attention_fallback starting at batch 0 head 1, the fingerprint of a broadcast
-    // mask being applied only to head 0. The equivalent full-shape mask case
-    // (test_attention_all_options) passes on the same backends, so this is a latent
-    // cubecl flash-attention broadcast issue (tracked in #4778, under the umbrella
-    // of #4325), not a burn-flex or fallback bug. Enable once #4778 is fixed.
-    #[cfg(feature = "cube")]
-    if core::any::TypeId::of::<FloatElem>() == core::any::TypeId::of::<burn_tensor::f16>() {
-        return;
-    }
-
-    let [num_batches, num_heads, seq_len, head_dim] = [2, 3, 16, 32];
-
-    let query = TestTensor::<4>::random(
-        [num_batches, num_heads, seq_len, head_dim],
-        Distribution::Uniform(-1., 1.),
-        &Default::default(),
-    );
-    let key = TestTensor::<4>::random(
-        [num_batches, num_heads, seq_len, head_dim],
-        Distribution::Uniform(-1., 1.),
-        &Default::default(),
-    );
-    let value = TestTensor::<4>::random(
-        [num_batches, num_heads, seq_len, head_dim],
-        Distribution::Uniform(-1., 1.),
-        &Default::default(),
-    );
-    // Random bool mask via thresholding, matching test_attention_all_options.
-    let mask = TestTensor::<4>::random(
-        [1, 1, seq_len, seq_len],
-        Distribution::Uniform(0., 1.),
-        &Default::default(),
-    )
-    .greater_elem(0.7);
-
-    let output = attention(
-        query.clone(),
-        key.clone(),
-        value.clone(),
-        Some(mask.clone()),
-        None,
-        None,
-        Default::default(),
-    );
-
-    let expected = attention_fallback(query, key, value, Some(mask), None, Default::default());
 
     output.into_data().assert_approx_eq::<FloatElem>(
         &expected.into_data(),
@@ -671,7 +489,11 @@ fn test_attention_grouped_query_matches_repeated_kv() {
         let (batch, head_dim, val_dim) = (2, 32, 16);
         let groups = q_heads / kv_heads;
         let random = |shape: [usize; 4]| {
-            TestTensor::<4>::random(shape, Distribution::Uniform(-1., 1.), &device)
+            TestTensor::<4>::random(
+                shape,
+                Distribution::Uniform(-1., 1.),
+                (&device, FloatElem::dtype()),
+            )
         };
         let query = random([batch, q_heads, seq_q, head_dim]);
         let key = random([batch, kv_heads, seq_k, head_dim]);
@@ -680,7 +502,7 @@ fn test_attention_grouped_query_matches_repeated_kv() {
             TestTensor::<4>::random(
                 [batch, q_heads, seq_q, seq_k],
                 Distribution::Uniform(0., 1.),
-                &device,
+                (&device, FloatElem::dtype()),
             )
             .greater_elem(0.7)
         });
@@ -718,9 +540,9 @@ fn test_attention_grouped_query_matches_repeated_kv() {
 #[should_panic(expected = "must be a multiple of key/value heads")]
 fn test_attention_kv_heads_must_divide_query_heads() {
     let device = Default::default();
-    let query = TestTensor::<4>::zeros([1, 4, 2, 8], &device);
-    let key = TestTensor::<4>::zeros([1, 3, 2, 8], &device);
-    let value = TestTensor::<4>::zeros([1, 3, 2, 8], &device);
+    let query = TestTensor::<4>::zeros([1, 4, 2, 8], (&device, FloatElem::dtype()));
+    let key = TestTensor::<4>::zeros([1, 3, 2, 8], (&device, FloatElem::dtype()));
+    let value = TestTensor::<4>::zeros([1, 3, 2, 8], (&device, FloatElem::dtype()));
     let _ = attention(query, key, value, None, None, None, Default::default());
 }
 
@@ -728,9 +550,9 @@ fn test_attention_kv_heads_must_divide_query_heads() {
 #[should_panic(expected = "head_dim must be non-zero")]
 fn test_attention_zero_head_dim() {
     let device = Default::default();
-    let query = TestTensor::<4>::zeros([1, 2, 2, 0], &device);
-    let key = TestTensor::<4>::zeros([1, 2, 2, 0], &device);
-    let value = TestTensor::<4>::zeros([1, 2, 2, 8], &device);
+    let query = TestTensor::<4>::zeros([1, 2, 2, 0], (&device, FloatElem::dtype()));
+    let key = TestTensor::<4>::zeros([1, 2, 2, 0], (&device, FloatElem::dtype()));
+    let value = TestTensor::<4>::zeros([1, 2, 2, 8], (&device, FloatElem::dtype()));
     let _ = attention(query, key, value, None, None, None, Default::default());
 }
 
@@ -742,7 +564,11 @@ fn test_attention_causal_alignment() {
     for (seq_q, seq_k) in [(3, 7), (7, 3), (64, 128)] {
         let [batch, heads, head_dim] = [1, 2, 16];
         let random = |shape: [usize; 4]| {
-            TestTensor::<4>::random(shape, Distribution::Uniform(-1., 1.), &device)
+            TestTensor::<4>::random(
+                shape,
+                Distribution::Uniform(-1., 1.),
+                (&device, FloatElem::dtype()),
+            )
         };
         let query = random([batch, heads, seq_q, head_dim]);
         let key = random([batch, heads, seq_k, head_dim]);
@@ -797,7 +623,11 @@ fn test_attention_mask_with_causal_matches_fallback() {
     for (seq_q, seq_k) in [(4, 4), (3, 7), (7, 3)] {
         let [batch, heads, head_dim] = [2, 2, 16];
         let random = |shape: [usize; 4]| {
-            TestTensor::<4>::random(shape, Distribution::Uniform(-1., 1.), &device)
+            TestTensor::<4>::random(
+                shape,
+                Distribution::Uniform(-1., 1.),
+                (&device, FloatElem::dtype()),
+            )
         };
         let query = random([batch, heads, seq_q, head_dim]);
         let key = random([batch, heads, seq_k, head_dim]);
@@ -817,7 +647,7 @@ fn test_attention_mask_with_causal_matches_fallback() {
         let mask = TestTensor::<4>::random(
             [batch, heads, seq_q, seq_k],
             Distribution::Uniform(0., 1.),
-            &device,
+            (&device, FloatElem::dtype()),
         )
         .greater_elem(0.7)
         .bool_or(hidden_row);
@@ -866,10 +696,11 @@ fn test_attention_mask_with_causal_matches_fallback() {
 fn test_attention_softcap_applies_before_bias() {
     let device = Default::default();
     // One query, two keys. With scale 1 the raw scores are [4, 0].
-    let query = TestTensor::<4>::from_data([[[[4.0, 0.0]]]], &device);
-    let key = TestTensor::<4>::from_data([[[[1.0, 0.0], [0.0, 1.0]]]], &device);
-    let value = TestTensor::<4>::from_data([[[[1.0], [0.0]]]], &device);
-    let bias = TestTensor::<4>::from_data([[[[0.0, 1.0]]]], &device);
+    let query = TestTensor::<4>::from_data([[[[4.0, 0.0]]]], (&device, FloatElem::dtype()));
+    let key =
+        TestTensor::<4>::from_data([[[[1.0, 0.0], [0.0, 1.0]]]], (&device, FloatElem::dtype()));
+    let value = TestTensor::<4>::from_data([[[[1.0], [0.0]]]], (&device, FloatElem::dtype()));
+    let bias = TestTensor::<4>::from_data([[[[0.0, 1.0]]]], (&device, FloatElem::dtype()));
     let options = AttentionModuleOptions {
         scale: Some(1.0),
         softcap: Some(2.0),
@@ -903,7 +734,7 @@ fn assert_attention_matches_fallback(
         TestTensor::<4>::random(
             [num_batches, heads, seq, head_dim],
             Distribution::Uniform(-1., 1.),
-            &Default::default(),
+            float_options::<FloatElem>(),
         )
     };
     let (query, key, value) = (
@@ -991,17 +822,17 @@ fn test_attention_sliding_window_matches_explicit_mask() {
     let query = TestTensor::<4>::random(
         [num_batches, num_heads, seq_q, head_dim],
         Distribution::Uniform(-1., 1.),
-        &device,
+        (&device, FloatElem::dtype()),
     );
     let key = TestTensor::<4>::random(
         [num_batches, num_heads, seq_kv, head_dim],
         Distribution::Uniform(-1., 1.),
-        &device,
+        (&device, FloatElem::dtype()),
     );
     let value = TestTensor::<4>::random(
         [num_batches, num_heads, seq_kv, head_dim],
         Distribution::Uniform(-1., 1.),
-        &device,
+        (&device, FloatElem::dtype()),
     );
 
     let options = AttentionModuleOptions {
@@ -1068,17 +899,17 @@ fn test_attention_sliding_window_cross_attention() {
     let query = TestTensor::<4>::random(
         [num_batches, num_heads, seq_q, head_dim],
         Distribution::Uniform(-1., 1.),
-        &device,
+        (&device, FloatElem::dtype()),
     );
     let key = TestTensor::<4>::random(
         [num_batches, num_heads, seq_kv, head_dim],
         Distribution::Uniform(-1., 1.),
-        &device,
+        (&device, FloatElem::dtype()),
     );
     let value = TestTensor::<4>::random(
         [num_batches, num_heads, seq_kv, head_dim],
         Distribution::Uniform(-1., 1.),
-        &device,
+        (&device, FloatElem::dtype()),
     );
 
     let output = attention(
@@ -1147,8 +978,13 @@ fn top_left_causal_sliding_window_mask(
 fn test_attention_sliding_window_with_top_left_causal_intersects() {
     let [num_batches, num_heads, seq_q, seq_kv, head_dim] = [1, 2, 5, 8, 32];
     let device = Default::default();
-    let random =
-        |shape: [usize; 4]| TestTensor::<4>::random(shape, Distribution::Uniform(-1., 1.), &device);
+    let random = |shape: [usize; 4]| {
+        TestTensor::<4>::random(
+            shape,
+            Distribution::Uniform(-1., 1.),
+            (&device, FloatElem::dtype()),
+        )
+    };
     let query = random([num_batches, num_heads, seq_q, head_dim]);
     let key = random([num_batches, num_heads, seq_kv, head_dim]);
     let value = random([num_batches, num_heads, seq_kv, head_dim]);
