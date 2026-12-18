@@ -85,6 +85,52 @@ fn should_diff_powf() {
 }
 
 #[test]
+fn should_diff_powf_zero_base() {
+    let device = AutodiffDevice::new();
+    let tensor_1 = TestTensor::<1>::from_data([0.0, 0.0, 0.0, 2.0], &device).require_grad();
+    let tensor_2 = TestTensor::from_data([0.0, 1.5, 2.0, 3.0], &device).require_grad();
+
+    let tensor_3 = tensor_1.clone().powf(tensor_2.clone());
+    let grads = tensor_3.sum().backward();
+
+    let grad_1 = tensor_1.grad(&grads).unwrap();
+    let grad_2 = tensor_2.grad(&grads).unwrap();
+
+    // PyTorch reference: a zero exponent has a zero base gradient, and a zero base with a
+    // non-negative exponent has a zero exponent gradient, instead of 0 * inf and 1 * ln(0).
+    grad_1.into_data().assert_approx_eq::<FloatElem>(
+        &TensorData::from([0.0, 0.0, 0.0, 12.0]),
+        Tolerance::default(),
+    );
+    grad_2.into_data().assert_approx_eq::<FloatElem>(
+        &TensorData::from([0.0, 0.0, 0.0, 5.545177]),
+        Tolerance::default(),
+    );
+}
+
+#[test]
+fn should_diff_powf_zero_base_broadcast() {
+    let device = AutodiffDevice::new();
+    let tensor_1 = TestTensor::<2>::from_data([[0.0, 3.0]], &device).require_grad();
+    let tensor_2 = TestTensor::from_data([[0.0, 2.0], [1.0, 0.0]], &device).require_grad();
+
+    let tensor_3 = tensor_1.clone().powf(tensor_2.clone());
+    let grads = tensor_3.sum().backward();
+
+    let grad_1 = tensor_1.grad(&grads).unwrap();
+    let grad_2 = tensor_2.grad(&grads).unwrap();
+
+    // PyTorch reference.
+    grad_1
+        .into_data()
+        .assert_approx_eq::<FloatElem>(&TensorData::from([[1.0, 6.0]]), Tolerance::default());
+    grad_2.into_data().assert_approx_eq::<FloatElem>(
+        &TensorData::from([[0.0, 9.887511], [0.0, 1.098612]]),
+        Tolerance::default(),
+    );
+}
+
+#[test]
 fn should_diff_powf_scalar_zero_exponent() {
     let device = AutodiffDevice::new();
     let tensor_1 = TestTensor::<1>::from_data([2.0, -3.0, 0.0], &device).require_grad();
