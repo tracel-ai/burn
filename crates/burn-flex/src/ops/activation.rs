@@ -210,6 +210,10 @@ impl ActivationOps<Flex> for Flex {
     fn softmax(tensor: FloatTensor<Flex>, dim: usize) -> FloatTensor<Flex> {
         softmax(tensor, dim)
     }
+
+    fn log_softmax(tensor: FloatTensor<Flex>, dim: usize) -> FloatTensor<Flex> {
+        log_softmax(tensor, dim)
+    }
 }
 
 #[inline]
@@ -233,20 +237,23 @@ fn sigmoid_f64(x: f64) -> f64 {
 }
 
 // ============================================================================
-// Fused softmax
+// Fused softmax and log_softmax
 // ============================================================================
 //
-// Backs the `ActivationOps::softmax` hook, replacing the default 5-op
-// decomposition (`max_dim`/`sub`/`exp`/`sum_dim`/`div`).
+// Back the `ActivationOps::softmax` and `ActivationOps::log_softmax` hooks,
+// replacing the default multi-op decompositions. Both use the argmax-excluding
+// formulation so small probabilities are accumulated before adding `1.0` and
+// `log_softmax` uses `ln_1p(sum_others)` without collapsing high-confidence
+// log-probabilities to `0.0`.
 
 /// Fused softmax along `dim`.
 ///
-/// Three-pass row-wise algorithm (max, exp+sum, normalize) keeping each row
-/// cache-hot. Rows are processed in parallel via rayon. For axes other than
-/// the last, the tensor is permuted to put `dim` last, the fused kernel runs,
-/// and the result is permuted back (both permutes are metadata-only; the
-/// fused kernel's internal `to_contiguous` materializes the permuted layout
-/// once).
+/// Three-pass row-wise algorithm (max+argmax, exp+sum_others, normalize)
+/// keeping each row cache-hot. Rows are processed in parallel via rayon. For
+/// axes other than the last, the tensor is permuted to put `dim` last, the
+/// fused kernel runs, and the result is permuted back (both permutes are
+/// metadata-only; the fused kernel's internal `to_contiguous` materializes
+/// the permuted layout once).
 ///
 /// # Panics
 ///
@@ -270,6 +277,33 @@ pub fn softmax(tensor: FloatTensor<Flex>, dim: usize) -> FloatTensor<Flex> {
     softmax_last(tensor)
 }
 
+/// Fused log-softmax along `dim`.
+///
+/// Three-pass row-wise algorithm (max+argmax, shifted+exp_others sum,
+/// subtract `ln_1p(sum_others)`) keeping each row cache-hot.
+///
+/// # Panics
+///
+/// * If `dim` is out of range for `input`.
+/// * If `input`'s dtype is not one of `f32`/`f64`/`f16`/`bf16`.
+pub fn log_softmax(tensor: FloatTensor<Flex>, dim: usize) -> FloatTensor<Flex> {
+    let rank = tensor.shape().num_dims();
+    assert!(
+        dim < rank,
+        "log_softmax dim {} out of range for rank {}",
+        dim,
+        rank
+    );
+
+    if dim != rank - 1 {
+        let swapped = Flex::float_swap_dims(tensor, dim, rank - 1);
+        let normed = log_softmax_last(swapped);
+        return Flex::float_swap_dims(normed, dim, rank - 1);
+    }
+
+    log_softmax_last(tensor)
+}
+
 fn softmax_last(tensor: FloatTensor<Flex>) -> FloatTensor<Flex> {
     let tensor = tensor.to_contiguous();
     match tensor.dtype() {
@@ -281,14 +315,25 @@ fn softmax_last(tensor: FloatTensor<Flex>) -> FloatTensor<Flex> {
     }
 }
 
+fn log_softmax_last(tensor: FloatTensor<Flex>) -> FloatTensor<Flex> {
+    let tensor = tensor.to_contiguous();
+    match tensor.dtype() {
+        DType::F32 => log_softmax_last_f32(tensor),
+        DType::F64 => log_softmax_last_f64(tensor),
+        DType::F16 => log_softmax_last_f16(tensor),
+        DType::BF16 => log_softmax_last_bf16(tensor),
+        dtype => panic!("log_softmax: unsupported dtype {:?}", dtype),
+    }
+}
+
 fn softmax_last_f32(tensor: FlexTensor) -> FlexTensor {
     let shape = tensor.layout().shape().clone();
     let last = *shape.last().expect("softmax: empty shape");
-    if last == 0 {
-        return tensor;
-    }
     let input: &[f32] = tensor.storage();
     let n = input.len();
+    if last == 0 || n == 0 {
+        return tensor;
+    }
 
     // Zero-initialize the output. The previous implementation used
     // `Vec::with_capacity` + `spare_capacity_mut` + a raw-pointer cast to
@@ -328,6 +373,40 @@ fn softmax_last_f32(tensor: FlexTensor) -> FlexTensor {
     )
 }
 
+fn log_softmax_last_f32(tensor: FlexTensor) -> FlexTensor {
+    let shape = tensor.layout().shape().clone();
+    let last = *shape.last().expect("log_softmax: empty shape");
+    let input: &[f32] = tensor.storage();
+    let n = input.len();
+    if last == 0 || n == 0 {
+        return tensor;
+    }
+
+    let mut output: Vec<f32> = vec![0.0; n];
+    let out_slice = output.as_mut_slice();
+
+    #[cfg(feature = "rayon")]
+    {
+        use rayon::prelude::*;
+        const ROWS_PER_TASK: usize = 64;
+        let chunk_elems = ROWS_PER_TASK * last;
+        out_slice
+            .par_chunks_mut(chunk_elems)
+            .zip(input.par_chunks(chunk_elems))
+            .for_each(|(o, i)| log_softmax_rows_f32(i, o, last));
+    }
+    #[cfg(not(feature = "rayon"))]
+    {
+        log_softmax_rows_f32(input, out_slice, last);
+    }
+
+    FlexTensor::new(
+        Bytes::from_elems(output),
+        Layout::contiguous(shape),
+        DType::F32,
+    )
+}
+
 /// Row sweep for f32 softmax. With the `simd` feature, delegates to the
 /// `#[macerator::with_simd]` SIMD kernel (one dispatch per chunk of rows,
 /// amortized over all rows in the chunk). Without `simd`, uses a scalar
@@ -352,6 +431,21 @@ fn softmax_rows_f32(input: &[f32], output: &mut [f32], row_len: usize) {
     }
 }
 
+/// Row sweep for f32 log-softmax.
+#[inline]
+fn log_softmax_rows_f32(input: &[f32], output: &mut [f32], row_len: usize) {
+    assert_eq!(input.len(), output.len());
+    assert_eq!(input.len() % row_len, 0);
+    #[cfg(feature = "simd")]
+    log_softmax_rows_f32_simd(input, output, row_len);
+    #[cfg(not(feature = "simd"))]
+    {
+        for (in_row, out_row) in input.chunks(row_len).zip(output.chunks_mut(row_len)) {
+            log_softmax_row_f32_scalar(in_row, out_row);
+        }
+    }
+}
+
 #[cfg(feature = "simd")]
 #[macerator::with_simd]
 fn softmax_rows_f32_simd<S: macerator::Simd>(input: &[f32], output: &mut [f32], row_len: usize) {
@@ -362,45 +456,96 @@ fn softmax_rows_f32_simd<S: macerator::Simd>(input: &[f32], output: &mut [f32], 
     }
 }
 
+#[cfg(feature = "simd")]
+#[macerator::with_simd]
+fn log_softmax_rows_f32_simd<S: macerator::Simd>(
+    input: &[f32],
+    output: &mut [f32],
+    row_len: usize,
+) {
+    debug_assert_eq!(input.len(), output.len());
+    debug_assert_eq!(input.len() % row_len, 0);
+    for (in_row, out_row) in input.chunks(row_len).zip(output.chunks_mut(row_len)) {
+        log_softmax_row_f32_simd::<S>(in_row, out_row);
+    }
+}
+
 /// Scalar fallback row kernel for f32 softmax when the `simd` feature is
-/// disabled. Uses the same 3-pass algorithm as the SIMD path; LLVM
-/// autovectorizes the max-reduce and normalize loops on most targets.
+/// disabled. Excludes one argmax entry from the sum before adding `1.0`.
 #[cfg(not(feature = "simd"))]
 #[inline]
 fn softmax_row_f32_scalar(input: &[f32], output: &mut [f32]) {
-    let mut max_val = f32::NEG_INFINITY;
-    for &x in input {
+    if input.len() == 1 {
+        output[0] = if input[0].is_finite() { 1.0 } else { f32::NAN };
+        return;
+    }
+    let mut max_val = input[0];
+    let mut argmax = 0usize;
+    for (i, &x) in input.iter().enumerate().skip(1) {
         if x > max_val {
             max_val = x;
+            argmax = i;
         }
     }
-    let mut sum = 0.0f32;
+    let mut sum_others = 0.0f32;
     for (i, &x) in input.iter().enumerate() {
-        let e = (x - max_val).exp();
-        output[i] = e;
-        sum += e;
+        if i == argmax {
+            output[i] = 1.0;
+        } else {
+            let e = (x - max_val).exp();
+            output[i] = e;
+            sum_others += e;
+        }
     }
-    let inv = 1.0f32 / sum;
+    let inv = 1.0f32 / (1.0f32 + sum_others);
     for x in output.iter_mut() {
         *x *= inv;
     }
 }
 
-/// Inner row kernel for a single softmax row. `#[inline(always)]` so it
-/// inlines into `softmax_rows_f32_simd`'s loop body for each monomorphized S,
-/// avoiding a per-row call boundary.
+/// Scalar fallback row kernel for f32 log-softmax when the `simd` feature is
+/// disabled.
+#[cfg(not(feature = "simd"))]
+#[inline]
+fn log_softmax_row_f32_scalar(input: &[f32], output: &mut [f32]) {
+    if input.len() == 1 {
+        output[0] = if input[0].is_finite() { 0.0 } else { f32::NAN };
+        return;
+    }
+    let mut max_val = input[0];
+    let mut argmax = 0usize;
+    for (i, &x) in input.iter().enumerate().skip(1) {
+        if x > max_val {
+            max_val = x;
+            argmax = i;
+        }
+    }
+    let mut sum_others = 0.0f32;
+    for (i, &x) in input.iter().enumerate() {
+        if i == argmax {
+            output[i] = 0.0;
+        } else {
+            let s = x - max_val;
+            output[i] = s;
+            sum_others += s.exp();
+        }
+    }
+    let log_z = sum_others.ln_1p();
+    for x in output.iter_mut() {
+        *x -= log_z;
+    }
+}
+
+/// Finds `(max_val, argmax)` for a non-empty f32 row using SIMD max-reduction
+/// and a SIMD chunk scan for the first argmax index.
 #[cfg(feature = "simd")]
 #[inline(always)]
-fn softmax_row_f32_simd<S: macerator::Simd>(input: &[f32], output: &mut [f32]) {
-    use macerator::{Scalar, vload_partial, vload_unaligned, vstore_partial, vstore_unaligned};
-    // The raw loads and stores below index `output` by `input`'s length.
-    debug_assert_eq!(input.len(), output.len());
+fn find_max_and_argmax_f32_simd<S: macerator::Simd>(input: &[f32]) -> (f32, usize) {
+    use macerator::{Scalar, vload_unaligned};
     let lanes = <f32 as Scalar>::lanes::<S>();
     let len = input.len();
     let simd_len = len / lanes * lanes;
 
-    // Pass 1: row max for numerical stability.
-    // SIMD max-reduction across the row, scalar tail.
     let (mut max_val, tail_start) = if simd_len >= lanes {
         let mut max_vec = unsafe { vload_unaligned::<S, _>(input.as_ptr()) };
         let mut j = lanes;
@@ -419,12 +564,87 @@ fn softmax_row_f32_simd<S: macerator::Simd>(input: &[f32], output: &mut [f32]) {
         }
     }
 
-    // Pass 2: compute exp(x - max), store in output, accumulate sum.
-    // The tail runs through the same SIMD exp as a partial vector, so every
-    // element of the row is computed the same way.
+    if max_val.is_nan() {
+        return (max_val, 0);
+    }
+
+    let max_vec = max_val.splat::<S>();
+    let mut j = 0;
+    while j < simd_len {
+        let v = unsafe { vload_unaligned::<S, _>(input.as_ptr().add(j)) };
+        if v.ge(max_vec).any() {
+            for (k, &x) in input[j..j + lanes].iter().enumerate() {
+                if x == max_val {
+                    return (max_val, j + k);
+                }
+            }
+        }
+        j += lanes;
+    }
+    for (k, &x) in input[simd_len..].iter().enumerate() {
+        if x == max_val {
+            return (max_val, simd_len + k);
+        }
+    }
+    (max_val, 0)
+}
+
+/// Inner row kernel for a single softmax row. `#[inline(always)]` so it
+/// inlines into `softmax_rows_f32_simd`'s loop body for each monomorphized S,
+/// avoiding a per-row call boundary.
+#[cfg(feature = "simd")]
+#[inline(always)]
+fn softmax_row_f32_simd<S: macerator::Simd>(input: &[f32], output: &mut [f32]) {
+    use macerator::{Scalar, vload_partial, vload_unaligned, vstore_partial, vstore_unaligned};
+    debug_assert_eq!(input.len(), output.len());
+    let len = input.len();
+    if len == 1 {
+        output[0] = if input[0].is_finite() { 1.0 } else { f32::NAN };
+        return;
+    }
+    let lanes = <f32 as Scalar>::lanes::<S>();
+    let simd_len = len / lanes * lanes;
+
+    // Pass 1: row max and single argmax position.
+    let (max_val, argmax) = find_max_and_argmax_f32_simd::<S>(input);
+
+    // Pass 2: compute exp(x - max), store in output, accumulate sum_others
+    // excluding the single argmax entry so small probabilities are not absorbed
+    // into 1.0 during summation. Split around `argmax_chunk` so both SIMD loops
+    // are branchless.
     let max_vec = max_val.splat::<S>();
     let mut sum_vec = 0.0f32.splat::<S>();
+    let mut sum_others_scalar = 0.0f32;
+    let argmax_chunk = (argmax / lanes) * lanes;
+
+    let phase1_end = argmax_chunk.min(simd_len);
     let mut i = 0;
+    while i < phase1_end {
+        unsafe {
+            let x = vload_unaligned::<S, _>(input.as_ptr().add(i));
+            let e = crate::simd::exp_f32::<S>(x - max_vec);
+            vstore_unaligned::<S, _>(output.as_mut_ptr().add(i), e);
+            sum_vec += e;
+        }
+        i += lanes;
+    }
+    if argmax_chunk < simd_len {
+        unsafe {
+            let x = vload_unaligned::<S, _>(input.as_ptr().add(argmax_chunk));
+            let e = crate::simd::exp_f32::<S>(x - max_vec);
+            vstore_unaligned::<S, _>(output.as_mut_ptr().add(argmax_chunk), e);
+        }
+        output[argmax] = 1.0;
+        for (k, &v) in output[argmax_chunk..argmax_chunk + lanes]
+            .iter()
+            .enumerate()
+        {
+            if argmax_chunk + k != argmax {
+                sum_others_scalar += v;
+            }
+        }
+        i = argmax_chunk + lanes;
+    }
     while i < simd_len {
         unsafe {
             let x = vload_unaligned::<S, _>(input.as_ptr().add(i));
@@ -434,7 +654,6 @@ fn softmax_row_f32_simd<S: macerator::Simd>(input: &[f32], output: &mut [f32]) {
         }
         i += lanes;
     }
-    let mut sum = sum_vec.reduce_add();
     let tail = len - simd_len;
     if tail > 0 {
         // SAFETY: the tail is in bounds of `input` and `output`.
@@ -443,12 +662,19 @@ fn softmax_row_f32_simd<S: macerator::Simd>(input: &[f32], output: &mut [f32]) {
             let e = crate::simd::exp_f32::<S>(x - max_vec);
             vstore_partial::<S, _>(output.as_mut_ptr().add(simd_len), e, tail);
         }
-        sum += output[simd_len..].iter().sum::<f32>();
+        if argmax >= simd_len {
+            output[argmax] = 1.0;
+        }
+        for (k, &v) in output[simd_len..].iter().enumerate() {
+            if simd_len + k != argmax {
+                sum_others_scalar += v;
+            }
+        }
     }
+    let sum_others = sum_vec.reduce_add() + sum_others_scalar;
 
-    // Pass 3: normalize.
-    // SIMD splat + multiply, scalar tail.
-    let inv = 1.0f32 / sum;
+    // Pass 3: normalize by `1 + sum_others`.
+    let inv = 1.0f32 / (1.0f32 + sum_others);
     let inv_vec = inv.splat::<S>();
     let mut i = 0;
     while i < simd_len {
@@ -463,20 +689,108 @@ fn softmax_row_f32_simd<S: macerator::Simd>(input: &[f32], output: &mut [f32]) {
     }
 }
 
-// f64, f16, bf16 softmax share the same row-parallel dispatcher shell and
-// differ only in their row kernel (native f64 vs via-f32 for half
-// precision). Generated via macros to keep the three variants in lockstep.
-// Only f32 has a dedicated SIMD fast path above.
+/// Inner row kernel for a single log-softmax row.
+#[cfg(feature = "simd")]
+#[inline(always)]
+fn log_softmax_row_f32_simd<S: macerator::Simd>(input: &[f32], output: &mut [f32]) {
+    use macerator::{Scalar, vload_unaligned, vstore_unaligned};
+    debug_assert_eq!(input.len(), output.len());
+    let len = input.len();
+    if len == 1 {
+        output[0] = if input[0].is_finite() { 0.0 } else { f32::NAN };
+        return;
+    }
+    let lanes = <f32 as Scalar>::lanes::<S>();
+    let simd_len = len / lanes * lanes;
 
-macro_rules! softmax_last_dtype {
+    // Pass 1: row max and single argmax position.
+    let (max_val, argmax) = find_max_and_argmax_f32_simd::<S>(input);
+
+    // Pass 2: store shifted = x - max (exact 0 at argmax) and accumulate
+    // sum_{j != argmax} exp(shifted_j). Split around `argmax_chunk` so both
+    // SIMD loops are branchless.
+    let max_vec = max_val.splat::<S>();
+    let mut sum_vec = 0.0f32.splat::<S>();
+    let mut sum_others_scalar = 0.0f32;
+    let argmax_chunk = (argmax / lanes) * lanes;
+
+    let phase1_end = argmax_chunk.min(simd_len);
+    let mut i = 0;
+    while i < phase1_end {
+        unsafe {
+            let x = vload_unaligned::<S, _>(input.as_ptr().add(i));
+            let s = x - max_vec;
+            vstore_unaligned::<S, _>(output.as_mut_ptr().add(i), s);
+            sum_vec += crate::simd::exp_f32::<S>(s);
+        }
+        i += lanes;
+    }
+    if argmax_chunk < simd_len {
+        unsafe {
+            let x = vload_unaligned::<S, _>(input.as_ptr().add(argmax_chunk));
+            let s = x - max_vec;
+            vstore_unaligned::<S, _>(output.as_mut_ptr().add(argmax_chunk), s);
+        }
+        output[argmax] = 0.0;
+        for (k, &v) in output[argmax_chunk..argmax_chunk + lanes]
+            .iter()
+            .enumerate()
+        {
+            if argmax_chunk + k != argmax {
+                sum_others_scalar += v.exp();
+            }
+        }
+        i = argmax_chunk + lanes;
+    }
+    while i < simd_len {
+        unsafe {
+            let x = vload_unaligned::<S, _>(input.as_ptr().add(i));
+            let s = x - max_vec;
+            vstore_unaligned::<S, _>(output.as_mut_ptr().add(i), s);
+            sum_vec += crate::simd::exp_f32::<S>(s);
+        }
+        i += lanes;
+    }
+    for k in simd_len..len {
+        if k == argmax {
+            output[k] = 0.0;
+        } else {
+            let s = input[k] - max_val;
+            output[k] = s;
+            sum_others_scalar += s.exp();
+        }
+    }
+    let sum_others = sum_vec.reduce_add() + sum_others_scalar;
+    let log_z = sum_others.ln_1p();
+
+    // Pass 3: subtract `ln_1p(sum_others)`.
+    let log_z_vec = log_z.splat::<S>();
+    let mut i = 0;
+    while i < simd_len {
+        unsafe {
+            let v = vload_unaligned::<S, _>(output.as_ptr().add(i));
+            vstore_unaligned::<S, _>(output.as_mut_ptr().add(i), v - log_z_vec);
+        }
+        i += lanes;
+    }
+    for x in &mut output[i..] {
+        *x -= log_z;
+    }
+}
+
+// f64, f16, bf16 softmax and log_softmax share the same row-parallel dispatcher
+// shell. Half-precision paths reuse a single f32 scratch buffer per chunk so
+// exponentials are computed once without double-rounding across passes.
+
+macro_rules! softmax_last_native {
     ($fn_name:ident, $T:ty, $zero:expr, $dtype:expr, $row_fn:ident) => {
         fn $fn_name(tensor: FlexTensor) -> FlexTensor {
             let shape = tensor.layout().shape().clone();
             let last = *shape.last().expect("softmax: empty shape");
-            if last == 0 {
+            let input: &[$T] = tensor.storage();
+            if last == 0 || input.is_empty() {
                 return tensor;
             }
-            let input: &[$T] = tensor.storage();
             let mut output: Vec<$T> = vec![$zero; input.len()];
 
             #[cfg(feature = "rayon")]
@@ -508,31 +822,120 @@ macro_rules! softmax_last_dtype {
     };
 }
 
-/// Half-precision softmax row kernel. Accumulates in f32 for numerical
-/// stability and converts back to the target type at each write. This
-/// double-rounds across passes 2 and 3; acceptable for half precision. An
-/// f32 scratch buffer would remove the double rounding at the cost of a
-/// per-row allocation.
+macro_rules! softmax_last_half {
+    ($fn_name:ident, $T:ty, $zero:expr, $dtype:expr, $row_fn:ident) => {
+        fn $fn_name(tensor: FlexTensor) -> FlexTensor {
+            let shape = tensor.layout().shape().clone();
+            let last = *shape.last().expect("softmax: empty shape");
+            let input: &[$T] = tensor.storage();
+            if last == 0 || input.is_empty() {
+                return tensor;
+            }
+            let mut output: Vec<$T> = vec![$zero; input.len()];
+
+            #[cfg(feature = "rayon")]
+            {
+                use rayon::prelude::*;
+                const ROWS_PER_TASK: usize = 64;
+                let chunk_elems = ROWS_PER_TASK * last;
+                output
+                    .par_chunks_mut(chunk_elems)
+                    .zip(input.par_chunks(chunk_elems))
+                    .for_each(|(o_chunk, i_chunk)| {
+                        let mut scratch = vec![0.0f32; last];
+                        for (i, o) in i_chunk
+                            .chunks_exact(last)
+                            .zip(o_chunk.chunks_exact_mut(last))
+                        {
+                            $row_fn(i, o, &mut scratch);
+                        }
+                    });
+            }
+            #[cfg(not(feature = "rayon"))]
+            {
+                let mut scratch = vec![0.0f32; last];
+                for (i, o) in input.chunks_exact(last).zip(output.chunks_exact_mut(last)) {
+                    $row_fn(i, o, &mut scratch);
+                }
+            }
+
+            FlexTensor::new(Bytes::from_elems(output), Layout::contiguous(shape), $dtype)
+        }
+    };
+}
+
+/// Half-precision softmax row kernel. Keeps shifted exponentials and the
+/// argmax-excluding sum in an `f32` scratch buffer so normalization rounds once
+/// at the final cast (preserving exact normalization over wide BF16/F16 axes).
 macro_rules! softmax_row_half {
     ($fn_name:ident, $T:ty) => {
         #[inline]
-        fn $fn_name(input: &[$T], output: &mut [$T]) {
-            let mut max_val = f32::NEG_INFINITY;
-            for &x in input {
+        fn $fn_name(input: &[$T], output: &mut [$T], scratch: &mut [f32]) {
+            if input.len() == 1 {
+                let x = input[0].to_f32();
+                output[0] = <$T>::from_f32(if x.is_finite() { 1.0 } else { f32::NAN });
+                return;
+            }
+            let mut max_val = input[0].to_f32();
+            let mut argmax = 0usize;
+            for (i, &x) in input.iter().enumerate().skip(1) {
                 let xf = x.to_f32();
                 if xf > max_val {
                     max_val = xf;
+                    argmax = i;
                 }
             }
-            let mut sum = 0.0f32;
+            let mut sum_others = 0.0f32;
             for (i, &x) in input.iter().enumerate() {
-                let e = (x.to_f32() - max_val).exp();
-                output[i] = <$T>::from_f32(e);
-                sum += e;
+                if i == argmax {
+                    scratch[i] = 1.0;
+                } else {
+                    let e = (x.to_f32() - max_val).exp();
+                    scratch[i] = e;
+                    sum_others += e;
+                }
             }
-            let inv = 1.0f32 / sum;
-            for x in output.iter_mut() {
-                *x = <$T>::from_f32(x.to_f32() * inv);
+            let inv = 1.0f32 / (1.0f32 + sum_others);
+            for (o, &s) in output.iter_mut().zip(scratch.iter()) {
+                *o = <$T>::from_f32(s * inv);
+            }
+        }
+    };
+}
+
+/// Half-precision log-softmax row kernel. Accumulates in `f32` and applies
+/// `ln_1p(sum_others)` before casting once to the target dtype.
+macro_rules! log_softmax_row_half {
+    ($fn_name:ident, $T:ty) => {
+        #[inline]
+        fn $fn_name(input: &[$T], output: &mut [$T], scratch: &mut [f32]) {
+            if input.len() == 1 {
+                let x = input[0].to_f32();
+                output[0] = <$T>::from_f32(if x.is_finite() { 0.0 } else { f32::NAN });
+                return;
+            }
+            let mut max_val = input[0].to_f32();
+            let mut argmax = 0usize;
+            for (i, &x) in input.iter().enumerate().skip(1) {
+                let xf = x.to_f32();
+                if xf > max_val {
+                    max_val = xf;
+                    argmax = i;
+                }
+            }
+            let mut sum_others = 0.0f32;
+            for (i, &x) in input.iter().enumerate() {
+                if i == argmax {
+                    scratch[i] = 0.0;
+                } else {
+                    let s = x.to_f32() - max_val;
+                    scratch[i] = s;
+                    sum_others += s.exp();
+                }
+            }
+            let log_z = sum_others.ln_1p();
+            for (o, &s) in output.iter_mut().zip(scratch.iter()) {
+                *o = <$T>::from_f32(s - log_z);
             }
         }
     };
@@ -540,41 +943,105 @@ macro_rules! softmax_row_half {
 
 #[inline]
 fn softmax_row_f64(input: &[f64], output: &mut [f64]) {
-    let mut max_val = f64::NEG_INFINITY;
-    for &x in input {
+    if input.len() == 1 {
+        output[0] = if input[0].is_finite() { 1.0 } else { f64::NAN };
+        return;
+    }
+    let mut max_val = input[0];
+    let mut argmax = 0usize;
+    for (i, &x) in input.iter().enumerate().skip(1) {
         if x > max_val {
             max_val = x;
+            argmax = i;
         }
     }
-    let mut sum = 0.0f64;
+    let mut sum_others = 0.0f64;
     for (i, &x) in input.iter().enumerate() {
-        let e = (x - max_val).exp();
-        output[i] = e;
-        sum += e;
+        if i == argmax {
+            output[i] = 1.0;
+        } else {
+            let e = (x - max_val).exp();
+            output[i] = e;
+            sum_others += e;
+        }
     }
-    let inv = 1.0f64 / sum;
+    let inv = 1.0f64 / (1.0f64 + sum_others);
     for x in output.iter_mut() {
         *x *= inv;
     }
 }
 
+#[inline]
+fn log_softmax_row_f64(input: &[f64], output: &mut [f64]) {
+    if input.len() == 1 {
+        output[0] = if input[0].is_finite() { 0.0 } else { f64::NAN };
+        return;
+    }
+    let mut max_val = input[0];
+    let mut argmax = 0usize;
+    for (i, &x) in input.iter().enumerate().skip(1) {
+        if x > max_val {
+            max_val = x;
+            argmax = i;
+        }
+    }
+    let mut sum_others = 0.0f64;
+    for (i, &x) in input.iter().enumerate() {
+        if i == argmax {
+            output[i] = 0.0;
+        } else {
+            let s = x - max_val;
+            output[i] = s;
+            sum_others += s.exp();
+        }
+    }
+    let log_z = sum_others.ln_1p();
+    for x in output.iter_mut() {
+        *x -= log_z;
+    }
+}
+
 softmax_row_half!(softmax_row_f16, f16);
 softmax_row_half!(softmax_row_bf16, bf16);
+log_softmax_row_half!(log_softmax_row_f16, f16);
+log_softmax_row_half!(log_softmax_row_bf16, bf16);
 
-softmax_last_dtype!(softmax_last_f64, f64, 0.0f64, DType::F64, softmax_row_f64);
-softmax_last_dtype!(
+softmax_last_native!(softmax_last_f64, f64, 0.0f64, DType::F64, softmax_row_f64);
+softmax_last_half!(
     softmax_last_f16,
     f16,
     f16::from_f32(0.0),
     DType::F16,
     softmax_row_f16
 );
-softmax_last_dtype!(
+softmax_last_half!(
     softmax_last_bf16,
     bf16,
     bf16::from_f32(0.0),
     DType::BF16,
     softmax_row_bf16
+);
+
+softmax_last_native!(
+    log_softmax_last_f64,
+    f64,
+    0.0f64,
+    DType::F64,
+    log_softmax_row_f64
+);
+softmax_last_half!(
+    log_softmax_last_f16,
+    f16,
+    f16::from_f32(0.0),
+    DType::F16,
+    log_softmax_row_f16
+);
+softmax_last_half!(
+    log_softmax_last_bf16,
+    bf16,
+    bf16::from_f32(0.0),
+    DType::BF16,
+    log_softmax_row_bf16
 );
 
 // ============================================================================
@@ -1600,5 +2067,201 @@ mod tests {
         let t = flex_f32(vec![1.0, 2.0, 3.0, 4.0], &[1, 4]);
         let gamma = flex_f64(vec![1.0; 4], &[4]);
         let _ = crate::ops::activation::layer_norm(t, gamma, None, 1e-5);
+    }
+
+    // ========================================================================
+    // Softmax collapse & fused log_softmax tests
+    // ========================================================================
+
+    #[test]
+    fn test_log_softmax_high_confidence_f32() {
+        let out = crate::ops::activation::log_softmax(flex_f32(vec![9.0, -9.0, -9.0], &[1, 3]), 1)
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap();
+        let expected0 = -(2.0 * (-18.0f64).exp()).ln_1p() as f32;
+        assert!((out[0] - expected0).abs() < 1e-11, "got {out:?}");
+        assert!((out[1] - (-18.0)).abs() < 1e-5);
+        assert!((out[2] - (-18.0)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn test_log_softmax_high_confidence_f64_f16_bf16() {
+        // f64 past its ~36.7 cliff (margin 40)
+        let out_f64 =
+            crate::ops::activation::log_softmax(flex_f64(vec![20.0, -20.0, -20.0], &[1, 3]), 1)
+                .into_data()
+                .try_to_vec::<f64>()
+                .unwrap();
+        let exp_f64 = -(2.0 * (-40.0f64).exp()).ln_1p();
+        assert!((out_f64[0] - exp_f64).abs() < 1e-24, "got {out_f64:?}");
+
+        // bf16 past its ~5.5 cliff (margin 8)
+        let bf16_in: Vec<bf16> = [4.0f32, -4.0, -4.0]
+            .into_iter()
+            .map(bf16::from_f32)
+            .collect();
+        let out_bf16 = crate::ops::activation::log_softmax(flex_half(bf16_in, &[1, 3]), 1)
+            .into_data()
+            .try_to_vec::<bf16>()
+            .unwrap();
+        let exp_half = -(2.0 * (-8.0f64).exp()).ln_1p() as f32;
+        assert!(
+            (out_bf16[0].to_f32() - exp_half).abs() < 1e-5,
+            "got {out_bf16:?}"
+        );
+
+        // f16 past its ~7.6 cliff (margin 8)
+        let f16_in: Vec<f16> = [4.0f32, -4.0, -4.0]
+            .into_iter()
+            .map(f16::from_f32)
+            .collect();
+        let out_f16 = crate::ops::activation::log_softmax(flex_half(f16_in, &[1, 3]), 1)
+            .into_data()
+            .try_to_vec::<f16>()
+            .unwrap();
+        assert!(
+            (out_f16[0].to_f32() - exp_half).abs() < 1e-5,
+            "got {out_f16:?}"
+        );
+    }
+
+    #[test]
+    fn test_log_softmax_simd_tail_and_rayon() {
+        // 100 rows x 19 cols exercises SIMD body + scalar tail + multi-chunk rayon.
+        let rows = 100;
+        let cols = 19;
+        let mut data = vec![-9.0f32; rows * cols];
+        for r in 0..rows {
+            data[r * cols + (r % cols)] = 9.0;
+        }
+        let out = crate::ops::activation::log_softmax(flex_f32(data, &[rows, cols]), 1)
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap();
+        let expected_max = -(((cols - 1) as f64) * (-18.0f64).exp()).ln_1p() as f32;
+        for r in 0..rows {
+            let max_col = r % cols;
+            let got = out[r * cols + max_col];
+            assert!(
+                (got - expected_max).abs() < 1e-10,
+                "row {r} col {max_col}: got {got:e}, expected {expected_max:e}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_softmax_accumulated_small_probabilities_f32() {
+        // 100_000 copies of -9.0 alongside a single 9.0 at index 0.
+        // Adding exp(-18) ≈ 1.523e-8 into a running sum starting at 1.0 would
+        // absorb every tail entry and yield softmax[0] == 1.0 instead of ~0.99848.
+        let n_others = 100_000usize;
+        let mut data = vec![-9.0f32; n_others + 1];
+        data[0] = 9.0;
+        let out = crate::ops::activation::softmax(flex_f32(data, &[1, n_others + 1]), 1)
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap();
+        let exact_p0 = (1.0f64 / (1.0 + (n_others as f64) * (-18.0f64).exp())) as f32;
+        assert!(
+            (out[0] - exact_p0).abs() < 1e-5,
+            "softmax[0] absorbed tail mass: got {}, expected {}",
+            out[0],
+            exact_p0
+        );
+    }
+
+    #[test]
+    fn test_softmax_bf16_wide_uniform_normalization() {
+        // 32,768 zero logits in bf16: 1 / 32768 = 2^-15 is exact in bf16, so
+        // probabilities must sum to exactly 1.0 (unlike exp(bf16(log_softmax))).
+        let n = 32_768usize;
+        let data = vec![bf16::from_f32(0.0); n];
+        let out = crate::ops::activation::softmax(flex_half(data, &[1, n]), 1)
+            .into_data()
+            .try_to_vec::<bf16>()
+            .unwrap();
+        let sum: f32 = out.iter().map(|v| v.to_f32()).sum();
+        assert_eq!(sum, 1.0f32, "bf16 uniform softmax sum drifted: {sum}");
+    }
+
+    #[test]
+    fn test_log_softmax_ties_masked_and_edge_cases() {
+        // Tied maxima: exclude exactly one argmax.
+        let tied = crate::ops::activation::log_softmax(flex_f32(vec![9.0, 9.0, -9.0], &[1, 3]), 1)
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap();
+        let expected_tied = -(2.0 + (-18.0f64).exp()).ln() as f32;
+        assert!((tied[0] - expected_tied).abs() < 1e-6);
+        assert!((tied[1] - expected_tied).abs() < 1e-6);
+
+        // All non-max masked to -inf.
+        let masked = crate::ops::activation::log_softmax(
+            flex_f32(vec![5.0, f32::NEG_INFINITY, f32::NEG_INFINITY], &[1, 3]),
+            1,
+        )
+        .into_data()
+        .try_to_vec::<f32>()
+        .unwrap();
+        assert_eq!(masked[0], 0.0);
+        assert!(masked[1].is_infinite() && masked[1].is_sign_negative());
+        assert!(masked[2].is_infinite() && masked[2].is_sign_negative());
+
+        // All -inf produces NaN.
+        let all_neg_inf =
+            crate::ops::activation::log_softmax(flex_f32(vec![f32::NEG_INFINITY; 3], &[1, 3]), 1)
+                .into_data()
+                .try_to_vec::<f32>()
+                .unwrap();
+        assert!(all_neg_inf.iter().all(|v| v.is_nan()));
+
+        // NaN propagates across the row.
+        let with_nan =
+            crate::ops::activation::log_softmax(flex_f32(vec![f32::NAN, 1.0, 2.0], &[1, 3]), 1)
+                .into_data()
+                .try_to_vec::<f32>()
+                .unwrap();
+        assert!(with_nan.iter().all(|v| v.is_nan()));
+
+        // Single-element axis: finite -> 0.0, NaN -> NaN.
+        let single = crate::ops::activation::log_softmax(flex_f32(vec![5.0, f32::NAN], &[2, 1]), 1)
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap();
+        assert_eq!(single[0], 0.0);
+        assert!(single[1].is_nan());
+
+        // Empty last dim round-trips unchanged.
+        let empty = crate::ops::activation::log_softmax(flex_f32(Vec::new(), &[2, 0]), 1);
+        assert_eq!(empty.shape().as_slice(), &[2, 0]);
+    }
+
+    #[test]
+    fn test_softmax_and_log_softmax_simd_width_nan_propagation() {
+        // Length 17 exercises full SIMD lanes (4/8/16) plus scalar tail.
+        // Place NaN at index 0 (first lane), index 5 (mid SIMD body), and index 16 (tail).
+        for nan_idx in [0usize, 5, 16] {
+            let mut data: Vec<f32> = (0..17).map(|i| i as f32 * 0.25).collect();
+            data[nan_idx] = f32::NAN;
+
+            let sm = crate::ops::activation::softmax(flex_f32(data.clone(), &[1, 17]), 1)
+                .into_data()
+                .try_to_vec::<f32>()
+                .unwrap();
+            assert!(
+                sm.iter().all(|v| v.is_nan()),
+                "softmax failed to propagate NaN at idx {nan_idx}: {sm:?}"
+            );
+
+            let lsm = crate::ops::activation::log_softmax(flex_f32(data, &[1, 17]), 1)
+                .into_data()
+                .try_to_vec::<f32>()
+                .unwrap();
+            assert!(
+                lsm.iter().all(|v| v.is_nan()),
+                "log_softmax failed to propagate NaN at idx {nan_idx}: {lsm:?}"
+            );
+        }
     }
 }
