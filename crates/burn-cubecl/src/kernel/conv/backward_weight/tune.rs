@@ -21,6 +21,7 @@ use crate::{
         },
         im2col::{wgrad_im2col, wgrad_im2col_1x1, wgrad_im2col_1x1_split},
         unit::wgrad_unit,
+        wgrad_tile,
     },
     tensor::CubeTensor,
 };
@@ -85,6 +86,14 @@ pub fn wgrad_autotune<const N: usize>(
                         )
                     },
                 )
+                .group(&raced, |_| RACED_PRIORITY),
+            )
+            // Reached by a pointwise convolution only, which skips the tile path's first try
+            // to race it here against the two matmuls below.
+            .with(
+                Tunable::new("wgrad_tile", |(input, grad, shape, options)| {
+                    wgrad_tile::<N>(input, grad, shape, options)
+                })
                 .group(&raced, |_| RACED_PRIORITY),
             )
             // The same matmul with its contraction cut into pieces, which is

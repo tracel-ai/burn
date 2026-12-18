@@ -14,6 +14,8 @@ use crate::{
     tensor::CubeTensor,
 };
 
+#[cfg(feature = "autotune")]
+use super::check_pointwise;
 use super::conv_direct;
 #[cfg(feature = "autotune")]
 use super::forward::conv_autotune;
@@ -66,6 +68,21 @@ pub fn conv_forward<const N: usize>(
     Ok(permute_nhwc_to_nchw(out))
 }
 
+/// Whether the tile path is tried before `strategy`'s own candidates. A pointwise convolution
+/// under autotune is one matmul, so it leaves the tile path to be raced against that matmul.
+#[cfg(feature = "autotune")]
+fn tile_goes_first<const N: usize>(
+    strategy: &ConvStrategy,
+    kernel_shape: &[usize],
+    options: &ConvOptions<N>,
+) -> bool {
+    match strategy {
+        ConvStrategy::Direct => false,
+        ConvStrategy::Autotune => check_pointwise(kernel_shape, options).is_err(),
+        ConvStrategy::ImplicitGemm => true,
+    }
+}
+
 /// Performs an N-dimensional convolution with the given strategy on NHWC inputs/outputs
 ///
 /// * `input` - The input feature map
@@ -81,7 +98,7 @@ pub fn conv_forward_nhwc<const N: usize>(
     strategy: ConvStrategy,
 ) -> Result<CubeTensor, ConvSetupError> {
     #[cfg(feature = "autotune")]
-    if !matches!(strategy, ConvStrategy::Direct) {
+    if tile_goes_first(&strategy, &weight.meta.shape()[1..N + 1], &options) {
         let tiled = conv_tile::<N>(input.clone(), weight.clone(), bias.clone(), options.clone());
         if let Ok(out) = tiled {
             return Ok(out);
@@ -120,7 +137,7 @@ pub fn conv_weight_backward<const N: usize>(
     let weight_shape = permute_nchw_to_nhwc_shape(weight_shape);
 
     #[cfg(feature = "autotune")]
-    if !matches!(strategy, ConvStrategy::Direct) {
+    if tile_goes_first(&strategy, &weight_shape[1..N + 1], &options) {
         let tiled = wgrad_tile::<N>(
             input.clone(),
             out_grad.clone(),
@@ -195,4 +212,21 @@ pub fn conv_data_backward<const N: usize>(
     };
 
     Ok(permute_nhwc_to_nchw(weight_grad))
+}
+
+#[cfg(all(test, feature = "autotune"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_pointwise_autotuned_convolution_leaves_the_tile_path_to_the_race() {
+        let unit = ConvOptions::new([1; 2], [0; 2], [1; 2], 1);
+        let strided = ConvOptions::new([2; 2], [0; 2], [1; 2], 1);
+
+        assert!(!tile_goes_first(&ConvStrategy::Autotune, &[1, 1], &unit));
+        assert!(tile_goes_first(&ConvStrategy::Autotune, &[3, 3], &unit));
+        assert!(tile_goes_first(&ConvStrategy::Autotune, &[1, 1], &strided));
+        assert!(tile_goes_first(&ConvStrategy::ImplicitGemm, &[1, 1], &unit));
+        assert!(!tile_goes_first(&ConvStrategy::Direct, &[3, 3], &unit));
+    }
 }
