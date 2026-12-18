@@ -310,15 +310,16 @@ macro_rules! float_to_device_arms {
             }
             #[cfg(feature = "autodiff")]
             ($crate::DispatchTensorKind::Autodiff(kind), $crate::DispatchDevice::Autodiff(device)) => {
-                let $crate::DispatchAutodiffContext::Enabled(__strategy) = $tensor.autodiff else {
-                    panic!("an autodiff float primitive must have an enabled autodiff context")
-                };
+                let __autodiff = $tensor.autodiff;
+                let __strategy = __autodiff
+                    .strategy()
+                    .expect("an autodiff float primitive must have an active autodiff context");
                 let __output = with_autodiff_backend!(__strategy, |AD| {
                     AD::float_to_device(*kind, &*device.inner)
                 });
                 $crate::DispatchTensor {
                     kind: $crate::DispatchTensorKind::autodiff(__output),
-                    autodiff: $crate::DispatchAutodiffContext::Enabled(__strategy),
+                    autodiff: __autodiff,
                 }
             }
             // Capture is deliberately absent from the cross-backend matrix. Same-backend movement

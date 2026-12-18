@@ -16,6 +16,11 @@ use burn_backend::{AutodiffBackend, tensor::FloatTensor};
 
 use alloc::{format, string::String};
 
+#[cfg(all(feature = "autodiff", target_has_atomic = "32"))]
+use core::sync::atomic::{AtomicU32, Ordering};
+#[cfg(all(feature = "autodiff", not(target_has_atomic = "32")))]
+use portable_atomic::{AtomicU32, Ordering};
+
 // TODO: if we reduce the different associated types for float/int/bool/quantized tensor primitives down to a single
 // `B::TensorPrimitive` we can simplify this.
 
@@ -135,8 +140,11 @@ impl<B: BackendTypes> TensorMetadata for BackendTensor<B> {
 /// gradients. Enabled float tensors may be tracked or untracked by autodiff.
 ///
 /// Tensor inputs to one backend operation merge their autodiff contexts. A disabled context is
-/// compatible with an enabled one and is treated as a constant for that operation. Two enabled
-/// contexts must use the same gradient-checkpointing strategy.
+/// compatible with an enabled one and is treated as a constant for that operation. Two ordinary
+/// enabled contexts must use the same gradient-checkpointing strategy. A scoped context marks an
+/// autodiff level owned by one derivative transform invocation; dispatch aligns operands to the
+/// deepest level before the operation and treats lower-level operands as constants without
+/// discarding their own gradient history.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DispatchAutodiffContext {
     /// Route the tensor through its concrete backend.
@@ -144,6 +152,46 @@ pub enum DispatchAutodiffContext {
     Disabled,
     /// Associate the tensor with an autodiff backend using the given strategy.
     Enabled(GradientCheckpointingStrategy),
+    /// Associate the tensor with an autodiff level owned by a scoped derivative transform.
+    ///
+    /// The scope identifier distinguishes autodiff levels introduced by different derivative
+    /// invocations. The strategy is the strategy of that scoped level.
+    Scoped(ScopeId, GradientCheckpointingStrategy),
+}
+
+/// Identifies an autodiff scope introduced by a derivative transform.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopeId(core::num::NonZeroU32);
+
+#[cfg(feature = "autodiff")]
+impl ScopeId {
+    /// Returns a new scope identifier.
+    pub(crate) fn new() -> Self {
+        static NEXT_SCOPE_ID: AtomicU32 = AtomicU32::new(1);
+
+        // The no-32-bit-atomic fallback uses portable-atomic, which does not expose
+        // `try_update`. A CAS loop keeps both AtomicU32 implementations compatible.
+        let value = loop {
+            let current = NEXT_SCOPE_ID.load(Ordering::Relaxed);
+            let next = current
+                .checked_add(1)
+                .expect("autodiff scope identifier overflowed");
+            if NEXT_SCOPE_ID
+                .compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+            {
+                break current;
+            }
+        };
+        let value = core::num::NonZeroU32::new(value).expect("autodiff scope identifier is zero");
+        Self(value)
+    }
+}
+
+impl core::fmt::Display for ScopeId {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{}", self.0)
+    }
 }
 
 impl DispatchAutodiffContext {
@@ -151,12 +199,14 @@ impl DispatchAutodiffContext {
     ///
     /// Disabled tensors don't acquire a new context themselves. When combined with an enabled
     /// tensor, they are treated as constants while the operation and its output use the enabled
-    /// context.
+    /// context. A scoped context takes precedence over an ordinary enabled one.
     ///
     /// # Panics
     ///
-    /// Panics when both contexts are enabled with different gradient-checkpointing strategies.
+    /// Panics when two ordinary contexts use different gradient-checkpointing strategies or when
+    /// two scoped contexts belong to different scopes.
     #[doc(hidden)]
+    #[inline]
     pub fn merge(self, other: Self) -> Self {
         match (self, other) {
             (Self::Disabled, context) | (context, Self::Disabled) => context,
@@ -167,7 +217,51 @@ impl DispatchAutodiffContext {
                 );
                 Self::Enabled(lhs)
             }
+            (Self::Scoped(lhs, strategy), Self::Scoped(rhs, rhs_strategy)) => {
+                Self::merge_scoped(lhs, strategy, rhs, rhs_strategy)
+            }
+            (Self::Scoped(id, strategy), Self::Enabled(_))
+            | (Self::Enabled(_), Self::Scoped(id, strategy)) => Self::Scoped(id, strategy),
         }
+    }
+
+    #[cold]
+    fn merge_scoped(
+        lhs: ScopeId,
+        lhs_strategy: GradientCheckpointingStrategy,
+        rhs: ScopeId,
+        rhs_strategy: GradientCheckpointingStrategy,
+    ) -> Self {
+        assert_eq!(
+            lhs, rhs,
+            "Autodiff scope mismatch: {lhs} vs {rhs}. Tensors from different scoped transformations cannot be combined."
+        );
+        assert_eq!(
+            lhs_strategy, rhs_strategy,
+            "Gradient checkpointing strategy mismatch: {lhs_strategy:?} vs {rhs_strategy:?}. Tensors in the same operation must share a strategy."
+        );
+        Self::Scoped(lhs, lhs_strategy)
+    }
+
+    /// Returns the gradient-checkpointing strategy of an autodiff context.
+    #[inline(always)]
+    pub fn strategy(self) -> Option<GradientCheckpointingStrategy> {
+        match self {
+            Self::Disabled => None,
+            Self::Enabled(strategy) | Self::Scoped(_, strategy) => Some(strategy),
+        }
+    }
+
+    /// Returns whether this context carries an autodiff level.
+    #[inline(always)]
+    pub fn is_autodiff(self) -> bool {
+        matches!(self, Self::Enabled(_) | Self::Scoped(_, _))
+    }
+
+    /// Returns whether this context belongs to a derivative transform scope.
+    #[inline(always)]
+    pub fn is_scoped(self) -> bool {
+        matches!(self, Self::Scoped(_, _))
     }
 }
 
@@ -337,15 +431,23 @@ impl TensorMetadata for DispatchTensor {
         #[cfg(feature = "autodiff")]
         match (&self.kind, self.autodiff) {
             (DispatchTensorKind::Autodiff(_), DispatchAutodiffContext::Disabled) => {
-                panic!("an autodiff float primitive must have an enabled autodiff context")
+                panic!("an autodiff float primitive must have an active autodiff context")
             }
-            (DispatchTensorKind::Autodiff(_), DispatchAutodiffContext::Enabled(strategy)) => {
+            (
+                DispatchTensorKind::Autodiff(_),
+                DispatchAutodiffContext::Enabled(strategy)
+                | DispatchAutodiffContext::Scoped(_, strategy),
+            ) => {
                 let DispatchDevice::Autodiff(device) = &mut device else {
                     unreachable!("autodiff primitive must report an autodiff device")
                 };
                 device.checkpointing = strategy;
             }
-            (_, DispatchAutodiffContext::Enabled(strategy)) => {
+            (
+                _,
+                DispatchAutodiffContext::Enabled(strategy)
+                | DispatchAutodiffContext::Scoped(_, strategy),
+            ) => {
                 if self.dtype().is_float() {
                     panic!("an enabled float tensor must use an autodiff primitive")
                 }
@@ -408,8 +510,8 @@ impl DispatchTensor {
         match self.kind {
             DispatchTensorKind::Autodiff(tensor) => {
                 assert!(
-                    matches!(context, DispatchAutodiffContext::Enabled(_)),
-                    "an autodiff float primitive must have an enabled autodiff context"
+                    context.is_autodiff(),
+                    "an autodiff float primitive must have an active autodiff context"
                 );
                 BackendTensor::Float(*tensor)
             }

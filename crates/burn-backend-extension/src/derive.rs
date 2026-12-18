@@ -219,10 +219,7 @@ fn gen_autodiff_routing_arm(case: &DeriveCase) -> TokenStream {
             }
         } else {
             let float = (field.tensor_kind == Some(TensorKind::Float)).then(|| quote! {
-                __has_autodiff_float |= matches!(
-                    __field_context,
-                    burn::backend::DispatchAutodiffContext::Enabled(_)
-                );
+                __has_autodiff_float |= __field_context.is_autodiff();
             });
             quote! {
                 let __field_context = #bind.autodiff;
@@ -239,6 +236,38 @@ fn gen_autodiff_routing_arm(case: &DeriveCase) -> TokenStream {
             let mut __has_autodiff_float = false;
             #(#updates)*
             (__context, __has_autodiff_float)
+        },
+    }
+}
+
+/// Generate one arm that visits every mutable float tensor field.
+fn gen_visit_float_tensors_arm(case: &DeriveCase) -> TokenStream {
+    let needed: Vec<_> = case
+        .fields
+        .iter()
+        .enumerate()
+        .filter(|(_, field)| field.is_ext || field.tensor_kind == Some(TensorKind::Float))
+        .map(|(index, _)| index)
+        .collect();
+    let visits = needed.iter().map(|&index| {
+        let field = &case.fields[index];
+        let bind = &field.bind;
+        if field.is_ext {
+            let dispatch_ty = ir::with_backend(&field.ty, quote!(burn::backend::Dispatch));
+            quote! {
+                <#dispatch_ty as burn::backend::ExtensionType<burn::backend::Dispatch>>::visit_float_tensors_mut(#bind, visitor);
+            }
+        } else {
+            quote! {
+                visitor(#bind);
+            }
+        }
+    });
+    let pattern = gen_case_pattern(case, |index| needed.contains(&index));
+
+    quote! {
+        #pattern => {
+            #(#visits)*
         },
     }
 }
@@ -300,6 +329,7 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     let routing_tensor_arms = cases.iter().map(|case| gen_routing_tensor_arm(case, false));
     let float_routing_tensor_arms = cases.iter().map(|case| gen_routing_tensor_arm(case, true));
     let autodiff_routing_arms = cases.iter().map(gen_autodiff_routing_arm);
+    let visit_float_tensors_arms = cases.iter().map(gen_visit_float_tensors_arm);
 
     Ok(quote! {
         #fusion
@@ -344,6 +374,14 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
                 target: &Self::Target,
             ) -> burn::backend::DispatchAutodiffContext {
                 Self::autodiff_routing(target).0
+            }
+
+            #[allow(unused_variables)]
+            fn visit_float_tensors_mut<'a, F>(target: &'a mut Self::Target, visitor: &mut F)
+            where
+                F: FnMut(&'a mut burn::backend::DispatchTensor),
+            {
+                match target { #(#visit_float_tensors_arms)* }
             }
         }
     })

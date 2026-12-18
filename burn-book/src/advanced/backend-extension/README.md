@@ -76,6 +76,13 @@ inputs must use the same checkpointing strategy. Inputs still need compatible de
 for the operation. Add shape and dtype validation in your public wrapper or kernel implementation;
 the macro does not infer your operation's mathematical constraints.
 
+Method parameters may also be owned `Option` or `Vec` containers of tensor primitives, such as
+`Option<FloatTensor<Self>>`, `Vec<FloatTensor<Self>>`, and the int/bool tensor equivalents. These
+containers participate in backend selection and autodiff context merging; float containers also
+participate in derivative-scope alignment. `None` and empty containers are allowed when another
+tensor input selects the backend. The lazy `Fusion` and `Remote` argument lowerings still accept
+bare tensor and extension arguments only, not container parameters.
+
 ## Fusion
 
 When Burn's `fusion` feature is enabled, the `Cube` dispatch backend uses
@@ -224,6 +231,10 @@ pub enum Operand<B: Backend> {
     Empty,
 }
 ```
+
+`#[derive(ExtensionType)]` also generates `visit_float_tensors_mut`, which derivative scopes use to
+align float fields. A manual `ExtensionType` implementation must implement that method and forward
+it to every floating-point tensor field, including nested extension fields.
 
 Such a type can be returned from an operation directly. To pass one as an input, mark the argument
 with `#[extension_type]`:
