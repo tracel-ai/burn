@@ -63,7 +63,6 @@ env:
 
   # Test in release mode (make it an empty string to test in debug mode)
   TEST_RELEASE_FLAG: "--release"
-  BURN_TEST_ENVIRONMENT: ${{ github.event_name == 'schedule' && format('nightly-{0}-{1}', github.run_id, github.run_attempt) || '' }}
   TEST_KEEP_GOING_FLAG: ${{ (github.event_name == 'schedule' || inputs.pr_number) && '--keep-going' || '' }}
   # Correctness tests use the first viable candidate. Manual runs without a PR keep races.
   CUBECL_AUTOTUNE_RACE: ${{ (github.event_name == 'schedule' || inputs.pr_number) && '0' || '' }}
@@ -75,25 +74,7 @@ concurrency:
 jobs:
   prepare-checks:
     runs-on: ubuntu-latest
-    # Temporary PR experiment. Keep scheduled and standalone dispatches on the full matrix.
-    env:
-      FULL_JOBS: >-
-        [
-          {"backend":"cuda"},
-          {"backend":"wgpu"},
-          {"backend":"vulkan","args":"--exclude-suite attention"},
-          {"backend":"vulkan","suffix":"-attention-fusion","measure_peaks":"1","args":"--suite attention --fusion true"},
-          {"backend":"vulkan","suffix":"-attention-no-fusion","measure_peaks":"1","args":"--suite attention --fusion false"}
-        ]
-      ATTENTION_JOBS: >-
-        [
-          {"backend":"vulkan","suffix":"-attention-fusion-peaks","measure_peaks":"1","args":"--suite attention --fusion true"},
-          {"backend":"vulkan","suffix":"-attention-fusion-baseline","measure_peaks":"0","args":"--suite attention --fusion true"},
-          {"backend":"vulkan","suffix":"-attention-no-fusion-peaks","measure_peaks":"1","args":"--suite attention --fusion false"},
-          {"backend":"vulkan","suffix":"-attention-no-fusion-baseline","measure_peaks":"0","args":"--suite attention --fusion false"}
-        ]
     outputs:
-      jobs: ${{ inputs.pr_number && env.ATTENTION_JOBS || env.FULL_JOBS }}
       rust-prev-version: ${{ env.RUST_PREVIOUS_VERSION }}
       gcp_runners_image_family: ${{ env.GCP_RUNNERS_IMAGE_FAMILY }}
       gcp_runners_machine_type: ${{ env.GCP_RUNNERS_MACHINE_TYPE }}
@@ -108,17 +89,17 @@ jobs:
         run: echo
 
   linux-std-gpu-tests:
-    name: linux-std-${{ matrix.backend }}${{ matrix.suffix }}-tests
+    name: linux-std-${{ matrix.backend }}-tests
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.prepare-checks.outputs.jobs) }}
+        backend: [cuda, vulkan, wgpu]
     needs: [prepare-checks]
     timeout-minutes: 120
     # '@id:' label must be unique within this workflow
     runs-on:
       [
-        "@id:burn-${{ matrix.backend }}${{ matrix.suffix }}-job-${{github.run_id}}-${{github.run_attempt}}",
+        "@id:burn-${{ matrix.backend }}-job-${{github.run_id}}-${{github.run_attempt}}",
         "@max-lifetime-secs:10800",
         "@pr_number:${{ inputs.pr_number }}",
         "@organization:tracel-ai",
@@ -133,6 +114,8 @@ jobs:
         "@gpu:true",
       ]
     env:
+      # Vulkan PRs also share device peak measurements across test binaries.
+      BURN_TEST_ENVIRONMENT: ${{ (github.event_name == 'schedule' || (inputs.pr_number && matrix.backend == 'vulkan')) && format('gpu-{0}-{1}', github.run_id, github.run_attempt) || '' }}
       # disable incremental compilation (reduces artifact size)
       CARGO_PROFILE_TEST_INCREMENTAL: "false"
     steps:
@@ -149,8 +132,6 @@ jobs:
         if: matrix.backend == 'cuda'
         run: echo 'LD_LIBRARY_PATH=/usr/local/cuda/lib64' >> "$GITHUB_ENV"
       - name: Tests (burn-${{ matrix.backend }})
-        env:
-          BURN_TEST_MEASURE_PEAKS: ${{ matrix.measure_peaks }}
         run: >-
-          time cargo xtask test ${{ env.TEST_RELEASE_FLAG }} --ci gpu --backend ${{ matrix.backend }}
-          ${{ matrix.args }} ${{ env.TEST_KEEP_GOING_FLAG }}
+          cargo xtask test ${{ env.TEST_RELEASE_FLAG }} --ci gpu --backend ${{ matrix.backend }}
+          ${{ env.TEST_KEEP_GOING_FLAG }}

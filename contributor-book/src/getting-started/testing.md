@@ -89,24 +89,8 @@ signal suites alongside the `burn-core` and `burn-vision` unit tests in both fus
 The fused build also runs the `burn-nn`, `burn-optim`, and runtime unit tests (`burn-cuda` for CUDA,
 `burn-wgpu` for the others). Only `wgpu` runs CPU/WGSL boolean transfers.
 By default the fused group runs first, followed by the unfused group. Use `--fusion true` or
-`--fusion false` to run one group.
-
-Use `--suite` to run a single backend integration target. The Vulkan workflow runs attention in
-a separate job for each fusion mode and the remaining targets in one job covering both modes.
-The isolated jobs set `BURN_TEST_MEASURE_PEAKS=1` to call `Device::measure_device_peaks()`
-once before the first test. This lets the candidate ranking use cached throughput measurements
-with autotune races disabled. Omit the variable to skip calibration locally.
-
-```sh
-export CUBECL_AUTOTUNE_RACE=0
-export BURN_TEST_MEASURE_PEAKS=1
-cargo xtask test --release --ci gpu --backend vulkan --suite attention --fusion true
-cargo xtask test --release --ci gpu --backend vulkan --suite attention --fusion false
-cargo xtask test --release --ci gpu --backend vulkan --exclude-suite attention
-```
-
-Metal runs each fusion mode in its own job. Its default Cargo target selection includes
-additional integration tests and doctests, so `--exclude-suite` is unavailable for `wgpu-msl`.
+`--fusion false` to run one group. Metal uses these flags to split the nightly across two jobs
+and keeps Cargo's default target selection for integration tests and doctests.
 
 The `ci:test-gpu` label requests the CUDA, Vulkan, and WGPU suites on a PR. For these three
 backends, both nightly and PR runs set
@@ -117,15 +101,22 @@ Keep CubeCL and CubeK features aligned across the two builds so Cargo can reuse 
 The fused build includes `burn-cubecl` unit tests. The other includes `burn-cubecl-fusion` unit
 tests, which enable the same CubeCL test runtime while leaving backend fusion off.
 
-Within each scheduled GPU or Metal job, binaries share a fresh CubeCL environment for each run
-attempt, backend, and fusion mode. This reuses matching autotune results, throughput measurements, and CUDA
+Scheduled GPU and Metal jobs share a fresh CubeCL environment across binaries for each run attempt,
+backend, and fusion mode. This reuses matching autotune results, throughput measurements, and CUDA
 kernel artifacts. The gather tuning and execution mode tests bypass the autotune cache.
 
-To reproduce a nightly CUDA run locally, use a fresh environment prefix.
+Vulkan PR runs also share an environment per fusion mode. With autotune races disabled, the
+first Vulkan backend test binary calls `Device::measure_device_peaks()` to populate the throughput
+cache before ranking kernels. Later binaries reuse those measurements. Both fusion modes run in
+one job, including the `attention` target.
+
+To reproduce a nightly GPU run locally, use a fresh environment prefix.
 
 ```sh
 CUBECL_AUTOTUNE_RACE=0 BURN_TEST_ENVIRONMENT=local-$(date +%s) \
   cargo xtask test --release --ci gpu --backend cuda --keep-going
+CUBECL_AUTOTUNE_RACE=0 BURN_TEST_ENVIRONMENT=local-$(date +%s) \
+  cargo xtask test --release --ci gpu --backend vulkan --keep-going
 ```
 
 Coverage is collected by the three Linux test shards on pushes to `main`; PR tests run without

@@ -35,15 +35,19 @@ fn init_device_settings() {
         )
         .unwrap();
 
-    // Populate the throughput cache before any test can elect an attention kernel.
-    #[cfg(feature = "vulkan")]
-    if env!("CARGO_CRATE_NAME") == "attention"
-        && std::env::var("BURN_TEST_MEASURE_PEAKS").as_deref() == Ok("1")
+    #[cfg(all(
+        feature = "vulkan",
+        feature = "shared-environment",
+        not(target_family = "wasm")
+    ))]
     {
-        let start = std::time::Instant::now();
-        eprintln!("Measuring device peaks before Vulkan attention tests");
-        device.measure_device_peaks();
-        eprintln!("Device peak measurement took {:.2?}", start.elapsed());
+        use cubek::cubecl::config::{CubeClRuntimeConfig, RuntimeConfig};
+
+        // With races off, ranking can only use cached peaks. The first binary
+        // measures them and subsequent binaries reuse the same environment.
+        if CubeClRuntimeConfig::get().autotune.disable_races {
+            device.measure_device_peaks();
+        }
     }
 }
 
