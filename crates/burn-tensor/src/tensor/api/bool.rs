@@ -1,6 +1,6 @@
 use crate::{Bool, Cast, Device, Int, Shape, Tensor, TensorData, ops::BridgeTensor};
 use alloc::{vec, vec::Vec};
-use burn_backend::{IntDType, internal_index_dtype, ops::BoolTensorOps};
+use burn_backend::{IntDType, ops::BoolTensorOps};
 use burn_dispatch::Dispatch;
 
 use crate::try_read_sync;
@@ -416,8 +416,32 @@ impl<const D: usize> Tensor<D, Bool> {
 impl Tensor<1, Bool> {
     /// Flat positions for internal indexing, even with a narrow default integer dtype.
     pub(crate) async fn flat_indices(self) -> Tensor<2, Int> {
-        let dtype = internal_index_dtype::<Dispatch>(self.device().as_dispatch(), self.len());
+        let dtype = self.flat_index_dtype();
         argwhere_impl(self.primitive, dtype).await
+    }
+
+    fn flat_index_dtype(&self) -> IntDType {
+        let device = self.device();
+        let configured = device.get_or_init_settings().int_dtype;
+        let len = self.len();
+        let max_index = len.saturating_sub(1) as u64;
+        if max_index <= configured.max_value() {
+            return configured;
+        }
+
+        // Keep the fallback order aligned with burn-backend's internal_index_dtype.
+        [
+            IntDType::I32,
+            IntDType::U32,
+            IntDType::I64,
+            IntDType::U64,
+            IntDType::I16,
+            IntDType::U16,
+            IntDType::U8,
+        ]
+        .into_iter()
+        .find(|&dtype| max_index <= dtype.max_value() && device.supports_dtype(dtype))
+        .unwrap_or_else(|| panic!("No supported integer dtype can index a mask of length {len}"))
     }
 }
 
