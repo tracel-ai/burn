@@ -98,14 +98,16 @@ impl ZipNest {
             while d > 0 {
                 d -= 1;
                 idx[d] += 1;
-                lhs_base += self.lhs_strides[d];
-                rhs_base += self.rhs_strides[d];
                 if idx[d] < self.shape[d] {
+                    lhs_base += self.lhs_strides[d];
+                    rhs_base += self.rhs_strides[d];
                     break;
                 }
+                // Rewind from the last valid index. Stepping past it can overflow.
                 idx[d] = 0;
-                lhs_base -= (self.shape[d] as isize) * self.lhs_strides[d];
-                rhs_base -= (self.shape[d] as isize) * self.rhs_strides[d];
+                let last = self.shape[d] as isize - 1;
+                lhs_base -= last * self.lhs_strides[d];
+                rhs_base -= last * self.rhs_strides[d];
             }
             if d == 0 && idx[0] == 0 {
                 // Every dim rolled over back to 0; iteration is done.
@@ -629,8 +631,23 @@ mod tests {
     }
 
     #[test]
+    fn large_negative_stride_wraps_without_overflow() {
+        // Two rows fit in storage, but twice the signed stride overflows.
+        let stride = isize::MAX / 2 + 2;
+        let shape = Shape::from([2, 2]);
+        let dense = Layout::contiguous(shape.clone());
+        let flipped = Layout::new(shape, vec![-stride, 1], stride as usize);
+        let nest = collapse_for_zip(&dense, &flipped).unwrap();
+
+        let mut runs = Vec::new();
+        nest.for_each_run(|lhs, rhs| runs.push((lhs, rhs)));
+        assert_eq!(runs, [(0, stride as usize), (2, 0)]);
+    }
+
+    #[test]
     fn signed_strides_preserve_operand_order_and_offsets() {
-        let data: Vec<i32> = (0..40).collect();
+        // A linear sequence would give constant differences when both runs are reversed.
+        let data: Vec<i32> = (0..40).map(|i| i * i).collect();
         let shape = Shape::from([2, 2, 1, 5]);
         let dense = Layout::contiguous(shape.clone());
         let view = Layout::new(shape.clone(), vec![20, 5, 0, 1], 5);
