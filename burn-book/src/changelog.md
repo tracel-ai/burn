@@ -1316,6 +1316,13 @@ version 14).
 - Reject unsupported asymmetric deformable-convolution padding.
   ([#6101](https://github.com/tracel-ai/burn/pull/6101))
 
+- Fix F16 convolution and transposed convolution on Flex rounding their partial sums to F16, in
+  depthwise layers, long reductions and overlapping kernel taps. They now compute in F32 and round
+  once, as BF16 already did. Dense F16 convolution takes up to about 1.4 times as long, depthwise
+  F16 convolution is about 4 times faster, and F16 transposed convolution up to about 2 times
+  faster.
+  ([#6600](https://github.com/tracel-ai/burn/pull/6600))
+
 #### GELU and sigmoid
 
 - Run GELU and sigmoid forward and backward operations in single CubeCL kernels.
