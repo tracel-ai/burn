@@ -21,9 +21,11 @@
 //! ```
 //!
 //! A checkpoint that nests its weights under a key (`"state_dict"`, `"model"`, ...) is
-//! opened with [`PytorchReader::with_top_level_key`]. Values that are not tensors, such as a
-//! configuration dictionary saved next to the weights, can be deserialized into any `serde`
-//! type with [`PytorchReader::load_config`].
+//! opened with [`PytorchReader::with_top_level_key`]. A file holding a single tensor
+//! (`torch.save(tensor, path)`), or a top-level key holding one, gives that tensor under the
+//! empty name `""`; a list or tuple of tensors gives them under their indices (`0`, `1`,
+//! ...). Values that are not tensors, such as a configuration dictionary saved next to the
+//! weights, can be deserialized into any `serde` type with [`PytorchReader::load_config`].
 //!
 //! # Supported containers
 //!

@@ -5,6 +5,7 @@
 //! Use these through `burn`, which re-exports them; this crate is not meant to be a direct
 //! dependency.
 //!
+//! - `#[derive(IrBackend)]` stores a backend's native tensor primitives in IR handles.
 //! - `#[derive(Module)]` implements `Module` for a struct or enum of modules, parameters and
 //!   constants. `#[module(skip)]` excludes a field.
 //! - `#[derive(Config)]` makes a struct a serializable configuration with a generated `new`
@@ -25,10 +26,22 @@ use proc_macro::TokenStream;
 pub(crate) mod autodiff_signal;
 pub(crate) mod config;
 pub(crate) mod einsum;
+mod ir_backend;
 pub(crate) mod module;
 pub(crate) mod record_state;
 pub(crate) mod shape;
 pub(crate) mod shared;
+
+/// Implement `IrBackend` by storing each native tensor primitive in the matching `HandleKind`
+/// variant. The primitive must retain its logical shape. Recovering a handle through a different
+/// tensor kind panics, even if both kinds share a Rust primitive type.
+#[proc_macro_derive(IrBackend)]
+pub fn ir_backend_derive(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as syn::DeriveInput);
+    ir_backend::expand(input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
 
 /// Derive macro for the `Module` trait.
 ///
@@ -123,10 +136,37 @@ pub fn config_derive(input: TokenStream) -> TokenStream {
 /// `RecordState`, and `Option<Nested>`. Scalar fields must use a concrete primitive type, not a
 /// type alias (e.g. `f64`, not `LearningRate`): classification is syntactic, so an alias is treated
 /// as a nested state.
+///
+/// Use `burn` with the `optim` feature or depend directly on `burn-optim`.
 #[proc_macro_derive(RecordState)]
 pub fn record_state_derive(input: TokenStream) -> TokenStream {
-    let input = syn::parse(input).unwrap();
-    record_state::derive_impl(&input)
+    record_state::derive_impl(&syn::parse_macro_input!(input), &["burn-optim", "burn"])
+}
+
+/// Derive alongside `RecordState` to visit floating-point, integer and boolean tensors.
+#[proc_macro_derive(StateMappable)]
+pub fn state_mappable_derive(input: TokenStream) -> TokenStream {
+    state_mapping(input, &["burn-optim", "burn"])
+}
+
+// The facade re-exports these derives under their ordinary names. Resolving the
+// facade itself avoids selecting a direct burn-optim dependency from a different target.
+#[doc(hidden)]
+#[proc_macro_derive(BurnRecordState)]
+pub fn burn_record_state_derive(input: TokenStream) -> TokenStream {
+    record_state::derive_impl(&syn::parse_macro_input!(input), &["burn"])
+}
+
+#[doc(hidden)]
+#[proc_macro_derive(BurnStateMappable)]
+pub fn burn_state_mappable_derive(input: TokenStream) -> TokenStream {
+    state_mapping(input, &["burn"])
+}
+
+fn state_mapping(input: TokenStream, packages: &[&str]) -> TokenStream {
+    record_state::derive_mapping(&syn::parse_macro_input!(input), packages)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
 }
 
 /// Derive macro for the `AutodiffSignal` trait, for a struct passed between the layers of a split

@@ -318,11 +318,11 @@ fn all_closed_without_ready_bails_out() {
     assert_eq!(res.strategy, operations(vec![0, 1]));
 }
 
-/// A dependent chain whose head matches no pattern used to run unfused as a
-/// whole, tail included. Only the head is settled; the tail goes back to the
-/// search, where its own pattern fuses it. (`within_block_order_is_not_reordered`
-/// above is the two-op case: the head runs unfused and the second op is left
-/// to the next search, since a fresh builder would start on it.)
+/// A dependent chain whose head matches no pattern settles only the head;
+/// the tail goes back to the search, where its own pattern fuses it.
+/// (`within_block_order_is_not_reordered` above is the two-op case: the head
+/// runs unfused and the second op is left to the next search, since a fresh
+/// builder would start on it.)
 #[test]
 fn unfusable_head_leaves_the_tail_to_the_next_search() {
     let head = add(100, 101, 102);
@@ -341,22 +341,102 @@ fn unfusable_head_leaves_the_tail_to_the_next_search() {
     assert_eq!(res.strategy, optimization(0, 2, vec![0, 1], 2));
 }
 
-/// The op that closed the last builder is settled with the head, even when a
-/// fresh builder would start on it: every builder was waiting on that op, and
-/// the block keeps executing as one segment up to it. The `[t1, t2]` fusion is
-/// therefore not found here; the search only resumes after `t1`.
+/// The op that closed the last builder is left to the next search whenever a
+/// fresh builder would start on it, so the tail pattern `[t1, t2]` fuses on
+/// the following search instead of being swallowed by the unfused head.
 #[test]
-fn op_that_closed_the_last_builder_is_settled_with_the_head() {
+fn op_that_closed_the_last_builder_is_left_to_the_next_search() {
     let head = add(100, 101, 102);
     let t1 = add(102, 103, 104);
     let t2 = add(104, 105, 106);
     let never = add(300, 301, 302);
     let ops = vec![head.clone(), t1.clone(), t2.clone()];
+    let patterns = vec![vec![head, never], vec![t1.clone(), t2.clone()]];
 
-    let res = run(&ops, vec![vec![head, never], vec![t1, t2]]);
+    let res = run(&ops, patterns.clone());
+    assert_eq!(res.ordering, vec![0]);
+    assert_eq!(res.strategy, operations(vec![0]));
 
-    assert_eq!(res.ordering, vec![0, 1, 2]);
-    assert_eq!(res.strategy, operations(vec![0, 1, 2]));
+    let tail = vec![t1, t2];
+    let res = run(&tail, patterns);
+    assert_eq!(res.ordering, vec![0, 1]);
+    assert_eq!(res.strategy, optimization(1, 2, vec![0, 1], 2));
+}
+
+/// The same closing-op chain followed by an independent fusable block: the
+/// released closing op and its tail form a hole, which the hole pass fuses
+/// within the same plan.
+#[test]
+fn op_that_closed_the_last_builder_fuses_as_a_hole() {
+    let head = add(100, 101, 102);
+    let t1 = add(102, 103, 104);
+    let t2 = add(104, 105, 106);
+    let x1 = add(200, 201, 202);
+    let x2 = add(202, 203, 204);
+    let never = add(300, 301, 302);
+    let ops = vec![head.clone(), t1.clone(), t2.clone(), x1.clone(), x2.clone()];
+
+    let res = run(&ops, vec![vec![head, never], vec![t1, t2], vec![x1, x2]]);
+
+    assert_eq!(res.ordering, vec![0, 1, 2, 3, 4]);
+    assert_eq!(
+        res.strategy,
+        composed(vec![
+            operations(vec![0]),
+            optimization(1, 2, vec![1, 2], 2),
+            optimization(2, 2, vec![3, 4], 2),
+        ]),
+    );
+}
+
+/// A closing op that no fresh builder starts on still settles with the head,
+/// avoiding an extra segment, while a wanted op after it starts the next
+/// search.
+#[test]
+fn unwanted_closing_op_settles_with_head_before_fusable_tail() {
+    let head = add(100, 101, 102);
+    let mid = add(102, 103, 104);
+    let t1 = add(104, 105, 106);
+    let t2 = add(106, 107, 108);
+    let never = add(300, 301, 302);
+    let ops = vec![head.clone(), mid.clone(), t1.clone(), t2.clone()];
+    let patterns = vec![vec![head, never], vec![t1.clone(), t2.clone()]];
+
+    let res = run(&ops, patterns.clone());
+    assert_eq!(res.ordering, vec![0, 1]);
+    assert_eq!(res.strategy, operations(vec![0, 1]));
+
+    let tail = vec![t1, t2];
+    let res = run(&tail, patterns);
+    assert_eq!(res.ordering, vec![0, 1]);
+    assert_eq!(res.strategy, optimization(1, 2, vec![0, 1], 2));
+}
+
+/// Intermediate ops accepted before the last builder closes settle together
+/// with the head in one segment, while the closing op itself is left to the
+/// next search.
+#[test]
+fn intermediate_ops_before_closing_op_settle_together() {
+    let head = add(100, 101, 102);
+    let mid = add(102, 103, 104);
+    let t1 = add(104, 105, 106);
+    let t2 = add(106, 107, 108);
+    let never = add(300, 301, 302);
+    let ops = vec![head.clone(), mid.clone(), t1.clone(), t2.clone()];
+    let patterns = vec![
+        vec![head, mid.clone(), never.clone()],
+        vec![mid, never],
+        vec![t1.clone(), t2.clone()],
+    ];
+
+    let res = run(&ops, patterns.clone());
+    assert_eq!(res.ordering, vec![0, 1]);
+    assert_eq!(res.strategy, operations(vec![0, 1]));
+
+    let tail = vec![t1, t2];
+    let res = run(&tail, patterns);
+    assert_eq!(res.ordering, vec![0, 1]);
+    assert_eq!(res.strategy, optimization(2, 2, vec![0, 1], 2));
 }
 
 /// The same chain followed by an independent fusable block. The chain's tail

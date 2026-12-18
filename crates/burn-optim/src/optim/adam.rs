@@ -1,6 +1,6 @@
 use burn_core as burn;
 
-use crate::RecordState;
+use crate::{RecordState, StateMappable};
 
 use burn::config::Config;
 use burn::tensor::Device;
@@ -11,7 +11,7 @@ use super::{
     decay::{WeightDecay, WeightDecayConfig},
     module_optimizer::ModuleOptimizer,
 };
-use crate::{LearningRate, grad_clipping::GradientClippingConfig};
+use crate::LearningRate;
 
 #[cfg(not(feature = "std"))]
 #[allow(unused_imports)]
@@ -34,8 +34,6 @@ pub struct AdamConfig {
     amsgrad: bool,
     /// [Weight decay](WeightDecayConfig) config.
     weight_decay: Option<WeightDecayConfig>,
-    /// [Gradient Clipping](GradientClippingConfig) config.
-    grad_clipping: Option<GradientClippingConfig>,
 }
 
 /// Adam optimizer.
@@ -49,11 +47,14 @@ pub struct Adam {
     weight_decay: Option<WeightDecay>,
 }
 
-/// Adam state.
-#[derive(RecordState, Clone, new)]
-pub struct AdamState<const D: usize> {
-    /// The current adaptive momentum.
-    pub momentum: AdaptiveMomentumState<D>,
+/// Adam state for a parameter of rank `D`.
+pub type AdamState<const D: usize> = AdamRecord<AdaptiveMomentumState<D>>;
+
+/// Adam checkpoint containing its adaptive momentum component in the chosen representation.
+#[derive(RecordState, Clone, new, StateMappable)]
+pub struct AdamRecord<Component: StateMappable> {
+    /// The adaptive momentum component.
+    pub momentum: Component,
 }
 
 impl Optimizer for Adam {
@@ -84,19 +85,16 @@ impl Optimizer for Adam {
         (tensor - delta, Some(state))
     }
 
-    fn to_device<const D: usize>(mut state: Self::State<D>, device: &Device) -> Self::State<D> {
-        state.momentum = state.momentum.to_device(device);
-        state
+    fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> {
+        super::precision::move_state(state, device)
     }
 }
 
 impl AdamConfig {
     /// Build an [`Adam`] from the config.
     ///
-    /// The bare optimizer, which
-    /// [`ModuleOptimizer::with_group`](crate::ModuleOptimizer::with_group) takes to
-    /// optimize one parameter group. [`init`](Self::init) is the whole-module
-    /// counterpart, and the only one that applies the configured gradient clipping.
+    /// Pass this optimizer to [`ModuleOptimizer::with_group`] to update one parameter group.
+    /// Use [`Self::init`] to update the whole module.
     pub fn build(&self) -> Adam {
         Adam {
             momentum: AdaptiveMomentum {
@@ -115,26 +113,41 @@ impl AdamConfig {
     ///
     /// Returns an optimizer that can be used to optimize a module.
     pub fn init(&self) -> ModuleOptimizer {
-        let mut optim = ModuleOptimizer::from(self.build());
-        if let Some(config) = &self.grad_clipping {
-            optim = optim.with_grad_clipping(config.init());
-        }
-        optim
+        ModuleOptimizer::from(self.build())
     }
 }
 
-/// Adaptive momentum state.
-#[derive(RecordState, new, Clone)]
-pub struct AdaptiveMomentumState<const D: usize> {
+/// Adaptive momentum with floating-point tensor moments for a parameter of rank `D`.
+pub type AdaptiveMomentumState<const D: usize> = MomentRecord<Tensor<D>, Tensor<D>, Tensor<D>>;
+
+/// Adaptive momentum with independently represented first, second, and AMSGrad moments.
+#[derive(RecordState, new, Clone, StateMappable)]
+pub struct MomentRecord<First: StateMappable, Second: StateMappable, Maximum: StateMappable> {
     /// The number of iterations aggregated.
     pub time: usize,
     /// The first order momentum.
-    pub moment_1: Tensor<D>,
+    pub moment_1: First,
     /// The second order momentum.
-    pub moment_2: Tensor<D>,
-    /// Max of second  order momentum (for AMSGrad)
+    pub moment_2: Second,
+    /// Maximum second moment when AMSGrad is enabled.
     #[new(default)]
-    pub max_moment_2: Option<Tensor<D>>,
+    pub max_moment_2: Option<Maximum>,
+}
+
+impl<F: StateMappable, S: StateMappable, M: StateMappable> MomentRecord<F, S, M> {
+    pub(super) fn map<F2: StateMappable, S2: StateMappable, M2: StateMappable>(
+        self,
+        first: impl FnOnce(F) -> F2,
+        second: impl FnOnce(S) -> S2,
+        maximum: impl FnOnce(M) -> M2,
+    ) -> MomentRecord<F2, S2, M2> {
+        MomentRecord {
+            time: self.time,
+            moment_1: first(self.moment_1),
+            moment_2: second(self.moment_2),
+            max_moment_2: self.max_moment_2.map(maximum),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -221,11 +234,8 @@ impl<const D: usize> AdaptiveMomentumState<D> {
     /// # Returns
     ///
     /// Returns state moved to device.
-    pub fn to_device(mut self, device: &Device) -> Self {
-        self.moment_1 = self.moment_1.to_device(device);
-        self.moment_2 = self.moment_2.to_device(device);
-        self.max_moment_2 = self.max_moment_2.map(|tensor| tensor.to_device(device));
-        self
+    pub fn to_device(self, device: &Device) -> Self {
+        super::precision::move_state(self, device)
     }
 }
 

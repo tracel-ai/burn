@@ -95,6 +95,14 @@ mod cube {
         median
     }
 
+    /// A split window on a device with a device clock.
+    fn split_window(device: &Device) -> burn::tensor::ProfileWindow {
+        device
+            .open_profile_window()
+            .unwrap()
+            .expect("a device clock")
+    }
+
     /// `rounds` of work the device cannot skip, each a matmul the next
     /// depends on.
     fn work(device: &Device, rounds: usize) -> Tensor<2> {
@@ -287,6 +295,88 @@ mod cube {
             resolve(duration).duration() > Duration::ZERO,
             "and it is still measured"
         );
+    }
+
+    /// A split window closed from another thread than the one that opened it measures the
+    /// work the opener queued.
+    #[test]
+    fn a_split_window_closes_from_another_thread() {
+        let (_guard, device) = device();
+
+        let window = split_window(&device);
+        let _ = work(&device, 8).sum().into_scalar::<f32>();
+        let duration = std::thread::spawn(move || window.close())
+            .join()
+            .unwrap()
+            .unwrap();
+
+        assert!(resolve(duration).duration() > Duration::ZERO);
+    }
+
+    /// A flushed close forces the opener's queue out inside the split window, as
+    /// `flush_runs_the_queue_inside_the_window` checks of the closure form: what the flush
+    /// takes out of the read that follows goes into the window.
+    #[test]
+    fn a_flushed_split_window_runs_the_queue_inside_it() {
+        let (_guard, device) = device();
+        let _ = lazy_chain(&device).sum().into_scalar::<f32>();
+        let split = |options: ProfileOptions| {
+            let window = split_window(&device);
+            let x = lazy_chain(&device);
+            (x, window.close_with(options).unwrap())
+        };
+
+        let [flushed, read_after_lazy, read_after_flushed] = median_of_three(|| {
+            let (x, _) = split(ProfileOptions::default());
+            let (_, read_after_lazy) = device.profile(|| x.sum().into_scalar::<f32>()).unwrap();
+
+            let (x, flushed) = split(ProfileOptions::default().flush());
+            let (_, read_after_flushed) = device.profile(|| x.sum().into_scalar::<f32>()).unwrap();
+
+            [
+                resolve(flushed).duration(),
+                resolve(read_after_lazy).duration(),
+                resolve(read_after_flushed).duration(),
+            ]
+        });
+
+        assert!(flushed > Duration::ZERO, "the flushed window holds nothing");
+        assert!(
+            read_after_lazy >= read_after_flushed + flushed / 2,
+            "read after lazy {read_after_lazy:?}, read after flushed {read_after_flushed:?}, \
+             flushed {flushed:?}: the flush did not move the chain into its window"
+        );
+    }
+
+    /// A flushed close from another thread is refused rather than flushing that thread's
+    /// queue, which would leave the opener's queued work out of the window.
+    #[test]
+    fn a_flushed_close_from_another_thread_is_refused() {
+        let (_guard, device) = device();
+
+        let window = split_window(&device);
+        let flushed = ProfileOptions::default().flush();
+        let closed = std::thread::spawn(move || window.close_with(flushed))
+            .join()
+            .unwrap();
+
+        assert!(closed.is_err());
+    }
+
+    /// A split window dropped unclosed is abandoned, so the device still measures afterwards.
+    /// A leaked window only stops the next one on a runtime that stamps kernels (wgpu).
+    #[test]
+    fn a_dropped_split_window_is_abandoned() {
+        let (_guard, device) = device();
+
+        let window = split_window(&device);
+        let _ = work(&device, 2);
+        drop(window);
+
+        let (_, duration) = device
+            .profile(|| work(&device, 4).sum().into_scalar::<f32>())
+            .expect("the device still profiles after an abandoned window");
+        assert!(resolve(duration).duration() > Duration::ZERO);
     }
 
     /// An empty window is answered, not refused — and the output comes back

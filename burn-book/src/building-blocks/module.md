@@ -460,9 +460,10 @@ Materialization does not change training mode and cannot be undone; keep the ori
 need its adapters. Parameters without reparameterizations remain lazy. For QLoRA, materialization
 produces dense weights. Requantization is separate and can change the model's outputs.
 
-QLoRA forward passes can still materialize dense effective weights. Autodiff may retain them for
-backward and compute full weight-shaped gradients. Fusion can avoid a separate dequantized base
-allocation, but does not eliminate all dense intermediates.
+`Linear` applies LoRA and QLoRA adapters directly to the input, avoiding a dense weight update and
+its gradient. For QLoRA, the backend may still dequantize the base during matrix multiplication.
+Layers that read the weight through `Param::val()` compose a dense effective weight that autodiff
+may retain for backward.
 
 ## Module Display
 
@@ -604,25 +605,30 @@ Burn comes with built-in modules that you can use to build your own modules.
 | --------------- | ------------------ |
 | `Interpolate1d` | `nn.Upsample`      |
 | `Interpolate2d` | `nn.Upsample`      |
+| `Interpolate3d` | `nn.Upsample`      |
 
-Interpolation modules resize tensors using one of the available `InterpolateMode` options:
+All three modules use `InterpolateMode` to select the interpolation algorithm.
 
 | Mode      | Description                                        |
 | --------- | -------------------------------------------------- |
 | `Nearest` | Nearest-neighbor interpolation                     |
 | `NearestExact` | Nearest-neighbor interpolation with half-pixel mapping |
-| `Linear`  | Linear interpolation (bilinear for 2D)             |
-| `Cubic`   | Cubic interpolation (bicubic for 2D)               |
-| `Lanczos` | Lanczos3 resampling (6-tap sinc-based filter, a=3) |
+| `Linear`  | Linear in 1D, bilinear in 2D and trilinear in 3D   |
+| `Cubic`   | Cubic in 1D and bicubic in 2D                      |
+| `Lanczos` | Lanczos3 resampling in 1D and 2D (6 taps per axis) |
 
-Configuration is done via `Interpolate1dConfig` / `Interpolate2dConfig` with these options. Exactly
-one of `output_size` or `scale_factor` must be set; `forward` panics otherwise.
+Set exactly one of `output_size` or `scale_factor` on the configuration for your input.
+The default mode is `Nearest`. **`Interpolate3d::forward` panics for `Cubic` and `Lanczos`.**
 
-| Option          | Type                                   | Default   | Description                                    |
-| --------------- | -------------------------------------- | --------- | ---------------------------------------------- |
-| `output_size`   | `Option<usize>` / `Option<[usize; 2]>` | `None`    | Target output size; set this or `scale_factor` |
-| `scale_factor`  | `Option<f32>` / `Option<[f32; 2]>`     | `None`    | Output is `floor(input * scale_factor)`        |
-| `mode`          | `InterpolateMode`                      | `Nearest` | Interpolation algorithm                        |
+| Configuration         | `output_size`        | `scale_factor`     |
+| --------------------- | -------------------- | ------------------ |
+| `Interpolate1dConfig` | `Option<usize>`      | `Option<f32>`      |
+| `Interpolate2dConfig` | `Option<[usize; 2]>` | `Option<[f32; 2]>` |
+| `Interpolate3dConfig` | `Option<[usize; 3]>` | `Option<[f32; 3]>` |
+
+For 3D interpolation, specify output sizes or scale factors in depth, height, width order.
+Each scaled dimension is `floor(input_size * scale_factor)`. On CubeCL backends, each scale
+factor must equal the resulting output-to-input size ratio unless you use `AlignCorners`.
 
 Algorithm-specific settings belong to the `InterpolateMode` variants.
 `Linear`, `Cubic` and `Lanczos` accept `HalfPixel` or `AlignCorners` coordinate transforms.

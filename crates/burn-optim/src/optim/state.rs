@@ -16,10 +16,12 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use burn_core::tensor::{Device, TensorData};
+use burn_core::tensor::{
+    DType, Device, Tensor, TensorData,
+    kind::{Basic, Kind},
+};
 use burn_pack::Scalar;
-
-pub use burn_derive::RecordState;
+use core::ops::Bound::{Included, Unbounded};
 
 /// Join a `prefix` and a `leaf` into a dot-separated path (`"prefix.leaf"`).
 ///
@@ -67,10 +69,40 @@ impl StateSink {
 ///
 /// Tensors are taken (removed) by name so the same source can feed several parameters in turn;
 /// scalars are looked up by name and left in place.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct StateSource {
-    tensors: BTreeMap<String, TensorData>,
-    scalars: BTreeMap<String, Scalar>,
+    checked: bool,
+    invalid_field: Option<String>,
+    tensors: BTreeMap<String, RecordedTensor>,
+    scalars: BTreeMap<String, RecordedScalar>,
+}
+
+#[derive(Clone, Debug)]
+enum RecordedTensor {
+    Data(TensorData),
+    Metadata { rank: usize, dtype: DType },
+}
+
+impl RecordedTensor {
+    fn metadata(&self) -> (usize, DType) {
+        match self {
+            Self::Data(data) => (data.rank(), data.dtype()),
+            Self::Metadata { rank, dtype } => (*rank, *dtype),
+        }
+    }
+
+    fn into_data(self) -> Option<TensorData> {
+        match self {
+            Self::Data(data) => Some(data),
+            Self::Metadata { .. } => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct RecordedScalar {
+    value: Scalar,
+    read: bool,
 }
 
 impl StateSource {
@@ -78,23 +110,179 @@ impl StateSource {
     pub fn new(scalars: BTreeMap<String, Scalar>) -> Self {
         Self {
             tensors: BTreeMap::new(),
-            scalars,
+            scalars: scalars
+                .into_iter()
+                .map(|(name, value)| (name, RecordedScalar { value, read: false }))
+                .collect(),
+            ..Self::default()
         }
     }
 
     /// Register a tensor under its full `name`.
     pub fn insert_tensor(&mut self, name: String, data: TensorData) {
-        self.tensors.insert(name, data);
+        self.tensors.insert(name, RecordedTensor::Data(data));
+    }
+
+    pub(crate) fn insert_scalar(&mut self, name: String, value: Scalar) {
+        self.scalars
+            .insert(name, RecordedScalar { value, read: false });
+    }
+
+    pub(crate) fn to_sink(&self) -> StateSink {
+        StateSink {
+            tensors: self
+                .tensors
+                .iter()
+                .filter_map(|(name, tensor)| match tensor {
+                    RecordedTensor::Data(data) => Some((name.clone(), data.clone())),
+                    RecordedTensor::Metadata { .. } => None,
+                })
+                .collect(),
+            scalars: self
+                .scalars
+                .iter()
+                .map(|(name, scalar)| (name.clone(), scalar.value))
+                .collect(),
+        }
+    }
+
+    /// Whether a component has a tensor or scalar at or below its path.
+    pub fn has_record(&self, path: &str) -> bool {
+        self.tensors.contains_key(path) || self.scalars.contains_key(path) || self.has_under(path)
+    }
+
+    /// Whether the parameter has statistic fields outside the reserved precision namespace.
+    pub(super) fn has_optimizer_statistics(&self, prefix: &str) -> bool {
+        let fields = join_path(prefix, "");
+        self.tensors.keys().chain(self.scalars.keys()).any(|name| {
+            name == prefix
+                || name
+                    .strip_prefix(&fields)
+                    .is_some_and(|field| field.split('.').next() != Some("__precision"))
+        })
     }
 
     /// Take the tensor named `{prefix}.{leaf}`, if present.
     pub fn take_tensor(&mut self, prefix: &str, leaf: &str) -> Option<TensorData> {
-        self.tensors.remove(&join_path(prefix, leaf))
+        self.tensors
+            .remove(&join_path(prefix, leaf))
+            .and_then(RecordedTensor::into_data)
+    }
+
+    pub(super) fn metadata_only(&self) -> Self {
+        let tensors = self
+            .tensors
+            .iter()
+            .map(|(name, tensor)| {
+                let (rank, dtype) = tensor.metadata();
+                (name.clone(), RecordedTensor::Metadata { rank, dtype })
+            })
+            .collect();
+        Self {
+            tensors,
+            scalars: self.scalars.clone(),
+            checked: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn check_fields(&mut self) {
+        self.checked = true;
+    }
+
+    /// Read a required field and retain its path when a checked resume fails.
+    #[doc(hidden)]
+    pub fn restore_required<T>(
+        &mut self,
+        prefix: &str,
+        leaf: &str,
+        load: impl FnOnce(&mut Self) -> Option<T>,
+    ) -> Option<T> {
+        let value = load(self);
+        if value.is_none() && self.invalid_field.is_none() {
+            self.invalid_field = Some(join_path(prefix, leaf));
+        }
+        value
+    }
+
+    /// Restore a present optional field. Checked optimizer loads report fields whose
+    /// representation exists but cannot be reconstructed by the selected policy.
+    #[doc(hidden)]
+    pub fn restore_optional<T>(
+        &mut self,
+        path: &str,
+        load: impl FnOnce(&mut Self) -> Option<T>,
+    ) -> Option<T> {
+        if !self.has_record(path) {
+            return None;
+        }
+        self.restore_required("", path, load)
+    }
+
+    pub(super) fn invalid_field(&self) -> Option<&str> {
+        self.invalid_field.as_deref()
+    }
+
+    pub(super) fn unused_field(&self) -> Option<&str> {
+        if !self.checked {
+            return None;
+        }
+        self.tensors
+            .keys()
+            .next()
+            .or_else(|| {
+                self.scalars
+                    .iter()
+                    .find(|(_, scalar)| !scalar.read)
+                    .map(|(name, _)| name)
+            })
+            .map(String::as_str)
+    }
+
+    /// Reconstruct a tensor leaf from its recorded representation.
+    pub fn restore_tensor<const D: usize, K: Basic>(
+        &mut self,
+        prefix: &str,
+        leaf: &str,
+        device: &Device,
+    ) -> Option<Tensor<D, K>> {
+        let data = self.read_tensor::<D, K>(prefix, leaf)?.into_data()?;
+        let dtype = data.dtype();
+        Some(Tensor::from_data(data, (device, dtype)))
+    }
+
+    fn read_tensor<const D: usize, K: Basic>(
+        &mut self,
+        prefix: &str,
+        leaf: &str,
+    ) -> Option<RecordedTensor> {
+        let tensor = self.tensors.remove(&join_path(prefix, leaf))?;
+        let (rank, dtype) = tensor.metadata();
+        let kind_matches = match K::KIND {
+            Kind::Float => dtype.is_float() || matches!(dtype, DType::QFloat(_)),
+            Kind::Int => dtype.is_int() || dtype.is_uint(),
+            Kind::Bool => dtype.is_bool(),
+        };
+        (rank == D && kind_matches).then_some(tensor)
+    }
+
+    pub(crate) fn defer_validation(&mut self, path: &str) {
+        let descendant = join_path(path, "");
+        self.tensors
+            .retain(|name, _| name != path && !name.starts_with(&descendant));
+        for (name, scalar) in &mut self.scalars {
+            if name == path || name.starts_with(&descendant) {
+                scalar.read = true;
+            }
+        }
     }
 
     /// Read the scalar named `{prefix}.{leaf}`, if present.
     pub fn take_scalar(&mut self, prefix: &str, leaf: &str) -> Option<Scalar> {
-        self.scalars.get(&join_path(prefix, leaf)).copied()
+        let path = join_path(prefix, leaf);
+        let scalar = self.scalars.get_mut(&path)?;
+        scalar.read = true;
+        Some(scalar.value)
     }
 
     /// Whether any tensor or scalar leaf was recorded under `prefix` (a key beginning with
@@ -103,9 +291,13 @@ impl StateSource {
     /// Used by the derive to tell an absent optional nested state (nothing recorded) apart from a
     /// present one whose leaves all happen to be optional.
     pub fn has_under(&self, prefix: &str) -> bool {
-        let pat = join_path(prefix, "");
-        self.tensors.keys().any(|k| k.starts_with(&pat))
-            || self.scalars.keys().any(|k| k.starts_with(&pat))
+        fn contains_prefix<V>(map: &BTreeMap<String, V>, prefix: &str) -> bool {
+            map.range::<str, _>((Included(prefix), Unbounded))
+                .next()
+                .is_some_and(|(key, _)| key.starts_with(prefix))
+        }
+        let prefix = join_path(prefix, "");
+        contains_prefix(&self.tensors, &prefix) || contains_prefix(&self.scalars, &prefix)
     }
 }
 
@@ -119,13 +311,39 @@ pub trait RecordState: Sized + Send + Sync + 'static {
 
     /// Rebuild a value from `src`, reading leaves named under `prefix`.
     ///
-    /// Returns `None` when a required leaf is absent. The derive uses [`StateSource::has_under`] to
-    /// presence-test optional nested states, so an `Option<Nested>` field is `None` exactly when
-    /// nothing was recorded under its path.
+    /// Consume each saved tensor using [`StateSource::restore_tensor`] or
+    /// [`StateSource::take_tensor`] and read each saved scalar using [`StateSource::take_scalar`].
+    /// Checked optimizer resume reports unexpected fields left by the configured record type.
+    ///
+    /// Returns `None` when a required leaf is absent. The derive restores an optional nested
+    /// state when its path contains at least one tensor or scalar.
     ///
     /// A scalar leaf that is present but holds an incompatible [`Scalar`] variant (e.g. a
     /// hand-edited or forward-version file) is treated the same as absent.
     fn state_unflatten(prefix: &str, src: &mut StateSource, device: &Device) -> Option<Self>;
+
+    /// Check recorded leaves without creating tensors. The derive implements this check.
+    /// A manual reader may defer its checks until the state is restored on the update device.
+    #[doc(hidden)]
+    fn state_validate(prefix: &str, src: &mut StateSource) -> Option<()> {
+        src.defer_validation(prefix);
+        Some(())
+    }
+}
+
+/// A single tensor occupies the component's own record path.
+impl<const D: usize, K: Basic + 'static> RecordState for Tensor<D, K> {
+    fn state_flatten(&self, prefix: &str, out: &mut StateSink) {
+        out.push_tensor("", prefix, self.to_data());
+    }
+
+    fn state_unflatten(prefix: &str, src: &mut StateSource, device: &Device) -> Option<Self> {
+        src.restore_tensor("", prefix, device)
+    }
+
+    fn state_validate(prefix: &str, src: &mut StateSource) -> Option<()> {
+        src.read_tensor::<D, K>("", prefix).map(|_| ())
+    }
 }
 
 /// The empty state — for stateless values (e.g. a constant learning rate scheduler).
@@ -135,13 +353,17 @@ impl RecordState for () {
     fn state_unflatten(_prefix: &str, _src: &mut StateSource, _device: &Device) -> Option<Self> {
         Some(())
     }
+
+    fn state_validate(_prefix: &str, _src: &mut StateSource) -> Option<()> {
+        Some(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::tensor::Tensor;
-    use burn_core as burn;
+    use burn_core::tensor::{FloatDType, Int};
+    use burn_derive::RecordState;
 
     /// Flatten `state` then rebuild it from the produced tensors and scalars.
     fn round_trip<T: RecordState>(state: &T) -> Option<T> {
@@ -184,10 +406,18 @@ mod tests {
 
     #[test]
     fn all_field_kinds_round_trip() {
+        let dtype = if Device::default().supports_dtype(FloatDType::F16) {
+            FloatDType::F16
+        } else {
+            FloatDType::F32
+        };
         let state = Full::<1> {
-            t: tensor(&[1.0, 2.0]),
-            opt_tensor: Some(tensor(&[3.0])),
-            history: vec![tensor(&[4.0]), tensor(&[5.0, 6.0])],
+            t: tensor(&[1.0, 2.0]).cast(dtype),
+            opt_tensor: Some(tensor(&[3.0]).cast(dtype)),
+            history: vec![
+                tensor(&[4.0]).cast(FloatDType::F32),
+                tensor(&[5.0, 6.0]).cast(dtype),
+            ],
             count: 7,
             opt_scalar: Some(8.5),
             nested: Inner {
@@ -202,9 +432,14 @@ mod tests {
 
         let out = round_trip(&state).unwrap();
 
+        assert_eq!(out.t.dtype(), DType::from(dtype));
         assert_eq!(data(&out.t), vec![1.0, 2.0]);
-        assert_eq!(data(&out.opt_tensor.unwrap()), vec![3.0]);
+        let opt_tensor = out.opt_tensor.unwrap();
+        assert_eq!(opt_tensor.dtype(), DType::from(dtype));
+        assert_eq!(data(&opt_tensor), vec![3.0]);
         assert_eq!(out.history.len(), 2);
+        assert_eq!(out.history[0].dtype(), DType::F32);
+        assert_eq!(out.history[1].dtype(), DType::from(dtype));
         assert_eq!(data(&out.history[0]), vec![4.0]);
         assert_eq!(data(&out.history[1]), vec![5.0, 6.0]);
         assert_eq!(out.count, 7);
@@ -214,6 +449,25 @@ mod tests {
         let opt_nested = out.opt_nested.unwrap();
         assert_eq!(data(&opt_nested.weight), vec![11.0]);
         assert_eq!(opt_nested.step, 12);
+    }
+
+    #[test]
+    fn ordinary_checkpoint_preserves_quantized_tensor_data() {
+        use burn_core::tensor::quantization::{BlockScale, QuantValue, ScaleDtype};
+        let scheme = Device::default()
+            .settings()
+            .quantization
+            .scheme
+            .with_value(QuantValue::Q8S)
+            .with_levels([BlockScale::per_tensor(ScaleDtype::F32)]);
+        // Four Q8S values fill one word on devices with packed storage.
+        let state = Inner {
+            weight: tensor(&[1e-10, -2e-10, 3e-10, -4e-10]).quantize_dynamic(&scheme),
+            step: 1,
+        };
+        let expected = state.weight.to_data();
+        let restored = round_trip(&state).unwrap();
+        assert_eq!(restored.weight.to_data(), expected);
     }
 
     #[test]
@@ -260,23 +514,25 @@ mod tests {
     }
 
     #[test]
-    fn optional_all_optional_nested_present_with_content() {
-        let state = OuterOpt::<1> {
-            inner: Some(AllOptional {
-                x: Some(tensor(&[1.0, 2.0])),
-                y: None,
-            }),
-        };
-        let out = round_trip(&state).unwrap();
-        let inner = out.inner.expect("present because a leaf was recorded");
-        assert_eq!(data(&inner.x.unwrap()), vec![1.0, 2.0]);
-        assert!(inner.y.is_none());
-    }
-
-    #[test]
     fn missing_required_tensor_yields_none() {
         // A source with nothing recorded cannot rebuild a struct that has a required tensor leaf.
         let mut source = StateSource::new(BTreeMap::new());
         assert!(Inner::<1>::state_unflatten("p", &mut source, &Device::default()).is_none());
+    }
+
+    #[test]
+    fn restore_tensor_preserves_unsigned_dtype() {
+        let device = Device::default();
+        if !device.supports_dtype(DType::U32) {
+            return;
+        }
+        let mut source = StateSource::default();
+        source.insert_tensor("p.value".into(), TensorData::from([u32::MAX]));
+
+        let value = source
+            .restore_tensor::<1, Int>("p", "value", &device)
+            .unwrap();
+        assert_eq!(value.dtype(), DType::U32);
+        assert_eq!(value.try_into_vec_as::<u32>().unwrap(), [u32::MAX]);
     }
 }

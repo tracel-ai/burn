@@ -7,7 +7,7 @@ use super::{
     decay::{WeightDecay, WeightDecayConfig},
     module_optimizer::ModuleOptimizer,
 };
-use crate::{LearningRate, grad_clipping::GradientClippingConfig};
+use crate::LearningRate;
 
 use burn::config::Config;
 use burn::tensor::{Device, Tensor};
@@ -32,17 +32,13 @@ pub struct RmsPropConfig {
     centered: bool,
     /// [Weight decay](WeightDecayConfig) configuration.
     weight_decay: Option<WeightDecayConfig>,
-    /// [Gradient clipping](GradientClippingConfig) configuration.
-    grad_clipping: Option<GradientClippingConfig>,
 }
 
 impl RmsPropConfig {
     /// Build a [`RmsProp`] from the config.
     ///
-    /// The bare optimizer, which
-    /// [`ModuleOptimizer::with_group`](crate::ModuleOptimizer::with_group) takes to
-    /// optimize one parameter group. [`init`](Self::init) is the whole-module
-    /// counterpart, and the only one that applies the configured gradient clipping.
+    /// Pass this optimizer to [`ModuleOptimizer::with_group`] to update one parameter group.
+    /// Use [`Self::init`] to update the whole module.
     pub fn build(&self) -> RmsProp {
         let weight_decay = self.weight_decay.as_ref().map(WeightDecay::new);
         RmsProp {
@@ -62,12 +58,7 @@ impl RmsPropConfig {
     ///
     /// Returns an optimizer that can be used to optimize a module.
     pub fn init(&self) -> ModuleOptimizer {
-        let mut optim = ModuleOptimizer::from(self.build());
-        if let Some(config) = &self.grad_clipping {
-            optim = optim.with_grad_clipping(config.init());
-        }
-
-        optim
+        ModuleOptimizer::from(self.build())
     }
 }
 
@@ -136,16 +127,13 @@ impl Optimizer for RmsProp {
         (tensor - delta, Some(state))
     }
 
-    fn to_device<const D: usize>(mut state: Self::State<D>, device: &Device) -> Self::State<D> {
-        state.square_avg = state.square_avg.to_device(device);
-        state.centered = state.centered.to_device(device);
-        state.momentum = state.momentum.map(|momentum| momentum.to_device(device));
-        state
+    fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> {
+        super::precision::move_state(state, device)
     }
 }
 
 /// Running statistics and optional momentum buffer for [`RmsProp`].
-#[derive(RecordState, Clone, new)]
+#[derive(RecordState, Clone, new, crate::StateMappable)]
 pub struct RmsPropState<const D: usize> {
     /// Exponential moving average of squared gradients.
     pub square_avg: SquareAvgState<D>,
@@ -156,7 +144,7 @@ pub struct RmsPropState<const D: usize> {
 }
 
 /// Exponential moving average of squared gradients used by [`RmsProp`].
-#[derive(RecordState, Clone, new)]
+#[derive(RecordState, Clone, new, crate::StateMappable)]
 pub struct SquareAvgState<const D: usize> {
     /// Current exponential moving average of squared gradients.
     pub square_avg: Tensor<D>,
@@ -189,14 +177,13 @@ impl<const D: usize> SquareAvgState<D> {
     /// # Returns
     ///
     /// * `self` - Moved state.
-    pub fn to_device(mut self, device: &Device) -> Self {
-        self.square_avg = self.square_avg.to_device(device);
-        self
+    pub fn to_device(self, device: &Device) -> Self {
+        super::precision::move_state(self, device)
     }
 }
 
 /// Gradient normalization statistics used by [`RmsProp`].
-#[derive(RecordState, Clone, new)]
+#[derive(RecordState, Clone, new, crate::StateMappable)]
 pub struct CenteredState<const D: usize> {
     /// Exponential moving average of gradients when centered RMSProp is enabled.
     pub grad_avg: Option<Tensor<D>>,
@@ -223,10 +210,12 @@ impl<const D: usize> CenteredState<D> {
                     }),
                 _ => grad_avg_constant,
             };
+            // Rounding the two stored moments independently can make the variance negative.
             let avg = square_avg_state
                 .square_avg
                 .clone()
-                .sub(grad_avg.clone().square());
+                .sub(grad_avg.clone().square())
+                .clamp_min(0.0);
 
             (
                 grad,
@@ -257,10 +246,8 @@ impl<const D: usize> CenteredState<D> {
     /// # Returns
     ///
     /// * `self` - Moved state.
-    pub fn to_device(mut self, device: &Device) -> Self {
-        self.grad_avg = self.grad_avg.map(|grad_avg| grad_avg.to_device(device));
-        self.avg = self.avg.to_device(device);
-        self
+    pub fn to_device(self, device: &Device) -> Self {
+        super::precision::move_state(self, device)
     }
 }
 
@@ -300,9 +287,10 @@ impl RmsPropMomentum {
 }
 
 /// Running momentum buffer used by [`RmsProp`].
-#[derive(RecordState, Clone, new)]
+#[derive(RecordState, Clone, new, crate::StateMappable)]
 pub struct RmsPropMomentumState<const D: usize> {
-    buf: Tensor<D>,
+    /// Moving sum of normalized gradients.
+    pub buf: Tensor<D>,
 }
 
 impl<const D: usize> RmsPropMomentumState<D> {
@@ -315,9 +303,8 @@ impl<const D: usize> RmsPropMomentumState<D> {
     /// # Returns
     ///
     /// * `self` - Moved state.
-    pub fn to_device(mut self, device: &Device) -> Self {
-        self.buf = self.buf.to_device(device);
-        self
+    pub fn to_device(self, device: &Device) -> Self {
+        super::precision::move_state(self, device)
     }
 }
 

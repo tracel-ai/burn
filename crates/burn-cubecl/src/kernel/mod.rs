@@ -1,3 +1,4 @@
+mod arange;
 mod binary;
 mod binary_float;
 mod binary_int;
@@ -13,6 +14,7 @@ mod unary_float;
 mod unary_int;
 mod unary_numeric;
 
+pub(crate) use arange::*;
 pub(crate) use binary::*;
 pub(crate) use binary_float::*;
 pub(crate) use binary_int::*;
@@ -49,6 +51,10 @@ pub mod prng;
 pub mod quantization;
 /// Reduction algorithms
 pub mod reduce;
+/// RMS-norm kernels
+pub mod rms_norm;
+/// SwiGLU kernels
+pub mod swiglu;
 
 pub(crate) use clamp::*;
 pub(crate) use comparison::*;

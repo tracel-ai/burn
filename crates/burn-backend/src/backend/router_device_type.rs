@@ -5,6 +5,8 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum RouterDeviceType {
+    /// An application-provided backend running in this process.
+    External = 252,
     /// A sharded compute device of devices that a tensor's shards are spread over.
     ShardedCompute = 253,
     /// A device on a remote server.
@@ -25,13 +27,15 @@ mod tests {
     use crate::{DeviceId, cubecl::RuntimeId};
 
     /// Every variant: the match stops compiling when one is added, until it is listed here.
-    fn every_router_device_type() -> [RouterDeviceType; 3] {
+    fn every_router_device_type() -> [RouterDeviceType; 4] {
         match RouterDeviceType::Remote {
-            RouterDeviceType::ShardedCompute
+            RouterDeviceType::External
+            | RouterDeviceType::ShardedCompute
             | RouterDeviceType::Remote
             | RouterDeviceType::Capture => {}
         }
         [
+            RouterDeviceType::External,
             RouterDeviceType::ShardedCompute,
             RouterDeviceType::Remote,
             RouterDeviceType::Capture,

@@ -1,4 +1,4 @@
-use burn_backend::Scalar;
+use burn_backend::{IntDType, Scalar};
 
 use crate::{bridge::Numeric, ops::BridgeTensor};
 
@@ -62,6 +62,7 @@ pub(crate) trait Ordered: Numeric {
         tensor: BridgeTensor,
         dim: usize,
         descending: bool,
+        indices_dtype: IntDType,
     ) -> (BridgeTensor, BridgeTensor);
 
     /// Returns the indices that sort the elements of the input `tensor` by value along a given dimension.
@@ -85,7 +86,12 @@ pub(crate) trait Ordered: Numeric {
     ///
     /// Users should prefer the [`Tensor::argsort`](crate::Tensor::argsort)
     /// function, which is more high-level and designed for public use.
-    fn argsort(tensor: BridgeTensor, dim: usize, descending: bool) -> BridgeTensor;
+    fn argsort(
+        tensor: BridgeTensor,
+        dim: usize,
+        descending: bool,
+        indices_dtype: IntDType,
+    ) -> BridgeTensor;
 
     /// Computes the cumulative minimum of elements along a dimension.
     ///
@@ -321,6 +327,7 @@ pub(crate) trait Ordered: Numeric {
     ///
     /// * `dim` - The axis along which to get the indices of the maximum elements.
     /// * `tensor` - The tensor to get the indices of the maximum elements from.
+    /// * `indices_dtype` - The dtype of the returned indices.
     ///
     /// # Returns
     ///
@@ -336,7 +343,7 @@ pub(crate) trait Ordered: Numeric {
     ///
     /// For getting the indices of the maximum elements of a tensor along an axis, users should prefer the
     /// [`Tensor::argmax`](crate::Tensor::argmax) function, which is more high-level and designed for public use.
-    fn argmax(tensor: BridgeTensor, dim: usize) -> BridgeTensor;
+    fn argmax(tensor: BridgeTensor, dim: usize, indices_dtype: IntDType) -> BridgeTensor;
 
     /// Gets the indices of the k maximum elements of a tensor along an axis.
     ///
@@ -345,6 +352,7 @@ pub(crate) trait Ordered: Numeric {
     /// * `dim` - The axis along which to get the indices of the maximum elements.
     /// * `tensor` - The tensor to get the indices of the maximum elements from.
     /// * `k` - k maximum elements to get
+    /// * `indices_dtype` - The dtype of the returned indices.
     ///
     /// # Returns
     ///
@@ -360,7 +368,8 @@ pub(crate) trait Ordered: Numeric {
     ///
     /// For getting the indices of the k maximum elements of a tensor along an axis, users should prefer the
     /// [`Tensor::argtopk`](crate::Tensor::argtopk) function, which is more high-level and designed for public use.
-    fn argtopk(tensor: BridgeTensor, dim: usize, k: usize) -> BridgeTensor;
+    fn argtopk(tensor: BridgeTensor, dim: usize, k: usize, indices_dtype: IntDType)
+    -> BridgeTensor;
 
     /// Gets the values of the k maximum elements of a tensor along an axis.
     ///
@@ -393,6 +402,7 @@ pub(crate) trait Ordered: Numeric {
     /// * `tensor` - The tensor to get the k maximum elements of.
     /// * `dim` - The axis along which to get the k maximum elements.
     /// * `k` - The number of maximum elements.
+    /// * `indices_dtype` - The dtype of the returned indices.
     ///
     /// # Returns
     ///
@@ -413,6 +423,7 @@ pub(crate) trait Ordered: Numeric {
         tensor: BridgeTensor,
         dim: usize,
         k: usize,
+        indices_dtype: IntDType,
     ) -> (BridgeTensor, BridgeTensor);
 
     /// Gets the indices of the minimum elements of a tensor along an axis.
@@ -421,6 +432,7 @@ pub(crate) trait Ordered: Numeric {
     ///
     /// * `dim` - The axis along which to get the indices of the minimum elements.
     /// * `tensor` - The tensor to get the indices of the minimum elements from.
+    /// * `indices_dtype` - The dtype of the returned indices.
     ///
     /// # Returns
     ///
@@ -436,7 +448,7 @@ pub(crate) trait Ordered: Numeric {
     ///
     /// For getting the indices of the minimum elements of a tensor along an axis, users should prefer the
     /// [`Tensor::argmin`](crate::Tensor::argmin) function, which is more high-level and designed for public use.
-    fn argmin(tensor: BridgeTensor, dim: usize) -> BridgeTensor;
+    fn argmin(tensor: BridgeTensor, dim: usize, indices_dtype: IntDType) -> BridgeTensor;
 
     /// Gets the maximum elements of a tensor along an axis.
     ///
@@ -486,6 +498,7 @@ pub(crate) trait Ordered: Numeric {
     ///
     /// * `tensor` - The tensor to get the maximum elements from.
     /// * `dim` - The axis along which to get the maximum elements.
+    /// * `indices_dtype` - The dtype of the returned indices.
     ///
     /// # Returns
     ///
@@ -502,7 +515,11 @@ pub(crate) trait Ordered: Numeric {
     /// For getting the maximum elements of a tensor along an axis, users should prefer the
     /// [`Tensor::max_dim_with_indices`](crate::Tensor::max_dim_with_indices) function,
     /// which is more high-level and designed for public use.
-    fn max_dim_with_indices(tensor: BridgeTensor, dim: usize) -> (BridgeTensor, BridgeTensor);
+    fn max_dim_with_indices(
+        tensor: BridgeTensor,
+        dim: usize,
+        indices_dtype: IntDType,
+    ) -> (BridgeTensor, BridgeTensor);
 
     /// Gets the maximum elements of a tensor along an axis.
     ///
@@ -593,6 +610,7 @@ pub(crate) trait Ordered: Numeric {
     /// # Arguments
     ///
     /// * `tensor` - The tensor to get the minimum elements from.
+    /// * `indices_dtype` - The dtype of the returned indices.
     ///
     /// # Returns
     ///
@@ -608,7 +626,11 @@ pub(crate) trait Ordered: Numeric {
     ///
     /// For getting the minimum elements of a tensor along an axis, users should prefer the
     /// [`Tensor::min_dim_with_indices`](crate::Tensor::min_dim_with_indices) function, which is more high-level and designed for public use.
-    fn min_dim_with_indices(tensor: BridgeTensor, dim: usize) -> (BridgeTensor, BridgeTensor);
+    fn min_dim_with_indices(
+        tensor: BridgeTensor,
+        dim: usize,
+        indices_dtype: IntDType,
+    ) -> (BridgeTensor, BridgeTensor);
 
     /// Clamp the tensor between the given min and max values.
     ///

@@ -5,9 +5,9 @@ use alloc::vec::Vec;
 use burn_backend::RandomKey;
 use burn_backend::{
     DType, DeviceDescription, DeviceTelemetry, EnvironmentBundle, EnvironmentError, EnvironmentId,
-    EnvironmentOrigin, ExecutionMode, ExecutionModeToken, ExecutionStatistics, MemoryReport, Peak,
-    PeakError, PeakKey, ProfileDuration, ProfileOptions, ProfileToken, PruneOptions, Pruned,
-    TensorData, UnknownExecutionMode,
+    EnvironmentOrigin, EnvironmentSummary, ExecutionMode, ExecutionModeToken, ExecutionStatistics,
+    HostTransfer, MemoryReport, Peak, PeakError, PeakKey, ProfileDuration, ProfileOptions,
+    ProfileToken, PruneOptions, Pruned, SaveOptions, TensorData, UnknownExecutionMode,
     backend::{DeviceId, DeviceOps, ExecutionError},
 };
 use burn_ir::{CapturedGraphId, GraphBindings, GraphId, OperationIr, TensorId, TensorIr};
@@ -90,6 +90,13 @@ pub trait RouterClient: Clone + Send + Sync + Sized {
 
     /// Reserves randomness before an operation is queued or sent to another device.
     fn next_random_key(&self) -> RandomKey;
+
+    /// Whether this device supports the dtype for general-purpose operations.
+    fn supports_dtype(&self, dtype: DType) -> bool {
+        self.dtype_usage(dtype)
+            .is_superset(burn_backend::DTypeUsage::general())
+    }
+
     /// Returns the supported data type usage set
     fn dtype_usage(&self, dtype: DType) -> burn_backend::DTypeUsageSet;
     /// Open a profiling window on the interpreter, where the calling stream
@@ -187,7 +194,22 @@ pub trait RouterClient: Clone + Send + Sync + Sized {
 
     /// Serialize the compute environment `id`, after every operation
     /// registered so far on the calling stream.
-    fn environment_save(&self, id: EnvironmentId) -> Result<EnvironmentBundle, EnvironmentError> {
+    fn environment_save(
+        &self,
+        id: EnvironmentId,
+        options: SaveOptions,
+    ) -> Result<EnvironmentBundle, EnvironmentError> {
+        let _ = (id, options);
+        Err(environment_unsupported())
+    }
+
+    /// Count what the environment `id` of the interpreter's backend holds as
+    /// it stands — see
+    /// [`Backend::environment_summary`](burn_backend::Backend::environment_summary).
+    fn environment_summary(
+        &self,
+        id: EnvironmentId,
+    ) -> Result<EnvironmentSummary, EnvironmentError> {
         let _ = id;
         Err(environment_unsupported())
     }
@@ -238,11 +260,54 @@ pub trait RouterClient: Clone + Send + Sync + Sized {
         keys.iter().map(|_| Err(PeakError::Unsupported)).collect()
     }
 
-    /// Prepare the interpreter's backend for a graph capture — see
-    /// [`Backend::graph_prepare`](burn_backend::Backend::graph_prepare).
+    /// The peak throughput of the link from the interpreter's device to `to` for each of `sizes`.
+    #[allow(unused_variables)]
+    fn measure_link(&self, to: &Self::Device, sizes: &[u64]) -> Vec<Result<Peak, PeakError>> {
+        sizes.iter().map(|_| Err(PeakError::Unsupported)).collect()
+    }
+
+    /// The peak throughput of the link between the calling process and the interpreter's device
+    /// for each of `sizes`.
+    #[allow(unused_variables)]
+    fn measure_host_link(
+        &self,
+        transfer: HostTransfer,
+        sizes: &[u64],
+    ) -> Vec<Result<Peak, PeakError>> {
+        sizes.iter().map(|_| Err(PeakError::Unsupported)).collect()
+    }
+
+    /// Prepare the interpreter's backend for a graph capture and start planning its work —
+    /// see [`Backend::graph_prepare`](burn_backend::Backend::graph_prepare).
     ///
-    /// `Ok`, the default, from an interpreter whose backend needs no preparing.
+    /// `Ok`, the default, from an interpreter whose backend needs no planner.
     fn graph_prepare(&self) -> Result<(), ExecutionError> {
+        Ok(())
+    }
+
+    /// End one planning run of the work, after every operation registered so far on the
+    /// calling stream, and answer whether it settled — see
+    /// [`Backend::graph_end_run`](burn_backend::Backend::graph_end_run).
+    ///
+    /// `true`, the default, from an interpreter whose backend needs no planner.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::graph_end_run`](burn_backend::Backend::graph_end_run).
+    fn graph_end_run(&self) -> Result<bool, ExecutionError> {
+        Ok(true)
+    }
+
+    /// Start the next planning run of the work, after every operation registered so far on the
+    /// calling stream — see
+    /// [`Backend::graph_start_run`](burn_backend::Backend::graph_start_run).
+    ///
+    /// `Ok`, the default, from an interpreter whose backend needs no planner.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::graph_start_run`](burn_backend::Backend::graph_start_run).
+    fn graph_start_run(&self) -> Result<(), ExecutionError> {
         Ok(())
     }
 
@@ -299,6 +364,14 @@ pub trait RouterClient: Clone + Send + Sync + Sized {
     /// concrete bindings.
     fn execute_graph(&self, graph_id: GraphId, bindings: GraphBindings);
 
+    /// Reserve a shared input for an operation whose submission can race another use.
+    ///
+    /// A client executing concurrently can return an independent handle to be consumed by the
+    /// operation. Clients that order submissions and handle lifetimes themselves share the ID.
+    fn reserve_shared_input(&self, _id: TensorId) -> Option<TensorId> {
+        None
+    }
+
     /// Register `new_id` as an alias of `src_id` — a second handle over the same backing buffer.
     ///
     /// Used by the fusion layer's cross-stream sharing (see
@@ -330,12 +403,12 @@ pub(crate) struct RouterClientLocator {
 
 /// Get the client currently associated with `device`.
 ///
-/// An existing scoped or unscoped registration is returned as-is. On a cache miss, the channel's
+/// By default, an existing scoped or unscoped registration is returned as-is. On a cache miss, the channel's
 /// [`RouterChannel::init_client`] implementation creates an unscoped client that remains cached in
 /// the global locator. Use [`register_scoped_client`] when the caller, rather than the locator,
 /// must control the client's lifetime.
 pub fn get_client<R: RouterChannel>(device: &R::Device) -> Client<R> {
-    CLIENTS.client::<R>(device)
+    R::client(device)
 }
 
 /// Guard owning a router client's registration in the global locator.

@@ -8,9 +8,9 @@ pub use burn_backend::cubecl::{
 };
 use burn_backend::{Backend, DeviceOps};
 pub use burn_backend::{
-    DeviceDescription, DeviceTelemetry, HardwareKind, MatmulTile, MemoryAccess, MemoryPoolUsage,
-    MemoryReport, Peak, PeakError, PeakKey, ProfileDuration, ProfileOptions, ProfileTicks,
-    SlicedPoolReport, TimingMethod,
+    DeviceDescription, DeviceTelemetry, HardwareKind, HostTransfer, MatmulTile, MemoryAccess,
+    MemoryPoolUsage, MemoryReport, Peak, PeakError, PeakKey, ProfileDuration, ProfileOptions,
+    ProfileTicks, SlicedPoolReport, TimingMethod,
 };
 #[allow(unused)]
 use burn_dispatch::DispatchDeviceId;
@@ -29,7 +29,10 @@ use burn_dispatch::devices::WgpuBackend;
 use burn_dispatch::{Dispatch, DispatchDevice};
 use burn_std::{BoolDType, FloatDType, IntDType, TensorData};
 
-use crate::{ExecutionMode, ExecutionModeGuard};
+use crate::{ExecutionMode, ExecutionModeGuard, ProfileWindow};
+
+#[cfg(feature = "external")]
+pub use burn_dispatch::backends::external::{ExternalDeviceError, IrBackend};
 
 #[cfg(feature = "capture")]
 pub use burn_dispatch::backends::capture::{
@@ -95,7 +98,7 @@ use alloc::vec::Vec;
 /// `Device::cpu`, `Device::cuda` / `Device::rocm`
 /// (take an integer index or a [`DeviceIndex`]), `Device::metal`, `Device::wgpu` /
 /// `Device::vulkan` / `Device::wgpu_msl` / `Device::webgpu` (take a
-/// [`DeviceKind`]), `Device::flex`, `Device::capture`.
+/// [`DeviceKind`]), `Device::flex`, `Device::capture`, and `Device::external`.
 ///
 /// # Autodiff
 ///
@@ -143,9 +146,7 @@ impl core::fmt::Debug for Device {
 // Manually implement both `eq` and `ne` to add documentation on equality.
 #[allow(clippy::partialeq_ne_impl)]
 impl PartialEq for Device {
-    /// Compares devices based on hardware identity.
-    ///
-    /// Returns `true` if both devices represent the same compute resource.
+    /// Compares external devices by interpreter identity and other devices by hardware identity.
     /// Note that this comparison ignores autodiff and checkpointing settings. Inspect
     /// [`Device::is_autodiff`] and `Device::gradient_checkpointing_strategy()` when execution
     /// context also matters.
@@ -153,10 +154,7 @@ impl PartialEq for Device {
         self.as_dispatch() == other.as_dispatch()
     }
 
-    /// Compares devices based on hardware identity.
-    ///
-    /// Returns `false` if both devices represent the same compute resource,
-    /// even if one has autodiff enabled and the other does not.
+    /// The inverse of device equality, including for autodiff devices.
     fn ne(&self, other: &Self) -> bool {
         !self.eq(other)
     }
@@ -384,6 +382,17 @@ impl Device {
     #[cfg(feature = "flex")]
     pub fn flex() -> Self {
         Self::new(burn_dispatch::devices::FlexDevice)
+    }
+
+    /// Create a process-local device that executes operations on the supplied backend.
+    /// Clone the returned device to share its interpreter and tensors.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if no more external device IDs are available.
+    #[cfg(feature = "external")]
+    pub fn external<B: IrBackend>(device: B::Device) -> Result<Self, ExternalDeviceError> {
+        burn_dispatch::devices::ExternalDevice::new::<B>(device).map(Self::new)
     }
 
     /// WGPU device, selected via [`DeviceKind`].
@@ -670,6 +679,25 @@ impl Device {
         Dispatch::profile(self.as_dispatch(), options, func)
     }
 
+    /// Open a profiling window at the calling stream's current position, to be closed with
+    /// [`ProfileWindow::close`], or `None` from a device that opens no windows (one without a
+    /// device clock, which measures only with [`profile`](Self::profile)).
+    ///
+    /// The split form of [`profile`](Self::profile), for work that cannot run inside its `Send`
+    /// closure, such as the replay of a captured graph held by a value that is not `Send`. The
+    /// window measures the work the calling stream queues between the open and the close;
+    /// work other threads queue on their own streams is neither kept out nor counted apart.
+    /// Windows opened on several devices time each device's share of work queued on all of
+    /// them. The close may come from another thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ExecutionError`] when the device refuses a window, as one does on a stream
+    /// that is recording a graph.
+    pub fn open_profile_window(&self) -> Result<Option<ProfileWindow>, ExecutionError> {
+        ProfileWindow::open(self.clone())
+    }
+
     /// Open `mode` on this device until the returned guard closes.
     ///
     /// - A [`ProcessMode`](crate::ProcessMode) applies to all the device's work: `CompileOnly`
@@ -802,6 +830,27 @@ impl Device {
         Dispatch::memory_cleanup(self.as_dispatch());
     }
 
+    /// Release what the process holds on this device, its memory, compiled kernels and driver
+    /// context included.
+    ///
+    /// # Assumptions
+    ///
+    /// No tensor of the device is alive, and no thread holds back the drop of one it dropped
+    /// while panicking.
+    ///
+    /// # Guarantees
+    ///
+    /// On success, the next use of the device starts it again. Every other device keeps
+    /// serving, another backend's device of the same index included.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ExecutionError`] when the device does not reach the release in time. It may
+    /// still hold what it held.
+    pub fn release(&self) -> Result<(), ExecutionError> {
+        Dispatch::release_device(self.as_dispatch())
+    }
+
     /// What this device is, as its driver states it, without opening it: its name, the sort of
     /// hardware, the memory it can use, the architecture its kernels compile for and the
     /// driver's version. Cheap enough to describe every device a machine has. A remote device is
@@ -823,11 +872,45 @@ impl Device {
         Dispatch::measure_memory(self.as_dispatch())
     }
 
-    /// The peak throughput of this device for each of `keys`, in order, by launching a probe for
-    /// each: the peak, per second in the unit its key names, or why the device has none. A probe
-    /// runs for a while, so measure once and keep the answer.
+    /// The peak throughput of this device for each of `keys`, in order, in the unit its key names
+    /// per second, or an error. A probe can take time, so measure once and keep the answer.
+    ///
+    /// On CubeCL, `CUBECL_THROUGHPUT_PROBE=off` disables new probes. Cached peaks remain
+    /// available, and uncached keys return [`PeakError::Unsupported`].
     pub fn measure_peaks(&self, keys: &[PeakKey]) -> Vec<Result<Peak, PeakError>> {
         Dispatch::measure_peaks(self.as_dispatch(), keys)
+    }
+
+    /// Measure every peak the backend's kernel estimates read on this device, and keep each
+    /// where they read it, so no estimate launches a probe while a model's kernels are gathered
+    /// or its tunes measured. A peak already kept is not measured again. A cubecl device keeps
+    /// them in its active compute environment, so one activated empty measures each again.
+    pub fn measure_device_peaks(&self) {
+        Dispatch::measure_device_peaks(self.as_dispatch())
+    }
+
+    /// The peak throughput of the link from this device to `to` for each of `sizes`, in order, in
+    /// bytes per second when one transfer moves that many bytes: the peak, or why the link has
+    /// none. Every size is [unsupported](PeakError::Unsupported) between a device and itself,
+    /// between devices of two backends, and from a backend that runs no link probe. A probe moves
+    /// data between the two for a while, so measure once and keep the answer.
+    pub fn measure_link(&self, to: &Device, sizes: &[u64]) -> Vec<Result<Peak, PeakError>> {
+        Dispatch::measure_link(self.as_dispatch(), to.as_dispatch(), sizes)
+    }
+
+    /// The peak throughput of the link between the calling process and this device for each of
+    /// `sizes`, in order, in bytes per second when one transfer moves that many bytes the way
+    /// `transfer` names: the peak, or why the link has none. A remote device answers for this
+    /// process's network, timed until the server holds an upload on its device, from a native
+    /// client only; a browser client and a local backend report every size
+    /// [unsupported](PeakError::Unsupported) for now. A probe moves data for a while, so measure
+    /// once and keep the answer.
+    pub fn measure_host_link(
+        &self,
+        transfer: HostTransfer,
+        sizes: &[u64],
+    ) -> Vec<Result<Peak, PeakError>> {
+        Dispatch::measure_host_link(self.as_dispatch(), transfer, sizes)
     }
 
     /// Prepares the given data for transfer between the CPU and accelerator devices such as GPUs.
@@ -1003,6 +1086,22 @@ impl Device {
     #[cfg(feature = "cubecl")]
     pub fn capabilities(&self) -> Option<CubeCapabilities> {
         self.as_dispatch().capabilities()
+    }
+
+    /// The hardware of the cubecl device behind this one, opening it, as its autotune tables are
+    /// named: a tune measured on one device holds for every device of the same hardware. A
+    /// sharded compute device names every member's, in member order, a remote device its
+    /// server's device's. Empty for a device on no cubecl runtime.
+    #[cfg(feature = "cubecl")]
+    pub fn hardware_identities(&self) -> Vec<String> {
+        match self.shard_members() {
+            Some(members) => members.iter().flat_map(Self::hardware_identities).collect(),
+            None => self
+                .capabilities()
+                .map(|capabilities| capabilities.hardware)
+                .into_iter()
+                .collect(),
+        }
     }
 
     /// Every card this build can reach, once each, with the devices that reach it.
@@ -1433,6 +1532,28 @@ mod capture_tests {
         let capture = Device::capture();
         let _ = capture.capture_scope(|scope| {
             let _ = tensor.to_device(&capture);
+            scope.complete([], [])
+        });
+    }
+
+    #[cfg(feature = "autodiff")]
+    #[test]
+    #[should_panic(expected = "Capture does not support autodiff")]
+    fn rejects_creation_on_an_autodiff_capture_device() {
+        let device = Device::capture();
+        let _ = device.capture_scope(|scope| {
+            let _ = crate::Tensor::<1>::from_floats([1.0], &device.clone().autodiff());
+            scope.complete([], [])
+        });
+    }
+
+    #[cfg(feature = "autodiff")]
+    #[test]
+    #[should_panic(expected = "Capture does not support autodiff")]
+    fn rejects_attaching_autodiff_to_a_captured_tensor() {
+        let device = Device::capture();
+        let _ = device.capture_scope(|scope| {
+            let _ = crate::Tensor::<1>::from_floats([1.0], &device).autodiff();
             scope.complete([], [])
         });
     }

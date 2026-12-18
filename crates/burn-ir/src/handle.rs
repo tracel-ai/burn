@@ -5,11 +5,11 @@ use burn_std::sync::Arc;
 use hashbrown::HashMap;
 
 use crate::{
-    BackendIr, OperationIr, QuantizationParametersIr, TensorHandle, TensorId, TensorIr,
+    IrBackend, OperationIr, QuantizationParametersIr, TensorHandle, TensorId, TensorIr,
     TensorStatus,
 };
 
-/// Keep all [tensor handles](BackendIr::Handle) in one place and ensure that all resources
+/// Keep all [tensor handles](IrBackend::Handle) in one place and ensure that all resources
 /// are used optimally.
 pub struct HandleContainer<H> {
     handles: HashMap<TensorId, Handle<H>>,
@@ -39,17 +39,24 @@ impl<H> Default for HandleContainer<H> {
 impl<H: Clone> HandleContainer<H> {
     /// Fork the container, useful for autotune.
     pub fn fork(&self) -> Self {
-        let mut handles = HashMap::with_capacity(self.handles.len());
+        self.fork_only(self.handles.keys())
+    }
 
-        for (id, handle) in self.handles.iter() {
-            handles.insert(*id, handle.clone());
-        }
-
-        Self {
-            handles,
+    /// Fork only the handles of `ids`, for work that reads no other tensor: a full
+    /// [fork](Self::fork) copies every live handle, which can cost more than the work.
+    pub fn fork_only<'a>(&self, ids: impl IntoIterator<Item = &'a TensorId>) -> Self {
+        let ids = ids.into_iter();
+        let mut fork = Self {
+            handles: HashMap::with_capacity(ids.size_hint().0.min(self.handles.len())),
             counter: self.counter,
-            errored: self.errored,
+            errored: 0,
+        };
+        for id in ids {
+            if let Some(handle) = self.handles.get(id) {
+                fork.put(*id, handle.clone());
+            }
         }
+        fork
     }
 }
 
@@ -183,12 +190,12 @@ impl core::fmt::Debug for TensorError {
     }
 }
 
-/// Backend [tensor handle](BackendIr::Handle) wrapper tracking their creation state
+/// Backend [tensor handle](IrBackend::Handle) wrapper tracking their creation state
 #[derive(Clone)]
 pub enum Handle<H> {
-    /// No [tensor handle](BackendIr::Handle) has been created yet
+    /// No [tensor handle](IrBackend::Handle) has been created yet
     NotInit,
-    /// A [tensor handle](BackendIr::Handle) has been created
+    /// A [tensor handle](IrBackend::Handle) has been created
     Existing(H),
     /// No handle will be created: the work that was going to write this
     /// tensor did not run.
@@ -454,7 +461,7 @@ impl<H: Clone> HandleContainer<H> {
     /// given [tensor intermediate representation](TensorIr).
     pub fn get_float_tensor<B>(&mut self, tensor: &TensorIr) -> B::FloatTensorPrimitive
     where
-        B: BackendIr<Handle = H>,
+        B: IrBackend<Handle = H>,
     {
         B::float_tensor(self.get_tensor_handle(tensor))
     }
@@ -463,7 +470,7 @@ impl<H: Clone> HandleContainer<H> {
     /// given [tensor intermediate representation](TensorIr).
     pub fn get_int_tensor<B>(&mut self, tensor: &TensorIr) -> B::IntTensorPrimitive
     where
-        B: BackendIr<Handle = H>,
+        B: IrBackend<Handle = H>,
     {
         B::int_tensor(self.get_tensor_handle(tensor))
     }
@@ -472,7 +479,7 @@ impl<H: Clone> HandleContainer<H> {
     /// given [tensor intermediate representation](TensorIr).
     pub fn get_bool_tensor<B>(&mut self, tensor: &TensorIr) -> B::BoolTensorPrimitive
     where
-        B: BackendIr<Handle = H>,
+        B: IrBackend<Handle = H>,
     {
         B::bool_tensor(self.get_tensor_handle(tensor))
     }
@@ -481,7 +488,7 @@ impl<H: Clone> HandleContainer<H> {
     /// given [tensor intermediate representation](TensorIr).
     pub fn get_quantized_tensor<B>(&mut self, tensor: &TensorIr) -> B::QuantizedTensorPrimitive
     where
-        B: BackendIr<Handle = H>,
+        B: IrBackend<Handle = H>,
     {
         B::quantized_tensor(self.get_tensor_handle(tensor))
     }
@@ -489,7 +496,7 @@ impl<H: Clone> HandleContainer<H> {
     /// Register a new [float tensor](burn_backend::backend::BackendTypes::FloatTensorPrimitive) with the corresponding [tensor id](TensorId).
     pub fn register_float_tensor<B>(&mut self, id: &TensorId, tensor: B::FloatTensorPrimitive)
     where
-        B: BackendIr<Handle = H>,
+        B: IrBackend<Handle = H>,
     {
         let handle = B::float_tensor_handle(tensor);
         self.put(*id, Handle::Existing(handle));
@@ -501,7 +508,7 @@ impl<H: Clone> HandleContainer<H> {
         id: &TensorId,
         tensor: B::QuantizedTensorPrimitive,
     ) where
-        B: BackendIr<Handle = H>,
+        B: IrBackend<Handle = H>,
     {
         let handle = B::quantized_tensor_handle(tensor);
         self.put(*id, Handle::Existing(handle));
@@ -510,7 +517,7 @@ impl<H: Clone> HandleContainer<H> {
     /// The float or quantized primitive behind `tensor`, by its dtype.
     pub fn get_float_primitive<B>(&mut self, tensor: &TensorIr) -> TensorPrimitive<B>
     where
-        B: BackendIr<Handle = H>,
+        B: IrBackend<Handle = H>,
     {
         match tensor.dtype {
             DType::QFloat(_) => TensorPrimitive::QFloat(self.get_quantized_tensor::<B>(tensor)),
@@ -521,7 +528,7 @@ impl<H: Clone> HandleContainer<H> {
     /// Register a float or quantized primitive with the corresponding [tensor id](TensorId).
     pub fn register_float_primitive<B>(&mut self, id: &TensorId, tensor: TensorPrimitive<B>)
     where
-        B: BackendIr<Handle = H>,
+        B: IrBackend<Handle = H>,
     {
         match tensor {
             TensorPrimitive::Float(tensor) => self.register_float_tensor::<B>(id, tensor),
@@ -535,21 +542,21 @@ impl<H: Clone> HandleContainer<H> {
         qparams: &QuantizationParametersIr,
     ) -> QuantizationParametersPrimitive<B>
     where
-        B: BackendIr<Handle = H>,
+        B: IrBackend<Handle = H>,
     {
         QuantizationParametersPrimitive {
             scales: self.get_float_tensor::<B>(&qparams.scales),
-            global: qparams
-                .global
+            coarser: qparams
+                .coarser
                 .as_ref()
-                .map(|global| self.get_float_tensor::<B>(global)),
+                .map(|coarser| self.get_float_tensor::<B>(coarser)),
         }
     }
 
     /// Register a new [int tensor](burn_backend::backend::BackendTypes::IntTensorPrimitive) with the corresponding [tensor id](TensorId).
     pub fn register_int_tensor<B>(&mut self, id: &TensorId, tensor: B::IntTensorPrimitive)
     where
-        B: BackendIr<Handle = H>,
+        B: IrBackend<Handle = H>,
     {
         let handle = B::int_tensor_handle(tensor);
         self.put(*id, Handle::Existing(handle));
@@ -558,7 +565,7 @@ impl<H: Clone> HandleContainer<H> {
     /// Register a new [bool tensor](burn_backend::backend::BackendTypes::BoolTensorPrimitive) with the corresponding [tensor id](TensorId).
     pub fn register_bool_tensor<B>(&mut self, id: &TensorId, tensor: B::BoolTensorPrimitive)
     where
-        B: BackendIr<Handle = H>,
+        B: IrBackend<Handle = H>,
     {
         let handle = B::bool_tensor_handle(tensor);
         self.put(*id, Handle::Existing(handle));
@@ -650,6 +657,22 @@ mod tests {
         assert_eq!(container.num_handles(), 1);
         assert!(container.get_handle_ref(&tid(100)).is_none());
         assert!(container.get_handle_ref(&tid(101)).is_none());
+    }
+
+    #[test]
+    fn fork_only_keeps_the_named_handles_and_their_errors() {
+        let mut container = HandleContainer::<String>::new();
+        container.register_handle(tid(1), "named".to_string());
+        container.register_handle(tid(2), "unnamed".to_string());
+        let failure = TensorError::new(ExecutionError::generic("failed"));
+        container.set_error(tid(3), failure.clone());
+        container.set_error(tid(4), failure);
+
+        let fork = container.fork_only([tid(1), tid(3), tid(5)].iter());
+
+        assert_eq!(fork.num_handles(), 2);
+        assert!(fork.get_handle_ref(&tid(2)).is_none());
+        assert_eq!(fork.errored, 1);
     }
 
     #[test]

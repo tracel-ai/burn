@@ -1,12 +1,12 @@
 use burn_core as burn;
 
-use crate::RecordState;
+use crate::{RecordState, StateMappable};
 use burn::config::Config;
 use burn::tensor::Device;
 use burn::tensor::Tensor;
 
 use super::{AdaptiveMomentumState, Optimizer, module_optimizer::ModuleOptimizer};
-use crate::{LearningRate, grad_clipping::GradientClippingConfig};
+use crate::LearningRate;
 
 #[cfg(not(feature = "std"))]
 #[allow(unused_imports)]
@@ -37,8 +37,6 @@ pub struct AdamWConfig {
     /// Whether to use AMSGrad algorithm
     #[config(default = false)]
     amsgrad: bool,
-    /// [Gradient Clipping](GradientClippingConfig) config.
-    grad_clipping: Option<GradientClippingConfig>,
 }
 
 /// AdamW optimizer.
@@ -56,11 +54,14 @@ pub struct AdamW {
     cautious_weight_decay: bool,
 }
 
-/// AdamW state.
-#[derive(RecordState, Clone, new)]
-pub struct AdamWState<const D: usize> {
-    /// Th current adaptive momentum state.
-    pub momentum: AdaptiveMomentumState<D>,
+/// AdamW state for a parameter of rank `D`.
+pub type AdamWState<const D: usize> = AdamWRecord<AdaptiveMomentumState<D>>;
+
+/// AdamW checkpoint containing its adaptive momentum component in the chosen representation.
+#[derive(RecordState, Clone, new, StateMappable)]
+pub struct AdamWRecord<Component: StateMappable> {
+    /// The adaptive momentum component.
+    pub momentum: Component,
 }
 
 impl Optimizer for AdamW {
@@ -106,19 +107,16 @@ impl Optimizer for AdamW {
         (tensor_updated, Some(state))
     }
 
-    fn to_device<const D: usize>(mut state: Self::State<D>, device: &Device) -> Self::State<D> {
-        state.momentum = state.momentum.to_device(device);
-        state
+    fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> {
+        super::precision::move_state(state, device)
     }
 }
 
 impl AdamWConfig {
     /// Build an [`AdamW`] from the config.
     ///
-    /// The bare optimizer, which
-    /// [`ModuleOptimizer::with_group`](crate::ModuleOptimizer::with_group) takes to
-    /// optimize one parameter group. [`init`](Self::init) is the whole-module
-    /// counterpart, and the only one that applies the configured gradient clipping.
+    /// Pass this optimizer to [`ModuleOptimizer::with_group`] to update one parameter group.
+    /// Use [`Self::init`] to update the whole module.
     pub fn build(&self) -> AdamW {
         AdamW {
             momentum: AdaptiveMomentumW {
@@ -138,11 +136,7 @@ impl AdamWConfig {
     ///
     /// Returns an optimizer that can be used to optimize a module.
     pub fn init(&self) -> ModuleOptimizer {
-        let mut optim = ModuleOptimizer::from(self.build());
-        if let Some(config) = &self.grad_clipping {
-            optim = optim.with_grad_clipping(config.init());
-        }
-        optim
+        ModuleOptimizer::from(self.build())
     }
 }
 

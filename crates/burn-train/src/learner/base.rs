@@ -1,5 +1,5 @@
 use crate::checkpoint::{
-    AsyncCheckpointer, Checkpointer, CheckpointingAction, CheckpointingStrategy,
+    AsyncCheckpointer, Checkpointer, CheckpointerError, CheckpointingAction, CheckpointingStrategy,
 };
 use crate::metric::store::EventStoreClient;
 use crate::{
@@ -114,15 +114,19 @@ impl<M: LearnerModel> Learner<M> {
             .optimize_multi(&mut self.optim, self.lr_module.clone(), grads);
     }
 
-    /// Load the module state from a [record](ModuleRecord).
+    /// Load the module state from a [record](ModuleRecord), preserving optimizer state.
+    ///
+    /// To resume training, load the matching optimizer checkpoint. Otherwise, an existing
+    /// master weight can overwrite the loaded weight on the next update. To start fresh,
+    /// call `learner.load_optim(OptimizerRecord::default())` to clear master weights and statistics.
     pub fn load_model(&mut self, record: ModuleRecord) {
         self.model = self.model.clone().load_record(record);
     }
 
-    /// Load the state of the learner's optimizer from a [record](OptimizerRecord).
+    /// Load compatible per-parameter optimizer state from a record.
     ///
-    /// No device is needed: the optimizer state is migrated to each parameter's device on the next
-    /// step (see [`ModuleOptimizer::load_record`](burn_optim::ModuleOptimizer::load_record)).
+    /// Each parameter's state is restored on its update device when it first receives a gradient.
+    /// Supervised checkpoint resume checks the record using [`ModuleOptimizer::try_load_record`].
     pub fn load_optim(&mut self, record: OptimizerRecord) {
         self.optim = self.optim.clone().load_record(record);
     }
@@ -193,30 +197,39 @@ impl<M: LearnerModel> LearningCheckpointer<M> {
 
     /// Load a training checkpoint.
     ///
-    /// No device is taken: checkpoints are device-free burnpack records (file-backed bytes). On
-    /// load, the model keeps the device of the learner's existing parameters, and the optimizer
-    /// state is migrated to each parameter's device on the next step. The training device is fixed
-    /// earlier, when the learner's model is created/forked.
+    /// Checkpoints are device-independent burnpack records. On load, the model uses the devices of
+    /// the learner's existing parameters. Each parameter's optimizer state is restored on the
+    /// device selected for its first update.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a checkpoint cannot be read or its model or optimizer record is incompatible.
     pub fn load_checkpoint(&self, mut learner: Learner<M>, epoch: usize) -> Learner<M> {
-        let record = self
-            .model
-            .restore(epoch)
-            .expect("Can load model checkpoint.");
-        learner.load_model(record);
-
-        let record = self
-            .optim
-            .restore(epoch)
-            .expect("Can load optimizer checkpoint.");
-        learner.load_optim(record);
-
-        let record = self
-            .lr_scheduler
-            .restore(epoch)
-            .expect("Can load learning rate scheduler checkpoint.");
-        learner.load_scheduler(record);
-
+        self.restore(&mut learner, epoch)
+            .expect("Cannot resume learner from checkpoint");
         learner
+    }
+
+    pub(crate) fn restore(
+        &self,
+        learner: &mut Learner<M>,
+        epoch: usize,
+    ) -> Result<(), CheckpointerError> {
+        let optim = learner
+            .optim
+            .clone()
+            .try_load_record(self.optim.restore(epoch)?)
+            .map_err(CheckpointerError::Record)?;
+        let scheduler = self.lr_scheduler.restore(epoch)?;
+
+        learner.model = learner
+            .model
+            .clone()
+            .try_load_record(self.model.restore(epoch)?)
+            .map_err(CheckpointerError::Record)?;
+        learner.optim = optim;
+        learner.load_scheduler(scheduler);
+        Ok(())
     }
 }
 

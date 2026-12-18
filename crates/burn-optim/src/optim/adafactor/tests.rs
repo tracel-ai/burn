@@ -1,8 +1,8 @@
 use super::*;
-use crate::GradientsParams;
+use crate::{GradientsParams, grad_clipping::GradientClipping};
 use burn::{
     module::Param,
-    tensor::{DType, FloatDType, TensorData, Tolerance},
+    tensor::{FloatDType, TensorData, Tolerance},
 };
 use burn_nn::Linear;
 
@@ -249,58 +249,90 @@ fn weight_decay_uses_supplied_learning_rate_and_original_parameter() {
     );
 }
 
-#[test]
-fn zero_gradients_remain_finite_in_both_state_representations() {
+fn check_zero_gradients<const D: usize>(shape: [usize; D], dtype: FloatDType) {
     let device = Device::default();
+    if !device.supports_dtype(dtype) {
+        return;
+    }
     let optimizer = AdafactorConfig::new().build();
-    let (vector, state) = optimizer.step(
-        0.1,
-        Tensor::<1>::zeros([3], &device),
-        Tensor::<1>::zeros([3], &device),
-        None,
-    );
-    let (vector, _) = optimizer.step(0.1, vector, Tensor::<1>::zeros([3], &device), state);
-    vector
-        .to_data()
-        .assert_eq(&TensorData::from([0.0f32, 0.0, 0.0]), true);
-
-    let (matrix, state) = optimizer.step(
-        0.1,
-        Tensor::<2>::zeros([2, 3], &device),
-        Tensor::<2>::zeros([2, 3], &device),
-        None,
-    );
-    let (matrix, _) = optimizer.step(0.1, matrix, Tensor::<2>::zeros([2, 3], &device), state);
-    matrix
-        .to_data()
-        .assert_eq(&TensorData::from([[0.0f32; 3]; 2]), true);
+    let mut tensor = Tensor::<D>::ones(shape, &device).cast(dtype);
+    let expected = tensor.to_data();
+    let mut state = None;
+    for _ in 0..2 {
+        let grad = tensor.zeros_like();
+        (tensor, state) = optimizer.step(0.1, tensor, grad, state);
+    }
+    tensor.into_data().assert_eq(&expected, true);
 }
 
 #[test]
-fn reduced_precision_parameters_keep_dtype_and_f32_state() {
+fn zero_gradients_preserve_f32_vector() {
+    check_zero_gradients([3], FloatDType::F32);
+}
+
+#[test]
+fn zero_gradients_preserve_f32_matrix() {
+    check_zero_gradients([2, 2], FloatDType::F32);
+}
+
+#[test]
+fn zero_gradients_preserve_f16_vector() {
+    check_zero_gradients([3], FloatDType::F16);
+}
+
+#[test]
+fn zero_gradients_preserve_f16_matrix() {
+    check_zero_gradients([2, 2], FloatDType::F16);
+}
+
+#[test]
+fn f16_zero_gradient_row_stays_finite_beside_large_gradients() {
     let device = Device::default();
-    let optimizer = AdafactorConfig::new().with_scale_parameter(false).build();
-
-    for dtype in [FloatDType::F16, FloatDType::BF16] {
-        if !device.supports_dtype(dtype) {
-            continue;
-        }
-        let tensor = Tensor::<2>::from_floats([[1.0, -2.0], [3.0, -4.0]], &device).cast(dtype);
-        let original_dtype = tensor.dtype();
-        // With default epsilon, computing the state in f16 would underflow to zero.
-        let grad = Tensor::<2>::zeros([2, 2], &device).cast(dtype);
-        let (tensor, state) = optimizer.step(0.1, tensor, grad.clone(), None);
-        let (tensor, state) = optimizer.step(0.1, tensor, grad, state);
-
-        assert_eq!(tensor.dtype(), original_dtype);
-        tensor.to_data().assert_approx_eq::<f32>(
-            &TensorData::from([[1.0, -2.0], [3.0, -4.0]]),
-            Tolerance::absolute(1e-6),
-        );
-        let state = state.unwrap();
-        assert_eq!(state.second_moment.dtype(), DType::F32);
-        assert_eq!(state.column_second_moment.unwrap().dtype(), DType::F32);
+    if !device.supports_dtype(FloatDType::F16) {
+        return;
     }
+    let optimizer = AdafactorConfig::new().build();
+    let tensor = Tensor::<2>::ones([2, 2], &device).cast(FloatDType::F16);
+    // The first row's normalized second moment rounds to zero in F16, but its root fits.
+    let grad =
+        Tensor::<2>::from_floats([[0.0, 0.0], [128.0, 128.0]], &device).cast(FloatDType::F16);
+    let (updated, _) = optimizer.step(0.1, tensor, grad, None);
+    updated.into_data().assert_approx_eq::<f32>(
+        &TensorData::from([[1.0, 1.0], [0.9, 0.9]]),
+        Tolerance::absolute(1e-3),
+    );
+}
+
+fn check_native_factored_moments(dtype: FloatDType) {
+    let device = Device::default();
+    if !device.supports_dtype(dtype) {
+        return;
+    }
+    let optimizer = AdafactorConfig::new().with_scale_parameter(false).build();
+    let weight = 1.0 / 128.0;
+    let tensor = Tensor::<2>::full([2, 2], weight, &device).cast(dtype);
+    let grad = Tensor::<2>::ones([2, 2], &device).cast(dtype);
+    // The learning rate rounds to the weight in both half dtypes. An F32 update
+    // would leave a representable residual of 2^-20 after subtraction.
+    let (tensor, state) = optimizer.step(weight - 2f64.powi(-20), tensor, grad, None);
+
+    assert_eq!(tensor.dtype(), dtype.into());
+    tensor
+        .to_data()
+        .assert_eq(&TensorData::from([[0.0f32; 2]; 2]), false);
+    let state = state.unwrap();
+    assert_eq!(state.second_moment.dtype(), dtype.into());
+    assert_eq!(state.column_second_moment.unwrap().dtype(), dtype.into());
+}
+
+#[test]
+fn native_f16_keeps_factored_moments_in_f16() {
+    check_native_factored_moments(FloatDType::F16);
+}
+
+#[test]
+fn native_bf16_keeps_factored_moments_in_bf16() {
+    check_native_factored_moments(FloatDType::BF16);
 }
 
 #[test]
@@ -315,8 +347,8 @@ fn module_optimizer_applies_configured_gradient_clipping() {
         .with_epsilon_1(1.0)
         .with_relative_step(false)
         .with_scale_parameter(false)
-        .with_grad_clipping(Some(GradientClippingConfig::Value(0.1)))
-        .init();
+        .init()
+        .with_grad_clipping(GradientClipping::Value(0.1));
     let grads = GradientsParams::from_grads(linear.forward(input).backward(), &linear);
 
     let linear = optimizer.step(0.1, linear, grads);

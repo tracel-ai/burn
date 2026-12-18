@@ -30,9 +30,22 @@ impl<H: Clone> Context<H> {
     /// back. `HandleContainer::fork` clones the id→handle map; actual GPU buffers are
     /// refcounted so only the map itself is duplicated.
     pub fn fork(&self) -> Self {
+        self.with_handles(self.handles.fork())
+    }
+
+    /// [Fork](Self::fork) with only the handles of the tensors this context maps, the only ones
+    /// the work it was built for reaches.
+    pub fn fork_tensors(&self) -> Self {
+        self.with_handles(
+            self.handles
+                .fork_only(self.tensors.values().map(|tensor| &tensor.id)),
+        )
+    }
+
+    fn with_handles(&self, handles: HandleContainer<H>) -> Self {
         Self {
             tensors: self.tensors.clone(),
-            handles: self.handles.fork(),
+            handles,
             scalars: self.scalars.clone(),
             shapes_relative2global: self.shapes_relative2global.clone(),
             ranges: self.ranges.clone(),
@@ -656,6 +669,7 @@ impl RelativeOps for ModuleOperationIr {
                     attn_bias: desc.attn_bias.as_ref().map(|ab| ab.to_relative(converter)),
                     lengths: desc.lengths.as_ref().map(|l| l.to_relative(converter)),
                     pages: desc.pages.as_ref().map(|p| p.to_relative(converter)),
+                    depth: desc.depth,
                     options: desc.options.clone(),
                     out: desc.out.to_relative(converter),
                 }))
@@ -792,6 +806,10 @@ impl RelativeOps for FloatOperationIr {
                 input: desc.input.to_relative(converter),
                 out: desc.out.to_relative(converter),
             }),
+            FloatOperationIr::Expm1(desc) => FloatOperationIr::Expm1(UnaryOpIr {
+                input: desc.input.to_relative(converter),
+                out: desc.out.to_relative(converter),
+            }),
             FloatOperationIr::Erf(desc) => FloatOperationIr::Erf(UnaryOpIr {
                 input: desc.input.to_relative(converter),
                 out: desc.out.to_relative(converter),
@@ -906,11 +924,11 @@ impl RelativeOps for FloatOperationIr {
                 tensor: desc.tensor.to_relative(converter),
                 qparams: QuantizationParametersIr {
                     scales: desc.qparams.scales.to_relative(converter),
-                    global: desc
+                    coarser: desc
                         .qparams
-                        .global
+                        .coarser
                         .as_ref()
-                        .map(|global| global.to_relative(converter)),
+                        .map(|coarser| coarser.to_relative(converter)),
                 },
                 scheme: desc.scheme,
                 out: desc.out.to_relative(converter),
@@ -1080,6 +1098,11 @@ impl RelativeOps for BoolOperationIr {
 impl RelativeOps for IntOperationIr {
     fn to_relative(&self, converter: &mut OperationConverter) -> Self {
         match self {
+            IntOperationIr::Arange(desc) => IntOperationIr::Arange(ArangeOpIr {
+                start: desc.start.to_relative(converter),
+                step: desc.step.to_relative(converter),
+                out: desc.out.to_relative(converter),
+            }),
             IntOperationIr::IntoFloat(desc) => IntOperationIr::IntoFloat(CastOpIr {
                 input: desc.input.to_relative(converter),
                 out: desc.out.to_relative(converter),
@@ -1810,6 +1833,37 @@ mod tests {
     }
 
     #[test]
+    fn fork_tensors_keeps_the_handles_of_the_global_ids_it_maps() {
+        let mut original = make_test_context();
+        let relative = TensorId::new(0);
+        let global = TensorId::new(42);
+        original.tensors.insert(
+            relative,
+            TensorIr {
+                id: global,
+                shape: Shape::new([4, 4]),
+                status: TensorStatus::ReadOnly,
+                dtype: DType::F32,
+            },
+        );
+        original
+            .handles
+            .register_handle(relative, "relative_handle".to_string());
+        original
+            .handles
+            .register_handle(global, "global_handle".to_string());
+        original
+            .handles
+            .register_handle(TensorId::new(7), "unmapped_handle".to_string());
+
+        let fork = original.fork_tensors();
+
+        assert!(fork.handles.get_handle_ref(&global).is_some());
+        assert!(fork.handles.get_handle_ref(&relative).is_none());
+        assert!(fork.handles.get_handle_ref(&TensorId::new(7)).is_none());
+    }
+
+    #[test]
     fn context_fork_preserves_input_handles() {
         let original = make_test_context();
         let input_id = TensorId::new(1);
@@ -1918,6 +1972,34 @@ mod tests_ir {
             converter.scalars.get(&ScalarId { value: 0 }),
             Some(&ScalarIr::Bool(true))
         );
+    }
+
+    #[test]
+    fn arange_reuses_the_relative_graph_with_new_scalar_bindings() {
+        let relative = |range: core::ops::Range<i64>, step: usize| {
+            let start = range.start;
+            let desc = ArangeOpIr::create(
+                burn_std::IntRange::new(range, step),
+                burn_backend::IntDType::I32,
+                || TensorId::new(10),
+            );
+            let mut converter = OperationConverter::default();
+            let relative = IntOperationIr::Arange(desc).to_relative(&mut converter);
+            let IntOperationIr::Arange(desc) = &relative else {
+                unreachable!()
+            };
+            for (placeholder, value) in [
+                (desc.start, ScalarIr::Int(start)),
+                (desc.step, ScalarIr::UInt(step as u64)),
+            ] {
+                let ScalarIr::UInt(id) = placeholder else {
+                    panic!("expected a scalar binding")
+                };
+                assert_eq!(converter.scalars[&ScalarId { value: id }], value);
+            }
+            relative
+        };
+        assert_eq!(relative(1..8, 3), relative(2..11, 4));
     }
 
     #[test]

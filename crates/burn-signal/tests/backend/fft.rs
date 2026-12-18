@@ -1248,17 +1248,17 @@ fn assert_length_one_behavior(run: impl FnOnce() + std::panic::UnwindSafe) {
 #[cfg(any(feature = "flex", feature = "cubecl-backend"))]
 #[test]
 fn rfft_quantized_non_power_of_two_matches_dequantized() {
-    use burn_core::tensor::quantization::{QuantStore, QuantValue};
+    use burn_core::tensor::quantization::QuantValue;
 
     let device = burn_core::tensor::Device::default();
     let scheme = device
         .settings()
         .quantization
         .scheme
-        .with_value(QuantValue::Q8S)
-        .with_store(QuantStore::Native);
+        .with_value(QuantValue::Q8S);
 
-    let signal = TestTensor::<1>::from([0.5, -1.0, 2.0, -0.25, 0.75, 1.5]);
+    // Eight values fill whole words on devices using packed Q8S. The FFT still uses n=5.
+    let signal = TestTensor::<1>::from([0.5, -1.0, 2.0, -0.25, 0.75, 1.5, 0.25, -0.5]);
     let quantized = signal.clone().quantize_dynamic(&scheme);
     let dequantized = quantized.clone().dequantize();
 

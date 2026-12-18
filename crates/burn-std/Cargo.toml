@@ -9,6 +9,7 @@ license.workspace = true
 name = "burn-std"
 readme = "README.md"
 repository = "https://github.com/tracel-ai/burn/tree/main/crates/burn-std"
+rust-version = "1.96"
 version.workspace = true
 
 [lints]
@@ -23,9 +24,10 @@ std = [
     "num-traits/std",
     "rand/std",
 ]
-tracing = ["cubecl-common/tracing", "cubecl-environment/tracing"]
+# Reading saved compute environments, where the environments are kept in files.
+persistence = ["std", "cubecl-environment/persistence"]
 
-network = ["dep:indicatif", "dep:reqwest", "dep:tokio"]
+network = ["dep:httpdate", "dep:indicatif", "dep:reqwest", "dep:tokio", "tokio/time"]
 
 [dependencies]
 ahash = { workspace = true }
@@ -59,6 +61,7 @@ cubecl-zspace = { workspace = true, default-features = false }
 bytes = { workspace = true }
 
 # Network downloader
+httpdate = { workspace = true, optional = true }
 indicatif = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }

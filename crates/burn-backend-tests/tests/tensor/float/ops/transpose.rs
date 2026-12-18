@@ -3,6 +3,14 @@ use burn_tensor::TensorData;
 use burn_tensor::Tolerance;
 
 #[test]
+fn should_preserve_rank_one_tensor_on_transpose() {
+    let data = TensorData::from([1.0f32, -2.0]);
+    let tensor = TestTensor::<1>::from_data(data.clone(), &Default::default());
+
+    tensor.transpose().into_data().assert_eq(&data, false);
+}
+
+#[test]
 fn should_support_transpose_ops() {
     let tensor = TestTensor::<3>::from_data(
         [

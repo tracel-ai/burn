@@ -4,8 +4,7 @@ use burn_core as burn;
 
 use burn::config::Config;
 use burn::instrument::{self, Bounds, compute};
-use burn::module::Param;
-use burn::module::{Content, DisplaySettings, Module, ModuleDisplay};
+use burn::module::{Content, DisplaySettings, LoraAdapter, Module, ModuleDisplay, Param};
 use burn::tensor::module::linear;
 use burn::tensor::{Device, Tensor, assert_shape};
 
@@ -69,7 +68,7 @@ impl LinearConfig {
                 let shape = [self.d_output, self.d_input];
 
                 self.initializer
-                    .init_with(shape, Some(self.d_output), Some(self.d_input), device)
+                    .init_with(shape, Some(self.d_input), Some(self.d_output), device)
                     // The param is already transposed when init. We re-transpose to have
                     // [d_output, d_input] while saving.
                     .save_mapper(move |tensor| {
@@ -120,8 +119,9 @@ impl Linear {
     /// Assumes a floating-point input: the output is priced at the input's width, which
     /// undercounts it for a quantized input projected to floating point.
     pub(crate) fn bounds<const D: usize>(&self, input: &Tensor<D>) -> Bounds {
-        let weight = self.weight.val();
+        let (weight, adapter) = self.weight_and_adapter();
         let [d_input, d_output] = weight.dims().map(|dim| dim as u64);
+        let rank = adapter.map_or(0, |adapter| adapter.a.dims()[1] as u64);
         let rows: u64 = input.dims()[..D - 1]
             .iter()
             .map(|dim| *dim as u64)
@@ -129,9 +129,11 @@ impl Linear {
         Bounds {
             read: instrument::tensor_bytes(input)
                 + instrument::tensor_bytes(&weight)
+                + adapter.map_or(0, bounds::parameters)
                 + bounds::optional_parameter(&self.bias),
             write: rows * d_output * input.dtype().size() as u64,
-            flops: 2 * rows * d_input * d_output,
+            flops: 2 * rows * (d_input * d_output + rank * (d_input + d_output)),
+            fp4_flops: 0,
         }
     }
 
@@ -155,11 +157,35 @@ impl Linear {
     /// Panics if the last axis of `input` is not `d_input`.
     #[compute(bounds = Self::bounds)]
     pub fn forward<const D: usize>(&self, input: Tensor<D>) -> Tensor<D> {
-        let weight = self.weight.val();
+        let (weight, adapter) = self.weight_and_adapter();
         let [d_input, _] = weight.dims();
         assert_shape!(input, [.., d_input]);
 
-        linear(input, weight, self.bias.as_ref().map(|b| b.val()))
+        let bias = self.bias.as_ref().map(Param::val);
+        let Some(adapter) = adapter else {
+            return linear(input, weight, bias);
+        };
+
+        // Match LoraAdapter::apply's factor precision while preserving packed weights for matmul.
+        let a = adapter.a.val();
+        let base = if weight.dtype().is_float() {
+            weight.cast(a.dtype())
+        } else {
+            weight
+        };
+        let down = linear(input.clone(), a, None);
+        let up = linear(down, adapter.b.val(), None);
+        linear(input, base, bias) + up.mul_scalar(adapter.scale)
+    }
+}
+
+impl Linear {
+    /// Keep LoRA factors separate so neither forward nor pricing builds a weight-sized delta.
+    fn weight_and_adapter(&self) -> (Tensor<2>, Option<&LoraAdapter>) {
+        match self.weight.adapter() {
+            Some(adapter) => (self.weight.base(), Some(adapter)),
+            None => (self.weight.val(), None),
+        }
     }
 }
 
@@ -183,11 +209,12 @@ impl ModuleDisplay for Linear {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::module::{Module, ParamId};
+    use burn::module::{Lora, Module, ModuleMapper, ParamId, QLora, Quantizer};
     use burn::store::ModuleRecord;
     use burn::tensor::ElementConversion;
     use burn::tensor::Tolerance;
-    use burn::tensor::{Shape, TensorData};
+    use burn::tensor::quantization::{Calibration, QuantValue};
+    use burn::tensor::{DType, FloatDType, Shape, TensorData};
     type FT = f32;
 
     /// A projection reads its input, weight and bias and writes its output once, at two flops
@@ -210,6 +237,7 @@ mod tests {
                 read: (2 * 5 * 3 + 3 * 4 + 4) * 4,
                 write: 2 * 5 * 4 * 4,
                 flops: 2 * 2 * 5 * 3 * 4,
+                fp4_flops: 0,
             })
         );
     }
@@ -222,12 +250,14 @@ mod tests {
         let _ = linear.forward(Tensor::<2>::zeros([1, 3], &device));
     }
 
-    #[test]
-    fn initializer_default() {
+    #[rstest::rstest]
+    #[case::row(LinearLayout::Row)]
+    #[case::col(LinearLayout::Col)]
+    fn initializer_default(#[case] layout: LinearLayout) {
         let device = Device::default();
         device.seed(0);
 
-        let config = LinearConfig::new(5, 5);
+        let config = LinearConfig::new(64, 4).with_layout(layout);
         let k = (1.0 / config.d_input as f64).sqrt().elem::<FT>();
         let linear = config.init(&device);
 
@@ -424,5 +454,141 @@ mod tests {
         let data_2 = value.into_data();
 
         data_1.assert_approx_eq::<f32>(&data_2, Default::default());
+    }
+
+    struct FactorMapper(ParamId);
+
+    impl ModuleMapper for FactorMapper {
+        fn map_float<const D: usize>(&mut self, param: Param<Tensor<D>>) -> Param<Tensor<D>> {
+            if param.id != self.0 {
+                return param;
+            }
+            param.map(|factor| {
+                factor
+                    .ones_like()
+                    .set_require_grad(factor.is_require_grad())
+            })
+        }
+    }
+
+    fn with_nonzero_b(linear: Linear) -> Linear {
+        let id = linear.weight.adapter().unwrap().b.id;
+        linear.map(&mut FactorMapper(id))
+    }
+
+    fn adapted_linear(device: &Device) -> Linear {
+        with_nonzero_b(
+            LinearConfig::new(4, 6)
+                .init(device)
+                .apply_lora(Lora::new(2, 4.0)),
+        )
+    }
+
+    fn qlora_linear(device: &Device) -> Linear {
+        let scheme = device
+            .settings()
+            .quantization
+            .scheme
+            .with_value(QuantValue::Q8S);
+        let quantizer = Quantizer::new(Calibration::MinMax, scheme);
+        // Each weight row must fit whole words when four Q8S values share a u32.
+        LinearConfig::new(32, 8)
+            .init(device)
+            .apply_qlora(QLora::new(Lora::new(2, 4.0), quantizer))
+    }
+
+    fn composed_forward<const D: usize>(linear: &Linear, input: Tensor<D>) -> Tensor<D> {
+        burn::tensor::module::linear(
+            input,
+            linear.weight.val(),
+            linear.bias.as_ref().map(|b| b.val()),
+        )
+    }
+
+    #[test]
+    fn lora_forward_matches_the_composed_weight() {
+        let device = Default::default();
+        let linear = adapted_linear(&device);
+        let input = Tensor::<3>::random([2, 3, 4], burn::tensor::Distribution::Default, &device);
+
+        let expected = composed_forward(&linear, input.clone()).into_data();
+
+        linear
+            .forward(input)
+            .into_data()
+            .assert_approx_eq::<FT>(&expected, Tolerance::default());
+    }
+
+    #[test]
+    fn lora_projects_a_dense_base_at_the_factor_dtype() {
+        let device = Device::default();
+        let linear = Linear {
+            weight: Param::from_data([[2048.0], [4096.0]], &device),
+            bias: None,
+        }
+        .apply_lora(Lora::new(1, 1.0).set_dtype(FloatDType::F16));
+        let a = linear.weight.adapter().unwrap().a.id;
+        let linear = with_nonzero_b(linear.map(&mut FactorMapper(a)));
+        let input = Tensor::<2>::from_data([[2.0, -1.0]], (&device, DType::F16));
+
+        // The base projection cancels. Composing first would round both +1 updates away in F16.
+        let output = linear.forward(input);
+        assert_eq!(output.dtype(), DType::F16);
+        assert_eq!(output.into_scalar::<FT>(), 1.0);
+    }
+
+    #[test]
+    fn qlora_forward_matches_the_composed_weight() {
+        let device = Device::default();
+        let linear = with_nonzero_b(qlora_linear(&device));
+        let input = Tensor::<2>::random([3, 32], burn::tensor::Distribution::Default, &device);
+
+        let expected = composed_forward(&linear, input.clone()).into_data();
+
+        linear
+            .forward(input)
+            .into_data()
+            .assert_approx_eq::<FT>(&expected, Tolerance::permissive());
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn qlora_bounds_count_the_packed_base_and_both_projections() {
+        let device = Device::default();
+        let linear = qlora_linear(&device);
+        let input = Tensor::<2>::zeros([3, 32], &device);
+        let recorded = crate::recording::recorded(|| {
+            linear.forward(input);
+        });
+        let declared = recorded.declared("linear").unwrap();
+        let base = instrument::tensor_bytes(&linear.weight.base());
+        let bias = instrument::tensor_bytes(linear.bias.as_ref().unwrap());
+        assert_eq!(declared.read, base + bias + (3 * 32 + 32 * 2 + 2 * 8) * 4);
+        assert_eq!(declared.flops, 2 * 3 * (32 * 8 + 32 * 2 + 2 * 8));
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn lora_input_and_factor_gradients_match_the_composed_weight() {
+        let device = Device::default().autodiff();
+        let linear = adapted_linear(&device);
+        let input = Tensor::<2>::random([3, 4], burn::tensor::Distribution::Default, &device)
+            .require_grad();
+        let adapter = linear.weight.adapter().expect("LoRA is attached");
+
+        let grads = linear.forward(input.clone()).sum().backward();
+        let expected = composed_forward(&linear, input.clone()).sum().backward();
+
+        for tensor in [&input, &adapter.a, &adapter.b] {
+            tensor
+                .grad(&grads)
+                .unwrap()
+                .into_data()
+                .assert_approx_eq::<FT>(
+                    &tensor.grad(&expected).unwrap().into_data(),
+                    Tolerance::default(),
+                );
+        }
+        assert!(linear.weight.grad(&grads).is_none(), "the base is frozen");
     }
 }
