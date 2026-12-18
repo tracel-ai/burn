@@ -67,3 +67,22 @@ fn topk_backward_works_with_a_narrow_index_dtype() {
         .into_data()
         .assert_eq(&TensorData::from(expected_grad), true);
 }
+
+#[test]
+fn mask_scatter_widens_flat_indices_beyond_the_default_dtype() {
+    let Some(device) = narrow_index_device() else {
+        return;
+    };
+    let input = Tensor::<1>::zeros([129], &device);
+    let mut mask = [false; 129];
+    mask[128] = true;
+    let mask = Tensor::<1, burn_tensor::Bool>::from_data(mask, &device);
+    let source = Tensor::<1>::from_data([7.], &device);
+
+    let mut expected = [0f32; 129];
+    expected[128] = 7.;
+    input
+        .mask_scatter(mask, source)
+        .into_data()
+        .assert_eq(&TensorData::from(expected), true);
+}
