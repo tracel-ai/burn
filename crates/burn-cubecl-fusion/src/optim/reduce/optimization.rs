@@ -412,22 +412,21 @@ impl TraceRunner for FusedReduceLaunch<'_> {
             elements,
         )
         .map_err(FusedReduceError::Operands)?;
-        let without_workspace = ReduceKey::from(&tensors);
         let key = ReduceKey {
             has_workspace: true,
-            ..without_workspace.clone()
+            ..ReduceKey::from(&tensors)
         };
         let candidate =
             elected_reduce(client, self.device, &key).ok_or(FusedReduceError::NoRoutineElected)?;
-        let tensors = match candidate.prepared(&without_workspace) {
-            Some(_) => tensors,
-            None => tensors.with_workspace(reduce_workspace(
+        let tensors = match candidate.takes_workspace() {
+            true => tensors.with_workspace(reduce_workspace(
                 client,
                 &shape,
                 self.reduce.axis,
                 operation,
                 elements,
             )),
+            false => tensors,
         };
         candidate
             .launch_unbound::<TraceReadTileOperand>(&tensors, |source| {
