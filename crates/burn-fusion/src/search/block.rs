@@ -32,10 +32,23 @@ pub struct Block<O> {
     /// For each builder, the index into `operations` of the operation on which it reported
     /// [Closed](FuserStatus::Closed); `None` while it is still open.
     closed_at: Vec<Option<usize>>,
+    /// What kind of operations this block owns.
+    kind: BlockKind,
     /// The start position in the relative execution stream.
     pub start_pos: usize,
     /// The end position in the relative execution stream.
     pub end_pos: usize,
+}
+
+/// What kind of operations a [block](Block) owns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockKind {
+    /// A compute block whose operations are eligible for fusion.
+    Compute,
+    /// A drop-only block freeing tensors referenced by other blocks in the segment.
+    DependentDrops,
+    /// A drop-only block collecting external drops unrelated to other blocks in the segment.
+    StandaloneDrops,
 }
 
 /// The result of [registering](Block::register) an [operation](OperationIr).
@@ -143,9 +156,27 @@ impl<O: NumOperations> Block<O> {
             constituents: SubGraph::empty(),
             ordering: Vec::new(),
             closed_at: vec![None; builders.len()],
+            kind: BlockKind::Compute,
             start_pos: usize::MAX,
             end_pos: usize::MIN,
         }
+    }
+
+    /// Create a block dedicated to standalone external [`OperationIr::Drop`] operations that do not
+    /// reference any tensor in the segment's other blocks.
+    pub fn new_standalone_drops() -> Self {
+        Self::new_drop_only(BlockKind::StandaloneDrops)
+    }
+
+    /// Create a block dedicated to dependent [`OperationIr::Drop`] operations that free tensors
+    /// referenced by other blocks in the segment.
+    pub fn new_dependent_drops() -> Self {
+        Self::new_drop_only(BlockKind::DependentDrops)
+    }
+
+    /// What kind of operations this block owns.
+    pub fn kind(&self) -> BlockKind {
+        self.kind
     }
 
     /// Sort the [blocks](Block) based on the start position.
@@ -158,6 +189,12 @@ impl<O: NumOperations> Block<O> {
     /// `fresh_builders` are the builders as a new search starts them: they tell, after an
     /// unfusable head, which operations no builder would even start on.
     pub fn optimize(self, fresh_builders: &[Box<dyn OperationFuser<O>>]) -> BlockOptimization<O> {
+        if self.kind != BlockKind::Compute {
+            let strategy = ExecutionStrategy::Operations {
+                ordering: Arc::new(self.ordering.clone()),
+            };
+            return BlockOptimization::new(strategy, self.ordering);
+        }
         match find_best_optimization_index(&self.builders) {
             BestOptimization::Found { index, score } => self.finish_optimization(index, score),
             BestOptimization::NotFound => self.settle_unfused_head(fresh_builders),
@@ -330,6 +367,23 @@ impl<O: NumOperations> Block<O> {
 }
 
 impl<O: NumOperations> Block<O> {
+    fn new_drop_only(kind: BlockKind) -> Self {
+        Self {
+            builders: Vec::new(),
+            operations: Vec::new(),
+            ids: HashSet::new(),
+            produced: HashSet::new(),
+            read: HashSet::new(),
+            freed: HashSet::new(),
+            constituents: SubGraph::empty(),
+            ordering: Vec::new(),
+            closed_at: Vec::new(),
+            kind,
+            start_pos: usize::MAX,
+            end_pos: usize::MIN,
+        }
+    }
+
     fn finish_optimization(mut self, index: usize, score: u64) -> BlockOptimization<O> {
         let opt = self.builders[index].finish();
         self.ordering.truncate(opt.len());
@@ -589,6 +643,7 @@ impl<O> Clone for Block<O> {
             constituents: self.constituents.clone(),
             ordering: self.ordering.clone(),
             closed_at: self.closed_at.clone(),
+            kind: self.kind,
             start_pos: self.start_pos,
             end_pos: self.end_pos,
         }
@@ -834,5 +889,40 @@ mod tests {
 
         let opt = blk.optimize(&[]);
         assert_eq!(opt.ordering, vec![0, 1]);
+    }
+
+    #[test]
+    fn block_kind_distinguishes_compute_and_drop_only_blocks() {
+        let compute = Block::<TestOptimization>::new(&[]);
+        let dependent = Block::<TestOptimization>::new_dependent_drops();
+        let standalone = Block::<TestOptimization>::new_standalone_drops();
+
+        assert_eq!(compute.kind(), BlockKind::Compute);
+        assert_eq!(dependent.kind(), BlockKind::DependentDrops);
+        assert_eq!(standalone.kind(), BlockKind::StandaloneDrops);
+    }
+
+    #[test]
+    fn optimize_returns_operations_strategy_for_drop_only_blocks() {
+        use crate::search::testing::tensor;
+
+        let mut t = tensor(42);
+        t.status = TensorStatus::ReadWrite;
+        let drop_op = OperationIr::Drop(t);
+
+        for mut blk in [
+            Block::<TestOptimization>::new_dependent_drops(),
+            Block::<TestOptimization>::new_standalone_drops(),
+        ] {
+            blk.register(&drop_op, 3, true);
+            let opt = blk.optimize(&[]);
+            assert_eq!(opt.ordering, vec![3]);
+            assert_eq!(
+                opt.strategy,
+                ExecutionStrategy::Operations {
+                    ordering: Arc::new(vec![3]),
+                }
+            );
+        }
     }
 }

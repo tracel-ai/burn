@@ -13,7 +13,7 @@ use cubecl::{CubeTuneId, Device};
 use cubek::attention::{
     Attention, AttentionCandidate, AttentionKernel, AttentionKey, AttentionPagePool,
     AttentionPrepared, AttentionRace, AttentionRoutineSettings, AttentionStrategy,
-    AttentionTensors, AttentionWorkspace, AttentionWorkspaceBytes, QueryOrder,
+    AttentionTensors, AttentionWorkspace, AttentionWorkspaceBytes, QueryLayout, QueryOrder,
 };
 use cubek::std::tensor::PlainTensor;
 
@@ -68,8 +68,9 @@ impl AttentionAutotune {
     ///
     /// `device` matches `tensors.client()`.
     /// The KV cache uses float tensors.
-    /// `tensors.problem()` has non-zero batch, query, head, and value extents, and
-    /// `depth.min(key_count) <= u32::MAX`.
+    /// `tensors.problem()` has non-zero batch, query, head, and value extents,
+    /// `depth.min(key_count) <= u32::MAX`, `query_count <= u32::MAX`, and for
+    /// [`QueryLayout::EndToEnd`] `total_count <= u32::MAX`.
     /// Every operand element type is supported by `device` for arithmetic and buffer usage.
     /// The output and optional logsumexp buffers are disjoint from each other and from all inputs.
     /// Any attached workspace satisfies the [`AttentionWorkspace`] assumptions.
@@ -106,7 +107,7 @@ fn launch_tuned_race(
         tensors,
         device: device.clone(),
         depth_count,
-        keep_arrivals: race == AttentionRace::OneQuery,
+        keep_arrivals: true,
     };
     let tuner = match race {
         AttentionRace::ManyQueries => &PREFILL_TUNER,
@@ -181,9 +182,10 @@ fn attach_workspace(
 
 type ForwardAutotune = Autotune<AttentionKey, AttentionTuneInputs, ()>;
 
-/// Input tag passed to [`Autotune::measured_on`]: names depth-clamped, spread-page measurement so
-/// persisted winners from earlier measurement layouts are invalidated.
-const MEASURED_INPUTS: &str = "at-depth-spread-pages";
+/// Input tag passed to [`Autotune::measured_on`]: names depth-clamped, spread-page,
+/// populated-query-ends measurement so persisted winners from earlier measurement layouts are
+/// invalidated.
+const MEASURED_INPUTS: &str = "at-depth-spread-pages-ends";
 
 const MICROKERNEL_GROUP: &str = "microkernel";
 const SHUFFLE_GROUP: &str = "shuffle";
@@ -236,22 +238,50 @@ fn spread_pages(tensors: AttentionTensors, depth_count: usize) -> AttentionTenso
         .expect("spread page table matches the admitted paged cache")
 }
 
+/// Populates cumulative query ends for [`QueryLayout::EndToEnd`] so null/empty walk spans still
+/// race real work; returns `tensors` unchanged for dense layouts.
+fn with_raced_query_ends(tensors: AttentionTensors) -> AttentionTensors {
+    let problem = tensors.problem();
+    let QueryLayout::EndToEnd { total_count } = problem.queries else {
+        return tensors;
+    };
+    let step = problem.query_count as u32;
+    let total = total_count as u32;
+    let mut cumulative = 0u32;
+    let ends: Vec<u32> = (0..problem.batch_count)
+        .map(|_| {
+            cumulative = cumulative.saturating_add(step).min(total);
+            cumulative
+        })
+        .collect();
+    let ends = PlainTensor::from_u32s(tensors.client(), &[problem.batch_count], &ends);
+    tensors
+        .with_query_ends(ends)
+        .expect("cumulative u32 ends matching batch_count serve end-to-end queries")
+}
+
 /// Measures at the attended depth even if the cache holds fewer keys when tuning begins,
-/// spreading multi-page caches across distinct pool pages and pre-attaching one workspace
-/// covering every candidate so no timed candidate allocates.
+/// spreading multi-page caches across distinct pool pages, populating end-to-end query ends so
+/// null/empty walk spans still race real work, and pre-attaching one workspace covering every
+/// candidate so no timed candidate allocates.
 fn raced_at_depth(
     inputs: &AttentionTuneInputs,
     candidates: &[AttentionCandidate],
 ) -> AttentionTuneInputs {
     let tensors = &inputs.tensors;
-    let depth = inputs.depth_read();
+    let problem = tensors.problem();
+    let depth = inputs
+        .depth_read()
+        .max(problem.query_count)
+        .min(problem.key_count);
     let lengths = PlainTensor::from_u32s(tensors.client(), &[1], &[depth as u32]);
-    let tensors = tensors
+    let raced_tensors = tensors
         .clone()
         .with_lengths(lengths)
         .expect("one u32 length serves every sequence");
+    let raced_tensors = with_raced_query_ends(raced_tensors);
     let raced = AttentionTuneInputs {
-        tensors: spread_pages(tensors, depth),
+        tensors: spread_pages(raced_tensors, depth),
         ..inputs.clone()
     };
     let required = candidates
