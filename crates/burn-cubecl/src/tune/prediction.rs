@@ -90,7 +90,7 @@ impl Arithmetic {
 /// traffic and arithmetic by.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Peaks {
-    /// Bytes a second a copy of the problem's footprint sustains.
+    /// Bytes a second memory traffic sustains for the kernel's read/write mix.
     pub memory_bytes_per_s: f64,
     /// Bytes a second the device reads what its last-level cache holds at, every unit reading
     /// again what others read: the rate of a kernel's re-reads. `NaN` where not measured.
@@ -107,8 +107,10 @@ pub struct Peaks {
 
 impl Peaks {
     /// The peaks `client`'s device, `hw`, sustains for the kernel `estimate` describes on a
-    /// problem of `demand`, computing on `arithmetic`: its re-reads' at the footprint a wave of
-    /// its resident cubes reads ([`reread_footprint`](Self::reread_footprint)).
+    /// problem of `demand`, computing on `arithmetic`: its memory bandwidth blended from the
+    /// copy, read, and write peaks by the kernel's distinct read/write mix, and its re-reads' at
+    /// the footprint a wave of its resident cubes re-reads
+    /// ([`reread_footprint`](Self::reread_footprint)).
     ///
     /// The first call for a footprint or an instruction runs cubecl's probe of it, unless
     /// [`measure_device_peaks`](burn_backend::cubecl::measure_device_peaks) measured it before;
@@ -124,10 +126,22 @@ impl Peaks {
         let demand = estimate.demand.unwrap_or(demand);
         // A threshold of one is the peak itself: only the rate is read.
         let rate = |key| compute_bound(client, key, demand, 1.0).resource.peak_per_s;
-        Self {
-            memory_bytes_per_s: memory_bound(client, MemoryAccess::Copy, demand, 1.0)
+        let memory_rate = |access| {
+            memory_bound(client, access, demand, 1.0)
                 .resource
-                .peak_per_s,
+                .peak_per_s
+        };
+        let (read_bytes, write_bytes) =
+            distinct_traffic_bytes(estimate, demand, hw.transaction_bytes());
+        let memory_bytes_per_s = effective_memory_bandwidth(
+            read_bytes,
+            write_bytes,
+            memory_rate(MemoryAccess::Copy),
+            memory_rate(MemoryAccess::Read),
+            memory_rate(MemoryAccess::Write),
+        );
+        Self {
+            memory_bytes_per_s,
             cache_bytes_per_s: measure_cache_read(
                 client,
                 Self::reread_footprint(estimate, demand, hw),
@@ -142,14 +156,25 @@ impl Peaks {
     /// The bytes the cubes of `estimate` resident on `hw` at once read over their walk, no more
     /// than the problem of `demand` holds: the working set what one cube reads again is found in,
     /// which decides the level of the cache that serves it.
+    ///
+    /// When every read stream states its backing operand's distinct byte size
+    /// ([`GlobalStream::operand_bytes`]), only streams re-read across the launch contribute,
+    /// excluding streamed-once operands from the cache working set.
     pub fn reread_footprint(estimate: &KernelEstimate, demand: Work, hw: &Hardware) -> u64 {
-        let reads = estimate.staging.as_ref().map_or(0.0, |staging| {
-            transacted_bytes(&staging.reads, hw.transaction_bytes())
-        });
+        let Some(staging) = estimate.staging.as_ref() else {
+            return 0;
+        };
         let resident = Residency::of(estimate, hw, WorkerLimits::of(hw))
             .map_or(1, |residency| residency.device_cubes);
-        let active = estimate.cubes.unwrap_or(1).min(resident);
-        ((active as f64 * reads) as u64).min(demand.bytes as u64)
+        let cubes = estimate.cubes.unwrap_or(1);
+        let active = cubes.min(resident);
+        let transaction = hw.transaction_bytes();
+        let footprint =
+            match per_stream_reread_footprint(&staging.reads, cubes, active, transaction) {
+                Some(bytes) => bytes,
+                None => (active as f64 * transacted_bytes(&staging.reads, transaction)) as u64,
+            };
+        footprint.min(demand.bytes as u64)
     }
 
     /// The time no kernel of a problem of `demand` beats: its bytes moved once and its
@@ -465,16 +490,123 @@ fn optional_time(amount: f64, per_s: f64) -> Option<Duration> {
     }
 }
 
+/// Bytes one `stream` moves in whole transactions of `transaction` bytes: its run rounded up to
+/// the transactions it touches.
+fn stream_transacted_bytes(stream: &GlobalStream, transaction: usize) -> f64 {
+    let run = stream.run_bytes.max(1);
+    stream.bytes as f64 * (run.div_ceil(transaction) * transaction) as f64 / run as f64
+}
+
 /// Bytes `streams` move in whole transactions of `transaction` bytes: each run rounded up to the
 /// transactions it touches.
 fn transacted_bytes(streams: &[GlobalStream], transaction: usize) -> f64 {
     streams
         .iter()
-        .map(|stream| {
-            let run = stream.run_bytes.max(1);
-            stream.bytes as f64 * (run.div_ceil(transaction) * transaction) as f64 / run as f64
-        })
+        .map(|stream| stream_transacted_bytes(stream, transaction))
         .sum()
+}
+
+/// Per-stream re-read working set when every read stream carries `operand_bytes`.
+///
+/// Returns `None` when `reads` is empty or any stream omits `operand_bytes`, so the caller falls
+/// back to the aggregate working-set estimate.
+fn per_stream_reread_footprint(
+    reads: &[GlobalStream],
+    cubes: u64,
+    active: u64,
+    transaction: usize,
+) -> Option<u64> {
+    if reads.is_empty() || reads.iter().any(|stream| stream.operand_bytes.is_none()) {
+        return None;
+    }
+    let total = reads.iter().fold(0u64, |acc, stream| {
+        let distinct = stream.operand_bytes.unwrap_or(0);
+        let is_reread = cubes.saturating_mul(stream.bytes) > distinct;
+        let per_cube = stream_transacted_bytes(stream, transaction);
+        let contribution = match is_reread {
+            true => ((active as f64 * per_cube) as u64).min(distinct),
+            false => 0,
+        };
+        acc.saturating_add(contribution)
+    });
+    Some(total)
+}
+
+/// Distinct read and write bytes moved from global memory across the launch.
+///
+/// When every read and write stream carries `operand_bytes`, sums each direction's distinct sizes
+/// clamped by that stream's launch-wide transacted traffic. Otherwise splits `demand.bytes`
+/// proportionally by per-cube transacted read and write volumes.
+fn distinct_traffic_bytes(
+    estimate: &KernelEstimate,
+    demand: Work,
+    transaction: usize,
+) -> (f64, f64) {
+    let Some(staging) = estimate.staging.as_ref() else {
+        return (0.0, 0.0);
+    };
+    let cubes = estimate.cubes.unwrap_or(1).max(1) as f64;
+    let has_streams = !staging.reads.is_empty() || !staging.writes.is_empty();
+    let all_sized = has_streams
+        && staging
+            .reads
+            .iter()
+            .chain(staging.writes.iter())
+            .all(|stream| stream.operand_bytes.is_some());
+    if all_sized {
+        let sum_direction = |streams: &[GlobalStream]| -> f64 {
+            streams
+                .iter()
+                .map(|stream| {
+                    let distinct = stream.operand_bytes.unwrap_or(0) as f64;
+                    (cubes * stream_transacted_bytes(stream, transaction)).min(distinct)
+                })
+                .sum()
+        };
+        return (
+            sum_direction(&staging.reads),
+            sum_direction(&staging.writes),
+        );
+    }
+    let read = transacted_bytes(&staging.reads, transaction);
+    let written = transacted_bytes(&staging.writes, transaction);
+    let total = read + written;
+    if total <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let demand_bytes = demand.bytes as f64;
+    (
+        demand_bytes * (read / total),
+        demand_bytes * (written / total),
+    )
+}
+
+/// Harmonic blend of copy, read-only, and write-only memory bandwidth peaks weighted by paired
+/// and excess traffic.
+///
+/// Falls back to `copy_bw` when total traffic is zero or non-finite, or when any peak is
+/// non-positive or non-finite.
+fn effective_memory_bandwidth(
+    read_bytes: f64,
+    write_bytes: f64,
+    copy_bw: f64,
+    read_bw: f64,
+    write_bw: f64,
+) -> f64 {
+    let read = read_bytes.max(0.0);
+    let write = write_bytes.max(0.0);
+    let total = read + write;
+    let peaks_valid = [copy_bw, read_bw, write_bw]
+        .into_iter()
+        .all(|bw| bw.is_finite() && bw > 0.0);
+    if !peaks_valid || !total.is_finite() || total <= 0.0 {
+        return copy_bw;
+    }
+    let paired = 2.0 * read.min(write);
+    let excess_read = (read - write).max(0.0);
+    let excess_write = (write - read).max(0.0);
+    let time = paired / copy_bw + excess_read / read_bw + excess_write / write_bw;
+    total / time
 }
 
 #[cfg(test)]
@@ -527,10 +659,7 @@ mod tests {
             demand: None,
             staging: Some(CubeStaging {
                 operations: 0.0,
-                reads: vec![GlobalStream {
-                    bytes,
-                    run_bytes: 1024,
-                }],
+                reads: vec![GlobalStream::new(bytes, 1024)],
                 writes: Vec::new(),
                 stages: 1,
                 slot_count: 1,
@@ -964,5 +1093,95 @@ mod tests {
     fn a_product_names_no_unscaled_e2m1_instruction() {
         let hw = fp8_and_fp4_under_mma_only();
         assert_eq!(Arithmetic::product(&hw, E2M1).matrix, None);
+    }
+
+    #[test]
+    fn reread_footprint_excludes_streamed_once_operand() {
+        let hw = devices::strix_halo();
+        let cubes = 8192u64;
+        let lhs_bytes = 10_240u64;
+        let rhs_per_cube = 23_040u64;
+        let rhs_total = cubes * rhs_per_cube;
+        let mut estimate = reading(cubes, lhs_bytes);
+        estimate.staging.as_mut().unwrap().reads = vec![
+            GlobalStream::new(lhs_bytes, lhs_bytes as usize).with_operand_bytes(lhs_bytes),
+            GlobalStream::new(rhs_per_cube, 2_880).with_operand_bytes(rhs_total),
+        ];
+        let demand = Work {
+            compute_ops: 0,
+            bytes: (lhs_bytes + rhs_total + 16_384) as usize,
+        };
+        assert_eq!(Peaks::reread_footprint(&estimate, demand, &hw), lhs_bytes);
+    }
+
+    #[test]
+    fn reread_footprint_sums_multiple_reread_operands() {
+        let hw = devices::strix_halo();
+        let cubes = 64u64;
+        let first_total = 65_536u64;
+        let second_total = 131_072u64;
+        let mut estimate = reading(cubes, 4_096);
+        estimate.staging.as_mut().unwrap().reads = vec![
+            GlobalStream::new(4_096, 1_024).with_operand_bytes(first_total),
+            GlobalStream::new(8_192, 1_024).with_operand_bytes(second_total),
+        ];
+        let demand = Work {
+            compute_ops: 0,
+            bytes: 1_048_576,
+        };
+        assert_eq!(
+            Peaks::reread_footprint(&estimate, demand, &hw),
+            first_total + second_total
+        );
+    }
+
+    #[test]
+    fn effective_memory_bandwidth_blends_copy_read_write() {
+        let (copy_bw, read_bw, write_bw) = (1_000.0, 1_500.0, 800.0);
+        let close = |actual: f64, expected: f64| {
+            assert!(
+                (actual - expected).abs() < 1e-9,
+                "{actual} against {expected}"
+            );
+        };
+        close(
+            effective_memory_bandwidth(100.0, 100.0, copy_bw, read_bw, write_bw),
+            copy_bw,
+        );
+        close(
+            effective_memory_bandwidth(100.0, 0.0, copy_bw, read_bw, write_bw),
+            read_bw,
+        );
+        close(
+            effective_memory_bandwidth(0.0, 100.0, copy_bw, read_bw, write_bw),
+            write_bw,
+        );
+        let expected_read_heavy = 400.0 / (200.0 / copy_bw + 200.0 / read_bw);
+        close(
+            effective_memory_bandwidth(300.0, 100.0, copy_bw, read_bw, write_bw),
+            expected_read_heavy,
+        );
+        let expected_write_heavy = 400.0 / (200.0 / copy_bw + 200.0 / write_bw);
+        close(
+            effective_memory_bandwidth(100.0, 300.0, copy_bw, read_bw, write_bw),
+            expected_write_heavy,
+        );
+    }
+
+    #[test]
+    fn effective_memory_bandwidth_falls_back_to_copy_when_unmeasured_or_empty() {
+        let (copy_bw, read_bw, write_bw) = (1_000.0, 1_500.0, 800.0);
+        assert_eq!(
+            effective_memory_bandwidth(0.0, 0.0, copy_bw, read_bw, write_bw),
+            copy_bw
+        );
+        assert_eq!(
+            effective_memory_bandwidth(100.0, 0.0, copy_bw, 0.0, write_bw),
+            copy_bw
+        );
+        assert_eq!(
+            effective_memory_bandwidth(0.0, 100.0, copy_bw, read_bw, f64::NAN),
+            copy_bw
+        );
     }
 }
