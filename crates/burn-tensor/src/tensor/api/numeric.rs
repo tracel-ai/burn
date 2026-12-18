@@ -664,7 +664,7 @@ where
     /// // ]
     /// ```
     pub fn triu(self, diagonal: i64) -> Self {
-        check!(TensorCheck::tri::<{ D }>());
+        check!(TensorCheck::tri(D));
 
         // last two dimensions
         let shape = &self.shape()[D - 2..].to_owned();
@@ -706,7 +706,7 @@ where
     /// // ]
     /// ```
     pub fn tril(self, diagonal: i64) -> Self {
-        check!(TensorCheck::tri::<{ D }>());
+        check!(TensorCheck::tri(D));
 
         // last two dimensions
         let shape = &self.shape()[D - 2..].to_owned();

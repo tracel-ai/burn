@@ -62,7 +62,7 @@ autotune-checks = [
 fusion = ["burn-fusion", "burn-cubecl-fusion"]
 fusion-experimental = ["fusion"]
 
-template = []
+template = ["dep:text_placeholder"]
 
 [dependencies]
 branches = { workspace = true, optional = true }
@@ -107,7 +107,7 @@ futures-lite = { workspace = true, features = ["std"] }
 
 # Template
 serde = { workspace = true }
-text_placeholder = { workspace = true, features = ["struct_context"] }
+text_placeholder = { workspace = true, features = ["struct_context"], optional = true }
 
 [dev-dependencies]
 # The fusion inspector, for the tests that assert which operations ran fused.

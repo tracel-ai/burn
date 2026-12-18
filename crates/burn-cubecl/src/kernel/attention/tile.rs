@@ -142,10 +142,10 @@ fn visibility(options: &AttentionModuleOptions) -> AttentionVisibility {
 }
 
 /// Whether the tile routines serve the forward pass of an attention of `query` against `key` and
-/// `value` with `options`: operands they [take](TileAttentionPreparer::routines_take), no additive
-/// bias and no softcap. A mask, a custom scale, a causal mask anchored at either corner and a
-/// sliding window they read, except a top-left causal edge combined with a window over different
-/// query and key lengths, and a mask over a key/value cache (`masked_cache`).
+/// `value` with `options`: operands they take (`TileAttentionPreparer::routines_take`), no
+/// additive bias and no softcap. A mask, a custom scale, a causal mask anchored at either corner
+/// and a sliding window they read, except a top-left causal edge combined with a window over
+/// different query and key lengths, and a mask over a key/value cache (`masked_cache`).
 pub fn forward_serves(
     query: &CubeTensor,
     key: &CubeTensor,

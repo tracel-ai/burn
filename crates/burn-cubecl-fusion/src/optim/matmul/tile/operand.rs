@@ -6,23 +6,23 @@ use burn_backend::cubecl::dtype_to_storage_type;
 use burn_fusion::stream::Context;
 use burn_ir::TensorIr;
 use burn_std::{DType, quantization::QParamTensor};
-use cubecl::{ir::ElemType, prelude::TensorBinding, tile::Dimension, zspace::metadata::Metadata};
-use cubek::matmul::kernels::{
-    OperandKind,
-    tensor::{PlainTensor, StoredTensor},
-};
+use cubecl::{prelude::TensorBinding, tile::Dimension};
+use cubek::matmul::kernels::tensor::{PlainTensor, StoredTensor};
 use cubek::std::Hardware;
 
 /// One operand of a fused product: the tensor the trace names, and the handle it lies in.
-pub(super) struct TraceOperand<'a> {
+pub struct TraceOperand<'a> {
     tensor: &'a TensorIr,
     handle: &'a CubeFusionHandle,
 }
 
 impl<'a> TraceOperand<'a> {
     /// The operand `tensor` names in `context`.
-    pub(super) fn new(context: &'a Context<CubeFusionHandle>, tensor: &TensorIr) -> Self {
-        let tensor = &context.tensors[&tensor.id];
+    pub fn new(context: &'a Context<CubeFusionHandle>, tensor: &TensorIr) -> Self {
+        let tensor = context
+            .tensors
+            .get(&tensor.id)
+            .expect("a fused product's operand tensor is registered in context");
         let handle = context
             .handles
             .get_handle_ref(&tensor.id)
@@ -30,25 +30,9 @@ impl<'a> TraceOperand<'a> {
         Self { tensor, handle }
     }
 
-    /// Its metadata, kind, storage element, and start offset in bytes, as a matmul's autotune key
-    /// reads them.
-    pub(super) fn key(&self, fallback_elem: ElemType) -> (Metadata, OperandKind, ElemType, u64) {
-        let (kind, elem) = match self.tensor.dtype {
-            DType::QFloat(scheme) => (OperandKind::Quantized(scheme), fallback_elem),
-            dtype => (OperandKind::Float, dtype_to_storage_type(dtype)),
-        };
-        let start_bytes = self.handle.handle.offset_start.unwrap_or(0);
-        (
-            self.handle.metadata(self.tensor.shape.clone()),
-            kind,
-            elem,
-            start_bytes,
-        )
-    }
-
     /// It as one matrix over `dimensions`, bound as it is stored where its handle lies: plain, or,
     /// quantized, under its scales ([`StoredTensor::of_quantized`]).
-    pub(super) fn stored(
+    pub fn stored(
         &self,
         hw: &Hardware,
         dimensions: [Dimension; 2],
@@ -76,7 +60,9 @@ impl<'a> TraceOperand<'a> {
         )
         .map_err(TileFusedMatmulError::Operand)
     }
+}
 
+impl<'a> TraceOperand<'a> {
     /// The quantization parameter `param` of this quantized operand, bound where it lies in the
     /// operand's buffer.
     fn param(&self, param: &QParamTensor) -> PlainTensor {

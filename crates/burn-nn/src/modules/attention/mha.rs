@@ -588,6 +588,10 @@ mod tests {
     #[case(DType::F64)]
     fn masked_attention_weights(#[case] dtype: DType) {
         let device = crate::test_device();
+        if !device.supports_dtype(dtype) {
+            return;
+        }
+
         let mha = MultiHeadAttentionConfig::new(2, 2)
             .with_dropout(0.0)
             // The legacy masking value must not let masked keys contribute.
@@ -620,6 +624,10 @@ mod tests {
     #[case(DType::F64)]
     fn combined_attention_masks(#[case] dtype: DType) {
         let device = crate::test_device();
+        if !device.supports_dtype(dtype) {
+            return;
+        }
+
         let mha = MultiHeadAttentionConfig::new(2, 2)
             .with_dropout(0.0)
             .init(&device);
@@ -671,6 +679,10 @@ mod tests {
         #[values(DType::F16, DType::BF16, DType::F32, DType::F64)] dtype: DType,
     ) {
         let device = crate::test_device().autodiff();
+        if !device.supports_dtype(dtype) {
+            return;
+        }
+
         let mha = MultiHeadAttentionConfig::new(1, 1)
             .with_dropout(0.0)
             .with_quiet_softmax(quiet)

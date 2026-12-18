@@ -6,6 +6,7 @@ use cubecl::{
     ir::ElemType,
     tune::{Anchor, LocalTuner, Tunable, TunableSet, local_tuner},
 };
+use cubek::convolution::components::ConvSetupError;
 use cubek::convolution::{
     AcceleratedTileKind, UnitStrategy, UnitTiling, backward_weight::split::PartialColumnOrder,
 };
@@ -19,8 +20,9 @@ use crate::{
             depthwise::wgrad_depthwise, fallback::conv_weight_backward_fallback, implicit_gemm::*,
             split_implicit::wgrad_split_implicit,
         },
-        im2col::{wgrad_im2col, wgrad_im2col_1x1, wgrad_im2col_1x1_split},
+        im2col::{check_pointwise, wgrad_im2col, wgrad_im2col_1x1, wgrad_im2col_1x1_split},
         unit::wgrad_unit,
+        wgrad_tile,
     },
     tensor::CubeTensor,
 };
@@ -85,6 +87,16 @@ pub fn wgrad_autotune<const N: usize>(
                         )
                     },
                 )
+                .group(&raced, |_| RACED_PRIORITY),
+            )
+            // A pointwise convolution skips the tile path's first try to race it here against
+            // the two matmuls below, and this candidate declines every other shape. The tile
+            // path's own tuner can decline an input of a key this candidate won, so it falls
+            // back to the matmul rather than fail as the winner.
+            .with(
+                Tunable::new("wgrad_tile", |(input, grad, shape, options)| {
+                    wgrad_tile_pointwise::<N>(input, grad, shape, options)
+                })
                 .group(&raced, |_| RACED_PRIORITY),
             )
             // The same matmul with its contraction cut into pieces, which is
@@ -214,6 +226,18 @@ pub fn wgrad_autotune<const N: usize>(
         tunables,
         (input, out_grad, weight_shape, options),
     )
+}
+
+/// A pointwise weight gradient on the tile path, or as a matmul where the tile path declines it.
+fn wgrad_tile_pointwise<const N: usize>(
+    input: CubeTensor,
+    out_grad: CubeTensor,
+    weight_shape: Shape,
+    options: ConvOptions<N>,
+) -> Result<CubeTensor, ConvSetupError> {
+    check_pointwise(&weight_shape[1..N + 1], &options)?;
+    wgrad_tile::<N>(&input, &out_grad, &weight_shape, &options)
+        .or_else(|_| wgrad_im2col_1x1_split::<N>(input, out_grad, weight_shape, options))
 }
 
 pub fn create_wgrad_input<const N: usize>(

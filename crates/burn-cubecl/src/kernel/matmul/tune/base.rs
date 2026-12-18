@@ -8,7 +8,7 @@ use cubecl::ir::ElemType;
 use cubecl::std::tensor::TensorHandle;
 use cubecl::tile::launch::Decline;
 use cubecl::tile::layout::ElemAlignment;
-use cubecl::tune::{AutotuneOutput, LocalTuner, Tunable, TunableSet, local_tuner};
+use cubecl::tune::{AutotuneOutput, LocalTuner, TunableSet, local_tuner};
 use cubek::matmul::Matmul;
 use cubek::matmul::kernels::tensor::{PlainTensor, StoredTensor};
 use cubek::matmul::kernels::{
@@ -16,9 +16,9 @@ use cubek::matmul::kernels::{
     OperandLayout, OperandMetadata, TensorDequantizer,
 };
 use cubek::microkernel::matmul::{MatmulDestination, MatmulRowsKind};
-use cubek::std::Hardware;
 use cubek::std::matmul_dimensions::{K, M, N};
 use cubek::std::tune_key::LineAlignment;
+use cubek::std::{Hardware, config::MatmulConfig};
 use std::sync::Arc;
 
 /// Inputs to one matmul autotune launch.
@@ -45,6 +45,13 @@ pub struct MatmulTuneCall {
 }
 
 impl MatmulTuneCall {
+    fn reading(&self) -> MatmulReading {
+        MatmulReading::from_config(
+            MatmulConfig::get(),
+            [&self.lhs, &self.rhs].map(|input| (input.kind(), input.logical_elem())),
+        )
+    }
+
     /// Builds the autotune key for this call.
     pub fn key(&self) -> MatmulKey {
         let lhs_meta = self.lhs.logical_meta([M, K]);
@@ -72,7 +79,7 @@ impl MatmulTuneCall {
             Some(out_align),
             out_plain.start_bytes(),
             MatmulDestination::Buffer,
-            MatmulReading::AsStored,
+            self.reading(),
             self.workspace.is_some() || Matmul::supports_workspace(&self.hw),
             None,
         )
@@ -87,7 +94,8 @@ impl MatmulTuneCall {
             self.rhs.clone(),
             PlainTensor::from_handle(self.destination.clone()),
             rows_kind,
-        )?;
+        )?
+        .with_reading(self.reading());
         if let Some(workspace) = self.workspace.clone() {
             tensors = tensors.with_workspace(workspace);
         }
@@ -145,9 +153,6 @@ pub(super) type RoutineIdentity = CandidateIdentity<MatmulRoutineSettings>;
 pub(super) type MatmulTunables =
     TunableSet<MatmulKey, MatmulTuneCall, MatmulProduct, RoutineIdentity>;
 
-/// One candidate of any autotune.
-pub(super) type MatmulTunable = Tunable<MatmulKey, MatmulTuneCall, MatmulProduct, RoutineIdentity>;
-
 /// An autotune being built.
 pub(super) type CandidateList = Autotune<MatmulKey, MatmulTuneCall, MatmulProduct, RoutineIdentity>;
 
@@ -168,14 +173,12 @@ impl AutotuneOutput for MatmulProduct {
     }
 }
 
-/// A stored winner is read back under its table's name and its candidates' names
-/// (`autotunes.txt`). Where the kernels behind the same names change, the table takes a new
-/// version and the earlier one is left as it is, never read again: version 2, the staged routine's
-/// fill engine chosen by the launch rather than by the routine, which keeps the one-step packed
-/// candidates' names.
+// A stored winner is read back under its table's name and its candidates' names (`autotunes.txt`).
+// Table names carry a version suffix (`few-rows-v2`, `block-scaled-v2`) to separate cached entries
+// across incompatible measurement or candidate layouts.
 static FEW_ROWS_TUNER: LocalTuner<MatmulKey, CubeTuneId> = local_tuner!("few-rows-v2");
 static MANY_ROWS_TUNER: LocalTuner<MatmulKey, CubeTuneId> = local_tuner!("many-rows");
-static BLOCK_SCALED_TUNER: LocalTuner<MatmulKey, CubeTuneId> = local_tuner!("block-scaled");
+static BLOCK_SCALED_TUNER: LocalTuner<MatmulKey, CubeTuneId> = local_tuner!("block-scaled-v2");
 static FEW_ROWS_BLOCK_SCALED_TUNER: LocalTuner<MatmulKey, CubeTuneId> =
     local_tuner!("few-rows-block-scaled");
 

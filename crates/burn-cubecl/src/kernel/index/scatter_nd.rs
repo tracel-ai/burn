@@ -1,6 +1,7 @@
+use super::scatter::{adds_atomically, atomic_storage_dtype};
 use crate::{
     kernel::{
-        AddOp, AssignOp, BinaryMaxOp, BinaryMinOp, BinaryOp, BinaryOpFamily, MulOp,
+        AssignOp, BinaryMaxOp, BinaryMinOp, BinaryOp, BinaryOpFamily, MulOp,
         utils::{address_type, shape_divmod, shape_divmod_range},
     },
     ops::numeric::zeros_client,
@@ -13,67 +14,60 @@ use cubecl::std::tensor::layout::linear::LinearView;
 use cubecl::{CubeDim, calculate_cube_count_elemwise, features::AtomicUsage, ir::Type};
 use cubecl::{prelude::*, std::FastDivmod};
 
-/// Offsets of update element `pos`: where it lands in `target` (through the target's
-/// strides) and where it is read in `values`.
+/// Map an update and its position within a slice to strided target and value offsets.
 #[cube]
 #[allow(clippy::too_many_arguments)]
 fn scatter_nd_offsets<D: CubePrimitive, T: CubePrimitive, I: Int>(
-    pos: usize,
+    update: usize,
+    slice_offset: usize,
     target: &mut Tensor<D>,
     indices: &LinearView<'_, I>,
     values: &Tensor<T>,
     data_slice_shape: &Sequence<FastDivmod<usize>>,
-    values_shape: &Sequence<FastDivmod<usize>>,
-    slice_size: usize,
+    batch_shape: &Sequence<FastDivmod<usize>>,
     k: usize,
 ) -> (usize, usize) {
-    let slice_offset = pos % slice_size;
-    let update_idx = pos / slice_size;
-
-    let idx_base = update_idx * k;
-    let mut base_offset = 0usize;
+    let idx_base = update * k;
+    let mut data_offset = 0usize;
     for j in 0..k {
         let idx_val = usize::cast_from(indices.read(idx_base + j));
-        base_offset += idx_val * target.stride(j);
+        data_offset += idx_val * target.stride(j);
     }
 
-    // Decompose slice_offset over data's trailing dims (k..n)
+    // The leading coordinate is the remainder after decoding the other dimensions.
+    let batch_rank = batch_shape.len().comptime();
+    let mut val_offset = 0usize;
+    let mut remainder = update;
+    #[unroll]
+    for i in 0..batch_rank {
+        let dim = batch_rank - i - 1;
+        if comptime!(dim == 0) {
+            val_offset += remainder * values.stride(dim);
+        } else {
+            let (rem, coord) = batch_shape[dim].div_mod(remainder);
+            remainder = rem;
+            val_offset += coord * values.stride(dim);
+        }
+    }
+
+    // Target and values share slice coordinates, but may have different strides.
     let slice_rank = data_slice_shape.len().comptime();
-    let mut data_slice_offset = 0usize;
     let mut remainder = slice_offset;
     #[unroll]
     for i in 0..slice_rank {
         let dim = slice_rank - i - 1;
-        let (rem, coord) = data_slice_shape[dim].div_mod(remainder);
-        remainder = rem;
-        data_slice_offset += coord * target.stride(k + dim);
+        let coord = if comptime!(dim == 0) {
+            remainder
+        } else {
+            let (rem, coord) = data_slice_shape[dim].div_mod(remainder);
+            remainder = rem;
+            coord
+        };
+        data_offset += coord * target.stride(k + dim);
+        val_offset += coord * values.stride(batch_rank + dim);
     }
 
-    // values_shape covers all values dims (0..values_rank).
-    let values_rank = values_shape.len().comptime();
-    let batch_rank = values_rank - slice_rank;
-
-    let mut val_offset = 0usize;
-    let mut remainder_u = update_idx;
-    #[unroll]
-    for i in 0..batch_rank {
-        let dim = batch_rank - i - 1;
-        let (rem, coord) = values_shape[dim].div_mod(remainder_u);
-        remainder_u = rem;
-        val_offset += coord * values.stride(dim);
-    }
-
-    let mut remainder_v = slice_offset;
-    #[unroll]
-    for i in 0..slice_rank {
-        let dim = slice_rank - i - 1;
-        let val_dim = batch_rank + dim;
-        let (rem, coord) = values_shape[val_dim].div_mod(remainder_v);
-        remainder_v = rem;
-        val_offset += coord * values.stride(val_dim);
-    }
-
-    (base_offset + data_slice_offset, val_offset)
+    (data_offset, val_offset)
 }
 
 /// scatter_nd GPU kernel.
@@ -86,7 +80,7 @@ fn scatter_nd_kernel<T: Numeric, I: Int, Op: BinaryOpFamily>(
     indices: LinearView<'_, I>,
     values: &Tensor<T>,
     data_slice_shape: Sequence<FastDivmod<usize>>,
-    values_shape: Sequence<FastDivmod<usize>>,
+    batch_shape: Sequence<FastDivmod<usize>>,
     slice_size: usize,
     k: usize,
     working_units: usize,
@@ -97,13 +91,13 @@ fn scatter_nd_kernel<T: Numeric, I: Int, Op: BinaryOpFamily>(
     }
 
     let (data_idx, val_offset) = scatter_nd_offsets(
-        ABSOLUTE_POS,
+        ABSOLUTE_POS / slice_size,
+        ABSOLUTE_POS % slice_size,
         data,
         &indices,
         values,
         &data_slice_shape,
-        &values_shape,
-        slice_size,
+        &batch_shape,
         k,
     );
     let result = Op::BinaryOp::<T, Const<1>>::execute(
@@ -111,6 +105,70 @@ fn scatter_nd_kernel<T: Numeric, I: Int, Op: BinaryOpFamily>(
         Vector::cast_from(values[val_offset]),
     );
     data[data_idx] = result.extract(0usize);
+}
+
+/// One unit per update element. CUDA global f32 atomic adds flush subnormal inputs
+/// and results to zero, including for Flex32 storage.
+#[cube(launch_unchecked, address_type = "dynamic")]
+fn scatter_nd_add_atomic_kernel<T: Numeric, I: Int>(
+    data: &mut Tensor<Atomic<T>>,
+    indices: LinearView<'_, I>,
+    values: &Tensor<T>,
+    data_slice_shape: Sequence<FastDivmod<usize>>,
+    batch_shape: Sequence<FastDivmod<usize>>,
+    slice_size: usize,
+    k: usize,
+    working_units: usize,
+    #[define(T, I)] _dtypes: [ElemType; 2],
+) {
+    if ABSOLUTE_POS >= working_units {
+        terminate!();
+    }
+
+    let (data_idx, val_offset) = scatter_nd_offsets(
+        ABSOLUTE_POS / slice_size,
+        ABSOLUTE_POS % slice_size,
+        data,
+        &indices,
+        values,
+        &data_slice_shape,
+        &batch_shape,
+        k,
+    );
+    data[data_idx].fetch_add(values[val_offset]);
+}
+
+/// Without atomic addition, one unit owns a fixed offset across all slices.
+/// Only updates at the same offset can collide, since the output is non-overlapping.
+#[cube(launch_unchecked, address_type = "dynamic")]
+fn scatter_nd_add_serial_kernel<T: Numeric, I: Int>(
+    data: &mut Tensor<T>,
+    indices: LinearView<'_, I>,
+    values: &Tensor<T>,
+    data_slice_shape: Sequence<FastDivmod<usize>>,
+    batch_shape: Sequence<FastDivmod<usize>>,
+    slice_size: usize,
+    k: usize,
+    working_units: usize,
+    #[define(T, I)] _dtypes: [ElemType; 2],
+) {
+    if ABSOLUTE_POS >= slice_size {
+        terminate!();
+    }
+
+    for update in 0..working_units / slice_size {
+        let (data_idx, val_offset) = scatter_nd_offsets(
+            update,
+            ABSOLUTE_POS,
+            data,
+            &indices,
+            values,
+            &data_slice_shape,
+            &batch_shape,
+            k,
+        );
+        data[data_idx] += values[val_offset];
+    }
 }
 
 /// Bool or/and scatter_nd: for each update equal to `absorbing` (true for or, false for
@@ -122,7 +180,7 @@ fn bool_scatter_nd_mark_kernel<T: Numeric, M: Numeric, I: Int>(
     indices: LinearView<'_, I>,
     values: &Tensor<T>,
     data_slice_shape: Sequence<FastDivmod<usize>>,
-    values_shape: Sequence<FastDivmod<usize>>,
+    batch_shape: Sequence<FastDivmod<usize>>,
     slice_size: usize,
     k: usize,
     working_units: usize,
@@ -135,13 +193,13 @@ fn bool_scatter_nd_mark_kernel<T: Numeric, M: Numeric, I: Int>(
     }
 
     let (target_idx, val_offset) = scatter_nd_offsets(
-        ABSOLUTE_POS,
+        ABSOLUTE_POS / slice_size,
+        ABSOLUTE_POS % slice_size,
         target,
         &indices,
         values,
         &data_slice_shape,
-        &values_shape,
-        slice_size,
+        &batch_shape,
         k,
     );
     let is_true = values[val_offset] != T::from_int(0);
@@ -225,24 +283,37 @@ pub(crate) fn scatter_nd(
     values: CubeTensor,
     reduction: IndexingUpdateOp,
 ) -> CubeTensor {
-    let tensor = writable(tensor);
     let layout = ScatterNdLayout::new(&tensor, &indices);
 
-    let cube_dim = CubeDim::new(&indices.client, layout.working_units);
-    let cube_count = calculate_cube_count_elemwise(&indices.client, layout.working_units, cube_dim);
+    if layout.working_units == 0 {
+        return tensor;
+    }
 
-    let (tensor_dtype, indices_dtype) = (tensor.dtype, indices.dtype);
-
+    let tensor = writable(tensor);
+    let mut tensor_dtype = tensor.dtype;
+    let indices_dtype = indices.dtype;
+    let mut units = layout.working_units;
     let launch = match reduction {
         IndexingUpdateOp::Assign => scatter_nd_kernel::launch_unchecked::<AssignOp>,
-        IndexingUpdateOp::Add => scatter_nd_kernel::launch_unchecked::<AddOp>,
+        IndexingUpdateOp::Add
+            if adds_atomically(&tensor.client, atomic_storage_dtype(tensor_dtype)) =>
+        {
+            tensor_dtype = atomic_storage_dtype(tensor_dtype);
+            scatter_nd_add_atomic_kernel::launch_unchecked
+        }
+        IndexingUpdateOp::Add => {
+            units = layout.slice_size;
+            scatter_nd_add_serial_kernel::launch_unchecked
+        }
         IndexingUpdateOp::Mul => scatter_nd_kernel::launch_unchecked::<MulOp>,
         IndexingUpdateOp::Min => scatter_nd_kernel::launch_unchecked::<BinaryMinOp>,
         IndexingUpdateOp::Max => scatter_nd_kernel::launch_unchecked::<BinaryMaxOp>,
     };
 
+    let cube_dim = CubeDim::new(&indices.client, units);
+    let cube_count = calculate_cube_count_elemwise(&indices.client, units, cube_dim);
     let data_slice_shape = shape_divmod_range(&tensor, layout.k..tensor.meta.shape.num_dims());
-    let values_shape = shape_divmod_range(&values, 0..values.meta.shape.num_dims());
+    let batch_shape = shape_divmod_range(&values, 0..indices.meta.shape.num_dims() - 1);
 
     unsafe {
         launch(
@@ -254,7 +325,7 @@ pub(crate) fn scatter_nd(
             indices.into_linear_view(),
             values.into_tensor_arg(),
             data_slice_shape,
-            values_shape,
+            batch_shape,
             layout.slice_size,
             layout.k,
             layout.working_units,
@@ -331,7 +402,7 @@ fn bool_scatter_nd_mark(
         dtype_to_storage_type(indices.dtype),
     ];
     let data_slice_shape = shape_divmod_range(&target, layout.k..target.meta.shape.num_dims());
-    let values_shape = shape_divmod_range(&values, 0..values.meta.shape.num_dims());
+    let batch_shape = shape_divmod_range(&values, 0..indices.meta.shape.num_dims() - 1);
 
     unsafe {
         bool_scatter_nd_mark_kernel::launch_unchecked(
@@ -343,7 +414,7 @@ fn bool_scatter_nd_mark(
             indices.into_linear_view(),
             values.into_tensor_arg(),
             data_slice_shape,
-            values_shape,
+            batch_shape,
             layout.slice_size,
             layout.k,
             layout.working_units,

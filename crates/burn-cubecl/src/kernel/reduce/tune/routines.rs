@@ -1,6 +1,7 @@
 //! The reduce routines' autotune: every routine at every setting the device lists
 //! ([`ReduceCandidate::list`]), raced per problem, over the unit routine as the floor.
 
+use crate::kernel::reduce::ReduceScratch;
 use crate::tune::{
     Arithmetic, Autotune, CandidateIdentity, CandidatePriority, Ceiling, GroupPriority, Identity,
     Predictor, Roofline, TuneCandidate,
@@ -20,20 +21,49 @@ use std::sync::Arc;
 type ReduceIdentity = CandidateIdentity<ReduceCandidate>;
 
 /// The autotune as it is built, before it closes into its candidates.
-type ReduceAutotune = Autotune<ReduceKey, ReduceTensors, (), ReduceIdentity>;
+type ReduceAutotune = Autotune<ReduceKey, ReduceTuneInputs, (), ReduceIdentity>;
 
 /// The autotune's candidates, as the tuner holds them.
-type ReduceTunables = Arc<TunableSet<ReduceKey, ReduceTensors, (), ReduceIdentity>>;
+type ReduceTunables = Arc<TunableSet<ReduceKey, ReduceTuneInputs, (), ReduceIdentity>>;
 
 static TUNER: LocalTuner<ReduceKey, CubeTuneId> = local_tuner!("reduce");
 
-/// `tensors` reduced by the routine the autotune finds fastest for them on `device`. It never
+/// One reduction as the autotune runs it.
+#[derive(Debug, Clone)]
+pub(crate) struct ReduceTuneInputs {
+    /// The operands, given no workspace.
+    pub tensors: ReduceTensors,
+    /// The workspace allocated for a routine that takes one.
+    pub scratch: ReduceScratch,
+}
+
+impl ReduceTuneInputs {
+    fn key(&self) -> ReduceKey {
+        ReduceKey {
+            has_workspace: true,
+            ..ReduceKey::from(&self.tensors)
+        }
+    }
+
+    fn launch(&self, candidate: &ReduceCandidate) -> Result<(), String> {
+        let result = match candidate.takes_workspace() {
+            true => {
+                let workspace = self.scratch.allocate(self.tensors.client());
+                candidate.launch(&self.tensors.with_workspace(workspace))
+            }
+            false => candidate.launch(&self.tensors),
+        };
+        result.map_err(|decline| decline.to_string())
+    }
+}
+
+/// `inputs` reduced by the routine the autotune finds fastest for them on `device`. It never
 /// refuses: the floor serves every problem.
-pub(crate) fn launch_tuned(tensors: ReduceTensors, device: &Device) {
-    let client = tensors.client().clone();
+pub(crate) fn launch_tuned(inputs: ReduceTuneInputs, device: &Device) {
+    let client = inputs.tensors.client().clone();
     let id = CubeTuneId::new(&client, device);
     let tunables = tunables(&id, &client);
-    TUNER.execute(&id, &client, tunables, tensors);
+    TUNER.execute(&id, &client, tunables, inputs);
 }
 
 /// The candidate the tuner on `client`'s `device` found fastest for `key`, or `None` where no
@@ -104,8 +134,13 @@ impl TuneCandidate for ReduceTuneCandidate {
 
 /// Every routine's candidates on `hw`, identified by their routine and setting, over the unit
 /// routine as the floor, which serves every problem on every device.
-fn candidates(predictor: Predictor) -> TunableSet<ReduceKey, ReduceTensors, (), ReduceIdentity> {
-    let mut autotune = ReduceAutotune::new(|tensors: &ReduceTensors| ReduceKey::from(tensors));
+fn candidates(predictor: Predictor) -> TunableSet<ReduceKey, ReduceTuneInputs, (), ReduceIdentity> {
+    // Named, so a winner timed without the zeroing it needs is not read back from a warm cache.
+    let mut autotune = ReduceAutotune::measured_on(
+        ReduceTuneInputs::key,
+        "zeroing-its-own-scratch",
+        |_key: &ReduceKey, inputs: &ReduceTuneInputs| inputs.clone(),
+    );
     let tile = autotune.group("tile", GroupPriority::DEFAULT);
     let raced = ReduceCandidate::list(predictor.hardware())
         .into_iter()
@@ -116,23 +151,18 @@ fn candidates(predictor: Predictor) -> TunableSet<ReduceKey, ReduceTensors, (), 
             &tile,
             raced,
             |raced: &ReduceTuneCandidate| ReduceIdentity::Routine(raced.candidate.clone()),
-            |raced, tensors: ReduceTensors| {
-                raced
-                    .candidate
-                    .launch(&tensors)
-                    .map_err(|decline| decline.to_string())
-            },
+            |raced, inputs: ReduceTuneInputs| inputs.launch(&raced.candidate),
         )
-        .bounded(|_, tensors: &ReduceTensors| Roofline {
-            client: tensors.client().clone(),
+        .bounded(|_, inputs: &ReduceTuneInputs| Roofline {
+            client: inputs.tensors.client().clone(),
             ceiling: Ceiling::Memory(MemoryAccess::Read),
-            work: tensors.demand(),
+            work: inputs.tensors.demand(),
         })
         .floor(ReduceIdentity::named(
             "unit-direct-reduce floor",
-            |tensors: ReduceTensors| {
+            |inputs: ReduceTuneInputs| {
                 Reduce::new(ReduceStrategy::Specific(ReduceKernel::Unit))
-                    .launch(tensors)
+                    .launch(inputs.tensors)
                     .map_err(|error| error.to_string())
             },
         ))
@@ -144,8 +174,14 @@ mod tests {
     use super::*;
     use cubecl::ir::{ElemType, FloatKind};
     use cubecl::tile::Geometry;
+    #[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
+    use cubecl::{ir::UIntKind, prelude::CubeElement, std::tensor::TensorHandle};
     use cubek::reduce::ReduceElements;
     use cubek::reduce::ReduceOperation;
+    #[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
+    use cubek::reduce::ReduceOutputMode;
+    #[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
+    use cubek::std::Hardware;
     use cubek::std::devices;
 
     const F32: ElemType = ElemType::Float(FloatKind::F32);
@@ -200,6 +236,113 @@ mod tests {
             Predictor::described(devices::lacking_every_feature(devices::m2_pro())),
         );
         assert_eq!(declining.priority(&key_of_rows(8)), CandidatePriority::LAST);
+    }
+
+    #[test]
+    fn only_the_last_arrival_hypercube_declines_without_scratch() {
+        let with_scratch = ReduceKey {
+            has_workspace: true,
+            ..key_of_rows_in(
+                1,
+                ReduceElements::for_operation(ReduceOperation::Sum, F32, None),
+            )
+        };
+        let without_scratch = key_of_rows(1);
+        let needing_scratch: Vec<_> = ReduceCandidate::list(&devices::m2_pro())
+            .into_iter()
+            .filter(|candidate| {
+                candidate.prepared(&with_scratch).is_some()
+                    && candidate.prepared(&without_scratch).is_none()
+            })
+            .map(|candidate| candidate.name().to_string())
+            .collect();
+
+        assert!(!needing_scratch.is_empty());
+        assert!(
+            needing_scratch
+                .iter()
+                .all(|name| name.starts_with("hypercube-last-arrival")),
+            "{needing_scratch:?}"
+        );
+    }
+
+    /// Runs every candidate that prepares `operation` on one long row, starting it without scratch,
+    /// and checks what it writes.
+    #[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
+    fn assert_every_candidate_writes(
+        operation: ReduceOperation,
+        out: Option<ElemType>,
+        expected: impl Fn(&[f32]) -> [u8; 4],
+    ) {
+        const VALUE_COUNT: usize = 70_001;
+        const LARGEST_AT: usize = 40_000;
+        let client = cubecl::test_device().client();
+        let mut values: Vec<f32> = (0..VALUE_COUNT).map(|i| (i % 7) as f32).collect();
+        values[LARGEST_AT] = 9.0;
+        let shape = [1, VALUE_COUNT];
+        let written_values = client.create_from_slice(f32::as_bytes(&values));
+        let input = TensorHandle::new_contiguous(shape, written_values, F32);
+        let elements = ReduceElements::for_operation(operation, F32, out);
+        let key = ReduceKey {
+            has_workspace: true,
+            ..ReduceKey::stated(
+                &Geometry::row_major(&shape),
+                &Geometry::row_major(&[1, 1]),
+                1,
+                operation,
+                elements,
+            )
+        };
+        let candidates: Vec<_> = ReduceCandidate::list(&Hardware::from_client(&client))
+            .into_iter()
+            .filter(|candidate| candidate.prepared(&key).is_some())
+            .collect();
+        assert!(!candidates.is_empty());
+        for candidate in candidates {
+            let handle = client.empty(size_of::<u32>());
+            let output = TensorHandle::new_contiguous([1, 1], handle.clone(), elements.out);
+            let inputs = ReduceTuneInputs {
+                tensors: ReduceTensors::new(
+                    &client,
+                    input.clone().binding(),
+                    output.binding(),
+                    1,
+                    operation,
+                    elements,
+                )
+                .expect("the row is in the reduction's domain"),
+                scratch: ReduceScratch {
+                    shape: shape.to_vec(),
+                    axis: 1,
+                    operation,
+                    elements,
+                    output_mode: ReduceOutputMode::Single,
+                },
+            };
+            inputs
+                .launch(&candidate)
+                .unwrap_or_else(|why| panic!("{candidate} prepared, then declined: {why}"));
+            let written = client.read_one(handle).expect("the output is read back");
+            assert_eq!(written[..4], expected(&values), "{candidate}");
+        }
+    }
+
+    #[test]
+    #[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
+    fn every_candidate_sums_a_long_row_started_without_scratch() {
+        assert_every_candidate_writes(ReduceOperation::Sum, None, |values| {
+            values.iter().sum::<f32>().to_ne_bytes()
+        });
+    }
+
+    #[test]
+    #[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
+    fn every_candidate_finds_the_largest_of_a_long_row_started_without_scratch() {
+        let index = ElemType::UInt(UIntKind::U32);
+        assert_every_candidate_writes(ReduceOperation::ArgMax, Some(index), |values| {
+            let largest = values.iter().position(|value| *value == 9.0);
+            (largest.expect("the row holds it") as u32).to_ne_bytes()
+        });
     }
 
     /// A sum no caller asks for: it accumulates in less than it reads.

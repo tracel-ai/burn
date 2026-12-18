@@ -1,3 +1,4 @@
+use super::super::transpose::contributing_range;
 use burn_backend::cubecl::dtype_to_storage_type;
 use cubecl::{
     calculate_cube_count_elemwise,
@@ -47,10 +48,6 @@ fn conv_transpose3d_kernel<E: Numeric>(
     let kernel_size_1 = weight.shape(3);
     let kernel_size_2 = weight.shape(4);
 
-    let stride_0_i = args.conv_stride_0 as i32;
-    let stride_1_i = args.conv_stride_1 as i32;
-    let stride_2_i = args.conv_stride_2 as i32;
-
     let (_, pos) = decompose_linear(ABSOLUTE_POS, &out_shape);
     let [batch, out_c_out, out_z, out_y, out_x] = *pos else {
         unreachable!()
@@ -66,21 +63,30 @@ fn conv_transpose3d_kernel<E: Numeric>(
     let in_c_start = group * in_c_per_group;
     let in_c_end = in_c_start + in_c_per_group;
 
-    let kernel_d = (kernel_size_0 * args.dilation_0 - args.conv_stride_0) as i32;
-    let kernel_h = (kernel_size_1 * args.dilation_1 - args.conv_stride_1) as i32;
-    let kernel_w = (kernel_size_2 * args.dilation_2 - args.conv_stride_2) as i32;
-
-    let z_start = ((out_z + args.padding_0) as i32 - kernel_d) / stride_0_i;
-    let y_start = ((out_y + args.padding_1) as i32 - kernel_h) / stride_1_i;
-    let x_start = ((out_x + args.padding_2) as i32 - kernel_w) / stride_2_i;
-
-    let z_end = clamp(kernel_d + z_start + 1, 0, input.shape(2) as i32) as usize;
-    let y_end = clamp(kernel_h + y_start + 1, 0, input.shape(3) as i32) as usize;
-    let x_end = clamp(kernel_w + x_start + 1, 0, input.shape(4) as i32) as usize;
-
-    let z_start = clamp_min(z_start, 0) as usize;
-    let y_start = clamp_min(y_start, 0) as usize;
-    let x_start = clamp_min(x_start, 0) as usize;
+    let (z_start, z_end) = contributing_range(
+        out_z,
+        args.padding_0,
+        kernel_size_0,
+        args.dilation_0,
+        args.conv_stride_0,
+        input.shape(2),
+    );
+    let (y_start, y_end) = contributing_range(
+        out_y,
+        args.padding_1,
+        kernel_size_1,
+        args.dilation_1,
+        args.conv_stride_1,
+        input.shape(3),
+    );
+    let (x_start, x_end) = contributing_range(
+        out_x,
+        args.padding_2,
+        kernel_size_2,
+        args.dilation_2,
+        args.conv_stride_2,
+        input.shape(4),
+    );
 
     let index_input_batch = batch * input.stride(0);
     let index_weight_out_c = out_channel * weight.stride(1);
@@ -97,32 +103,25 @@ fn conv_transpose3d_kernel<E: Numeric>(
         let index_weight_in_c = in_c * weight.stride(0);
 
         for in_z in z_start..z_end {
-            let numerator_tmp = in_z * args.conv_stride_0;
-            let numerator_d = numerator_d_base - numerator_tmp;
+            let numerator_d = numerator_d_base - in_z * args.conv_stride_0;
 
-            if numerator_d_base >= numerator_tmp && numerator_d.is_multiple_of(args.dilation_0) {
+            if numerator_d.is_multiple_of(args.dilation_0) {
                 let kernel_z = numerator_d / args.dilation_0;
                 let index_input_z = in_z * input.stride(2);
                 let index_weight_kz = kernel_z * weight.stride(2);
 
                 for in_y in y_start..y_end {
-                    let numerator_tmp = in_y * args.conv_stride_1;
-                    let numerator_h = numerator_h_base - numerator_tmp;
+                    let numerator_h = numerator_h_base - in_y * args.conv_stride_1;
 
-                    if numerator_h_base >= numerator_tmp
-                        && numerator_h.is_multiple_of(args.dilation_1)
-                    {
+                    if numerator_h.is_multiple_of(args.dilation_1) {
                         let kernel_y = numerator_h / args.dilation_1;
                         let index_input_y = in_y * input.stride(3);
                         let index_weight_ky = kernel_y * weight.stride(3);
 
                         for in_x in x_start..x_end {
-                            let numerator_tmp = in_x * args.conv_stride_2;
-                            let numerator_w = numerator_w_base - numerator_tmp;
+                            let numerator_w = numerator_w_base - in_x * args.conv_stride_2;
 
-                            if numerator_w_base >= numerator_tmp
-                                && numerator_w.is_multiple_of(args.dilation_2)
-                            {
+                            if numerator_w.is_multiple_of(args.dilation_2) {
                                 let kernel_x = numerator_w / args.dilation_2;
                                 let index_input_x = in_x * input.stride(4);
                                 let index_weight_kx = kernel_x * weight.stride(4);

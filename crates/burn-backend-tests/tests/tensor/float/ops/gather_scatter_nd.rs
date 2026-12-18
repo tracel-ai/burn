@@ -1,5 +1,5 @@
 use super::*;
-use burn_tensor::{IndexingUpdateOp, TensorData};
+use burn_tensor::{DType, Device, IndexingUpdateOp, TensorData};
 
 #[test]
 fn test_gather_nd_2d_k_equals_d() {
@@ -130,22 +130,38 @@ fn test_scatter_nd_add_2d() {
     );
 }
 
-// Duplicate indices are non-deterministic on GPU; only test on CPU backends.
-#[cfg(feature = "flex")]
 #[test]
 fn test_scatter_nd_add_duplicate_indices() {
     let device = Default::default();
     let data = TestTensor::<2>::zeros([2, 3], &device);
-    // Both index tuples point to the same location
-    let indices = TestTensorInt::<2>::from_ints([[0, 1], [0, 1]], &device);
-    let values = TestTensor::<1>::from_floats([5.0, 3.0], &device);
+    // Two batches update [0, 1] through different strides in the values tensor.
+    let indices = TestTensorInt::<3>::from_ints([[[0, 1], [1, 0]], [[0, 1], [1, 2]]], &device);
+    let values = TestTensor::<2>::from_floats([[5.0, 3.0], [2.0, 7.0]], &device).transpose();
 
     let output = data.scatter_nd(indices, values, IndexingUpdateOp::Add);
 
-    // Values should accumulate: 5.0 + 3.0 = 8.0
     output
         .into_data()
-        .assert_eq(&TensorData::from([[0.0, 8.0, 0.0], [0.0, 0.0, 0.0]]), false);
+        .assert_eq(&TensorData::from([[0.0, 8.0, 0.0], [2.0, 0.0, 7.0]]), false);
+}
+
+#[test]
+fn test_scatter_nd_add_preserves_flex32() {
+    let device = Device::default();
+    if !device.supports_dtype(DType::Flex32) {
+        return;
+    }
+
+    let data = TestTensor::<2>::from_data([[1.0, 4.0]], (&device, DType::Flex32));
+    let indices = TestTensorInt::<2>::from_ints([[0], [0]], &device);
+    let values = TestTensor::<2>::from_data([[2.0, 3.0], [5.0, 7.0]], (&device, DType::Flex32));
+
+    let output = data.scatter_nd(indices, values, IndexingUpdateOp::Add);
+
+    assert_eq!(
+        output.into_data(),
+        TensorData::from([[8.0, 14.0]]).convert_dtype(DType::Flex32)
+    );
 }
 
 #[test]

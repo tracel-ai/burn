@@ -11,9 +11,9 @@ use cubecl::throughput::MemoryAccess;
 use cubecl::tune::{LocalTuner, Tunable, TunableSet, local_tuner};
 use cubecl::{CubeTuneId, Device};
 use cubek::attention::{
-    Attention, AttentionCandidate, AttentionKernel, AttentionKey, AttentionPrepared, AttentionRace,
-    AttentionRoutineSettings, AttentionStrategy, AttentionTensors, AttentionWorkspace,
-    AttentionWorkspaceBytes,
+    Attention, AttentionCandidate, AttentionKernel, AttentionKey, AttentionPagePool,
+    AttentionPrepared, AttentionRace, AttentionRoutineSettings, AttentionStrategy,
+    AttentionTensors, AttentionWorkspace, AttentionWorkspaceBytes, QueryLayout, QueryOrder,
 };
 use cubek::std::tensor::PlainTensor;
 
@@ -68,8 +68,9 @@ impl AttentionAutotune {
     ///
     /// `device` matches `tensors.client()`.
     /// The KV cache uses float tensors.
-    /// `tensors.problem()` has non-zero batch, query, head, and value extents, and
-    /// `depth.min(key_count) <= u32::MAX`.
+    /// `tensors.problem()` has non-zero batch, query, head, and value extents,
+    /// `depth.min(key_count) <= u32::MAX`, `query_count <= u32::MAX`, and for
+    /// [`QueryLayout::EndToEnd`] `total_count <= u32::MAX`.
     /// Every operand element type is supported by `device` for arithmetic and buffer usage.
     /// The output and optional logsumexp buffers are disjoint from each other and from all inputs.
     /// Any attached workspace satisfies the [`AttentionWorkspace`] assumptions.
@@ -106,7 +107,7 @@ fn launch_tuned_race(
         tensors,
         device: device.clone(),
         depth_count,
-        keep_arrivals: race == AttentionRace::OneQuery,
+        keep_arrivals: true,
     };
     let tuner = match race {
         AttentionRace::ManyQueries => &PREFILL_TUNER,
@@ -181,19 +182,106 @@ fn attach_workspace(
 
 type ForwardAutotune = Autotune<AttentionKey, AttentionTuneInputs, ()>;
 
+/// Input tag passed to [`Autotune::measured_on`]: names depth-clamped, spread-page,
+/// populated-query-ends measurement so persisted winners from earlier measurement layouts are
+/// invalidated.
+const MEASURED_INPUTS: &str = "at-depth-spread-pages-ends";
+
+const MICROKERNEL_GROUP: &str = "microkernel";
+const SHUFFLE_GROUP: &str = "shuffle";
+const FRAGMENT_GROUP: &str = "fragment";
+
+/// Fragment-based split-K kernels raced in their own group during single-query decode.
+const ONE_QUERY_FRAGMENT_KERNELS: [AttentionKernel; 2] = [
+    AttentionKernel::HypercubeLastArrivalFragment,
+    AttentionKernel::HypercubeFragmentPartial,
+];
+
+/// Builds `[sequence_count * sequence_page_count]` page indices spanning distinct pool pages
+/// across every sequence's active window so split-K candidates measure at DRAM bandwidth.
+///
+/// # Assumptions
+///
+/// `pool.pool_page_count >= 1`, `pool.sequence_page_count >= 1`, and
+/// `pool.page_position_count >= 1`.
+fn spread_page_entries(pool: AttentionPagePool, depth_count: usize) -> Vec<u32> {
+    let active_page_count = depth_count
+        .div_ceil(pool.page_position_count)
+        .clamp(1, pool.sequence_page_count);
+    let pool_page_count = pool.pool_page_count.min(u32::MAX as usize);
+    (0..pool.sequence_count)
+        .flat_map(|sequence| {
+            (0..pool.sequence_page_count).map(move |column| {
+                ((sequence * active_page_count + column) % pool_page_count) as u32
+            })
+        })
+        .collect()
+}
+
+/// Replaces a multi-page paged cache's page table with [`spread_page_entries`] so autotune does
+/// not measure repeated hits on a single page.
+fn spread_pages(tensors: AttentionTensors, depth_count: usize) -> AttentionTensors {
+    let Some(pool) = tensors.page_pool() else {
+        return tensors;
+    };
+    if pool.pool_page_count <= 1 || pool.sequence_count == 0 {
+        return tensors;
+    }
+    let entries = spread_page_entries(pool, depth_count);
+    let pages = PlainTensor::from_u32s(
+        tensors.client(),
+        &[pool.sequence_count, pool.sequence_page_count],
+        &entries,
+    );
+    tensors
+        .with_pages(pages)
+        .expect("spread page table matches the admitted paged cache")
+}
+
+/// Populates cumulative query ends for [`QueryLayout::EndToEnd`] so null/empty walk spans still
+/// race real work; returns `tensors` unchanged for dense layouts.
+fn with_raced_query_ends(tensors: AttentionTensors) -> AttentionTensors {
+    let problem = tensors.problem();
+    let QueryLayout::EndToEnd { total_count } = problem.queries else {
+        return tensors;
+    };
+    let step = problem.query_count as u32;
+    let total = total_count as u32;
+    let mut cumulative = 0u32;
+    let ends: Vec<u32> = (0..problem.batch_count)
+        .map(|_| {
+            cumulative = cumulative.saturating_add(step).min(total);
+            cumulative
+        })
+        .collect();
+    let ends = PlainTensor::from_u32s(tensors.client(), &[problem.batch_count], &ends);
+    tensors
+        .with_query_ends(ends)
+        .expect("cumulative u32 ends matching batch_count serve end-to-end queries")
+}
+
 /// Measures at the attended depth even if the cache holds fewer keys when tuning begins,
-/// pre-attaching one workspace covering every candidate so no timed candidate allocates.
+/// spreading multi-page caches across distinct pool pages, populating end-to-end query ends so
+/// null/empty walk spans still race real work, and pre-attaching one workspace covering every
+/// candidate so no timed candidate allocates.
 fn raced_at_depth(
     inputs: &AttentionTuneInputs,
     candidates: &[AttentionCandidate],
 ) -> AttentionTuneInputs {
     let tensors = &inputs.tensors;
-    let lengths = PlainTensor::from_u32s(tensors.client(), &[1], &[inputs.depth_read() as u32]);
+    let problem = tensors.problem();
+    let depth = inputs
+        .depth_read()
+        .max(problem.query_count)
+        .min(problem.key_count);
+    let lengths = PlainTensor::from_u32s(tensors.client(), &[1], &[depth as u32]);
+    let raced_tensors = tensors
+        .clone()
+        .with_lengths(lengths)
+        .expect("one u32 length serves every sequence");
+    let raced_tensors = with_raced_query_ends(raced_tensors);
     let raced = AttentionTuneInputs {
-        tensors: tensors
-            .clone()
-            .with_lengths(lengths)
-            .expect("one u32 length serves every sequence"),
+        tensors: spread_pages(raced_tensors, depth),
         ..inputs.clone()
     };
     let required = candidates
@@ -210,10 +298,20 @@ fn raced_at_depth(
     }
 }
 
-fn kernels_for_race(race: AttentionRace, predictor: &Predictor) -> Vec<AttentionKernel> {
+fn with_unit_without_plane(
+    mut kernels: Vec<AttentionKernel>,
+    predictor: &Predictor,
+) -> Vec<AttentionKernel> {
+    if predictor.hardware().plane_dim().is_err() {
+        kernels.push(AttentionKernel::Unit);
+    }
+    kernels
+}
+
+fn many_queries_kernels(predictor: &Predictor) -> Vec<AttentionKernel> {
     use AttentionKernel::*;
-    let mut kernels = match race {
-        AttentionRace::ManyQueries => vec![
+    with_unit_without_plane(
+        vec![
             CubeStaged,
             CubeShuffle,
             HypercubeLastArrivalShuffle,
@@ -221,16 +319,94 @@ fn kernels_for_race(race: AttentionRace, predictor: &Predictor) -> Vec<Attention
             HypercubeFragmentPartial,
             HypercubeStreamFragment,
         ],
-        AttentionRace::OneQuery => vec![
+        predictor,
+    )
+}
+
+fn one_query_shuffle_kernels(predictor: &Predictor) -> Vec<AttentionKernel> {
+    use AttentionKernel::*;
+    with_unit_without_plane(
+        vec![
             HypercubeLastArrivalShuffle,
             HypercubeShufflePartial,
             CubeShuffle,
         ],
-    };
-    if predictor.hardware().plane_dim().is_err() {
-        kernels.push(Unit);
-    }
-    kernels
+        predictor,
+    )
+}
+
+fn one_query_fragment_launchers(predictor: &Predictor) -> Vec<AttentionCandidateLauncher> {
+    let mut launchers = AttentionCandidateLauncher::list(&ONE_QUERY_FRAGMENT_KERNELS, predictor);
+    let staged_decode = AttentionCandidateLauncher::list(&[AttentionKernel::CubeStaged], predictor)
+        .into_iter()
+        .filter(|launcher| match launcher.candidate.settings() {
+            AttentionRoutineSettings::CubeStaged(s) => {
+                s.queries == QueryOrder::LastFirst && s.microkernel.is_decode_held_query()
+            }
+            _ => false,
+        });
+    launchers.extend(staged_decode);
+    launchers
+}
+
+fn candidates_of(launchers: &[AttentionCandidateLauncher]) -> Vec<AttentionCandidate> {
+    launchers
+        .iter()
+        .map(|launcher| launcher.candidate.clone())
+        .collect()
+}
+
+fn forward_autotune(candidates: Vec<AttentionCandidate>) -> ForwardAutotune {
+    ForwardAutotune::measured_on(
+        AttentionTuneInputs::key,
+        MEASURED_INPUTS,
+        move |_key: &AttentionKey, inputs: &AttentionTuneInputs| {
+            raced_at_depth(inputs, &candidates)
+        },
+    )
+}
+
+fn many_queries_tunables(
+    predictor: &Predictor,
+    priority: GroupPriority,
+) -> TunableSet<AttentionKey, AttentionTuneInputs, ()> {
+    let launchers = AttentionCandidateLauncher::list(&many_queries_kernels(predictor), predictor);
+    let mut autotune = forward_autotune(candidates_of(&launchers));
+    let routines = autotune.group(MICROKERNEL_GROUP, priority);
+    autotune
+        .prioritized(&routines, launchers, AttentionCandidateLauncher::launch)
+        .floor(unit_lead())
+        .finish()
+}
+
+/// Builds the single-query decode tunable set, racing shuffle and fragment families in separate
+/// `group_ending_alone` groups at equal `priority` so roofline early stopping or patience inside
+/// one family never starves the other.
+fn one_query_tunables(
+    predictor: &Predictor,
+    priority: GroupPriority,
+) -> TunableSet<AttentionKey, AttentionTuneInputs, ()> {
+    let shuffle_launchers =
+        AttentionCandidateLauncher::list(&one_query_shuffle_kernels(predictor), predictor);
+    let fragment_launchers = one_query_fragment_launchers(predictor);
+    let mut race_candidates = candidates_of(&shuffle_launchers);
+    race_candidates.extend(candidates_of(&fragment_launchers));
+    let mut autotune = forward_autotune(race_candidates).read_cold(one_query_roofline);
+    let shuffle = autotune.group_ending_alone(SHUFFLE_GROUP, priority);
+    let fragment = autotune.group_ending_alone(FRAGMENT_GROUP, priority);
+    autotune
+        .prioritized(
+            &shuffle,
+            shuffle_launchers,
+            AttentionCandidateLauncher::launch,
+        )
+        .prioritized(
+            &fragment,
+            fragment_launchers,
+            AttentionCandidateLauncher::launch,
+        )
+        .floor(unit_lead())
+        .finish()
 }
 
 fn tunables(
@@ -238,27 +414,10 @@ fn tunables(
     predictor: &Predictor,
     priority: GroupPriority,
 ) -> TunableSet<AttentionKey, AttentionTuneInputs, ()> {
-    let kernels = kernels_for_race(race, predictor);
-    let launchers = AttentionCandidateLauncher::list(&kernels, predictor);
-    let race_candidates: Vec<_> = launchers
-        .iter()
-        .map(|launcher| launcher.candidate.clone())
-        .collect();
-    let mut autotune = ForwardAutotune::measured_on(
-        AttentionTuneInputs::key,
-        "at-depth",
-        move |_key: &AttentionKey, inputs: &AttentionTuneInputs| {
-            raced_at_depth(inputs, &race_candidates)
-        },
-    );
-    let routines = autotune.group("microkernel", priority);
-    if race == AttentionRace::OneQuery {
-        autotune = autotune.read_cold(one_query_roofline);
+    match race {
+        AttentionRace::ManyQueries => many_queries_tunables(predictor, priority),
+        AttentionRace::OneQuery => one_query_tunables(predictor, priority),
     }
-    autotune
-        .prioritized(&routines, launchers, AttentionCandidateLauncher::launch)
-        .floor(unit_lead())
-        .finish()
 }
 
 fn one_query_roofline(_key: &AttentionKey, inputs: &AttentionTuneInputs) -> Roofline {
@@ -436,17 +595,195 @@ mod tests {
     }
 
     #[test]
-    fn kernels_for_race_includes_unit_only_without_plane_dim() {
+    fn one_query_shuffle_kernels_include_unit_only_without_plane_dim() {
         let with_planes = Predictor::described(devices::h100());
         let without_planes = Predictor::described(devices::wgpu_no_subgroups());
-        assert!(
-            !kernels_for_race(AttentionRace::OneQuery, &with_planes)
-                .contains(&AttentionKernel::Unit)
+        let shuffle = one_query_shuffle_kernels(&with_planes);
+        assert!(shuffle.contains(&AttentionKernel::HypercubeLastArrivalShuffle));
+        assert!(shuffle.contains(&AttentionKernel::HypercubeShufflePartial));
+        assert!(shuffle.contains(&AttentionKernel::CubeShuffle));
+        assert!(!shuffle.contains(&AttentionKernel::Unit));
+        assert!(one_query_shuffle_kernels(&without_planes).contains(&AttentionKernel::Unit));
+    }
+
+    #[test]
+    fn many_queries_kernels_include_unit_only_without_plane_dim() {
+        let with_planes = Predictor::described(devices::h100());
+        let without_planes = Predictor::described(devices::wgpu_no_subgroups());
+        assert!(!many_queries_kernels(&with_planes).contains(&AttentionKernel::Unit));
+        assert!(many_queries_kernels(&without_planes).contains(&AttentionKernel::Unit));
+    }
+
+    #[test]
+    fn one_query_tunables_include_fragment_partial_and_invalidate_old_cache() {
+        for hw in [
+            offering(devices::h100()),
+            offering(devices::m2_pro()),
+            offering(devices::strix_halo()),
+            devices::wgpu_no_subgroups(),
+            devices::cpu_12(),
+        ] {
+            let predictor = Predictor::described(hw);
+            let shuffle_count = AttentionCandidateLauncher::list(
+                &one_query_shuffle_kernels(&predictor),
+                &predictor,
+            )
+            .len();
+            let fragment_count = one_query_fragment_launchers(&predictor).len();
+            let built = tunables(AttentionRace::OneQuery, &predictor, GroupPriority::DEFAULT);
+            // Candidates: shuffle + fragment + floor (`unit_lead`) + group layout marker.
+            assert_eq!(built.len(), shuffle_count + fragment_count + 2);
+
+            let single_group = {
+                let launchers = AttentionCandidateLauncher::list(
+                    &one_query_shuffle_kernels(&predictor),
+                    &predictor,
+                );
+                let mut autotune = ForwardAutotune::measured_on(
+                    AttentionTuneInputs::key,
+                    "at-depth",
+                    |_key: &AttentionKey, inputs: &AttentionTuneInputs| inputs.clone(),
+                );
+                let routines = autotune.group(MICROKERNEL_GROUP, GroupPriority::DEFAULT);
+                autotune
+                    .prioritized(&routines, launchers, AttentionCandidateLauncher::launch)
+                    .floor(unit_lead())
+                    .finish()
+            };
+            assert_ne!(built.compute_checksum(), single_group.compute_checksum());
+        }
+    }
+
+    #[test]
+    fn one_query_fragment_candidates_prepare_with_mma_and_decline_without() {
+        let decode_key = key(32, 8, 1);
+        for hw in [
+            offering(devices::h100()),
+            offering(devices::strix_halo()),
+            offering(devices::cdna_wave64()),
+            offering(devices::m2_pro()),
+        ] {
+            let predictor = Predictor::described(hw);
+            let prepared = one_query_fragment_launchers(&predictor)
+                .iter()
+                .filter(|launcher| {
+                    launcher.blueprint(&decode_key).is_some()
+                        && launcher.priority(&decode_key) > CandidatePriority::LAST
+                })
+                .count();
+            assert!(prepared > 0);
+        }
+
+        for hw in [
+            offering(devices::rdna_range()),
+            devices::wgpu_no_subgroups(),
+            devices::cpu_12(),
+        ] {
+            let predictor = Predictor::described(hw);
+            for launcher in one_query_fragment_launchers(&predictor) {
+                assert!(launcher.blueprint(&decode_key).is_none());
+                assert_eq!(launcher.priority(&decode_key), CandidatePriority::LAST);
+            }
+        }
+    }
+
+    #[test]
+    fn one_query_fragment_launchers_include_sixteen_decode_cube_staged_settings_on_manual_mma() {
+        let mma_hw = devices::offering_mma(
+            devices::rtx_pro_6000(),
+            [MmaConfig {
+                a_type: F16,
+                b_type: F16,
+                cd_type: F32,
+                m: 16,
+                n: 8,
+                k: 16,
+            }],
         );
+        let mma_predictor = Predictor::described(mma_hw);
+        let staged_on_mma: Vec<_> = one_query_fragment_launchers(&mma_predictor)
+            .into_iter()
+            .filter(|launcher| launcher.strategy().kernel() == AttentionKernel::CubeStaged)
+            .collect();
+        assert_eq!(staged_on_mma.len(), 16);
+        let decode_key = key(32, 8, 1);
         assert!(
-            kernels_for_race(AttentionRace::OneQuery, &without_planes)
-                .contains(&AttentionKernel::Unit)
+            staged_on_mma.iter().all(|launcher| {
+                launcher.blueprint(&decode_key).is_some()
+                    && launcher.priority(&decode_key) > CandidatePriority::LAST
+            }),
+            "all sixteen decode CubeStaged candidates should prepare and rank above LAST"
         );
+    }
+
+    #[test]
+    fn one_query_fragment_launchers_exclude_cube_staged_settings_without_manual_mma() {
+        for non_mma in [
+            offering(devices::m2_pro()),
+            devices::wgpu_no_subgroups(),
+            devices::cpu_12(),
+        ] {
+            let predictor = Predictor::described(non_mma);
+            let staged_count = one_query_fragment_launchers(&predictor)
+                .into_iter()
+                .filter(|launcher| launcher.strategy().kernel() == AttentionKernel::CubeStaged)
+                .count();
+            assert_eq!(staged_count, 0);
+        }
+    }
+
+    #[test]
+    fn spread_page_entries_avoids_batch_aliasing_when_table_matches_pool() {
+        let pool = AttentionPagePool {
+            pool_page_count: 128,
+            sequence_count: 4,
+            sequence_page_count: 128,
+            page_position_count: 64,
+        };
+        let entries = spread_page_entries(pool, 1536);
+        assert_eq!(entries.len(), 4 * 128);
+        let active_pages = 24;
+        let mut active = alloc::collections::BTreeSet::new();
+        for seq in 0..4 {
+            for col in 0..active_pages {
+                let page = entries[seq * 128 + col];
+                assert!(page < 128);
+                assert!(active.insert(page), "duplicate active page {page}");
+            }
+        }
+        assert_eq!(active.len(), 4 * active_pages);
+    }
+
+    #[test]
+    fn spread_page_entries_wraps_across_two_page_pool() {
+        let pool = AttentionPagePool {
+            pool_page_count: 2,
+            sequence_count: 4,
+            sequence_page_count: 4,
+            page_position_count: 64,
+        };
+        let entries = spread_page_entries(pool, 256);
+        for seq in 0..4 {
+            assert_eq!(&entries[seq * 4..(seq + 1) * 4], &[0, 1, 0, 1]);
+        }
+        let one_active = spread_page_entries(pool, 64);
+        assert_eq!(one_active[0], 0);
+        assert_eq!(one_active[4], 1);
+    }
+
+    #[test]
+    fn spread_page_entries_handles_edge_depths() {
+        let pool = AttentionPagePool {
+            pool_page_count: 4,
+            sequence_count: 3,
+            sequence_page_count: 2,
+            page_position_count: 64,
+        };
+        for depth in [0, 1, 65, 512] {
+            let entries = spread_page_entries(pool, depth);
+            assert_eq!(entries.len(), 6);
+            assert!(entries.iter().all(|&page| page < 4));
+        }
     }
 
     /// A key whose query heads do not split over its key heads is declined by every candidate:
@@ -602,6 +939,137 @@ mod tests {
 
         let attached = attach_workspace(inputs, large).expect("workspace grows");
         assert!(large.held_by(attached.problem().workspace).is_ok());
+    }
+
+    #[cfg(feature = "cpu")]
+    fn cpu_paged_tensors(
+        pool_pages: usize,
+    ) -> (Device, AttentionTensors, cubecl::std::tensor::TensorHandle) {
+        use cubecl::std::tensor::TensorHandle;
+        use cubek::attention::AttentionScoring;
+
+        let device = Device::Cpu(Default::default());
+        let client = device.client();
+        let make = |shape: [usize; 4], values: &[f32]| {
+            let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_ne_bytes()).collect();
+            let handle = TensorHandle::new_contiguous(shape, client.create_from_slice(&bytes), F32);
+            PlainTensor::from_handle(handle)
+        };
+        let query = make([1, 1, 1, 4], &[0.0; 4]);
+        let key = make([pool_pages, 1, 2, 4], &vec![0.0; pool_pages * 8]);
+        let mut value_data = Vec::with_capacity(pool_pages * 8);
+        for page in 0..pool_pages {
+            value_data.extend(core::iter::repeat_n((2 * page + 1) as f32, 8));
+        }
+        let value = make([pool_pages, 1, 2, 4], &value_data);
+        let out = TensorHandle::new_contiguous(
+            [1, 1, 1, 4],
+            client.create_from_slice(&vec![0u8; 4 * size_of::<f32>()]),
+            F32,
+        );
+        let tensors = AttentionTensors::paged(
+            &client,
+            query,
+            key,
+            value,
+            PlainTensor::from_u32s(&client, &[1, 2], &[0, 0]),
+            PlainTensor::from_u32s(&client, &[1], &[4]),
+            AttentionScoring::standard(AttentionVisibility::Attended),
+            PlainTensor::from_handle(out.clone()),
+        )
+        .expect("paged cpu tensors");
+        (device, tensors, out)
+    }
+
+    #[test]
+    #[cfg(feature = "cpu")]
+    fn raced_at_depth_spreads_pages_without_mutating_caller() {
+        let (device, tensors, out) = cpu_paged_tensors(2);
+        let client = tensors.client().clone();
+        let inputs = AttentionTuneInputs {
+            tensors,
+            device,
+            depth_count: 4,
+            keep_arrivals: false,
+        };
+        let raced = raced_at_depth(&inputs, &[]);
+        let unit = Attention::new(AttentionStrategy::Specific(AttentionKernel::Unit));
+        let read_out = || {
+            let bytes = client.read_one(out.handle.clone()).expect("output reads");
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|chunk| f32::from_ne_bytes(*chunk))
+                .collect::<Vec<_>>()
+        };
+
+        // Raced inputs spread across page 0 (1.0) and page 1 (3.0) -> average 2.0.
+        unit.execute(&raced.tensors)
+            .expect("unit executes on raced");
+        assert_eq!(read_out(), [2.0; 4]);
+
+        // Caller's original tensors still read page 0 twice -> average 1.0.
+        let workspace =
+            AttentionWorkspace::allocate(&client, unit.workspace_bytes(&inputs.tensors));
+        unit.execute(&inputs.tensors.with_workspace(workspace))
+            .expect("unit executes on caller");
+        assert_eq!(read_out(), [1.0; 4]);
+    }
+
+    #[test]
+    #[cfg(feature = "cpu")]
+    fn raced_at_depth_leaves_single_page_pool_and_sequence_cache_unchanged() {
+        let (device, paged, _) = cpu_paged_tensors(1);
+        let single_pool = AttentionTuneInputs {
+            tensors: paged,
+            device,
+            depth_count: 4,
+            keep_arrivals: false,
+        };
+        let raced_single = raced_at_depth(&single_pool, &[]);
+        assert_eq!(
+            raced_single.tensors.page_pool(),
+            single_pool.tensors.page_pool()
+        );
+
+        let (device, dense) = cpu_single_query_tensors();
+        let dense_inputs = AttentionTuneInputs {
+            tensors: dense,
+            device,
+            depth_count: 1,
+            keep_arrivals: false,
+        };
+        let raced_dense = raced_at_depth(&dense_inputs, &[]);
+        assert_eq!(raced_dense.tensors.page_pool(), None);
+    }
+
+    #[test]
+    #[cfg(feature = "cpu")]
+    fn raced_at_depth_workspace_covers_fragment_partial_candidates() {
+        let (device, tensors, _) = cpu_paged_tensors(2);
+        let hw = offering(devices::h100());
+        let candidates: Vec<_> = AttentionCandidate::list(&hw)
+            .into_iter()
+            .filter(|candidate| {
+                candidate.settings().kernel() == AttentionKernel::HypercubeFragmentPartial
+            })
+            .collect();
+        let inputs = AttentionTuneInputs {
+            tensors,
+            device,
+            depth_count: 4,
+            keep_arrivals: false,
+        };
+        let raced = raced_at_depth(&inputs, &candidates);
+        let mut expected = Attention::new(AttentionStrategy::Specific(AttentionKernel::Unit))
+            .workspace_bytes(&raced.tensors);
+        for candidate in &candidates {
+            if let Ok(Some(bytes)) = candidate.workspace_bytes(&raced.tensors) {
+                expected = expected.covering(bytes);
+            }
+        }
+        assert!(expected.held_by(raced.tensors.problem().workspace).is_ok());
     }
 
     /// **A race runs on the call's buffers.** A prompt's and a decode step's autotunes hand their

@@ -401,13 +401,7 @@ impl TraceRunner for FusedReduceLaunch<'_> {
             accumulator: self.reduce.acc.into_elem(),
             out: dtype_to_storage_type(self.reduce.op.out.dtype),
         };
-        let workspace = reduce_workspace(
-            client,
-            geometry.shape(),
-            self.reduce.axis,
-            operation,
-            elements,
-        );
+        let shape = geometry.shape().to_vec();
         let tensors = ReduceTensors::unbound(
             client,
             geometry,
@@ -417,10 +411,23 @@ impl TraceRunner for FusedReduceLaunch<'_> {
             operation,
             elements,
         )
-        .map_err(FusedReduceError::Operands)?
-        .with_workspace(workspace);
-        let candidate = elected_reduce(client, self.device, &ReduceKey::from(&tensors))
-            .ok_or(FusedReduceError::NoRoutineElected)?;
+        .map_err(FusedReduceError::Operands)?;
+        let key = ReduceKey {
+            has_workspace: true,
+            ..ReduceKey::from(&tensors)
+        };
+        let candidate =
+            elected_reduce(client, self.device, &key).ok_or(FusedReduceError::NoRoutineElected)?;
+        let tensors = match candidate.takes_workspace() {
+            true => tensors.with_workspace(reduce_workspace(
+                client,
+                &shape,
+                self.reduce.axis,
+                operation,
+                elements,
+            )),
+            false => tensors,
+        };
         candidate
             .launch_unbound::<TraceReadTileOperand>(&tensors, |source| {
                 TraceReadArgLaunch::of(

@@ -98,14 +98,16 @@ impl ZipNest {
             while d > 0 {
                 d -= 1;
                 idx[d] += 1;
-                lhs_base += self.lhs_strides[d];
-                rhs_base += self.rhs_strides[d];
                 if idx[d] < self.shape[d] {
+                    lhs_base += self.lhs_strides[d];
+                    rhs_base += self.rhs_strides[d];
                     break;
                 }
+                // Rewind from the last valid index. Stepping past it can overflow.
                 idx[d] = 0;
-                lhs_base -= (self.shape[d] as isize) * self.lhs_strides[d];
-                rhs_base -= (self.shape[d] as isize) * self.rhs_strides[d];
+                let last = self.shape[d] as isize - 1;
+                lhs_base -= last * self.lhs_strides[d];
+                rhs_base -= last * self.rhs_strides[d];
             }
             if d == 0 && idx[0] == 0 {
                 // Every dim rolled over back to 0; iteration is done.
@@ -118,8 +120,7 @@ impl ZipNest {
 /// Jointly collapse two same-shape layouts into the minimum-rank
 /// equivalent loop nest.
 ///
-/// Returns `None` if `ndims > ZIP_MAX_RANK` or if any stride is negative
-/// (flipped axes can't merge adjacent dims by scalar multiplication).
+/// Returns `None` above `ZIP_MAX_RANK`. Signed strides must agree to merge axes.
 pub(crate) fn collapse_for_zip(lhs: &Layout, rhs: &Layout) -> Option<ZipNest> {
     let shape = lhs.shape();
     let ndims = lhs.num_dims();
@@ -133,9 +134,6 @@ pub(crate) fn collapse_for_zip(lhs: &Layout, rhs: &Layout) -> Option<ZipNest> {
     }
     let l_strides = lhs.strides();
     let r_strides = rhs.strides();
-    if l_strides.iter().chain(r_strides).any(|&s| s < 0) {
-        return None;
-    }
 
     let mut nest = ZipNest {
         ndim: 0,
@@ -181,17 +179,20 @@ pub(crate) fn collapse_for_zip(lhs: &Layout, rhs: &Layout) -> Option<ZipNest> {
     Some(nest)
 }
 
+#[inline]
+fn reversed_run<T>(src: &[T], base: usize, len: usize) -> impl Iterator<Item = &T> {
+    src[base + 1 - len..=base].iter().rev()
+}
+
 /// Apply `op` over two zipped strided operands via a collapsed loop
 /// nest, producing the results in row-major output order.
 ///
 /// The inner loop is specialized on the collapsed innermost stride
-/// pair: both contiguous, one contiguous + one broadcast (stride 0),
+/// pair: forward or reversed runs, a contiguous run and a broadcast,
 /// or general strided with loop-invariant strides. All variants are
 /// monomorphized per call site so LLVM autovectorizes them.
 ///
-/// Returns `None` when the layout pair can't be collapsed (negative
-/// strides, rank too high); callers keep their `StridedIter` fallback
-/// for that case.
+/// Returns `None` above `ZIP_MAX_RANK` for the caller's `StridedIter` fallback.
 pub(crate) fn zip_map<L, R, Out, F>(
     lhs: &[L],
     lhs_layout: &Layout,
@@ -227,6 +228,18 @@ where
                     .map(|(&a, &b)| op(a, b)),
             );
         }),
+        (-1, 1) => nest.for_each_run(|lb, rb| {
+            let pairs = reversed_run(lhs, lb, len).zip(&rhs[rb..rb + len]);
+            out.extend(pairs.map(|(&a, &b)| op(a, b)));
+        }),
+        (1, -1) => nest.for_each_run(|lb, rb| {
+            let pairs = lhs[lb..lb + len].iter().zip(reversed_run(rhs, rb, len));
+            out.extend(pairs.map(|(&a, &b)| op(a, b)));
+        }),
+        (-1, -1) => nest.for_each_run(|lb, rb| {
+            let pairs = reversed_run(lhs, lb, len).zip(reversed_run(rhs, rb, len));
+            out.extend(pairs.map(|(&a, &b)| op(a, b)));
+        }),
         (1, 0) => nest.for_each_run(|lb, rb| {
             let b = rhs[rb];
             out.extend(lhs[lb..lb + len].iter().map(|&a| op(a, b)));
@@ -236,9 +249,8 @@ where
             out.extend(rhs[rb..rb + len].iter().map(|&b| op(a, b)));
         }),
         _ => nest.for_each_run(|lb, rb| {
-            out.extend(
-                (0..len).map(|i| op(lhs[lb + i * l_st as usize], rhs[rb + i * r_st as usize])),
-            );
+            let at = |base, stride, i| (base as isize + i as isize * stride) as usize;
+            out.extend((0..len).map(|i| op(lhs[at(lb, l_st, i)], rhs[at(rb, r_st, i)])));
         }),
     }
     debug_assert_eq!(out.len(), numel);
@@ -288,6 +300,11 @@ where
                 *d = op(*d, s);
             }
         }),
+        -1 => nest.for_each_run(|lb, rb| {
+            for (d, &s) in dst[lb..lb + len].iter_mut().zip(reversed_run(src, rb, len)) {
+                *d = op(*d, s);
+            }
+        }),
         0 => nest.for_each_run(|lb, rb| {
             let s = src[rb];
             for d in dst[lb..lb + len].iter_mut() {
@@ -296,7 +313,7 @@ where
         }),
         _ => nest.for_each_run(|lb, rb| {
             for (i, d) in dst[lb..lb + len].iter_mut().enumerate() {
-                *d = op(*d, src[rb + i * r_st as usize]);
+                *d = op(*d, src[(rb as isize + i as isize * r_st) as usize]);
             }
         }),
     }
@@ -614,10 +631,50 @@ mod tests {
     }
 
     #[test]
-    fn test_collapse_rejects_negative_strides() {
-        let l = Layout::contiguous(Shape::from(vec![2, 3])).flip(&[0]);
-        let r = Layout::contiguous(Shape::from(vec![2, 3]));
-        assert!(collapse_for_zip(&l, &r).is_none());
+    fn large_negative_stride_wraps_without_overflow() {
+        // Two rows fit in storage, but twice the signed stride overflows.
+        let stride = isize::MAX / 2 + 2;
+        let shape = Shape::from([2, 2]);
+        let dense = Layout::contiguous(shape.clone());
+        let flipped = Layout::new(shape, vec![-stride, 1], stride as usize);
+        let nest = collapse_for_zip(&dense, &flipped).unwrap();
+
+        let mut runs = Vec::new();
+        nest.for_each_run(|lhs, rhs| runs.push((lhs, rhs)));
+        assert_eq!(runs, [(0, stride as usize), (2, 0)]);
+    }
+
+    #[test]
+    fn signed_strides_preserve_operand_order_and_offsets() {
+        // A linear sequence would give constant differences when both runs are reversed.
+        let data: Vec<i32> = (0..40).map(|i| i * i).collect();
+        let shape = Shape::from([2, 2, 1, 5]);
+        let dense = Layout::contiguous(shape.clone());
+        let view = Layout::new(shape.clone(), vec![20, 5, 0, 1], 5);
+        let flipped = view.flip(&[1, 3]);
+        let stepped = Layout::new(shape.clone(), vec![20, 10, 0, -2], 8);
+        let expanded = Layout::new(shape, vec![-5, 1, 0, 0], 6);
+        let empty = flipped.narrow(0, 0, 0);
+        for (lhs, rhs) in [
+            (&flipped, &dense),
+            (&dense, &flipped),
+            (&dense, &stepped),
+            (&flipped, &view.flip(&[3])),
+            (&stepped, &flipped),
+            (&view.flip(&[0]), &dense),
+            (&expanded, &dense),
+            (&empty, &empty),
+        ] {
+            let want = reference(&data, lhs, &data, rhs, |a, b| a - b);
+            assert_eq!(zip_map(&data, lhs, &data, rhs, |a, b| a - b).unwrap(), want);
+            let mapped: Vec<_> = StridedIter::new(lhs).map(|i| data[i] * 3).collect();
+            assert_eq!(StridedIter::map_view(lhs, &data, |a| a * 3), mapped);
+            if lhs == &dense {
+                let mut dst = data[..want.len()].to_vec();
+                apply_inplace(&mut dst, lhs, &data, rhs, |a, b| a - b).unwrap();
+                assert_eq!(dst, want);
+            }
+        }
     }
 
     #[test]
