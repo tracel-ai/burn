@@ -82,7 +82,7 @@ pub fn conv_forward_nhwc<const N: usize>(
 ) -> Result<CubeTensor, ConvSetupError> {
     #[cfg(feature = "autotune")]
     if !matches!(strategy, ConvStrategy::Direct) {
-        let tiled = conv_tile::<N>(input.clone(), weight.clone(), bias.clone(), options.clone());
+        let tiled = conv_tile::<N>(&input, &weight, bias.as_ref(), &options);
         if let Ok(out) = tiled {
             return Ok(out);
         }
@@ -121,12 +121,7 @@ pub fn conv_weight_backward<const N: usize>(
 
     #[cfg(feature = "autotune")]
     if !matches!(strategy, ConvStrategy::Direct) {
-        let tiled = wgrad_tile::<N>(
-            input.clone(),
-            out_grad.clone(),
-            weight_shape.clone(),
-            options.clone(),
-        );
+        let tiled = wgrad_tile::<N>(&input, &out_grad, &weight_shape, &options);
         if let Ok(weight_grad) = tiled {
             return Ok(permute_nhwc_to_nchw(weight_grad));
         }
