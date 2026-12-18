@@ -390,6 +390,78 @@ impl ModuleMapper for Clamp {
 }
 ```
 
+### Combining two modules
+
+A mapper only sees the parameters of the module it maps. To compute a parameter from two modules of
+the same type, first collect the parameters of one module with a visitor, then map the other. A
+common case is the soft update (Polyak averaging) of a target network in reinforcement learning,
+`target = tau * online + (1 - tau) * target`, which PyTorch users often write by looping over two
+`state_dict`s.
+
+```rust, ignore
+use burn::{
+    module::{Module, ModuleMapper, ModuleVisitor, Param},
+    tensor::Tensor,
+};
+
+/// Collect the float parameters of a module, in visit order.
+#[derive(Default)]
+struct CollectParams {
+    tensors: Vec<Tensor<1>>,
+}
+
+impl ModuleVisitor for CollectParams {
+    fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<D>>) {
+        // Flatten so that parameters of any rank fit in the same list.
+        self.tensors.push(param.val().detach().flatten(0, D - 1));
+    }
+}
+
+/// Blend the parameters of a module with the collected ones:
+/// `target = tau * online + (1 - tau) * target`.
+struct SoftUpdate {
+    online: std::vec::IntoIter<Tensor<1>>,
+    tau: f64,
+}
+
+impl ModuleMapper for SoftUpdate {
+    fn map_float<const D: usize>(&mut self, param: Param<Tensor<D>>) -> Param<Tensor<D>> {
+        let online = self.online.next().expect("modules have the same parameters");
+        param.map(|target| {
+            let require_grad = target.is_require_grad();
+            let online: Tensor<D> = online.reshape(target.shape());
+            (target * (1.0 - self.tau) + online * self.tau)
+                .detach()
+                .set_require_grad(require_grad)
+        })
+    }
+}
+
+/// Move `target` a fraction `tau` of the way towards `online`.
+fn soft_update<M: Module>(target: M, online: &M, tau: f64) -> M {
+    let mut collect = CollectParams::default();
+    online.visit(&mut collect);
+
+    let mut soft_update = SoftUpdate {
+        online: collect.tensors.into_iter(),
+        tau,
+    };
+    target.map(&mut soft_update)
+}
+
+// After each optimizer step on the online network:
+target = soft_update(target, &online, 0.005);
+```
+
+`visit` and `map` walk a module's parameters in the same order, so the two modules must have the
+same structure. Running statistics, such as those of batch normalization, are visited as float
+parameters too, so they are blended as well. `Param::map` keeps the target's parameter IDs, and
+`detach` stops the target from building an autodiff graph across updates.
+
+The [`dqn-agent` example](https://github.com/tracel-ai/burn/tree/main/examples/dqn-agent) trains a
+DQN agent with a target network, and the [custom training loop](../custom-training-loop.md) chapter
+shows how to call an optimizer directly.
+
 ## Reparameterization
 
 A reparameterization changes how a parameter's effective value is computed without changing the
