@@ -159,6 +159,14 @@ fn scatter_add_atomic(
     tensor
 }
 
+/// Flex32 uses f32 storage, and devices advertise atomics on the storage type.
+pub(super) fn atomic_storage_dtype(dtype: DType) -> DType {
+    match dtype {
+        DType::Flex32 => DType::F32,
+        other => other,
+    }
+}
+
 pub(super) fn adds_atomically(client: &Client, dtype: DType) -> bool {
     let properties = client.properties();
     // CPU indexing updates keep one unit per row, avoiding contended atomics.

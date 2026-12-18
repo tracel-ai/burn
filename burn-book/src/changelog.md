@@ -33,6 +33,11 @@ See CONTRIBUTING.md#changelog for entry guidance. -->
   stay local if the loss or parameter is outside the group. Higher-order derivatives are follow-up work.
   ([#1942](https://github.com/tracel-ai/burn/issues/1942))
 
+- The gradients of `recip` and of a division's denominator no longer square their input, which
+  overflowed `f16` for `|x| >= 256` and made the gradient zero.
+  ([#6861](https://github.com/tracel-ai/burn/pull/6861))
+  [@Ammar-S-Malik](https://github.com/Ammar-S-Malik)
+
 #### Backend extensions
 
 Backend extensions run on the remote backend without handwritten remote code: listing `Remote`
@@ -601,7 +606,9 @@ quantized, the right operand supplies the output scheme.
 ([#6738](https://github.com/tracel-ai/burn/pull/6738))
 
 Matrix multiplication precision is now configurable through `[cubek.matmul].allow_tf32` in
-`burn.toml`. Set it to `false` to disable automatic F32-to-TF32 conversion; the default is `true`.
+`burn.toml`. Set it to `false` to disable automatic F32-to-TF32 conversion. The default is `true`,
+which lets fused and standalone tiled matmuls use TF32 matrix instructions for F32 inputs on
+supported GPUs. Each setting uses separate autotune entries for these products.
 ([#6170](https://github.com/tracel-ai/burn/pull/6170))
 
 ```toml
@@ -935,6 +942,9 @@ whose tensors are split over `devices` (crate `burn-shard`).
 
 #### Quantization
 
+- CubeCL backends preserve row padding when reshaping block-quantized tensors without changing
+  their row width.
+
 - **Breaking:** Remove `burn_std::quantization::pack_i8s_to_u32s`. For manual word packing, pad bytes
   to groups of four and use `u32::from_le_bytes`.
   ([#6118](https://github.com/tracel-ai/burn/pull/6118)) [@onenewcode](https://github.com/onenewcode)
@@ -982,7 +992,8 @@ data from codes and scales already in their stored encoding, without decoding th
   `DataError` needs an arm for it.
 
 - On Flex, `transpose`, `swap_dims` and `permute` now preserve the original values and scales
-  of block-quantized tensors. `quantize` and `quantize_dynamic` also use both scales when
+  of block-quantized tensors. `reshape` preserves them when adding or removing leading singleton
+  dimensions or regrouping whole blocks. `quantize` and `quantize_dynamic` use both scales when
   both levels cover the whole tensor.
 
 - Autodiff keeps frozen quantized weights packed between forward and backward for mixed
@@ -1051,6 +1062,9 @@ own a random generator.
 
 #### Tensor gathering and scattering
 
+- Fix lost updates for repeated indices in CubeCL `scatter_nd` with `Add` and in the backward pass
+  of `gather_nd`.
+
 - Allow `gather` and `scatter` indices smaller than the tensor on dimensions other than `dim`
   (`indices.shape[d] <= tensor.shape[d]`), like PyTorch; `scatter` updates only the covered
   positions. CubeCL also fuses these gathers with compatible element-wise operations.
@@ -1115,6 +1129,9 @@ own a random generator.
   ([#6045](https://github.com/tracel-ai/burn/pull/6045))
 
 #### Tensor reshaping
+
+- Reject overflowing element counts in `reshape` and incorrect output ranks in `flatten` and
+  `squeeze_dim`. Report invalid ranks in `scatter_nd` before indexing shapes.
 
 - **Breaking:** `Tensor::reshape` now treats zeros in arrays as literal zero-length dimensions,
   matching concrete `Shape` arguments. Arrays still support `-1` inference. To preserve dimension
@@ -1249,8 +1266,19 @@ version 14).
   are unchanged.
 - A derived `Config`'s `new` initializes each field it takes as is with field shorthand, so
   clippy's `redundant_field_names` no longer warns on every config a crate derives.
+- Deriving `Config` on a type with generic parameters reports a clear error instead of failing in
+  the generated code.
 
 #### Convolution
+
+- Restore CubeCL forward and weight-gradient convolution autotuning when no staged kernel
+  supports the input. This speeds up F32 training in the guide and MNIST examples on CUDA.
+  Direct callers of `conv_tile_autotune` should now handle a staged decline by choosing a
+  fallback such as `PlaneWindow`.
+
+- Fix CubeCL `conv_transpose3d` skipping input contributions when a stride exceeds the dilated
+  kernel size.
+  ([#6882](https://github.com/tracel-ai/burn/pull/6882))
 
 - Avoid a full-sized gradient copy in CubeCL FP32 `conv2d` bias backward, while retaining
   single-pass accumulation for FP16/BF16 to avoid intermediate overflow.

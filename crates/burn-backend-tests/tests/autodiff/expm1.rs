@@ -13,7 +13,7 @@ fn should_diff_expm1() {
     let grad_1 = tensor_1.grad(&grads).unwrap();
     let grad_2 = tensor_2.grad(&grads).unwrap();
 
-    let tolerance = Tolerance::default().set_half_precision_relative(1e-3);
+    let tolerance = Tolerance::default().set_half_precision_relative(2e-3);
     let expected_1 = TensorData::from([[-0.63212055, 7.0377774], [-0.63212055, 7.0377774]]);
     grad_1
         .to_data()

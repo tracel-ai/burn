@@ -11,6 +11,7 @@ mod im2col;
 #[cfg(feature = "autotune")]
 mod tile;
 
+mod transpose;
 mod tune_key;
 #[cfg(any(feature = "autotune", test))]
 mod unit;

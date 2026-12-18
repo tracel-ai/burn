@@ -2,12 +2,12 @@
 //! costs, against the ceiling each autotune's routines are bound by.
 
 use super::base::MatmulTuneCall;
-use crate::tune::{Ceiling, MatrixLists, PRODUCT_ACCUMULATOR, Roofline};
-use cubecl::ir::ElemType;
+use crate::tune::{Arithmetic, Ceiling, MatrixLists, PRODUCT_ACCUMULATOR, Roofline};
+use cubecl::ir::{ElemType, FloatKind};
 use cubecl::throughput::{CmmaDims, MemoryAccess, ThroughputKey};
 use cubecl::tune::Work;
 use cubek::matmul::definition::{MatmulCost, MatmulGlobalElems, MatmulInputBytes};
-use cubek::matmul::kernels::{MatmulKey, MatmulRoutineProblem};
+use cubek::matmul::kernels::{MatmulKey, MatmulReading, MatmulRoutineProblem};
 use cubek::std::Hardware;
 use cubek::std::matmul_dimensions::{K, M, N};
 
@@ -135,10 +135,27 @@ fn many_rows_ceiling(hw: &Hardware, key: &MatmulKey) -> Ceiling {
     matmul_ceiling(hw, pricing_element(hw, key))
 }
 
-/// The element `key` is priced at on `hw`: [`problem_pricing_element`] on `key.to_problem(hw)`
-/// where `key` is packed and states one, else `key.elements.out`.
+/// A rounded product can use TF32 matrix instructions while its register candidates still
+/// compute in F32. Keep the two rates separate when ranking the candidates.
+pub(super) fn float_arithmetic(hw: &Hardware, key: &MatmulKey) -> Arithmetic {
+    let mut arithmetic = Arithmetic::product(hw, key.elements.out);
+    if key.reading == MatmulReading::RoundedTf32 && key.index.is_none() {
+        let tf32 = ElemType::Float(FloatKind::TF32);
+        arithmetic.matrix = Arithmetic::product(hw, tf32).matrix.or(arithmetic.matrix);
+    }
+    arithmetic
+}
+
+/// Price a rounded product at the cooperative TF32 rate only when the device offers it.
 fn pricing_element(hw: &Hardware, key: &MatmulKey) -> ElemType {
     if !key.is_packed() {
+        let tf32 = ElemType::Float(FloatKind::TF32);
+        if key.reading == MatmulReading::RoundedTf32
+            && key.index.is_none()
+            && cmma_instruction(hw, tf32, tf32).is_some()
+        {
+            return tf32;
+        }
         return key.elements.out;
     }
     match key.to_problem(hw) {
@@ -169,7 +186,6 @@ fn cmma_instruction(hw: &Hardware, lhs: ElemType, rhs: ElemType) -> Option<CmmaD
 mod tests {
     use super::*;
     use cubecl::features::MmaConfig;
-    use cubecl::ir::FloatKind;
     use cubecl::quant::scheme::{
         BlockExtent, BlockScale, BlockSize, QuantScheme, QuantStore, QuantValue, ScaleDtype,
     };
@@ -305,6 +321,36 @@ mod tests {
             },
             packed_rhs_operand(mxfp4_rhs_scheme()),
         )
+    }
+
+    #[test]
+    fn rounded_products_use_a_tf32_matrix_rate_and_an_f32_vector_rate() {
+        let f32 = ElemType::Float(FloatKind::F32);
+        let tf32 = ElemType::Float(FloatKind::TF32);
+        let hw = devices::offering_cmma(devices::h100(), [mma_config(tf32, tf32, f32, 8)]);
+        let mut key = MatmulKey::dense(
+            f32,
+            256,
+            128,
+            128,
+            32,
+            OperandKey::float(Some(K), MatmulBatching::new(&[32])),
+            OperandKey::float(Some(N), MatmulBatching::new(&[32])),
+        );
+        assert_eq!(pricing_element(&hw, &key), f32);
+        key.reading = MatmulReading::RoundedTf32;
+        assert_eq!(pricing_element(&hw, &key), tf32);
+        assert_eq!(pricing_element(&devices::cpu_12(), &key), f32);
+        let rates = float_arithmetic(&hw, &key);
+        assert_eq!(rates.vector, ThroughputKey::compute(None, f32, f32));
+        assert_eq!(
+            rates.matrix,
+            Some(ThroughputKey::compute(
+                Some(CmmaDims { m: 16, n: 16, k: 8 }),
+                tf32,
+                f32,
+            ))
+        );
     }
 
     #[test]

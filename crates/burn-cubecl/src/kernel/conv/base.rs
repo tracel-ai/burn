@@ -17,6 +17,8 @@ use crate::{
 use super::conv_direct;
 #[cfg(feature = "autotune")]
 use super::forward::conv_autotune;
+#[cfg(feature = "autotune")]
+use super::{conv_tile, wgrad_tile};
 
 /// The strategy to be used when launching a convolution kernel.
 pub enum ConvStrategy {
@@ -78,6 +80,13 @@ pub fn conv_forward_nhwc<const N: usize>(
     options: ConvOptions<N>,
     strategy: ConvStrategy,
 ) -> Result<CubeTensor, ConvSetupError> {
+    #[cfg(feature = "autotune")]
+    if !matches!(strategy, ConvStrategy::Direct) {
+        let tiled = conv_tile::<N>(input.clone(), weight.clone(), bias.clone(), options.clone());
+        if let Ok(out) = tiled {
+            return Ok(out);
+        }
+    }
     match strategy {
         ConvStrategy::Direct => conv_direct::<N>(input, weight, bias, options),
         #[cfg(feature = "autotune")]
@@ -110,6 +119,18 @@ pub fn conv_weight_backward<const N: usize>(
     let out_grad = permute_nchw_to_nhwc(out_grad);
     let weight_shape = permute_nchw_to_nhwc_shape(weight_shape);
 
+    #[cfg(feature = "autotune")]
+    if !matches!(strategy, ConvStrategy::Direct) {
+        let tiled = wgrad_tile::<N>(
+            input.clone(),
+            out_grad.clone(),
+            weight_shape.clone(),
+            options.clone(),
+        );
+        if let Ok(weight_grad) = tiled {
+            return Ok(permute_nhwc_to_nchw(weight_grad));
+        }
+    }
     let weight_grad = match strategy {
         ConvStrategy::Direct => {
             conv_weight_backward_fallback::<N>(input, out_grad, weight_shape, options)
