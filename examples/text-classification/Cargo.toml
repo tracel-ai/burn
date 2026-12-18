@@ -58,5 +58,9 @@ serde = { workspace = true, features = ["std", "derive"] }
 burn-instrument-report = { workspace = true }
 
 [[example]]
+name = "ag-news-train-low-precision"
+required-features = ["cuda"]
+
+[[example]]
 name = "profile"
 required-features = ["profile"]

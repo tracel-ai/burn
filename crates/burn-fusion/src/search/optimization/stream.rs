@@ -89,10 +89,7 @@ impl<O: NumOperations> StreamOptimizer<O> {
             } else {
                 let length = self.length;
                 log_fusion(FusionLogLevel::Medium, || {
-                    format!(
-                        "[stream] stopped (max_blocks={max_blocks} reached) at op {length} ({})",
-                        operation.name()
-                    )
+                    format!("[stream] stopped at op {length} ({})", operation.name())
                 });
                 self.stopped = true;
             }
@@ -242,7 +239,13 @@ impl<O: NumOperations> StreamOptimizer<O> {
             return true;
         }
 
-        if added_count == 0 && self.compute_block_count() < max_blocks {
+        // Leave the independent operation for the next search. Otherwise a reverse
+        // merge can prepend it to a completed block and spill its result.
+        if self.blocks.iter().any(Block::prefers_no_horizontal_fusion) {
+            return false;
+        }
+
+        if self.compute_block_count() < max_blocks {
             self.on_new_block(operation);
             return true;
         }

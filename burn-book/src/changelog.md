@@ -482,6 +482,16 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
 
 #### Fusion
 
+- Dynamic quantization computes symmetric scales with a single maximum-magnitude reduction per
+  block axis. CubeCL can fuse F32 optimizer updates with calibration and packing of Q8S or Q8F
+  moments. The planner keeps independent parameter updates separate to avoid writing
+  floating-point moments between kernels. This applies to aligned last-axis blocks and small
+  tensors with a single level of F32 scales.
+  **Breaking:** `QuantizeOpIr.qparams` and `QuantizeOpIr::create` now take `QuantizeParamsIr`.
+  Use `Dynamic` for dynamic quantization or wrap supplied scales in `Explicit`. Upgrade Burn
+  Remote clients and servers together to protocol 22. `burn_cubecl::fusion::BUILTIN_NAMES`
+  grows from five entries to six. Rename custom fusers named `Quantize` to avoid a conflict.
+
 - CubeCL generates `arange` and `arange_step` by index and can fuse them with elementwise
   operations. Both reject emitted values outside the output dtype before dispatch.
   Remote replay supports 64-bit steps on 32-bit hosts. Upgrade clients and servers together to
@@ -1575,7 +1585,9 @@ For example, update custom progress logger implementations:
 - Use `ModuleOptimizer::with_precision(optimizer, policy)` to choose the update dtype, keep
   master weights, and store optimizer statistics in lower precision. Pass a policy directly to
   `with_group(selector, optimizer, policy)` for a specific parameter group.
-  See [Optimizer precision](./building-blocks/optimizer.md#optimizer-precision) and the [BF16 AG News example](https://github.com/tracel-ai/burn/tree/main/examples/text-classification#bf16-training-on-ag-news).
+  See [Optimizer precision](./building-blocks/optimizer.md#optimizer-precision) and the AG News
+  examples with [BF16 moments](https://github.com/tracel-ai/burn/tree/main/examples/text-classification#bf16-training-on-ag-news)
+  or [quantized Adam moments](https://github.com/tracel-ai/burn/tree/main/examples/text-classification#ag-news-with-quantized-adam-moments).
 - **Breaking:** Adafactor now uses the input dtype and floors `epsilon_1` at its smallest positive normal value. For F16 or BF16 models, use
   `ModuleOptimizer::with_precision(config.build(), OptimizerPrecision::new(FloatDType::F32))`
   for F32 update and moment precision, including when resuming an older checkpoint.
