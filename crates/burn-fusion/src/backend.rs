@@ -539,6 +539,13 @@ pub trait OperationFuser<O>: Send {
     fn reset(&mut self);
     /// Return the builder [status](FuserStatus).
     fn status(&self) -> FuserStatus;
+    /// Whether to finish this search before starting an independent block.
+    ///
+    /// A fuser with a complete set of outputs can still accept connected operations,
+    /// but merging unrelated work into its inputs may force intermediate writes.
+    fn finish_before_independent_ops(&self) -> bool {
+        false
+    }
     /// Return the builder [properties](FuserProperties).
     fn properties(&self) -> FuserProperties;
     /// The number of operation fused.

@@ -236,9 +236,13 @@ to choose a representation for each moment separately. The portable update resto
 statistics to the compute dtype and encodes them again after the step. Unless the backend
 fuses these operations, they can allocate full-size temporary tensors.
 
-With CubeCL fusion enabled, Adam can read both moments, update the weights in F32, and
-write new codes and scales in one kernel. The weight update uses the moments before rounding.
-For example, use the following policy for parameters whose last dimension is a multiple of 128.
+With CubeCL fusion enabled, an elementwise update can read compressed statistics, update the
+weights in F32 and write new codes and scales in one kernel per parameter. The weight update
+uses the statistics before rounding. The planner keeps consecutive stores together so that
+updating another parameter of the same shape can start with its own compressed inputs.
+
+For example, the following policy works with Adam, AdamW, momentum SGD, AdaGrad and Lion
+when the last dimension is a multiple of 128.
 
 ```rust
 use burn::optim::OptimizerPrecision;

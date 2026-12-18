@@ -480,8 +480,9 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
 
 - Dynamic quantization computes symmetric scales with a single maximum-magnitude reduction per
   block axis. CubeCL can fuse F32 optimizer updates with calibration and packing of Q8S or Q8F
-  moments, avoiding full-size floating-point moment buffers. This applies to aligned last-axis
-  blocks and small tensors with a single level of F32 scales.
+  moments. The planner keeps independent parameter updates separate to avoid writing
+  floating-point moments between kernels. This applies to aligned last-axis blocks and small
+  tensors with a single level of F32 scales.
   **Breaking:** `QuantizeOpIr.qparams` and `QuantizeOpIr::create` now take `QuantizeParamsIr`.
   Use `Dynamic` for dynamic quantization or wrap supplied scales in `Explicit`. Upgrade Burn
   Remote clients and servers together to protocol 22. `burn_cubecl::fusion::BUILTIN_NAMES`

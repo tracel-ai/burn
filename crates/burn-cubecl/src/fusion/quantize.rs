@@ -143,13 +143,18 @@ impl OperationFuser<CubeOptimization> for QuantizeFuser {
         self.producer.status()
     }
 
+    fn finish_before_independent_ops(&self) -> bool {
+        !self.stores.is_empty()
+    }
+
     fn properties(&self) -> FuserProperties {
         if self.stores.is_empty() {
             return FuserProperties::default();
         }
         let mut properties = self.producer.properties();
-        // Each store removes a write of the producer and two reads for calibration and packing.
-        properties.score += 300 * self.stores.len() as u64;
+        // The producer already scores the removed write. Calibration and packing
+        // would each have read the materialized input once.
+        properties.score += 200 * self.stores.len() as u64;
         properties
     }
 

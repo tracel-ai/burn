@@ -1063,6 +1063,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn standalone_dequantization_saves_no_io() {
+        let mut fuser = TraceOperationFuser::new(MAX_BINDINGS, FuseSettings::default());
+        let mut input = tensor(0, &[128], TensorStatus::ReadWrite);
+        input.dtype = DType::QFloat(Default::default());
+        let out = tensor(1, &[128], TensorStatus::NotInit);
+        fuser.fuse(&OperationIr::Float(
+            DType::F32,
+            FloatOperationIr::Dequantize(burn_ir::DequantizeOpIr { input, out }),
+        ));
+
+        let properties = fuser.properties();
+        assert!(properties.ready);
+        assert_eq!(properties.score, 0);
+    }
+
     fn fuse_n_inputs_with_cat(n: usize, fuser: &mut TraceOperationFuser) {
         let inputs: Vec<TensorIr> = (0..n as u64)
             .map(|i| tensor(i, &[1], TensorStatus::ReadOnly))

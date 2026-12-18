@@ -213,6 +213,13 @@ impl<O: NumOperations> Block<O> {
         !self_ready && !other_ready && self.has_ready_optimization()
     }
 
+    /// Only a fuser covering the entire block can request a search boundary.
+    pub fn finish_before_independent_ops(&self) -> bool {
+        self.builders.iter().any(|builder| {
+            builder.finish_before_independent_ops() && builder.len() == self.operations.len()
+        })
+    }
+
     fn has_ready_optimization(&self) -> bool {
         self.builders.iter().any(|b| b.properties().ready)
     }
