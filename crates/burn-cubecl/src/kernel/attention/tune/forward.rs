@@ -659,7 +659,7 @@ mod tests {
     }
 
     #[test]
-    fn one_query_fragment_launchers_include_ten_decode_cube_staged_settings_on_manual_mma() {
+    fn one_query_fragment_launchers_include_sixteen_decode_cube_staged_settings_on_manual_mma() {
         let mma_hw = devices::offering_mma(
             devices::rtx_pro_6000(),
             [MmaConfig {
@@ -676,14 +676,14 @@ mod tests {
             .into_iter()
             .filter(|launcher| launcher.strategy().kernel() == AttentionKernel::CubeStaged)
             .collect();
-        assert_eq!(staged_on_mma.len(), 10);
+        assert_eq!(staged_on_mma.len(), 16);
         let decode_key = key(32, 8, 1);
         assert!(
             staged_on_mma.iter().all(|launcher| {
                 launcher.blueprint(&decode_key).is_some()
                     && launcher.priority(&decode_key) > CandidatePriority::LAST
             }),
-            "all ten decode CubeStaged candidates should prepare and rank above LAST"
+            "all sixteen decode CubeStaged candidates should prepare and rank above LAST"
         );
 
         for non_mma in [
