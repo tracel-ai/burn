@@ -264,16 +264,12 @@ where
         }
         // Strided/broadcast fallback: collapse both layouts into a
         // joint loop nest with a specialized (autovectorizable) inner
-        // loop. Only negative-stride (flipped) or over-rank layouts
-        // fall through to the per-element StridedIter odometer.
+        // loop. Only over-rank layouts need the per-element StridedIter.
         _ => {
             if let Some(result) =
                 crate::zip::zip_map(lhs_storage, lhs.layout(), rhs_storage, rhs.layout(), &op)
             {
                 result
-            } else if lhs.layout().num_dims() == 2 {
-                // 2D non-contiguous with negative strides (e.g. flipped)
-                apply_2d_strided(lhs_storage, rhs_storage, lhs.layout(), rhs.layout(), &op)
             } else {
                 let lhs_iter = StridedIter::new(lhs.layout());
                 let rhs_iter = StridedIter::new(rhs.layout());
@@ -286,39 +282,6 @@ where
     };
 
     make_tensor(result, shape, dtype)
-}
-
-/// Fast 2D strided binary operation using row-based iteration.
-#[inline]
-pub(crate) fn apply_2d_strided<E, R, Op>(
-    lhs: &[E],
-    rhs: &[E],
-    lhs_layout: &Layout,
-    rhs_layout: &Layout,
-    op: Op,
-) -> Vec<R>
-where
-    E: Copy,
-    Op: Fn(E, E) -> R,
-{
-    let (rows, cols, l_row_stride, l_col_stride) = lhs_layout.as_2d_strides().unwrap();
-    let (_, _, r_row_stride, r_col_stride) = rhs_layout.as_2d_strides().unwrap();
-    let l_offset = lhs_layout.start_offset() as isize;
-    let r_offset = rhs_layout.start_offset() as isize;
-
-    let mut result = Vec::with_capacity(rows * cols);
-
-    for row in 0..rows {
-        let l_row_start = l_offset + row as isize * l_row_stride;
-        let r_row_start = r_offset + row as isize * r_row_stride;
-        for col in 0..cols {
-            let l_idx = (l_row_start + col as isize * l_col_stride) as usize;
-            let r_idx = (r_row_start + col as isize * r_col_stride) as usize;
-            result.push(op(lhs[l_idx], rhs[r_idx]));
-        }
-    }
-
-    result
 }
 
 /// Apply a scalar operation to each element of a tensor.
@@ -380,9 +343,7 @@ where
 
     let result: Vec<E> = match tensor.layout().contiguous_offsets() {
         Some((start, end)) => storage[start..end].iter().map(|&x| op(x, scalar)).collect(),
-        None => StridedIter::new(tensor.layout())
-            .map(|i| op(storage[i], scalar))
-            .collect(),
+        None => StridedIter::map_view(tensor.layout(), storage, move |x| op(x, scalar)),
     };
 
     make_tensor(result, shape, dtype)

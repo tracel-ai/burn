@@ -471,6 +471,10 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
   related lane ops) above 64K elements instead of 4M, keeping cheap rounding and arithmetic ops at
   4M. ([#6586](https://github.com/tracel-ai/burn/issues/6586))
 
+#### Flex strided operations
+
+- Speed up Flex CPU arithmetic, comparisons, and unary operations on strided views.
+
 #### Flex tensor allocation
 
 - Halve peak memory and speed up Flex CPU `zeros` and `repeat_dim` by allocating the output once.
