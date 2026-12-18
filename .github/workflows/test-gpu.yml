@@ -75,7 +75,25 @@ concurrency:
 jobs:
   prepare-checks:
     runs-on: ubuntu-latest
+    # Temporary PR experiment. Keep scheduled and standalone dispatches on the full matrix.
+    env:
+      FULL_JOBS: >-
+        [
+          {"backend":"cuda"},
+          {"backend":"wgpu"},
+          {"backend":"vulkan","args":"--exclude-suite attention"},
+          {"backend":"vulkan","suffix":"-attention-fusion","measure_peaks":"1","args":"--suite attention --fusion true"},
+          {"backend":"vulkan","suffix":"-attention-no-fusion","measure_peaks":"1","args":"--suite attention --fusion false"}
+        ]
+      ATTENTION_JOBS: >-
+        [
+          {"backend":"vulkan","suffix":"-attention-fusion-peaks","measure_peaks":"1","args":"--suite attention --fusion true"},
+          {"backend":"vulkan","suffix":"-attention-fusion-baseline","measure_peaks":"0","args":"--suite attention --fusion true"},
+          {"backend":"vulkan","suffix":"-attention-no-fusion-peaks","measure_peaks":"1","args":"--suite attention --fusion false"},
+          {"backend":"vulkan","suffix":"-attention-no-fusion-baseline","measure_peaks":"0","args":"--suite attention --fusion false"}
+        ]
     outputs:
+      jobs: ${{ inputs.pr_number && env.ATTENTION_JOBS || env.FULL_JOBS }}
       rust-prev-version: ${{ env.RUST_PREVIOUS_VERSION }}
       gcp_runners_image_family: ${{ env.GCP_RUNNERS_IMAGE_FAMILY }}
       gcp_runners_machine_type: ${{ env.GCP_RUNNERS_MACHINE_TYPE }}
@@ -94,20 +112,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Vulkan F16 attention can take most of a job's two-hour budget across both modes.
-        include:
-          - backend: cuda
-          - backend: wgpu
-          - backend: vulkan
-            args: --exclude-suite attention
-          - backend: vulkan
-            suffix: -attention-fusion
-            measure_peaks: "1"
-            args: --suite attention --fusion true
-          - backend: vulkan
-            suffix: -attention-no-fusion
-            measure_peaks: "1"
-            args: --suite attention --fusion false
+        include: ${{ fromJSON(needs.prepare-checks.outputs.jobs) }}
     needs: [prepare-checks]
     timeout-minutes: 120
     # '@id:' label must be unique within this workflow
@@ -147,5 +152,5 @@ jobs:
         env:
           BURN_TEST_MEASURE_PEAKS: ${{ matrix.measure_peaks }}
         run: >-
-          cargo xtask test ${{ env.TEST_RELEASE_FLAG }} --ci gpu --backend ${{ matrix.backend }}
+          time cargo xtask test ${{ env.TEST_RELEASE_FLAG }} --ci gpu --backend ${{ matrix.backend }}
           ${{ matrix.args }} ${{ env.TEST_KEEP_GOING_FLAG }}
