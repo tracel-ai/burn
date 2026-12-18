@@ -8,7 +8,7 @@ use cubecl::ir::ElemType;
 use cubecl::std::tensor::TensorHandle;
 use cubecl::tile::launch::Decline;
 use cubecl::tile::layout::ElemAlignment;
-use cubecl::tune::{AutotuneOutput, LocalTuner, Tunable, TunableSet, local_tuner};
+use cubecl::tune::{AutotuneOutput, LocalTuner, TunableSet, local_tuner};
 use cubek::matmul::Matmul;
 use cubek::matmul::kernels::tensor::{PlainTensor, StoredTensor};
 use cubek::matmul::kernels::{
@@ -153,9 +153,6 @@ pub(super) type RoutineIdentity = CandidateIdentity<MatmulRoutineSettings>;
 pub(super) type MatmulTunables =
     TunableSet<MatmulKey, MatmulTuneCall, MatmulProduct, RoutineIdentity>;
 
-/// One candidate of any autotune.
-pub(super) type MatmulTunable = Tunable<MatmulKey, MatmulTuneCall, MatmulProduct, RoutineIdentity>;
-
 /// An autotune being built.
 pub(super) type CandidateList = Autotune<MatmulKey, MatmulTuneCall, MatmulProduct, RoutineIdentity>;
 
@@ -176,14 +173,12 @@ impl AutotuneOutput for MatmulProduct {
     }
 }
 
-/// A stored winner is read back under its table's name and its candidates' names
-/// (`autotunes.txt`). Where the kernels behind the same names change, the table takes a new
-/// version and the earlier one is left as it is, never read again: version 2, the staged routine's
-/// fill engine chosen by the launch rather than by the routine, which keeps the one-step packed
-/// candidates' names.
+// A stored winner is read back under its table's name and its candidates' names (`autotunes.txt`).
+// Table names carry a version suffix (`few-rows-v2`, `block-scaled-v2`) to separate cached entries
+// across incompatible measurement or candidate layouts.
 static FEW_ROWS_TUNER: LocalTuner<MatmulKey, CubeTuneId> = local_tuner!("few-rows-v2");
 static MANY_ROWS_TUNER: LocalTuner<MatmulKey, CubeTuneId> = local_tuner!("many-rows");
-static BLOCK_SCALED_TUNER: LocalTuner<MatmulKey, CubeTuneId> = local_tuner!("block-scaled");
+static BLOCK_SCALED_TUNER: LocalTuner<MatmulKey, CubeTuneId> = local_tuner!("block-scaled-v2");
 static FEW_ROWS_BLOCK_SCALED_TUNER: LocalTuner<MatmulKey, CubeTuneId> =
     local_tuner!("few-rows-block-scaled");
 

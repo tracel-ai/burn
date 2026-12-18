@@ -371,9 +371,9 @@ fn a_race_runs_on_the_calls_buffers() {
     ));
 }
 
-/// Both matmul rooflines count the call's actual logical extents rather than the bucketed key's
-/// representative extents, so rounding `m`, `n`, `k`, or `batches` in the key does not inflate
-/// the roofline floor.
+/// All three matmul rooflines count the call's actual logical extents rather than the bucketed
+/// key's representative extents, so rounding `m`, `n`, `k`, or `batches` in the key does not
+/// inflate the roofline floor.
 #[test]
 #[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
 fn roofline_work_uses_actual_call_extents() {
@@ -430,6 +430,7 @@ fn roofline_work_uses_actual_call_extents() {
     for line in [
         roofline::few_rows(&key, &call),
         roofline::many_rows(&key, &call),
+        roofline::block_scaled(&key, &call),
     ] {
         assert_eq!(line.work.compute_ops, expected_ops);
         assert_eq!(line.work.bytes, expected_bytes);

@@ -7,8 +7,8 @@ use super::{floor, roofline};
 use crate::tune::Predictor;
 use cubecl::tune::TuneGroup;
 use cubek::matmul::kernels::{
-    CubeShuffleMatmulRoutine, CubeStagedMatmulRoutine, MatmulKey, PlaneShuffleMatmulRoutine,
-    UnitWholeKMatmulRoutine,
+    CubeShuffleMatmulRoutine, CubeStagedMatmulRoutine, HypercubeShuffleLastArrivalMatmulRoutine,
+    MatmulKey, PlaneShuffleMatmulRoutine, UnitWholeKMatmulRoutine,
 };
 
 /// The few-rows autotune's candidates on `hw`. Against float inputs the plane and cube shuffles and
@@ -83,6 +83,16 @@ pub(super) fn listed(
             RoutineIdentity::new,
             MatmulPackedTuneCandidate::launch,
         )
+        .identified(
+            group,
+            MatmulPackedTuneCandidate::of(
+                HypercubeShuffleLastArrivalMatmulRoutine,
+                HypercubeShuffleLastArrivalMatmulRoutine::packed_settings(hw),
+                predictor,
+            ),
+            RoutineIdentity::new,
+            MatmulPackedTuneCandidate::launch,
+        )
         // The packed staged routine at a decode's settings: each packed input decoded into its
         // stages and contracted on the tensor cores, which the shuffles' software sums cannot keep
         // up with past a few rows.
@@ -112,6 +122,16 @@ pub(super) fn listed(
             MatmulPackedTuneCandidate::of_activation_decoded(
                 CubeShuffleMatmulRoutine,
                 CubeShuffleMatmulRoutine::packed_settings(hw),
+                predictor,
+            ),
+            MatmulPackedTuneCandidate::activation_decoded_identity,
+            MatmulPackedTuneCandidate::launch_activation_decoded,
+        )
+        .identified(
+            group,
+            MatmulPackedTuneCandidate::of_activation_decoded(
+                HypercubeShuffleLastArrivalMatmulRoutine,
+                HypercubeShuffleLastArrivalMatmulRoutine::packed_settings(hw),
                 predictor,
             ),
             MatmulPackedTuneCandidate::activation_decoded_identity,
