@@ -348,3 +348,16 @@ fn should_support_mask_fill_narrowed_tensor() {
         .into_data()
         .assert_eq(&TensorData::from([0.0, 3.0, 4.0, 0.0]), false);
 }
+
+#[test]
+fn mask_scatter_uses_logical_order_of_transposed_mask() {
+    let tensor = TestTensor::<2>::from([[1., 2., 3.], [4., 5., 6.]]);
+    let mask = TestTensorBool::<2>::from([[false, true], [true, false], [true, false]]).transpose();
+    let source = TestTensor::<1>::from([10., 20., 30.]);
+
+    let output = tensor.mask_scatter(mask, source);
+
+    output
+        .into_data()
+        .assert_eq(&TensorData::from([[1., 10., 20.], [30., 5., 6.]]), false);
+}

@@ -1,6 +1,6 @@
 use crate::{Bool, Cast, Device, Int, Shape, Tensor, TensorData, ops::BridgeTensor};
 use alloc::{vec, vec::Vec};
-use burn_backend::ops::BoolTensorOps;
+use burn_backend::{IntDType, internal_index_dtype, ops::BoolTensorOps};
 use burn_dispatch::Dispatch;
 
 use crate::try_read_sync;
@@ -281,8 +281,7 @@ impl<const D: usize> Tensor<D, Bool> {
     /// result contains the indices of a non-zero element.
     pub async fn argwhere_async(self) -> Tensor<2, Int> {
         let out_dtype = self.device().get_or_init_settings().int_dtype;
-        let inner = Dispatch::bool_argwhere(self.primitive.into(), out_dtype).await;
-        Tensor::new(BridgeTensor::int(inner))
+        argwhere_impl(self.primitive, out_dtype).await
     }
 
     /// Creates a mask for the upper, lower triangle, or diagonal of a matrix, which can be used to
@@ -414,6 +413,14 @@ impl<const D: usize> Tensor<D, Bool> {
     }
 }
 
+impl Tensor<1, Bool> {
+    /// Flat positions for internal indexing, even with a narrow default integer dtype.
+    pub(crate) async fn flat_indices(self) -> Tensor<2, Int> {
+        let dtype = internal_index_dtype::<Dispatch>(self.device().as_dispatch(), self.len());
+        argwhere_impl(self.primitive, dtype).await
+    }
+}
+
 // !tensor (bool only)
 impl<const D: usize> core::ops::Not for Tensor<D, Bool> {
     type Output = Tensor<D, Bool>;
@@ -454,6 +461,11 @@ impl<const D: usize> core::ops::BitXor for Tensor<D, Bool> {
 // Non-generic implementation helpers (outlined from the generic API).
 // See the crate-level docs for the rationale behind this pattern.
 // =========================================================================
+
+async fn argwhere_impl(mask: BridgeTensor, dtype: IntDType) -> Tensor<2, Int> {
+    let indices = Dispatch::bool_argwhere(mask.into(), dtype).await;
+    Tensor::new(BridgeTensor::int(indices))
+}
 
 fn bool_to_int_impl(p: BridgeTensor, device: Device) -> BridgeTensor {
     let out_dtype = device.get_or_init_settings().int_dtype;

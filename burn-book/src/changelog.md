@@ -1067,10 +1067,9 @@ own a random generator.
   Larger indices are still rejected. Third-party backends must accept these shapes in
   `*_gather` and `*_scatter`. ([#6381](https://github.com/tracel-ai/burn/pull/6381))
 
-- Add `Tensor::masked_scatter`, which fills the `true` positions of a mask, in row-major order, with
-  consecutive elements of a source tensor. It is implemented as a composition of `arange`,
-  `mask_select` and `scatter`, so every backend supports it without a new primitive.
-  ([#6500](https://github.com/tracel-ai/burn/issues/6500))
+- Add `Tensor::mask_scatter` and `mask_scatter_async` to replace selected elements in row-major
+  order with values from a 1D tensor. Both synchronize with the device to find the selected
+  positions. ([#6515](https://github.com/tracel-ai/burn/pull/6515)) [@Yunt1](https://github.com/Yunt1)
 
 #### Tensor length
 

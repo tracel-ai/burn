@@ -848,3 +848,18 @@ fn should_round_trip_mxfp4_factored_by_row() {
         .into_data()
         .assert_approx_eq::<FloatElem>(&input.into_data(), Tolerance::relative(1e-5));
 }
+
+#[test]
+fn mask_scatter_dequantizes_before_flattening_a_transposed_tensor() {
+    let input = qtensor::QTensor::<2>::int8([[1., 0., 0., 1.], [0., 0., 0., 1.]]).transpose();
+    let mask =
+        TestTensorBool::<2>::from([[false, true], [false, false], [true, false], [false, false]]);
+    let source = TestTensor::<1>::from([3., 5.]);
+
+    let output = input.mask_scatter(mask, source);
+
+    output.into_data().assert_eq(
+        &TensorData::from([[1., 3.], [0., 0.], [5., 0.], [1., 1.]]),
+        false,
+    );
+}

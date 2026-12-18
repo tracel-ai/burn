@@ -80,3 +80,27 @@ fn should_support_int_mask_fill_flipped() {
         .into_data()
         .assert_eq(&TensorData::from([-1, 30, -1, 10]), false);
 }
+
+#[test]
+fn mask_scatter_with_no_matches_preserves_input() {
+    let tensor = TestTensorInt::<1>::from([1, 2, 3]);
+    let mask = TestTensorBool::<1>::from([false, false, false]);
+    let source = TestTensorInt::<1>::zeros([0], &Default::default());
+
+    tensor
+        .mask_scatter(mask, source)
+        .into_data()
+        .assert_eq(&TensorData::from([1, 2, 3]), false);
+}
+
+#[test]
+fn mask_scatter_all_true_consumes_the_source_in_logical_order() {
+    let input = TestTensorInt::<2>::from([[1, 2], [3, 4]]);
+    let mask = TestTensorBool::<2>::from([[true, true], [true, true]]);
+    let source = TestTensorInt::<1>::from([7, 9, 5, 8]).flip([0]);
+
+    input
+        .mask_scatter(mask, source)
+        .into_data()
+        .assert_eq(&TensorData::from([[8, 5], [9, 7]]), false);
+}

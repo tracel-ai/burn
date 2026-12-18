@@ -1022,31 +1022,6 @@ impl TensorCheck {
         Self::check_gather_scatter_indices(Self::Ok, "Gather", dim, shape, shape_indices)
     }
 
-    pub(crate) fn masked_scatter(shape_source: &Shape, n_true: usize) -> Self {
-        let ops = "MaskedScatter";
-        let mut check = Self::Ok;
-
-        if shape_source.rank() != 1 {
-            check = check.register(
-                ops,
-                TensorError::new(format!(
-                    "The source tensor should be 1D, but got rank {}",
-                    shape_source.rank()
-                )),
-            );
-        } else if shape_source.dims::<1>()[0] != n_true {
-            check = check.register(
-                ops,
-                TensorError::new(format!(
-                    "The source tensor should hold one element per `true` position in the mask, but got {} elements for {n_true} `true` positions",
-                    shape_source.dims::<1>()[0]
-                )),
-            );
-        }
-
-        check
-    }
-
     pub(crate) fn scatter(
         dim: usize,
         shape: &Shape,
@@ -1186,19 +1161,41 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn mask_select(shape: &Shape, shape_mask: &Shape) -> Self {
-        let mut check = Self::Ok;
-
+    pub(crate) fn mask_shape(ops: &str, shape: &Shape, shape_mask: &Shape) -> Self {
         if shape != shape_mask {
-            check = check.register(
-                "Mask Select",
+            return Self::Ok.register(
+                ops,
                 TensorError::new("The mask must have the same shape as the tensor.").details(
                     format!("Tensor shape {shape:?}, mask shape {shape_mask:?}."),
                 ),
             );
         }
+        Self::Ok
+    }
 
-        check
+    pub(crate) fn mask_scatter<const D: usize, K: BasicOps>(
+        tensor: &Tensor<D, K>,
+        mask: &Tensor<D, Bool>,
+        source: &Tensor<1, K>,
+    ) -> Self {
+        let op = "Mask Scatter";
+        let device = tensor.device();
+        Self::mask_shape(op, &tensor.shape(), &mask.shape())
+            .binary_ops_device(op, &device, &mask.device())
+            .binary_ops_device(op, &device, &source.device())
+            .binary_ops_float_dtype(op, tensor, source)
+    }
+
+    pub(crate) fn mask_scatter_source(len: usize, count: usize) -> Self {
+        if len != count {
+            return Self::Ok.register(
+                "Mask Scatter",
+                TensorError::new(format!(
+                    "Source length ({len}) must equal the number of true mask entries ({count})."
+                )),
+            );
+        }
+        Self::Ok
     }
 
     pub(crate) fn take(input_rank: usize, indices_rank: usize, output_rank: usize) -> Self {
@@ -2125,6 +2122,39 @@ mod tests {
             &Shape::new([3]),
             &Shape::new([3])
         ));
+    }
+
+    #[test]
+    #[should_panic(expected = "The mask must have the same shape as the tensor")]
+    fn mask_scatter_rejects_different_shape_with_same_element_count() {
+        let tensor = Tensor::<2>::from([[1., 2.]]);
+        let mask = Tensor::<2, Bool>::from([[true], [false]]);
+        let _ = tensor.mask_scatter(mask, Tensor::<1>::from([5.]));
+    }
+
+    #[test]
+    #[should_panic(expected = "Source length (2) must equal the number of true mask entries (3)")]
+    fn mask_scatter_rejects_short_source() {
+        let tensor = Tensor::<1>::from([1., 2., 3.]);
+        let mask = Tensor::<1, Bool>::from([true, true, true]);
+        let _ = tensor.mask_scatter(mask, Tensor::<1>::from([4., 5.]));
+    }
+
+    #[test]
+    #[should_panic(expected = "The provided tensors do not have the same dtype")]
+    fn mask_scatter_rejects_mismatched_dtypes() {
+        let device = Device::default();
+        let tensor = Tensor::<1, Int>::from_data([1, 2], (&device, DType::I32));
+        let source = Tensor::<1, Int>::from_data([3], (&device, DType::U32));
+        let _ = tensor.mask_scatter(Tensor::<1, Bool>::from([false, true]), source);
+    }
+
+    #[test]
+    #[should_panic(expected = "Source length (1) must equal the number of true mask entries (0)")]
+    fn mask_scatter_rejects_unused_source_values() {
+        let tensor = Tensor::<1>::from([1., 2.]);
+        let mask = Tensor::<1, Bool>::from([false, false]);
+        let _ = tensor.mask_scatter(mask, Tensor::<1>::from([3.]));
     }
 
     #[test]
