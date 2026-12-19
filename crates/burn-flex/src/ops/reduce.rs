@@ -2716,6 +2716,33 @@ mod tests {
     }
 
     #[test]
+    fn test_argmax_min_u64_extrema_at_both_ends() {
+        let tensor = FlexTensor::from_data(TensorData::new(vec![u64::MAX, 1, 0], [3]));
+        assert_eq!(
+            arg_indices(Flex::int_argmax(tensor, 0, IntDType::I32)),
+            vec![0]
+        );
+
+        let tensor = FlexTensor::from_data(TensorData::new(vec![u64::MAX, 1, 0], [3]));
+        assert_eq!(
+            arg_indices(Flex::int_argmin(tensor, 0, IntDType::I32)),
+            vec![2]
+        );
+
+        let tensor = FlexTensor::from_data(TensorData::new(vec![0u64, 1, u64::MAX], [3]));
+        assert_eq!(
+            arg_indices(Flex::int_argmax(tensor, 0, IntDType::I32)),
+            vec![2]
+        );
+
+        let tensor = FlexTensor::from_data(TensorData::new(vec![0u64, 1, u64::MAX], [3]));
+        assert_eq!(
+            arg_indices(Flex::int_argmin(tensor, 0, IntDType::I32)),
+            vec![0]
+        );
+    }
+
+    #[test]
     #[should_panic(expected = "dimension 0 has size 0")]
     fn test_max_dim_zero_size_panics() {
         let tensor = FlexTensor::from_data(TensorData::new(Vec::<f32>::new(), [0, 3]));
