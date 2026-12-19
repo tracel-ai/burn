@@ -43,6 +43,11 @@ pub struct BatchNormConfig {
 /// - `γ` is the learnable weight
 /// - `β` is the learnable bias
 ///
+/// During training the batch is normalized with its biased variance, while `running_var` is
+/// updated with the unbiased one (scaled by `m / (m - 1)` for `m` values per channel), like
+/// PyTorch's `BatchNorm`. With a single value per channel, there is no unbiased estimate and the
+/// variance is used as is.
+///
 /// Should be created using [`BatchNormConfig`].
 #[derive(Module, Debug)]
 #[module(custom_display)]
@@ -184,6 +189,8 @@ impl BatchNorm {
 
     fn forward_train<const D: usize>(&self, input: Tensor<D>) -> Tensor<D> {
         let device = input.device();
+        // Number of values per channel the batch statistics are computed over.
+        let samples_per_channel = input.shape().num_elements() / self.gamma.shape().num_elements();
 
         let result = burn::tensor::module::batch_norm_train(
             input,
@@ -198,9 +205,17 @@ impl BatchNorm {
         let running_mean = running_mean
             .mul_scalar(1.0 - self.momentum)
             .add(result.mean.detach().mul_scalar(self.momentum));
-        let running_var = running_var
-            .mul_scalar(1.0 - self.momentum)
-            .add(result.variance.detach().mul_scalar(self.momentum));
+        // Bessel's correction for the running estimate; one value per channel is left as is.
+        let correction = match samples_per_channel > 1 {
+            true => samples_per_channel as f64 / (samples_per_channel - 1) as f64,
+            false => 1.0,
+        };
+        let running_var = running_var.mul_scalar(1.0 - self.momentum).add(
+            result
+                .variance
+                .detach()
+                .mul_scalar(self.momentum * correction),
+        );
 
         self.running_mean.update(running_mean.detach());
         self.running_var.update(running_var.detach());
@@ -274,7 +289,7 @@ mod tests_1d {
 
     #[rstest]
     #[case::zero(0.0, 0.0, 1.0)]
-    #[case::one(1.0, 4.0, 4.0)]
+    #[case::one(1.0, 4.0, 8.0)]
     fn momentum_boundaries_update_running_statistics(
         #[case] momentum: f64,
         #[case] expected_mean: f32,
@@ -289,7 +304,8 @@ mod tests_1d {
         module.forward(Tensor::<2>::from_floats([[1.0], [3.0]], &device));
         let output = module.forward(Tensor::<2>::from_floats([[2.0], [6.0]], &device));
 
-        // Both boundaries still use batch statistics to normalize during training.
+        // Both boundaries still normalize with the biased batch variance (4), while the running
+        // variance is the unbiased one (8) for the two values per channel.
         output
             .to_data()
             .assert_approx_eq::<FT>(&TensorData::from([[-1.0], [1.0]]), Tolerance::default());
@@ -303,6 +319,79 @@ mod tests_1d {
             .value_sync()
             .to_data()
             .assert_approx_eq::<FT>(&TensorData::from([expected_var]), Tolerance::default());
+    }
+
+    /// Expected values computed with numpy (`var(ddof=1)` for the running update, as PyTorch does).
+    #[rstest]
+    #[case::default_momentum(0.1, [1.066_666_7, 1.116_666_7])]
+    #[case::replace(1.0, [1.666_666_7, 2.166_666_7])]
+    fn running_var_is_updated_with_the_unbiased_variance(
+        #[case] momentum: f64,
+        #[case] expected: [f32; 2],
+    ) {
+        let device = Device::default().autodiff();
+        let module = BatchNormConfig::new(2)
+            .with_momentum(momentum)
+            .init(&device);
+        // [N = 2, C = 2, H = 1, W = 2]: four values per channel.
+        let input = Tensor::<4>::from_floats(
+            [[[[1.0, 2.0]], [[0.5, -1.0]]], [[[4.0, 3.0]], [[2.5, 0.0]]]],
+            &device,
+        );
+
+        let output = module.forward(input);
+
+        // The output is still normalized with the biased variance (1.25 and 1.625).
+        let std = [(1.25f32 + 1e-5).sqrt(), (1.625f32 + 1e-5).sqrt()];
+        output.to_data().assert_approx_eq::<FT>(
+            &TensorData::from([
+                [[[-1.5 / std[0], -0.5 / std[0]]], [[0.0, -1.5 / std[1]]]],
+                [
+                    [[1.5 / std[0], 0.5 / std[0]]],
+                    [[2.0 / std[1], -0.5 / std[1]]],
+                ],
+            ]),
+            Tolerance::rel_abs(0.01, 0.001),
+        );
+        module
+            .running_var
+            .value_sync()
+            .to_data()
+            .assert_approx_eq::<FT>(&TensorData::from(expected), Tolerance::rel_abs(0.01, 0.001));
+    }
+
+    /// PyTorch rejects a single value per channel in training. There is no unbiased estimate, so
+    /// the variance is left uncorrected rather than scaled by `1 / 0`.
+    #[test]
+    fn running_var_stays_finite_with_a_single_value_per_channel() {
+        let device = Device::default().autodiff();
+        let module = BatchNormConfig::new(2).with_momentum(1.0).init(&device);
+
+        let output = module.forward(Tensor::<2>::from_floats([[1.0, 2.0]], &device));
+
+        output
+            .to_data()
+            .assert_approx_eq::<FT>(&TensorData::from([[0.0, 0.0]]), Tolerance::default());
+        module
+            .running_var
+            .value_sync()
+            .to_data()
+            .assert_approx_eq::<FT>(&TensorData::from([0.0, 0.0]), Tolerance::default());
+    }
+
+    #[test]
+    fn running_var_uses_all_values_per_channel_not_the_batch_size() {
+        // A batch of one with two values per channel still has an unbiased estimate: 2 (not 1).
+        let device = Device::default().autodiff();
+        let module = BatchNormConfig::new(1).with_momentum(1.0).init(&device);
+
+        module.forward(Tensor::<3>::from_floats([[[1.0, 3.0]]], &device));
+
+        module
+            .running_var
+            .value_sync()
+            .to_data()
+            .assert_approx_eq::<FT>(&TensorData::from([2.0]), Tolerance::default());
     }
 
     #[test]
@@ -584,11 +673,12 @@ mod tests_2d {
 
         let running_var = module.running_var.value_sync();
 
+        // The default tolerance accepts the biased variance (0.9093, 0.9092, 0.9039) too.
         let expected = TensorData::from([0.9106, 0.9105, 0.9045]);
         running_var
             .reshape([3])
             .into_data()
-            .assert_approx_eq::<FT>(&expected, Tolerance::default());
+            .assert_approx_eq::<FT>(&expected, Tolerance::absolute(1e-4));
     }
 
     #[test]
