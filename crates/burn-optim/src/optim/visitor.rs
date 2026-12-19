@@ -43,6 +43,12 @@ where
             return;
         };
 
+        // Occurrences of a shared parameter can hold separate graph leaves, e.g. after the module
+        // is moved to a device, so each holds part of the gradient.
+        let grad = match self.grads_params.remove::<D>(param.id) {
+            Some(previous) => previous.add(grad),
+            None => grad,
+        };
         self.grads_params.register(param.id, grad);
     }
 }

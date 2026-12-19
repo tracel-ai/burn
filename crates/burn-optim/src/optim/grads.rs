@@ -93,8 +93,8 @@ impl GradientsParams {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::module::{Module, ParamGroup};
-    use burn::tensor::Distribution;
+    use burn::module::{Module, Param, ParamGroup};
+    use burn::tensor::{Distribution, TensorData, Tolerance};
     use burn_nn::{Linear, LinearConfig};
 
     #[test]
@@ -126,6 +126,44 @@ mod tests {
         grads.register(layer.weight.id, Tensor::<2>::zeros([20, 20], &device));
 
         let _ = grads.get::<1>(layer.weight.id);
+    }
+
+    #[derive(Module, Debug)]
+    struct TiedLayers {
+        first: Linear,
+        second: Linear,
+    }
+
+    #[test]
+    fn shared_parameter_gradients_are_summed_across_graph_leaves() {
+        let device = Device::default().autodiff();
+        let weight = Param::from_tensor(Tensor::<2>::from_floats(
+            [[0.5, -0.25], [0.125, 0.75]],
+            &device,
+        ));
+        let model = TiedLayers {
+            first: Linear {
+                weight: weight.clone(),
+                bias: None,
+            },
+            second: Linear { weight, bias: None },
+        };
+        // Moving the module maps each occurrence separately, so each becomes its own leaf.
+        let model = model.fork(&device);
+
+        let input = Tensor::<2>::from_floats([[1.0, 2.0]], &device);
+        let loss = model.second.forward(model.first.forward(input)).sum();
+        let grads = GradientsParams::from_grads(loss.backward(), &model);
+
+        // PyTorch's gradient for `(x @ w @ w).sum()`: the sum of both uses.
+        grads
+            .get::<2>(model.first.weight.id)
+            .unwrap()
+            .into_data()
+            .assert_approx_eq::<f32>(
+                &TensorData::from([[1.0, 1.625], [1.75, 3.0]]),
+                Tolerance::default(),
+            );
     }
 
     fn layer(device: &Device) -> Linear {

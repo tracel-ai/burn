@@ -1619,6 +1619,11 @@ See [optimizer-step metrics](./building-blocks/metric.md#optimizer-step-metrics)
   standard-library-only learning-rate scheduler module, so fixed learning rates work in `no_std`.
   ([#6475](https://github.com/tracel-ai/burn/issues/6475))
 
+- Parameters shared by two modules (cloned, so they keep one `ParamId`) now train as one weight.
+  `GradientsParams` sums their gradients when the occurrences hold separate graph leaves, such as
+  after `fork`, and an optimizer step updates every occurrence instead of only the first.
+  ([#6501](https://github.com/tracel-ai/burn/issues/6501)) [@Girish011](https://github.com/Girish011)
+
 #### Regression metrics
 
 - Add regression evaluation metrics (`MseMetric`, `MaeMetric`, `R2ScoreMetric`) to

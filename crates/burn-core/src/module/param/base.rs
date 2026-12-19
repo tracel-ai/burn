@@ -114,6 +114,13 @@ impl<T: ParameterValue> LazyInitState<T> {
 /// This sharing is strictly scoped to lazy initialization. It only guarantees that all clones
 /// observe the same initialization result. Subsequent transformations operate on independent
 /// parameter values and never propagate across clones.
+///
+/// # Shared parameters
+///
+/// Clones keep the same [`ParamId`]. Placing clones in two places of one module, for example to
+/// tie the weights of two layers of the same shape, makes them one trained parameter: their
+/// gradients are combined under that ID, and an optimizer step applies the same update to every
+/// occurrence.
 pub struct Param<T: ParameterValue> {
     /// The unique ID of this parameter. This is used by eg. optimizers to associate a gradient with a specific parameter.
     pub id: ParamId,

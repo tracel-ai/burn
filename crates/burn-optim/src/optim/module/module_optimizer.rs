@@ -10,6 +10,7 @@ use crate::{
     grad_clipping::GradientClipping, optim::GradientsParams, optim::state::join_path,
 };
 
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
@@ -17,6 +18,7 @@ use alloc::{vec, vec::Vec};
 use burn::module::{Module, ModuleMapper, Param, ParamId};
 use burn::store::RecordError;
 use burn::tensor::{Bytes, Device, FloatDType, Tensor};
+use core::any::Any;
 use hashbrown::HashMap;
 
 /// Scalar key (per parameter) under which the parameter's state rank is persisted.
@@ -164,6 +166,7 @@ impl ModuleOptimizer {
             grads: &mut grads,
             global_norm,
             lr_module: lr_policy,
+            updated: HashMap::new(),
         })
     }
 
@@ -530,6 +533,9 @@ struct ModuleOptimizerMapper<'a> {
     states: &'a mut HashMap<ParamId, OptimizationContext>,
     grads: &'a mut GradAdaptor,
     lr_module: ModuleLearningRate,
+    /// Updated tensors by parameter ID, so later occurrences of a shared parameter (such as tied
+    /// weights) receive the same update instead of keeping their previous value.
+    updated: HashMap<ParamId, Box<dyn Any>>,
 }
 
 impl ModuleOptimizerMapper<'_> {
@@ -648,9 +654,19 @@ impl ModuleMapper for ModuleOptimizerMapper<'_> {
                 );
             }
 
-            context.restore(Tensor::from_bridge(tensor), id)
-        } else {
+            let tensor = context.restore(Tensor::from_bridge(tensor), id);
+            self.updated.insert(id, Box::new(tensor.clone()));
             tensor
+        } else {
+            // The gradient of a shared parameter is consumed by its first occurrence.
+            match self
+                .updated
+                .get(&id)
+                .and_then(|updated| updated.downcast_ref::<Tensor<D>>())
+            {
+                Some(updated) => updated.clone(),
+                None => tensor,
+            }
         };
 
         Param::from_mapped_value(id, tensor, mapper)
@@ -665,7 +681,7 @@ mod tests {
         lr_scheduler::module_lr_scheduler::ModuleLearningRate,
     };
     use burn::module::ParamGroup;
-    use burn::tensor::{DType, Distribution, FloatDType, Tensor, Tolerance};
+    use burn::tensor::{DType, Distribution, FloatDType, Tensor, TensorData, Tolerance};
     use burn_derive::Module;
     use burn_nn::{Linear, LinearConfig};
 
@@ -715,6 +731,39 @@ mod tests {
 
     fn sgd() -> ModuleOptimizer {
         SgdConfig::new().init()
+    }
+
+    /// A parameter shared by two modules, such as tied weights, consumes its gradient at its
+    /// first occurrence. The update must still reach the later ones.
+    #[test]
+    fn step_updates_every_occurrence_of_a_shared_parameter() {
+        let device = Device::default().autodiff();
+        let weight = Param::from_tensor(Tensor::<2>::from_floats(
+            [[0.5, -0.25], [0.125, 0.75]],
+            &device,
+        ));
+        let model = TwoLayerModel {
+            layer_a: Linear {
+                weight: weight.clone(),
+                bias: None,
+            },
+            layer_b: Linear { weight, bias: None },
+        };
+
+        let x = Tensor::<2>::from_floats([[1.0, 2.0]], &device);
+        let loss = model.layer_b.forward(model.layer_a.forward(x)).sum();
+        let grads = GradientsParams::from_grads(loss.backward(), &model);
+        let model = sgd().step(0.1, model, grads);
+
+        // PyTorch's SGD step on the tied weight.
+        let expected = TensorData::from([[0.4, -0.4125], [-0.05, 0.45]]);
+        for layer in [model.layer_a, model.layer_b] {
+            layer
+                .weight
+                .val()
+                .into_data()
+                .assert_approx_eq::<f32>(&expected, Tolerance::default());
+        }
     }
 
     /// to_record / load_record must fully preserve a stateful optimizer's internal state so that
