@@ -824,7 +824,7 @@ where
     pub fn max_pair(self, other: Self) -> Self {
         check!(TensorCheck::binary_ops_ew("Max_pair", &self, &other));
         if is_plain_float_pair(&self.primitive, &other.primitive) {
-            return Self::new(float_pair_extremum(self.primitive, other.primitive));
+            return Self::new(float_pair_extremum(self.primitive, other.primitive, true));
         }
         let mask = self.clone().lower(other.clone());
         let mask = or_where_nan(mask, &other);
@@ -1078,6 +1078,10 @@ where
     /// // [[1.0, -2.0, 3.0], [1.0, 2.0, 3.0]]
     /// ```
     pub fn min_pair(self, other: Self) -> Self {
+        check!(TensorCheck::binary_ops_ew("Min_pair", &self, &other));
+        if is_plain_float_pair(&self.primitive, &other.primitive) {
+            return Self::new(float_pair_extremum(self.primitive, other.primitive, false));
+        }
         let mask = other.clone().lower(self.clone());
         let mask = or_where_nan(mask, &other);
         self.mask_where(mask, other)
@@ -1299,17 +1303,21 @@ where
 }
 
 /// Whether both operands are plain (not quantized) float tensors, which have a dedicated
-/// backend op for `max_pair`.
+/// backend op for `max_pair` / `min_pair`.
 fn is_plain_float_pair(lhs: &BridgeTensor, rhs: &BridgeTensor) -> bool {
     lhs.kind() == BridgeKind::Float && rhs.kind() == BridgeKind::Float
 }
 
-/// Runs the backend's `max_pair` op. Backends that don't override it get the default composition
-/// of `lower`, `is_nan`, `bool_or` and `mask_where`, which is what this API built before the op
-/// existed, so results (NaN and ties included) are the same.
-fn float_pair_extremum(lhs: BridgeTensor, rhs: BridgeTensor) -> BridgeTensor {
+/// Runs the backend's `max_pair` / `min_pair` op. Backends that don't override it get the
+/// default composition of `lower`, `is_nan`, `bool_or` and `mask_where`, which is what
+/// this API built before the op existed, so results (NaN and ties included) are the same.
+fn float_pair_extremum(lhs: BridgeTensor, rhs: BridgeTensor, max: bool) -> BridgeTensor {
     let (lhs, rhs) = (lhs.into_float(), rhs.into_float());
-    BridgeTensor::float(Dispatch::float_max_pair(lhs, rhs))
+    BridgeTensor::float(if max {
+        Dispatch::float_max_pair(lhs, rhs)
+    } else {
+        Dispatch::float_min_pair(lhs, rhs)
+    })
 }
 
 /// Extends a mask that selects `other` to the positions where `other` is NaN. Comparisons with

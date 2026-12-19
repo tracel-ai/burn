@@ -701,6 +701,10 @@ impl FloatTensorOps<Self> for Dispatch {
         B::float_max_pair(lhs, rhs)
     }
 
+    fn float_min_pair(lhs: FloatTensor<Self>, rhs: FloatTensor<Self>) -> FloatTensor<Self> {
+        B::float_min_pair(lhs, rhs)
+    }
+
     fn float_hypot(lhs: FloatTensor<Self>, rhs: FloatTensor<Self>) -> FloatTensor<Self> {
         B::float_hypot(lhs, rhs)
     }

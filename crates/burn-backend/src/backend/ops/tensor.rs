@@ -1220,6 +1220,16 @@ pub trait FloatTensorOps<B: Backend> {
         B::float_mask_where(lhs, mask, rhs)
     }
 
+    /// Element-wise minimum of two tensors, with NaN in either input giving NaN.
+    ///
+    /// Same contract and default as [`float_max_pair`](Self::float_max_pair); ties keep `lhs`.
+    fn float_min_pair(lhs: FloatTensor<B>, rhs: FloatTensor<B>) -> FloatTensor<B> {
+        let dtype = get_or_init_device_settings::<B>(&lhs.device()).bool_dtype;
+        let mask = B::float_lower(rhs.clone(), lhs.clone(), dtype);
+        let mask = B::bool_or(mask, B::float_is_nan(rhs.clone(), dtype));
+        B::float_mask_where(lhs, mask, rhs)
+    }
+
     /// Returns a new tensor with the Euclidean distance values.
     ///
     /// # Arguments

@@ -1344,6 +1344,22 @@ impl FloatTensorOps<Flex> for Flex {
         )
     }
 
+    fn float_min_pair(lhs: FloatTensor<Flex>, rhs: FloatTensor<Flex>) -> FloatTensor<Flex> {
+        #[cfg(feature = "simd")]
+        let (lhs, rhs) =
+            match crate::ops::binary::simd_zip_map::<f32, _>(lhs, rhs, crate::simd::MinPair) {
+                Ok(out) => return out,
+                Err(operands) => operands,
+            };
+        binary_op(
+            lhs,
+            rhs,
+            |a: f32, b: f32| if b < a || b.is_nan() { b } else { a },
+            |a: f64, b: f64| if b < a || b.is_nan() { b } else { a },
+            None,
+        )
+    }
+
     fn float_hypot(lhs: FloatTensor<Flex>, rhs: FloatTensor<Flex>) -> FloatTensor<Flex> {
         #[cfg(feature = "simd")]
         let (lhs, rhs) =
@@ -1393,7 +1409,7 @@ mod tests {
         (a, b)
     }
 
-    /// `max_pair` must match the scalar rule bit for bit (NaN from either
+    /// `max_pair` / `min_pair` must match the scalar rule bit for bit (NaN from either
     /// side, ties and signed zeros keep `lhs`) on all three paths of `simd_zip_map`:
     /// in place into `lhs`, in place into `rhs`, and into a fresh buffer.
     #[test]
@@ -1415,6 +1431,11 @@ mod tests {
             .zip(&b)
             .map(|(&x, &y)| if x < y || y.is_nan() { y } else { x }.to_bits())
             .collect();
+        let min_ref: Vec<u32> = a
+            .iter()
+            .zip(&b)
+            .map(|(&x, &y)| if y < x || y.is_nan() { y } else { x }.to_bits())
+            .collect();
         let make = |v: &Vec<f32>| crate::FlexTensor::from_data(TensorData::from(v.as_slice()));
         let bits = |t: crate::FlexTensor| -> Vec<u32> {
             t.into_data()
@@ -1427,14 +1448,21 @@ mod tests {
 
         // lhs unique: written in place into lhs.
         assert_eq!(bits(Flex::float_max_pair(make(&a), make(&b))), max_ref);
+        assert_eq!(bits(Flex::float_min_pair(make(&a), make(&b))), min_ref);
         // lhs shared, rhs unique: written into rhs with the operands swapped back.
         let (la, lb) = (make(&a), make(&b));
         let _keep = la.clone();
         assert_eq!(bits(Flex::float_max_pair(la, lb)), max_ref);
+        let (la, lb) = (make(&a), make(&b));
+        let _keep = la.clone();
+        assert_eq!(bits(Flex::float_min_pair(la, lb)), min_ref);
         // both shared: a new buffer.
         let (la, lb) = (make(&a), make(&b));
         let (_ka, _kb) = (la.clone(), lb.clone());
         assert_eq!(bits(Flex::float_max_pair(la, lb)), max_ref);
+        let (la, lb) = (make(&a), make(&b));
+        let (_ka, _kb) = (la.clone(), lb.clone());
+        assert_eq!(bits(Flex::float_min_pair(la, lb)), min_ref);
     }
 
     #[test]
@@ -1451,9 +1479,18 @@ mod tests {
             .iter()
             .map(|x| x.to_bits())
             .collect();
+        let min: Vec<u64> = Flex::float_min_pair(make(&a), make(&b))
+            .into_data()
+            .try_to_vec::<f64>()
+            .unwrap()
+            .iter()
+            .map(|x| x.to_bits())
+            .collect();
         for (i, (&x, &y)) in a.iter().zip(&b).enumerate() {
             let want_max = if x < y || y.is_nan() { y } else { x };
+            let want_min = if y < x || y.is_nan() { y } else { x };
             assert_eq!(max[i], want_max.to_bits(), "max {x} {y}");
+            assert_eq!(min[i], want_min.to_bits(), "min {x} {y}");
         }
     }
 

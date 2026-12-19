@@ -233,6 +233,27 @@ fn test_min_pair() {
 }
 
 #[test]
+fn test_min_pair_broadcast() {
+    let a = TestTensor::<2>::from([[1.0], [4.0]]);
+    let b = TestTensor::<2>::from([[2.0, 0.0, 5.0]]);
+    let expected = TensorData::from([[1.0, 0.0, 1.0], [2.0, 0.0, 4.0]]);
+
+    a.min_pair(b)
+        .into_data()
+        .assert_approx_eq::<FloatElem>(&expected, Tolerance::absolute(0.));
+}
+
+#[test]
+#[should_panic(expected = "The provided tensors have incompatible shapes.")]
+fn test_min_pair_incompatible_shapes_should_panic() {
+    let device = Default::default();
+    let a = TestTensor::<2>::from_data([[1.0, 2.0], [3.0, 4.0]], &device);
+    let b = TestTensor::<2>::from_data([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], &device);
+
+    let _ = a.min_pair(b);
+}
+
+#[test]
 fn test_max_abs() {
     let tensor = TestTensor::<2>::from_data([[0., 1., -2.], [-5., 6., 1.]], &Default::default());
 
