@@ -936,6 +936,11 @@ whose tensors are split over `devices` (crate `burn-shard`).
   ([#6279](https://github.com/tracel-ai/burn/pull/6279),
   [@b84330808](https://github.com/b84330808))
 
+- Speed up Flex CPU `max_pair` with a single-pass SIMD kernel for F32 and a single-pass scalar
+  fallback for other float dtypes, preserving NaN propagation and keeping `lhs` on ties.
+  ([#6952](https://github.com/tracel-ai/burn/pull/6952),
+  [@Kostyanikov](https://github.com/Kostyanikov))
+
 #### Quantization
 
 - CubeCL backends preserve row padding when reshaping block-quantized tensors without changing

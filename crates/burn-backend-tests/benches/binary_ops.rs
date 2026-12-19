@@ -114,6 +114,33 @@ macro_rules! bench_backend {
                 }
             }
 
+            // Max pair operations
+            #[divan::bench_group(name = "max_pair")]
+            mod max_pair {
+                use super::*;
+
+                #[divan::bench]
+                fn small(bencher: Bencher) {
+                    let a = make_tensor(SMALL);
+                    let b = make_tensor(SMALL);
+                    bencher.bench_synced(|| a.clone().max_pair(b.clone()));
+                }
+
+                #[divan::bench]
+                fn medium(bencher: Bencher) {
+                    let a = make_tensor(MEDIUM);
+                    let b = make_tensor(MEDIUM);
+                    bencher.bench_synced(|| a.clone().max_pair(b.clone()));
+                }
+
+                #[divan::bench]
+                fn large(bencher: Bencher) {
+                    let a = make_tensor(LARGE);
+                    let b = make_tensor(LARGE);
+                    bencher.bench_synced(|| a.clone().max_pair(b.clone()));
+                }
+            }
+
             // Div operations
             #[divan::bench_group(name = "div")]
             mod div {

@@ -1452,6 +1452,23 @@ impl LaneOp<f32> for Acos {
     }
 }
 
+/// `max_pair(a, b)` for f32 lanes with Burn's semantics: NaN in either input
+/// gives NaN, and on ties (including `+0 == -0`) `a` is kept. One compare, one
+/// NaN test and one blend, so the pass stays memory bound like `add`.
+///
+/// `b` wins where `a < b` or where `b` is NaN. A NaN in `a` fails the compare
+/// and is kept. NaN is detected with the ordered `!(b <= b)`, because vector
+/// equality has backend-specific unordered behavior.
+#[derive(Clone, Copy)]
+pub struct MaxPair;
+
+impl LaneOp2<f32> for MaxPair {
+    #[inline(always)]
+    fn apply<S: Simd>(self, a: Vector<S, f32>, b: Vector<S, f32>) -> Vector<S, f32> {
+        (a.lt(b) | !b.le(b)).select(b, a)
+    }
+}
+
 /// `atan2(y, x)` for f32 lanes, with `y` first: `atan(|y| / |x|)` reflected
 /// to `pi - t` where `x` has its sign bit set, then given the sign of `y`. The
 /// IEEE special cases come out as in libm: both zeros give +-0 or +-pi by the
