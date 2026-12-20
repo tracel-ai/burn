@@ -1480,6 +1480,10 @@ loading those checkpoints by filtering to `linear_inner` and `linear_outer`.
   [#6001](https://github.com/tracel-ai/burn/pull/6001),
   [#6029](https://github.com/tracel-ai/burn/pull/6029))
 
+- On Flex, CTC loss for an input with zero frames is zero for an empty target and positive
+  infinity for a nonempty target.
+  ([#6948](https://github.com/tracel-ai/burn/issues/6948))
+
 #### Dataloader prefetch
 
 A multi-threaded dataloader now queues at most two finished batches per worker ahead of the
