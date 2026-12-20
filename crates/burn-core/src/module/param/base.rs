@@ -64,7 +64,7 @@ pub(crate) struct LazyInitState<T: ParameterValue> {
     /// - Initialized params: `None`
     /// - Uninitialized params: `Some(RwLock<Some(Uninitialized<T>)>)`
     /// - After lazy init triggers: `Some(RwLock<None>)` (inner Option is taken)
-    pub initialization: Option<RwLock<Option<Uninitialized<T>>>>,
+    pub initialization: Option<Box<RwLock<Option<Uninitialized<T>>>>>,
 }
 
 impl<T: ParameterValue> LazyInitState<T> {
@@ -80,7 +80,7 @@ impl<T: ParameterValue> LazyInitState<T> {
     fn uninitialized(uninit: Uninitialized<T>) -> Arc<Self> {
         Arc::new(Self {
             value: SyncOnceCell::new(),
-            initialization: Some(RwLock::new(Some(uninit))),
+            initialization: Some(Box::new(RwLock::new(Some(uninit)))),
         })
     }
 

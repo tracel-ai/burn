@@ -241,7 +241,7 @@ mod portable {
             } else if m == 1 {
                 let (dst, lhs, rhs) = (dst.transposed(), rhs.transposed(), lhs.transposed());
                 matrix_vector([n, k], dst, lhs, rhs, beta);
-            } else if dst.cs == 1 && dst.rs == n.cast_signed() {
+            } else if n > TILE && dst.cs == 1 && dst.rs == n.cast_signed() {
                 packed([m, n, k], dst.ptr, lhs, rhs, beta);
             } else {
                 // Between the elements of `dst` there can be memory of another thread.
