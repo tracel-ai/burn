@@ -1,6 +1,12 @@
 use alloc::vec;
 use alloc::vec::Vec;
-use burn_std::{Shape, Slice};
+use burn_std::{INLINE_DIMS, Shape, Slice, SmallVec};
+
+/// Strides in elements; negative for flipped dimensions. Inline up to the rank [`Shape`] keeps
+/// inline, so building or cloning a layout up to it doesn't allocate. Conv1d and conv2d run as
+/// rank-5 conv3d, so that rank must be at least 5.
+type Strides = SmallVec<[isize; INLINE_DIMS]>;
+const _: () = assert!(INLINE_DIMS >= 5, "conv1d and conv2d run as rank 5");
 
 /// Layout describes how to interpret a linear buffer as an N-dimensional tensor.
 ///
@@ -10,7 +16,7 @@ use burn_std::{Shape, Slice};
 pub struct Layout {
     shape: Shape,
     /// Strides in elements. Negative strides enable zero-copy flip.
-    strides: Vec<isize>,
+    strides: Strides,
     start_offset: usize,
 }
 
@@ -52,10 +58,11 @@ pub(crate) fn slice_base_offset(
 impl Layout {
     /// Create a new contiguous layout (row-major/C-order).
     pub fn contiguous(shape: Shape) -> Self {
-        let strides: Vec<isize> = contiguous_strides_usize(&shape)
-            .into_iter()
-            .map(|s| s as isize)
-            .collect();
+        let ndims = shape.num_dims();
+        let mut strides = Strides::from_elem(1, ndims);
+        (0..ndims.saturating_sub(1)).rev().for_each(|i| {
+            strides[i] = strides[i + 1] * shape[i + 1].cast_signed();
+        });
 
         Self {
             shape,
@@ -69,7 +76,7 @@ impl Layout {
         debug_assert_eq!(shape.num_dims(), strides.len());
         Self {
             shape,
-            strides,
+            strides: Strides::from_vec(strides),
             start_offset,
         }
     }
@@ -146,12 +153,12 @@ impl Layout {
 
     /// Transpose: swap two dimensions (zero-copy, metadata only).
     pub fn transpose(&self, dim1: usize, dim2: usize) -> Self {
-        let mut dims = self.shape.to_vec();
+        let mut shape = self.shape.clone();
         let mut strides = self.strides.clone();
-        dims.swap(dim1, dim2);
+        shape.as_mut_slice().swap(dim1, dim2);
         strides.swap(dim1, dim2);
         Self {
-            shape: Shape::from(dims),
+            shape,
             strides,
             start_offset: self.start_offset,
         }
@@ -167,12 +174,12 @@ impl Layout {
             "permute: axes length must match number of dimensions"
         );
 
-        let new_dims: Vec<usize> = axes.iter().map(|&i| self.shape[i]).collect();
-        let new_strides: Vec<isize> = axes.iter().map(|&i| self.strides[i]).collect();
+        let shape: Shape = axes.iter().map(|&i| self.shape[i]).collect();
+        let strides: Strides = axes.iter().map(|&i| self.strides[i]).collect();
 
         Self {
-            shape: Shape::from(new_dims),
-            strides: new_strides,
+            shape,
+            strides,
             start_offset: self.start_offset,
         }
     }
@@ -222,15 +229,15 @@ impl Layout {
             len,
             self.shape[dim]
         );
-        let mut dims = self.shape.to_vec();
-        dims[dim] = len;
+        let mut shape = self.shape.clone();
+        shape.as_mut_slice()[dim] = len;
 
         let new_offset_isize = self.start_offset as isize + self.strides[dim] * start as isize;
         debug_assert!(new_offset_isize >= 0, "narrow: negative offset");
         let new_offset = new_offset_isize as usize;
 
         Self {
-            shape: Shape::from(dims),
+            shape,
             strides: self.strides.clone(),
             start_offset: new_offset,
         }
@@ -243,7 +250,7 @@ impl Layout {
     /// - `needs_copy = true`: Has negative steps requiring data reordering
     pub fn slice(&self, slices: &[Slice]) -> (Self, bool) {
         let ndims = self.num_dims();
-        let mut new_dims = self.shape.to_vec();
+        let mut new_shape = self.shape.clone();
         let mut new_strides = self.strides.clone();
         let mut new_offset = self.start_offset as isize;
 
@@ -279,7 +286,7 @@ impl Layout {
             } else {
                 0
             };
-            new_dims[dim] = len;
+            new_shape.as_mut_slice()[dim] = len;
             new_strides[dim] = stride * step;
 
             if step > 0 {
@@ -299,7 +306,7 @@ impl Layout {
 
         (
             Self {
-                shape: Shape::from(new_dims),
+                shape: new_shape,
                 strides: new_strides,
                 start_offset: new_offset as usize,
             },
@@ -601,6 +608,35 @@ mod tests {
         assert_eq!(layout.index(&[0, 2]), 2);
         assert_eq!(layout.index(&[1, 0]), 3);
         assert_eq!(layout.index(&[1, 2]), 5);
+    }
+
+    /// Rank 6 is past the inline strides, so the strides live on the heap: the view operations
+    /// must give the same layouts there.
+    #[test]
+    fn test_views_past_inline_rank() {
+        let layout = Layout::contiguous(Shape::from(vec![2, 3, 1, 2, 2, 2]));
+        assert_eq!(layout.strides(), &[24, 8, 8, 4, 2, 1]);
+
+        let transposed = layout.transpose(0, 5);
+        assert_eq!(transposed.shape().to_vec(), vec![2, 3, 1, 2, 2, 2]);
+        assert_eq!(transposed.strides(), &[1, 8, 8, 4, 2, 24]);
+
+        let permuted = layout.permute(&[5, 4, 3, 2, 1, 0]);
+        assert_eq!(permuted.strides(), &[1, 2, 4, 8, 8, 24]);
+
+        let flipped = layout.flip(&[1]);
+        assert_eq!(flipped.strides(), &[24, -8, 8, 4, 2, 1]);
+        assert_eq!(flipped.start_offset(), 16);
+
+        let narrowed = layout.narrow(1, 1, 2);
+        assert_eq!(narrowed.shape().to_vec(), vec![2, 2, 1, 2, 2, 2]);
+        assert_eq!(narrowed.start_offset(), 8);
+
+        let full = Slice::new(0, None, 1);
+        let (sliced, _) = layout.slice(&[full, Slice::new(0, None, -1), full, full, full, full]);
+        assert_eq!(sliced.shape().to_vec(), vec![2, 3, 1, 2, 2, 2]);
+        assert_eq!(sliced.strides(), &[24, -8, 8, 4, 2, 1]);
+        assert_eq!(sliced.start_offset(), 16);
     }
 
     #[test]

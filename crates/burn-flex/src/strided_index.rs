@@ -1,3 +1,4 @@
+use crate::FlexBuf;
 use crate::layout::Layout;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -44,16 +45,16 @@ impl<'a> StridedIter<'a> {
     /// Map each constant-stride run in logical order, advancing the iterator
     /// only between runs. Singleton axes never change the storage index.
     #[inline]
-    pub(crate) fn map_view<E: Copy, R>(
+    pub(crate) fn map_view<E: Copy, R: bytemuck::Pod + Send + Sync>(
         layout: &'a Layout,
         src: &[E],
         op: impl Fn(E) -> R,
-    ) -> Vec<R> {
+    ) -> FlexBuf<R> {
         let mut bases = Self::new(layout);
         if bases.remaining == 0 {
-            return Vec::new();
+            return FlexBuf::with_capacity(0);
         }
-        let mut out = Vec::with_capacity(bases.remaining);
+        let mut out = FlexBuf::with_capacity(bases.remaining);
         let mut len = 1;
         let mut stride = 1isize;
         for d in (0..bases.shape.len()).rev() {

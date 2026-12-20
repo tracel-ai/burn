@@ -1,14 +1,13 @@
 //! Unary tensor operations (exp, log, sqrt, sin, cos, etc.).
 
-use alloc::vec::Vec;
 use burn_backend::DType;
-use burn_std::{BoolDType, Bytes, bf16, f16};
+use burn_std::{BoolDType, bf16, f16};
 #[cfg(not(feature = "std"))]
 #[allow(unused_imports)]
 use num_traits::Float;
 
 use crate::layout::StridedBlocks;
-use crate::{FlexTensor, Layout};
+use crate::{FlexBuf, FlexTensor, Layout};
 
 /// Apply a float predicate element-wise, producing a boolean tensor.
 ///
@@ -29,7 +28,7 @@ where
     let shape = tensor.layout().shape().clone();
     let n = shape.num_elements();
 
-    let result: Vec<u8> = match tensor.dtype() {
+    let result: FlexBuf<u8> = match tensor.dtype() {
         DType::F32 => {
             let s: &[f32] = tensor.storage();
             s[..n].iter().map(|&x| f32_pred(x) as u8).collect()
@@ -98,8 +97,8 @@ where
     // Iterate in storage order (contiguous) and preserve original layout.
     // Only valid when all strides are positive.
     if !has_negative_strides && layout.start_offset() == 0 && src.len() == n {
-        let result: Vec<E> = src.iter().map(|&x| op(x)).collect();
-        let bytes = Bytes::from_elems(result);
+        let result: FlexBuf<E> = src.iter().map(|&x| op(x)).collect::<FlexBuf<_>>();
+        let bytes = FlexBuf::into_bytes(result);
         return FlexTensor::new(bytes, layout, E::dtype());
     }
 
@@ -115,7 +114,7 @@ where
         }
     };
 
-    let bytes = Bytes::from_elems(result);
+    let bytes = FlexBuf::into_bytes(result);
     FlexTensor::new(
         bytes,
         Layout::contiguous(layout.shape().clone()),
@@ -145,7 +144,7 @@ where
     };
     let out = crate::simd::map_to_vec(src, op);
     Ok(FlexTensor::new(
-        Bytes::from_elems(out),
+        FlexBuf::into_bytes(out),
         Layout::contiguous(tensor.layout().shape().clone()),
         E::dtype(),
     ))

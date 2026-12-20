@@ -1,9 +1,8 @@
 //! Slice operations for FlexTensor.
 
 use alloc::vec;
-use alloc::vec::Vec;
 use burn_backend::{DType, Element};
-use burn_std::{Slice, bf16, f16};
+use burn_std::{Slice, SmallVec, bf16, f16};
 
 use crate::FlexTensor;
 
@@ -125,7 +124,7 @@ fn slice_write_impl<E: Element + bytemuck::Pod>(
     let dst_layout = tensor.layout().clone();
     let ndims = dst_layout.num_dims();
 
-    let slice_info: Vec<(usize, usize, isize)> = (0..ndims)
+    let slice_info: SmallVec<[(usize, usize, isize); 5]> = (0..ndims)
         .map(|dim| {
             let dim_size = dst_layout.shape()[dim] as isize;
             let slice = if dim < slices.len() {

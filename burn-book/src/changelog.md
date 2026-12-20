@@ -480,6 +480,18 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
 - Halve peak memory and speed up Flex CPU `zeros` and `repeat_dim` by allocating the output once.
   ([#6384](https://github.com/tracel-ai/burn/pull/6384))
 
+- With the new `buffer-allocator` feature, Flex tensor memory comes from an allocator the
+  application registers once with `burn_flex::set_allocator`, for example an arena in a fixed
+  memory region of a microcontroller. The outputs and kernel scratch of inference and quantized
+  operations come from it, and `from_data` copies global-heap bytes into it, while shared and static
+  bytes (weights in flash) stay zero-copy. An exhausted allocator panics. Backward-only operations
+  and the packing buffers of large matrix multiplications still use the global allocator. Without
+  the feature, or without a registered allocator, nothing changes.
+
+- With the new `microgemm` feature, Flex multiplies matrices with the `microgemm` crate instead of
+  `gemm`. The scratch for one f32 product is at most 24 KiB and comes from the registered allocator,
+  where `gemm` without `std` takes up to 512 KiB from the global one. It is slower on hosts.
+
 #### Fusion
 
 - CubeCL generates `arange` and `arange_step` by index and can fuse them with elementwise
@@ -1389,7 +1401,9 @@ The new multiplication order can change rounding and overflow in low precision.
 `#[derive(Module)]` now supports generic fields, associated types, and recursive modules. Trait
 bounds are inferred from the actual field types, and generics can be shared between module fields
 and skipped configuration or caches. This makes reusable module definitions easier to write.
-([#6059](https://github.com/tracel-ai/burn/pull/6059))
+Modules can also be recursive through each other, such as an enum of layers holding a struct that
+holds a `Vec` of those layers. ([#6059](https://github.com/tracel-ai/burn/pull/6059),
+[#6972](https://github.com/tracel-ai/burn/pull/6972))
 
 Enum variants can also hold named fields, such as `Wide { first: Linear, second: Linear }`. Their
 tensors are saved under `Wide.first` and `Wide.second`, the same paths as a tuple variant wrapping
