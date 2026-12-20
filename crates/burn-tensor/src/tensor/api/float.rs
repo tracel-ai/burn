@@ -604,9 +604,11 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     ///
     /// A boolean scalar.
     ///
-    /// # Remarks
+    /// # Panics
     ///
-    /// # Example
+    /// Panics if the result cannot be read synchronously, as can happen with WebGPU in a browser.
+    ///
+    /// # Examples
     ///
     /// ```rust
     /// use burn_tensor::{Tensor, Shape};
@@ -617,6 +619,21 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     /// let result = tensor1.all_close(tensor2, None, None);
     /// println!("{}", result);
     /// // true
+    /// ```
+    ///
+    /// To read the result asynchronously, reduce the elementwise comparisons with [`all`](Tensor::all)
+    /// and await the single boolean value.
+    ///
+    /// ```rust
+    /// # use burn_tensor::Tensor;
+    /// # burn_std::future::block_on(async {
+    /// # let device = Default::default();
+    /// let a = Tensor::<1>::from_data([2.925f32, -16.0], &device);
+    /// let b = Tensor::<1>::from_data([2.925f32], &device);
+    /// let close = a.is_close(b, None, None).all().into_scalar_async::<bool>().await?;
+    /// assert!(!close);
+    /// # Ok::<(), burn_std::ExecutionError>(())
+    /// # }).unwrap();
     /// ```
     pub fn all_close(self, other: Self, rtol: Option<f64>, atol: Option<f64>) -> bool {
         self.is_close(other, rtol, atol)
