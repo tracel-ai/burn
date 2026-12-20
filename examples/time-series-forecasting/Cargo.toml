@@ -1,0 +1,18 @@
+[package]
+authors = ["Ashhal Kaleem <ashhal-kaleem@users.noreply.github.com>"]
+edition.workspace = true
+license.workspace = true
+name = "time-series-forecasting"
+publish = false
+version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+flex = ["burn/flex"]
+wgpu = ["burn/wgpu"]
+
+[dependencies]
+burn = { workspace = true, features = ["default", "train"] }
