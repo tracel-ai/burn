@@ -1390,7 +1390,8 @@ The new multiplication order can change rounding and overflow in low precision.
 bounds are inferred from the actual field types, and generics can be shared between module fields
 and skipped configuration or caches. This makes reusable module definitions easier to write.
 Modules can also be recursive through each other, such as an enum of layers holding a struct that
-holds a `Vec` of those layers. ([#6059](https://github.com/tracel-ai/burn/pull/6059))
+holds a `Vec` of those layers. ([#6059](https://github.com/tracel-ai/burn/pull/6059),
+[#6972](https://github.com/tracel-ai/burn/pull/6972))
 
 Enum variants can also hold named fields, such as `Wide { first: Linear, second: Linear }`. Their
 tensors are saved under `Wide.first` and `Wide.second`, the same paths as a tuple variant wrapping
