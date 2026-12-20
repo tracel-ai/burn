@@ -15,6 +15,7 @@ use burn_std::{
 
 use super::{
     CollectiveMember, CollectiveOpRegistry, MemberDevice, ShardCustomOps, ShardError, SplitGathers,
+    batch_reader::BatchReader,
     custom_ops::{CustomOpRuleMap, MemberCustomOps},
     graph::MemberGraphs,
     plan::{Execution, OpPlan},
@@ -72,6 +73,26 @@ pub trait DynShardInterpreter: Send {
     /// The whole value of `tensor`, its shards gathered onto the first member and read there.
     fn read(&mut self, tensor: TensorIr) -> DynFut<Result<TensorData, ExecutionError>>;
 
+    /// The whole values of `tensors` in order, their shards gathered onto the first member and
+    /// read together through one backend transaction for non-quantized tensors.
+    ///
+    /// # Assumptions
+    ///
+    /// - Every tensor in `tensors` is live on this interpreter (`ReadOnly` or `ReadWrite`), and
+    ///   any `ReadWrite` entry is the last occurrence of its id in `tensors`.
+    ///
+    /// # Guarantees
+    ///
+    /// - Submits all non-quantized reads in one backend transaction and initiates quantized reads
+    ///   outside the transaction before returning the future, yielding each tensor's
+    ///   [`TensorData`] in input order.
+    /// - When any tensor carries a member failure, submits no reads, releases every `ReadWrite`
+    ///   tensor in `tensors` while keeping `ReadOnly` tensors intact, and yields the first failure.
+    fn read_tensors(
+        &mut self,
+        tensors: Vec<TensorIr>,
+    ) -> DynFut<Result<Vec<TensorData>, ExecutionError>>;
+
     /// Waits for every member's work to finish.
     fn sync(&mut self) -> Result<(), ExecutionError>;
 
@@ -124,6 +145,10 @@ pub struct JoinedTensor {
 
 /// The interpreter of a sharded compute device whose members run `B`: one [`TensorInterpreter`] per member, and
 /// where each tensor's shards sit.
+///
+/// # Assumptions
+///
+/// - `devices` is non-empty.
 pub struct ShardInterpreter<B: IrBackend> {
     interpreters: Vec<TensorInterpreter<B>>,
     devices: Vec<B::Device>,
@@ -281,20 +306,34 @@ impl<B: IrBackend> DynShardInterpreter for ShardInterpreter<B> {
     }
 
     fn read(&mut self, tensor: TensorIr) -> DynFut<Result<TensorData, ExecutionError>> {
-        if let Some(error) = self
-            .interpreters
-            .iter_mut()
-            .find_map(|interpreter| interpreter.take_error(&tensor))
-        {
-            if tensor.status == TensorStatus::ReadWrite {
-                self.drop_tensor(tensor.id);
-            }
+        if let Some(error) = self.first_member_error(&tensor.id) {
+            self.drop_if_consumed(&tensor);
             let error = ExecutionError::from(error);
             return Box::pin(async move { Err(error) });
         }
         let sharding = self.shardings.get(&tensor.id);
         self.sharded_tensor(&tensor, sharding)
             .into_data(sharding, &self.devices[0])
+    }
+
+    fn read_tensors(
+        &mut self,
+        tensors: Vec<TensorIr>,
+    ) -> DynFut<Result<Vec<TensorData>, ExecutionError>> {
+        if let Some(error) = self.first_batch_error(&tensors) {
+            for tensor in tensors {
+                self.drop_if_consumed(&tensor);
+            }
+            let error = ExecutionError::from(error);
+            return Box::pin(async move { Err(error) });
+        }
+        let device = self.devices[0].clone();
+        let mut reader = BatchReader::new(&device);
+        for tensor in tensors {
+            let sharding = self.shardings.get(&tensor.id);
+            reader.push(self.sharded_tensor(&tensor, sharding), sharding);
+        }
+        reader.read()
     }
 
     fn sync(&mut self) -> Result<(), ExecutionError> {
@@ -631,6 +670,35 @@ impl<B: IrBackend> ShardInterpreter<B> {
     fn register_sharded(&mut self, id: TensorId, shards: ShardedTensor<B>) {
         for (interpreter, handle) in self.interpreters.iter_mut().zip(shards.into_handles()) {
             interpreter.register_tensor_to_device(id, handle);
+        }
+    }
+
+    fn first_member_error(&mut self, id: &TensorId) -> Option<TensorError> {
+        self.interpreters.iter_mut().find_map(|interpreter| {
+            let handles = interpreter.handles_mut();
+            handles
+                .has_errors()
+                .then(|| handles.error(id).cloned())
+                .flatten()
+        })
+    }
+
+    fn first_batch_error(&mut self, tensors: &[TensorIr]) -> Option<TensorError> {
+        if !self
+            .interpreters
+            .iter_mut()
+            .any(|interpreter| interpreter.handles_mut().has_errors())
+        {
+            return None;
+        }
+        tensors
+            .iter()
+            .find_map(|tensor| self.first_member_error(&tensor.id))
+    }
+
+    fn drop_if_consumed(&mut self, tensor: &TensorIr) {
+        if tensor.status == TensorStatus::ReadWrite {
+            self.drop_tensor(tensor.id);
         }
     }
 
@@ -1366,5 +1434,96 @@ mod tests {
         let expected = |f: fn(f32) -> f32| values.iter().copied().map(f).collect::<Vec<_>>();
         assert_eq!(read(&mut interpreter, doubled), expected(|x| 2.0 * x));
         assert_eq!(read(&mut interpreter, shifted), expected(|x| x + 1.0));
+    }
+
+    #[test]
+    fn read_tensors_reads_sharded_batch_and_keeps_read_only_tensors() {
+        let mut interpreter =
+            ShardInterpreter::<Flex>::new(vec![FlexDevice, FlexDevice], ShardCustomOps::default())
+                .unwrap();
+        let float_data = TensorData::new((0..24).map(|v| v as f32).collect::<Vec<_>>(), [4, 6]);
+        let (split_float, _) = joined(&mut interpreter, &float_data, Sharding::Split { dim: 0 });
+        let int_data = TensorData::new(vec![3i64, 7, 11], [3]);
+        let replicated_int = interpreter.register_tensor_data(int_data.clone());
+        let kept_ir = TensorIr {
+            id: replicated_int,
+            shape: [3].into(),
+            status: TensorStatus::ReadOnly,
+            dtype: DType::I64,
+        };
+
+        let results = block_on(interpreter.read_tensors(vec![
+            whole(split_float, TensorStatus::ReadWrite),
+            kept_ir.clone(),
+        ]))
+        .unwrap();
+
+        assert_eq!(results.len(), 2);
+        results[0].assert_eq(&float_data, true);
+        results[1].assert_eq(&int_data, true);
+        for member in &interpreter.interpreters {
+            assert_eq!(
+                member.read_failure(&split_float),
+                Some(format!("tensor {split_float:?} was never produced"))
+            );
+        }
+        let reread = block_on(interpreter.read_tensors(vec![kept_ir])).unwrap();
+        reread[0].assert_eq(&int_data, true);
+    }
+
+    #[test]
+    fn read_tensors_returns_first_failure_and_releases_only_consumed_tensors() {
+        let (mut interpreter, failed_ro) = run_unruled_op(SplitGathers::Refused);
+        let before_rw = interpreter.register_tensor_data(TensorData::from([1.0f32]));
+        let kept_ro = interpreter.register_tensor_data(TensorData::from([2.0f32]));
+        let partial_failed_rw = interpreter.register_tensor_data(TensorData::from([3.0f32]));
+        let after_rw = interpreter.register_tensor_data(TensorData::from([4.0f32]));
+        let scalar_ir = |id, status| TensorIr {
+            id,
+            shape: [1].into(),
+            status,
+            dtype: DType::F32,
+        };
+        // Fail only member 1 so member 0 still holds a live handle that must also be dropped.
+        let partial_op = custom_op(
+            "partial",
+            scalar_ir(before_rw, TensorStatus::ReadOnly),
+            partial_failed_rw,
+        );
+        interpreter.interpreters[1].handles_mut().set_output_errors(
+            &partial_op,
+            &TensorError::new(ExecutionError::with_context("member 1 failed")),
+        );
+        let batch = vec![
+            scalar_ir(before_rw, TensorStatus::ReadWrite),
+            scalar_ir(kept_ro, TensorStatus::ReadOnly),
+            scalar_ir(partial_failed_rw, TensorStatus::ReadWrite),
+            whole(failed_ro, TensorStatus::ReadOnly),
+            scalar_ir(after_rw, TensorStatus::ReadWrite),
+        ];
+
+        let error = block_on(interpreter.read_tensors(batch)).unwrap_err();
+
+        assert!(error.to_string().contains("member 1 failed"), "{error}");
+        for id in [before_rw, partial_failed_rw, after_rw] {
+            for member in &interpreter.interpreters {
+                assert_eq!(
+                    member.read_failure(&id),
+                    Some(format!("tensor {id:?} was never produced")),
+                    "consumed tensor {id:?} should have been released on every member"
+                );
+            }
+        }
+        let kept =
+            block_on(interpreter.read_tensors(vec![scalar_ir(kept_ro, TensorStatus::ReadOnly)]))
+                .unwrap();
+        kept[0].assert_eq(&TensorData::from([2.0f32]), true);
+        let second_error =
+            block_on(interpreter.read_tensors(vec![whole(failed_ro, TensorStatus::ReadOnly)]))
+                .unwrap_err();
+        assert!(
+            second_error.to_string().contains("strict gathers"),
+            "{second_error}"
+        );
     }
 }

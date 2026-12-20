@@ -912,6 +912,7 @@ fn concat_read<C: Scalar, N: Size>(
     } else {
         let middle = comptime![tensors.len() / 2];
         let boundary = segments.boundaries[comptime![first + middle - 1]];
+        #[likely_uniform]
         if coordinate < boundary {
             concat_read::<C, N>(
                 inputs,

@@ -8,6 +8,12 @@ Register new test modules in the corresponding `mod.rs` or `tests/common/tensor.
 executables reuse those modules across precisions; backend features select which runtime to test.
 Backend-specific implementation tests also live alongside the backend code.
 
+Attention has its own integration test target in `tests/attention.rs`. Add forward, KV cache and
+gradient cases under `tests/attention/`. The target runs F32 and supported F16 cases in one
+process. Pass the dtype explicitly when creating float tensors, using `float_options::<FloatElem>()`
+on the default device or `(&device, FloatElem::dtype())` on a specific device. Backward tests use
+`autodiff_device()` to run with and without gradient checkpointing.
+
 Run the relevant shared suites using the backend aliases defined in
 [`crates/burn-backend-tests/.cargo/config.toml`](https://github.com/tracel-ai/burn/blob/main/crates/burn-backend-tests/.cargo/config.toml).
 Start from the repository root and change into the crate directory so Cargo discovers its aliases:
@@ -16,6 +22,7 @@ Start from the repository root and change into the crate directory so Cargo disc
 cd crates/burn-backend-tests
 cargo test-flex --test tensor
 cargo test-flex --test autodiff
+cargo test-flex --test attention
 ```
 
 These aliases run in release mode and select the backend features explicitly. Omit `--test` to run
@@ -49,13 +56,16 @@ The standard Linux and Windows jobs run the host-only cases. For a local CUDA de
 cargo test -p burn-cubecl --lib --features cuda tune::
 ```
 
+PRs and pushes to `main` run a subset of the fused Metal tensor and autodiff tests. The full
+fused and unfused Metal suites run nightly.
+
 Linux and Windows standard tests use four shards:
 
 | Shard | Validation |
 | --- | --- |
 | `backends` | Flex backend and extension tests, CPU transfer integration tests, dispatch and router unit tests, and Flex FFT kernels |
 | `crates` | Workspace tests with Flex, backend-free feature checks, and graph capture tests |
-| `crates-features` | Dataset features, vision and training features, and remote FFT tests on Linux |
+| `crates-features` | Dataset features, vision and training features, and remote FFT and boolean transfer tests on Linux |
 | `examples` | Compilation checks for the example packages |
 
 Run a shard from the repository root, for example:
@@ -73,13 +83,50 @@ The previous-Rust Linux job checks workspace and opt-in feature compatibility, t
 no-std target configurations. Stable Rust runs the no-std builds and execution tests separately.
 The macOS and GPU suites keep their existing optimized profiles.
 
+The nightly GPU suites on `main` use `cargo xtask test --ci gpu --backend <backend>`.
+Choose `cuda`, `vulkan`, `wgpu`, or `wgpu-msl` (Metal via WGPU). Each runs the backend, linear algebra, and
+signal suites alongside the `burn-core` and `burn-vision` unit tests in both fusion modes.
+The fused build also runs the `burn-nn`, `burn-optim`, and runtime unit tests (`burn-cuda` for CUDA,
+`burn-wgpu` for the others). Only `wgpu` runs CPU/WGSL boolean transfers.
+By default the fused group runs first, followed by the unfused group. Use `--fusion true` or
+`--fusion false` to run one group. Metal uses these flags to split the nightly across two jobs
+and keeps Cargo's default target selection for integration tests and doctests.
+
+The `ci:test-gpu` label requests the CUDA, Vulkan, and WGPU suites on a PR. For these three
+backends, both nightly and PR runs set
+`CUBECL_AUTOTUNE_RACE=0` to test the first viable ranked candidate without benchmarking alternatives.
+Dispatch the GPU workflow without a PR number to run with normal autotuning.
+
+Keep CubeCL and CubeK features aligned across the two builds so Cargo can reuse their artifacts.
+The fused build includes `burn-cubecl` unit tests. The other includes `burn-cubecl-fusion` unit
+tests, which enable the same CubeCL test runtime while leaving backend fusion off.
+
+CUDA, Vulkan and WGPU correctness jobs share a fresh CubeCL environment across test binaries
+for each run attempt, backend and fusion mode. This applies to both PRs and nightlies.
+With `CUBECL_AUTOTUNE_RACE=0`, xtask runs the ignored `measure_device_peaks` test in
+`device_queries` once before each group. It populates the throughput cache after the test
+harness starts, so CUDA can use LLVM. The suite reuses those measurements and, on CUDA,
+compiled kernels. The gather tuning and execution mode tests bypass the autotune cache.
+
+Metal nightlies share environments too, but keep autotune races enabled and skip upfront
+measurement.
+
+To reproduce a nightly GPU run locally, use a fresh environment prefix.
+
+```sh
+CUBECL_AUTOTUNE_RACE=0 BURN_TEST_ENVIRONMENT=local-$(date +%s) \
+  cargo xtask test --release --ci gpu --backend cuda --keep-going
+CUBECL_AUTOTUNE_RACE=0 BURN_TEST_ENVIRONMENT=local-$(date +%s) \
+  cargo xtask test --release --ci gpu --backend vulkan --keep-going
+```
+
 Coverage is collected by the three Linux test shards on pushes to `main`; PR tests run without
 instrumentation. Each shard must produce a report containing workspace crate sources before it
 can be uploaded. The coverage upload job combines the three reports.
 
 ## Autodiff
 
-Shared backward tests live in
+Shared backward tests for operations other than attention live in
 [`crates/burn-backend-tests/tests/autodiff`](https://github.com/tracel-ai/burn/tree/main/crates/burn-backend-tests/tests/autodiff)
 and are registered through `tests/common/autodiff.rs`. Graph engine unit tests also live in
 `burn-autodiff`. For operations with multiple differentiable inputs, verify every input gradient.
@@ -114,9 +161,9 @@ matching semantics and dtypes, and compare with an appropriate tolerance as desc
 
 ## Precision
 
-Shared suites define `FloatElem` and `IntElem` aliases for each test executable and configure the
-device defaults before creating tensors. They are not associated types of a `TestBackend`. Use the
-aliases in expected data and use `.elem()` when a literal needs conversion.
+The tensor and autodiff suites define `FloatElem` and `IntElem` aliases for each test executable
+and configure the device defaults before creating tensors. Use the aliases in expected data and
+use `.elem()` when a literal needs conversion.
 
 For approximate floating-point comparisons, follow nearby tests:
 

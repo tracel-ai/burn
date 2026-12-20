@@ -238,6 +238,7 @@ Those operations are available for all tensor kinds: `Int`, `Float`, and `Bool`.
 | `tensor.try_into_primitive()`                        | N/A                                                                       |
 | `tensor.into_scalar()`                               | `tensor.item()`                                                           |
 | `tensor.mask_fill(mask, value)`                      | `tensor.masked_fill(mask, value)`                                         |
+| `tensor.mask_scatter(mask, source)`                  | `tensor.masked_scatter(mask, source)`                                     |
 | `tensor.mask_select(mask)`                           | `tensor.masked_select(mask)`                                              |
 | `tensor.mask_where(mask, value_tensor)`              | `torch.where(mask, value_tensor, tensor)`                                 |
 | `tensor.movedim(src, dst)`                           | `tensor.movedim(src, dst)`                                                |
@@ -278,6 +279,11 @@ Those operations are available for all tensor kinds: `Int`, `Float`, and `Bool`.
 | `Tensor::full(shape, fill_value, options)`           | `torch.full(shape, fill_value, device=device, dtype=dtype)`               |
 | `Tensor::ones(shape, options)`                       | `torch.ones(shape, device=device, dtype=dtype)`                           |
 | `Tensor::zeros(shape, options)`                      | `torch.zeros(shape, device=device, dtype=dtype)`                          |
+
+`mask_scatter` writes consecutive values from a 1D source into the true positions of the mask in
+row-major order. Burn requires the mask to have the same shape as the input and exactly one source
+value per true position. Like `mask_select`, it synchronizes with the device and may read the entire
+mask back to the host. Use `mask_scatter_async` when the device cannot be read synchronously.
 
 ### Numeric Operations
 

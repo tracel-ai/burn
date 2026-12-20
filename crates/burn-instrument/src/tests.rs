@@ -44,6 +44,7 @@ impl Mixer {
             read: x as u64 * 6,
             write: x as u64 * 2,
             flops: 4,
+            fp4_flops: 0,
         }
     }
 
@@ -53,6 +54,7 @@ impl Mixer {
             read: *x as u64 * 3,
             write: *x as u64,
             flops: 2,
+            fp4_flops: 0,
         }
     }
 
@@ -66,6 +68,7 @@ impl Mixer {
             read: x * 4,
             write: x * 2,
             flops: 2,
+            fp4_flops: 0,
         }
     }
 
@@ -115,6 +118,7 @@ impl Mixer {
         read: 5,
         write: 1,
         flops: 0,
+        fp4_flops: 0,
     };
 
     /// Consumes the component: a bare-path floor is handed `&self`, so pricing it leaves
@@ -173,6 +177,7 @@ impl Mixer {
             read: rows.len() as u64 * 4,
             write: 0,
             flops: 0,
+            fp4_flops: 0,
         }
     }
 
@@ -294,6 +299,7 @@ fn a_parameter_named_as_the_label_binding_is_still_the_floor() {
                 read: 5,
                 write: 0,
                 flops: 0,
+                fp4_flops: 0,
             },
         );
     });
@@ -321,6 +327,7 @@ fn a_floor_can_be_a_value_named_by_a_path() {
         read: 2,
         write: 2,
         flops: 0,
+        fp4_flops: 0,
     };
     let seen = entered(|| {
         mixer.decline(7);

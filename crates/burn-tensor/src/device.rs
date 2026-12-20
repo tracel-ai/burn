@@ -29,7 +29,7 @@ use burn_dispatch::devices::WgpuBackend;
 use burn_dispatch::{Dispatch, DispatchDevice};
 use burn_std::{BoolDType, FloatDType, IntDType, TensorData};
 
-use crate::{ExecutionMode, ExecutionModeGuard};
+use crate::{ExecutionMode, ExecutionModeGuard, ProfileWindow};
 
 #[cfg(feature = "external")]
 pub use burn_dispatch::backends::external::{ExternalDeviceError, IrBackend};
@@ -677,6 +677,25 @@ impl Device {
         func: impl FnOnce() -> O + Send,
     ) -> Result<(O, ProfileDuration), ExecutionError> {
         Dispatch::profile(self.as_dispatch(), options, func)
+    }
+
+    /// Open a profiling window at the calling stream's current position, to be closed with
+    /// [`ProfileWindow::close`], or `None` from a device that opens no windows (one without a
+    /// device clock, which measures only with [`profile`](Self::profile)).
+    ///
+    /// The split form of [`profile`](Self::profile), for work that cannot run inside its `Send`
+    /// closure, such as the replay of a captured graph held by a value that is not `Send`. The
+    /// window measures the work the calling stream queues between the open and the close;
+    /// work other threads queue on their own streams is neither kept out nor counted apart.
+    /// Windows opened on several devices time each device's share of work queued on all of
+    /// them. The close may come from another thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ExecutionError`] when the device refuses a window, as one does on a stream
+    /// that is recording a graph.
+    pub fn open_profile_window(&self) -> Result<Option<ProfileWindow>, ExecutionError> {
+        ProfileWindow::open(self.clone())
     }
 
     /// Open `mode` on this device until the returned guard closes.

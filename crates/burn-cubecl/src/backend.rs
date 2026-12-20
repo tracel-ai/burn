@@ -2,8 +2,8 @@ use crate::execution::OPEN_MODES;
 use crate::{CubeDevice, tensor::CubeTensor};
 use burn_backend::RandomKey;
 use burn_backend::cubecl::{
-    LinkKey, LinkRoute, ThroughputKey, dtype_to_storage_type, measure_link_throughput,
-    measure_peak_throughput, transfer_route,
+    LinkKey, LinkRoute, dtype_to_storage_type, measure_link_throughput, measure_peak_throughput,
+    transfer_route,
 };
 use burn_backend::{
     Backend, BackendGraph, BackendTypes, DTypeUsage, DTypeUsageSet, DeviceDescription,
@@ -452,9 +452,10 @@ impl Backend for CubeBackend {
     /// moves and every other in the operations or launches it retires.
     fn measure_peaks(device: &Self::Device, keys: &[PeakKey]) -> Vec<Result<Peak, PeakError>> {
         let client = device.client();
+        let features = &client.properties().features;
         keys.iter()
             .map(|key| {
-                let probe = ThroughputKey::from(*key);
+                let probe = key.to_throughput(features)?;
                 let value = measure_peak_throughput(&client, probe)?;
                 let per_second = match key {
                     PeakKey::Memory(_) => value.bytes_per_s(&probe),

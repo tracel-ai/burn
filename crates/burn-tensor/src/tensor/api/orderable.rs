@@ -339,7 +339,7 @@ where
         check!(TensorCheck::quantized_unsupported("One Hot", self.dtype()));
         let classes = one_hot_classes(&self.to_data(), num_classes);
         check!(TensorCheck::one_hot_tensor(&self, num_classes, &classes));
-        check!(TensorCheck::one_hot_tensor_rank::<D, D2>());
+        check!(TensorCheck::one_hot_tensor_rank(D, D2));
         self.one_hot_from_classes(num_classes, 1.0, 0.0, D, &classes)
     }
 
@@ -386,7 +386,7 @@ where
         off_value: f32,
         axis: impl AsIndex,
     ) -> Tensor<D2, K> {
-        check!(TensorCheck::one_hot_tensor_rank::<D, D2>());
+        check!(TensorCheck::one_hot_tensor_rank(D, D2));
         check!(TensorCheck::quantized_unsupported("One Hot", self.dtype()));
         let axis = unwrap_dim_index(axis.try_dim_index(D + 1), "One Hot");
 

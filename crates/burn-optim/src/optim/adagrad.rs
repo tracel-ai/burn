@@ -1,6 +1,6 @@
 use burn_core as burn;
 
-use crate::RecordState;
+use crate::{RecordState, StateMappable};
 
 use burn::config::Config;
 use burn::tensor::Device;
@@ -31,10 +31,14 @@ pub struct AdaGrad {
     weight_decay: Option<WeightDecay>,
 }
 
-/// AdaGrad state.
-#[derive(RecordState, Clone, new)]
-pub struct AdaGradState<const D: usize> {
-    lr_decay: LrDecayState<D>,
+/// AdaGrad state for a parameter of rank `D`.
+pub type AdaGradState<const D: usize> = AdaGradRecord<LrDecayState<D>>;
+
+/// AdaGrad checkpoint containing its learning-rate decay component in the chosen representation.
+#[derive(RecordState, Clone, new, StateMappable)]
+pub struct AdaGradRecord<Component: StateMappable> {
+    /// The learning-rate decay component.
+    pub lr_decay: Component,
 }
 
 impl Optimizer for AdaGrad {
@@ -64,9 +68,8 @@ impl Optimizer for AdaGrad {
         (tensor - grad, Some(state))
     }
 
-    fn to_device<const D: usize>(mut state: Self::State<D>, device: &Device) -> Self::State<D> {
-        state.lr_decay = state.lr_decay.to_device(device);
-        state
+    fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> {
+        super::precision::move_state(state, device)
     }
 }
 
@@ -95,11 +98,22 @@ impl AdaGradConfig {
     }
 }
 
-/// Learning rate decay state (also includes sum state).
-#[derive(RecordState, new, Clone)]
-pub struct LrDecayState<const D: usize> {
-    time: usize,
-    sum: Tensor<D>,
+/// Learning-rate decay with a tensor accumulator for a parameter of rank `D`.
+pub type LrDecayState<const D: usize> = AccumulatorRecord<Tensor<D>>;
+
+/// Learning-rate decay with its sum of squares stored in the chosen representation.
+#[derive(RecordState, new, Clone, StateMappable)]
+pub struct AccumulatorRecord<Sum: StateMappable> {
+    /// Number of updates applied to this parameter.
+    pub time: usize,
+    /// Elementwise sum of squared gradients over these updates.
+    pub sum: Sum,
+}
+
+impl<S: StateMappable> AccumulatorRecord<S> {
+    pub(super) fn map<T: StateMappable>(self, sum: impl FnOnce(S) -> T) -> AccumulatorRecord<T> {
+        AccumulatorRecord::new(self.time, sum(self.sum))
+    }
 }
 
 #[derive(Clone)]
@@ -143,9 +157,8 @@ impl<const D: usize> LrDecayState<D> {
     /// # Returns
     ///
     /// Returns state moved to device.
-    pub fn to_device(mut self, device: &Device) -> Self {
-        self.sum = self.sum.to_device(device);
-        self
+    pub fn to_device(self, device: &Device) -> Self {
+        super::precision::move_state(self, device)
     }
 }
 

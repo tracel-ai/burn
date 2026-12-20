@@ -5,6 +5,7 @@ use cubecl::{
     ir::ElemType,
     tune::{Anchor, LocalTuner, Tunable, TunableSet, local_tuner},
 };
+use cubek::convolution::components::ConvSetupError;
 use cubek::convolution::{
     AcceleratedTileKind, DepthwiseStrategy, DepthwiseTiling, UnitStrategy, UnitTiling,
 };
@@ -12,7 +13,7 @@ use cubek::convolution::{
 use crate::{
     CubeAutotuneKey, CubeTuneId,
     kernel::conv::{
-        ConvAutotuneKey, conv_direct, conv_im2col, conv_im2col_1x1,
+        ConvAutotuneKey, check_pointwise, conv_direct, conv_im2col, conv_im2col_1x1, conv_tile,
         forward::depthwise::conv_depthwise, forward::implicit_gemm::*, unit::conv_unit,
     },
     tensor::CubeTensor,
@@ -118,6 +119,16 @@ pub fn conv_autotune<const N: usize>(
                         conv_depthwise::<N>(input, weight, bias, options, DEPTHWISE_4X2_SCALAR)
                     },
                 )
+                .group(&raced, |_| RACED_PRIORITY),
+            )
+            // A pointwise convolution skips the tile path's first try to race it here against
+            // the matmul below, and this candidate declines every other shape. The tile path's
+            // own tuner can decline an input of a key this candidate won, so it falls back to
+            // the matmul rather than fail as the winner.
+            .with(
+                Tunable::new("conv_tile", |(input, weight, bias, options)| {
+                    conv_tile_pointwise::<N>(input, weight, bias, options)
+                })
                 .group(&raced, |_| RACED_PRIORITY),
             )
             .with(
@@ -238,6 +249,18 @@ pub fn conv_autotune<const N: usize>(
     });
 
     TUNER.execute(&tune_id, &client, tunables, (input, weight, bias, options))
+}
+
+/// A pointwise convolution on the tile path, or as one matmul where the tile path declines it.
+fn conv_tile_pointwise<const N: usize>(
+    input: CubeTensor,
+    weight: CubeTensor,
+    bias: Option<CubeTensor>,
+    options: ConvOptions<N>,
+) -> Result<CubeTensor, ConvSetupError> {
+    check_pointwise(&weight.meta.shape()[1..N + 1], &options)?;
+    conv_tile::<N>(&input, &weight, bias.as_ref(), &options)
+        .or_else(|_| conv_im2col_1x1::<N>(input, weight, bias, options))
 }
 
 pub fn create_conv_input<const N: usize>(

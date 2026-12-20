@@ -1069,11 +1069,7 @@ fn reduce_dim_f32(tensor: &FlexTensor, dim: usize, op: ReduceOp) -> FlexTensor {
     };
 
     let bytes = FlexBuf::into_bytes(result);
-    FlexTensor::new(
-        bytes,
-        Layout::contiguous(Shape::from(out_shape)),
-        DType::F32,
-    )
+    FlexTensor::new(bytes, Layout::contiguous(out_shape), DType::F32)
 }
 
 /// Reduce middle dimension (e.g., [B, M, K] reducing dim=1) with cache-friendly iteration.

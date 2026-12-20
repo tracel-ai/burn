@@ -1,5 +1,5 @@
 use crate::bridge::{BasicOps, Ordered};
-use crate::ops::{AttentionModuleOptions, CausalAlignment};
+use crate::ops::{AttentionModuleOptions, CausalAlignment, Interpolate3dOptions, InterpolateMode};
 use crate::{Bool, DType, Device, Int, Shape, Slice, Tensor};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -48,6 +48,93 @@ fn dequantized_dtype<const D: usize, K: BasicOps>(tensor: &Tensor<D, K>) -> DTyp
 }
 
 impl TensorCheck {
+    pub(crate) fn interpolate3d(input_size: [usize; 3], options: &Interpolate3dOptions) -> Self {
+        let mut check = match options.mode {
+            InterpolateMode::Nearest
+            | InterpolateMode::NearestExact
+            | InterpolateMode::Bilinear { .. } => Self::Ok,
+            InterpolateMode::Bicubic { .. } | InterpolateMode::Lanczos3 { .. } => Self::Ok
+                .register(
+                    "interpolate3d",
+                    TensorError::new(format!(
+                        "Unsupported 3D interpolation mode {:?}.",
+                        options.mode
+                    ))
+                    .details("Expected Nearest, NearestExact or Bilinear."),
+                ),
+        };
+        if input_size.contains(&0) {
+            check = check.register(
+                "interpolate3d",
+                TensorError::new("Input spatial dimensions must be positive.")
+                    .details(format!("Input size: {input_size:?}.")),
+            );
+        }
+        match (options.output_size, options.scale_factor) {
+            (Some(size), None) => {
+                if size.contains(&0) {
+                    check = check.register(
+                        "interpolate3d",
+                        TensorError::new("Output spatial dimensions must be positive.")
+                            .details(format!("Output size: {size:?}.")),
+                    );
+                }
+            }
+            (None, Some(scale)) => {
+                // Unlike usize::MAX, the exclusive bound is exact in f64 on both 32- and 64-bit targets.
+                const USIZE_LIMIT: f64 = (1u128 << usize::BITS) as f64;
+                for i in 0..3 {
+                    let size = input_size[i] as f64 * f64::from(scale[i]);
+                    if !scale[i].is_finite() || scale[i] <= 0.0 {
+                        check = check.register(
+                            "interpolate3d",
+                            TensorError::new("Scale factors must be finite and strictly positive.")
+                                .details(format!(
+                                    "Scale factor at spatial dimension {i}: {}.",
+                                    scale[i]
+                                )),
+                        );
+                    } else if !(1.0..USIZE_LIMIT).contains(&size) {
+                        check = check.register(
+                            "interpolate3d",
+                            TensorError::new(
+                                "Scaled spatial dimensions must be positive and fit in usize.",
+                            )
+                            .details(format!(
+                                "Input size: {input_size:?}, scale factors: {scale:?}."
+                            )),
+                        );
+                    }
+                }
+            }
+            _ => {
+                check = check.register(
+                    "interpolate3d",
+                    TensorError::new("Exactly one of output_size or scale_factor must be set."),
+                );
+            }
+        }
+        check
+    }
+
+    pub(crate) fn interpolate3d_shapes(input: [usize; 5], output: [usize; 5]) -> Self {
+        let intermediate = [input[0], input[1], input[2], output[3], output[4]];
+        for shape in [intermediate, output] {
+            if shape
+                .into_iter()
+                .try_fold(1usize, usize::checked_mul)
+                .is_none()
+            {
+                return Self::Ok.register(
+                    "interpolate3d",
+                    TensorError::new("Intermediate and output element counts must fit in usize.")
+                        .details(format!("Input shape: {input:?}, output shape: {output:?}.")),
+                );
+            }
+        }
+        Self::Ok
+    }
+
     /// Checks device and shape compatibility for element wise binary operations.
     pub(crate) fn binary_ops_ew<const D: usize, K: BasicOps>(
         ops: &str,
@@ -56,10 +143,10 @@ impl TensorCheck {
     ) -> Self {
         Self::Ok
             .binary_ops_device(ops, &lhs.device(), &rhs.device())
-            .binary_ops_ew_shape::<D>(ops, &lhs.shape(), &rhs.shape())
+            .binary_ops_ew_shape(ops, &lhs.shape(), &rhs.shape())
     }
 
-    pub(crate) fn into_scalar<const D: usize>(shape: &Shape) -> Self {
+    pub(crate) fn into_scalar(shape: &Shape) -> Self {
         let mut check = Self::Ok;
 
         if shape.num_elements() != 1 {
@@ -76,34 +163,32 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn creation_ops<const D: usize>(ops: &str, dims: &[usize]) -> Self {
+    pub(crate) fn creation_ops(expected_rank: Option<usize>, ops: &str, dims: &[usize]) -> Self {
+        let rank = expected_rank.unwrap_or(dims.len());
         let mut check = Self::Ok;
 
-        if D == 0 {
+        if rank == 0 {
             check = check.register(
                 ops,
-                TensorError::new("Tried to create a 0-dim tensor, which is invalid.")
-                    .details(format!("Tensor rank: '{D}', given dimensions: '{dims:?}'.")),
+                TensorError::new("Tried to create a 0-dim tensor, which is invalid.").details(
+                    format!("Tensor rank: '{rank}', given dimensions: '{dims:?}'."),
+                ),
             );
         }
 
-        if dims.len() != D {
+        if dims.len() != rank {
             check = check.register(
                 ops,
-                TensorError::new("Given dimensions differ from the tensor rank.")
-                    .details(format!("Tensor rank: '{D}', given dimensions: '{dims:?}'.")),
+                TensorError::new("Given dimensions differ from the tensor rank.").details(format!(
+                    "Tensor rank: '{rank}', given dimensions: '{dims:?}'."
+                )),
             );
         }
 
         check
     }
 
-    pub(crate) fn narrow<const D: usize, K: BasicOps>(
-        tensor: &Tensor<D, K>,
-        dim: usize,
-        start: usize,
-        length: usize,
-    ) -> Self {
+    pub(crate) fn narrow(shape: &[usize], dim: usize, start: usize, length: usize) -> Self {
         let mut check = Self::Ok;
 
         if length == 0 {
@@ -115,24 +200,24 @@ impl TensorCheck {
             );
         }
 
-        if start >= tensor.shape()[dim] {
+        if start >= shape[dim] {
             check = check.register(
                 "Narrow",
                 TensorError::new(format!(
                     "Can't narrow at dimension {dim}, start exceeds the size of the tensor along \
                      this dimension (Size={})",
-                    tensor.shape()[dim]
+                    shape[dim]
                 )),
             );
         }
 
-        if start + length > tensor.shape()[dim] {
+        if length > shape[dim].saturating_sub(start) {
             check = check.register(
                 "Narrow",
                 TensorError::new(format!(
                     "Can't narrow at dimension {dim}, start + length exceeds the size of the tensor \
                      along this dimension (Size={})",
-                    tensor.shape()[dim]
+                    shape[dim]
                 )),
             );
         }
@@ -140,15 +225,15 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn movedim_args_vec<const D: usize>(dims: &Vec<usize>) -> Self {
+    pub(crate) fn movedim_args_vec(rank: usize, dims: &[usize]) -> Self {
         let mut check = Self::Ok;
 
         // Check out of bounds
-        if dims.iter().any(|&x| x >= D) {
+        if dims.iter().any(|&x| x >= rank) {
             check = check.register(
                 "Movedim",
                 TensorError::new("The given dimensions are out of bounds.").details(format!(
-                    "Current tensor has {D} dimensions, but the given dimensions are {dims:?}.",
+                    "Current tensor has {rank} dimensions, but the given dimensions are {dims:?}.",
                 )),
             );
         }
@@ -172,10 +257,7 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn movedim_args_length(
-        source_dims: &Vec<usize>,
-        destination_dims: &Vec<usize>,
-    ) -> Self {
+    pub(crate) fn movedim_args_length(source_dims: &[usize], destination_dims: &[usize]) -> Self {
         let mut check = Self::Ok;
 
         if source_dims.len() != destination_dims.len() {
@@ -193,60 +275,48 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn flatten<const D1: usize, const D2: usize>(
+    pub(crate) fn flatten(
+        input_rank: usize,
+        output_rank: usize,
         start_dim: usize,
         end_dim: usize,
     ) -> Self {
-        let mut check = Self::Ok;
-
         if start_dim > end_dim {
-            check = check.register(
+            return Self::Ok.register(
                 "Flatten",
                 TensorError::new(format!(
                     "The start dim ({start_dim}) must be smaller than or equal to the end dim ({end_dim})"
                 )),
             );
         }
-
-        if D2 > D1 {
-            check = check.register(
+        if end_dim >= input_rank {
+            return Self::Ok.register(
                 "Flatten",
                 TensorError::new(format!(
-                    "Result dim ({D2}) must be smaller than or equal to ({D1})"
+                    "The end dim ({end_dim}) must be smaller than the tensor dim ({input_rank})"
                 )),
             );
         }
-
-        if D1 < end_dim + 1 {
-            check = check.register(
+        let expected = input_rank - (end_dim - start_dim);
+        if output_rank != expected {
+            return Self::Ok.register(
                 "Flatten",
                 TensorError::new(format!(
-                    "The end dim ({end_dim}) must be smaller than the tensor dim ({D1})"
+                    "Flattening axes {start_dim}..={end_dim} of a rank-{input_rank} tensor requires output rank {expected}, got {output_rank}."
                 )),
             );
         }
-
-        if (D2 as i32) < (D1 as i32 - (end_dim as i32 - start_dim as i32)) {
-            check = check.register(
-                "Flatten",
-                TensorError::new(format!(
-                    "The destination dimension ({D2}) must be large enough to accommodate the \
-                     flattening operation."
-                )),
-            );
-        }
-
-        check
+        Self::Ok
     }
 
-    pub(crate) fn tri<const D: usize>() -> Self {
+    pub(crate) fn tri(rank: usize) -> Self {
         let mut check = Self::Ok;
 
-        if D < 2 {
+        if rank < 2 {
             check = check.register(
                 "Tri",
                 TensorError::new(format!(
-                    "The input tensor must have at least 2 dimensions, got {D}"
+                    "The input tensor must have at least 2 dimensions, got {rank}"
                 )),
             );
         }
@@ -286,7 +356,7 @@ impl TensorCheck {
                     .details(format!("Current shape: {source}, target dimensions: {args:?}. Specify all dimensions explicitly.")),
             );
         }
-        if !source.num_elements().is_multiple_of(known_size) {
+        if !reshape_size(source).is_multiple_of(known_size) {
             return Self::Ok.register(
                 "Reshape",
                 TensorError::new("Cannot infer a valid target shape.").details(format!(
@@ -311,10 +381,19 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn reshape<const D2: usize>(source: &Shape, target: &Shape) -> Self {
+    /// A runtime target must have positive rank. Explicit static targets retain their
+    /// existing rank contract, including scalar results.
+    pub(crate) fn reshape(expected_rank: Option<usize>, source: &Shape, target: &Shape) -> Self {
         let mut check = Self::Ok;
+        if expected_rank.is_none() && target.is_empty() {
+            check = check.register(
+                "Reshape",
+                TensorError::new("Cannot reshape to a 0-dim tensor.")
+                    .details(format!("Current shape: {source}, target shape: {target}.")),
+            );
+        }
 
-        if source.num_elements() != target.num_elements() {
+        if reshape_size(source) != reshape_size(target) {
             check = check.register(
                 "Reshape",
                 TensorError::new(format!(
@@ -323,11 +402,13 @@ impl TensorCheck {
             );
         }
 
-        if target.num_dims() != D2 {
+        if let Some(rank) = expected_rank
+            && target.num_dims() != rank
+        {
             check = check.register(
                 "Reshape",
                 TensorError::new(format!(
-                    "The given shape doesn't have the same number of dimensions as the target tensor. Target shape: {target}, expected rank: {D2}."
+                    "The given shape doesn't have the same number of dimensions as the target tensor. Target shape: {target}, expected rank: {rank}."
                 )),
             );
         }
@@ -335,24 +416,21 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn squeeze<const D2: usize>(dim: usize, tensor_dims: &[usize]) -> Self {
+    pub(crate) fn squeeze(dim: usize, tensor_dims: &[usize]) -> Self {
         let mut check = Self::Ok;
-        // This should actually be to check that the dimension to squeeze
-        // has a size of 1
+        if dim >= tensor_dims.len() {
+            return check.register(
+                "Squeeze",
+                TensorError::new(format!(
+                    "Dimension index {dim} is out of bounds for tensor dimensions {tensor_dims:?}."
+                )),
+            );
+        }
         if tensor_dims[dim] != 1 {
             check = check.register(
                 "Squeeze",
                 TensorError::new(format!(
-                    "Can't squeeze dimension {dim} because its size is not 1",
-                )),
-            );
-        }
-
-        if dim >= tensor_dims.len() {
-            check = check.register(
-                "Squeeze",
-                TensorError::new(format!(
-                    "Dimension index {dim} is out of bounds for tensor dimensions {tensor_dims:?}.",
+                    "Can't squeeze dimension {dim} because its size is not 1 (shape {tensor_dims:?})"
                 )),
             );
         }
@@ -360,10 +438,7 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn squeeze_dims_input<const D2: usize>(
-        dim_indices: &[usize],
-        current_dims: &[usize],
-    ) -> Self {
+    pub(crate) fn squeeze_dims_input(dim_indices: &[usize], current_dims: &[usize]) -> Self {
         let mut check = Self::Ok;
         if dim_indices.len() >= current_dims.len() {
             check = check.register(
@@ -379,7 +454,7 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn squeeze_dims_len<const D2: usize>(new_dims_len: usize) -> Self {
+    pub(crate) fn squeeze_dims_len(expected_rank: Option<usize>, new_dims_len: usize) -> Self {
         let mut check = Self::Ok;
         if new_dims_len == 0 {
             // 0-dim tensor not supported
@@ -391,11 +466,13 @@ impl TensorCheck {
             );
         }
 
-        if new_dims_len != D2 {
+        if let Some(expected) = expected_rank
+            && new_dims_len != expected
+        {
             check = check.register(
                 "Squeeze",
                 TensorError::new(format!(
-                    "Resulting dimensions {new_dims_len} do not match the required D2 size {D2}.",
+                    "Resulting dimensions {new_dims_len} do not match the required D2 size {expected}.",
                 )),
             );
         }
@@ -403,13 +480,13 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn unsqueeze<const D1: usize, const D2: usize>() -> Self {
+    pub(crate) fn unsqueeze(input_rank: usize, output_rank: usize) -> Self {
         let mut check = Self::Ok;
-        if D2 < D1 {
+        if output_rank < input_rank {
             check = check.register(
                 "Unsqueeze",
                 TensorError::new(format!(
-                    "Can't unsqueeze smaller tensor, got dim {D2}, expected > {D1}",
+                    "Can't unsqueeze smaller tensor, got dim {output_rank}, expected >= {input_rank}",
                 )),
             );
         }
@@ -417,31 +494,31 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn unsqueeze_dim<const D1: usize, const D2: usize>(dim: usize) -> Self {
+    pub(crate) fn unsqueeze_dim(input_rank: usize, output_rank: usize, dim: usize) -> Self {
         let mut check = Self::Ok;
-        if D2 <= D1 {
+        if output_rank <= input_rank {
             check = check.register(
                 "Unsqueeze",
                 TensorError::new(format!(
-                    "The unsqueezed rank must be greater than the input rank (D={D1}; D2={D2})",
+                    "The unsqueezed rank must be greater than the input rank (D={input_rank}; D2={output_rank})",
                 )),
             );
         }
 
-        if dim > D1 {
+        if dim > input_rank {
             check = check.register(
                 "Unsqueeze",
                 TensorError::new(format!(
-                    "Can't unsqueeze at dimension {dim}, exceeds tensor dimensions (D={D1})",
+                    "Can't unsqueeze at dimension {dim}, exceeds tensor dimensions (D={input_rank})",
                 )),
             );
         }
 
-        if dim >= D2 {
+        if dim >= output_rank {
             check = check.register(
                 "Unsqueeze",
                 TensorError::new(format!(
-                    "Can't unsqueeze at dimension {dim}, exceeds output tensor dimensions (D2={D2})",
+                    "Can't unsqueeze at dimension {dim}, exceeds output tensor dimensions (D2={output_rank})",
                 )),
             );
         }
@@ -449,9 +526,9 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn unsqueeze_dims<const D: usize>(dim: isize) -> Self {
+    pub(crate) fn unsqueeze_dims(rank: usize, dim: isize) -> Self {
         let mut check = Self::Ok;
-        let output_rank = D as isize;
+        let output_rank = rank as isize;
         //contains is right exclusive, so this is to spec
         if !(-output_rank..output_rank).contains(&dim) {
             check = check.register(
@@ -503,72 +580,56 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn one_hot_tensor_rank<const D: usize, const D2: usize>() -> Self {
+    pub(crate) fn one_hot_tensor_rank(input_rank: usize, output_rank: usize) -> Self {
         let mut check = Self::Ok;
-        if D + 1 != D2 {
+        if input_rank + 1 != output_rank {
             check = check.register(
                 "One Hot",
                 TensorError::new(
                     "The one-hot tensor rank must correspond to the rank of the tensor + 1",
                 )
-                .details(format!("Expected D2={}, got {D2}", D + 1)),
+                .details(format!("Expected D2={}, got {output_rank}", input_rank + 1)),
             );
         }
         check
     }
 
-    pub(crate) fn permute<const D: usize>(axes: [usize; D]) -> Self {
-        let check = Self::Ok;
-
-        // Check if the axes are within the tensor dimensions
-        if let Some(axis) = axes.iter().find(|&x| *x >= D) {
-            return check.register(
+    pub(crate) fn permute(rank: usize, axes: &[usize]) -> Self {
+        if axes.len() != rank {
+            return Self::Ok.register(
                 "Permute",
-                TensorError::new("The axes must be smaller than the tensor dimension.")
-                    .details(format!("The '{axis}' axis is greater than {D} dimensions.")),
+                TensorError::new("The permutation must contain one axis per dimension.")
+                    .details(format!("Tensor rank {rank}, axes {axes:?}.")),
             );
         }
-
-        // Check if the axes are unique
-        let mut seen = [false; D];
-        axes.iter().for_each(|&x| seen[x] = true);
-        if seen.iter().any(|&x| !x) {
-            return check.register(
-                "Permute",
-                TensorError::new("The axes must be unique.")
-                    .details(format!("The axes '{axes:?}' are not unique.")),
-            );
-        }
-
-        check
+        Self::unique_axes("Permute", rank, axes)
     }
 
     pub(crate) fn flip(rank: usize, axes: &[usize]) -> Self {
-        let check = Self::Ok;
+        Self::unique_axes("Flip", rank, axes)
+    }
 
-        // Check if the axes are within the tensor dimensions
-        if let Some(axis) = axes.iter().find(|&x| *x >= rank) {
-            return check.register(
-                "flip",
-                TensorError::new("The axes must be smaller than the tensor dimension.").details(
-                    format!("The '{axis}' axis is greater than {rank} dimensions."),
-                ),
-            );
+    fn unique_axes(ops: &str, rank: usize, axes: &[usize]) -> Self {
+        let mut seen = burn_std::shape::SmallVec::<[bool; 8]>::new();
+        seen.resize(rank, false);
+        for &axis in axes {
+            if axis >= rank {
+                return Self::Ok.register(
+                    ops,
+                    TensorError::new("The axes must be smaller than the tensor dimension.")
+                        .details(format!("Axis {axis} is out of bounds for rank {rank}.")),
+                );
+            }
+            if seen[axis] {
+                return Self::Ok.register(
+                    ops,
+                    TensorError::new("The axes must be unique.")
+                        .details(format!("The axes '{axes:?}' are not unique.")),
+                );
+            }
+            seen[axis] = true;
         }
-
-        // Check if the axes are unique
-        let mut dedup = axes.to_vec();
-        dedup.sort_unstable();
-        dedup.dedup();
-        if dedup.len() != axes.len() {
-            return check.register(
-                "flip",
-                TensorError::new("The axes must be unique.")
-                    .details(format!("The axes '{axes:?}' are not unique.")),
-            );
-        }
-
-        check
+        Self::Ok
     }
 
     pub(crate) fn matmul<const D: usize, K>(lhs: &Tensor<D, K>, rhs: &Tensor<D, K>) -> Self
@@ -579,20 +640,23 @@ impl TensorCheck {
 
         check = check.binary_ops_device("Matmul", &lhs.device(), &rhs.device());
 
-        if D < 2 {
+        let shape_lhs = lhs.shape();
+        let shape_rhs = rhs.shape();
+        let rank = shape_lhs.rank();
+        if rank != shape_rhs.rank() {
+            return check.rank_mismatch("Matmul", &shape_lhs, &shape_rhs);
+        }
+        if rank < 2 {
             return check.register(
                 "Matmul",
                 TensorError::new(format!(
-                    "Matmul requires tensors with at least 2 dimensions, but got {D} dimension(s)."
+                    "Matmul requires tensors with at least 2 dimensions, but got {rank} dimension(s)."
                 )),
             );
         }
 
-        let shape_lhs = lhs.shape();
-        let shape_rhs = rhs.shape();
-
-        let dim_lhs = shape_lhs[D - 1];
-        let dim_rhs = shape_rhs[D - 2];
+        let dim_lhs = shape_lhs[rank - 1];
+        let dim_rhs = shape_rhs[rank - 2];
 
         if dim_lhs != dim_rhs {
             check = check.register(
@@ -611,7 +675,7 @@ impl TensorCheck {
         // Check batch dimension broadcast compatibility. The last two dimensions
         // are the matrix dimensions (validated above), the remaining leading
         // dimensions are the batch dimensions and must be broadcast-compatible.
-        for i in 0..D - 2 {
+        for i in 0..rank - 2 {
             let l = shape_lhs[i];
             let r = shape_rhs[i];
             if l != r && l != 1 && r != 1 {
@@ -646,6 +710,9 @@ impl TensorCheck {
         let shape_lhs = lhs.shape();
         let shape_rhs = rhs.shape();
 
+        if shape_lhs.rank() != shape_rhs.rank() {
+            return check.rank_mismatch("Cross", &shape_lhs, &shape_rhs);
+        }
         let dim_size_lhs = shape_lhs[dim];
         let dim_size_rhs = shape_rhs[dim];
 
@@ -659,7 +726,7 @@ impl TensorCheck {
         }
 
         // Check broadcastability of other dimensions
-        for i in 0..D {
+        for i in 0..shape_lhs.rank() {
             if i != dim {
                 let l = shape_lhs[i];
                 let r = shape_rhs[i];
@@ -677,32 +744,31 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn stack<const D1: usize, K: BasicOps, const D2: usize>(
-        tensors: &[Tensor<D1, K>],
+    pub(crate) fn stack<const D: usize, K: BasicOps>(
+        tensors: &[Tensor<D, K>],
         dim: usize,
+        output_rank: usize,
     ) -> Self {
         let mut check = Self::Ok;
 
-        if D1 == D2 {
+        let Some((first, rest)) = tensors.split_first() else {
+            return check.register(
+                "Stack",
+                TensorError::new("Can't stack an empty list of tensors."),
+            );
+        };
+        let shape_reference = first.shape();
+        if shape_reference.rank() == output_rank {
             check = check.register(
                 "Stack",
                 TensorError::new(format!(
-                    "Can't stack tensors on existing dimension {dim}, the input and output ranks are the same (D={D1}; D2={D2}).\
+                    "Can't stack tensors on existing dimension {dim}, the input and output ranks are the same (D={output_rank}; D2={output_rank}).\
                     If you want to concatenate the tensors along the specified dimension ({dim}), use `Tensor::cat` instead.",
                 )),
             );
         }
 
-        if tensors.is_empty() {
-            return check.register(
-                "Stack",
-                TensorError::new("Can't stack an empty list of tensors."),
-            );
-        }
-
-        let shape_reference = tensors.first().unwrap().shape();
-
-        for tensor in tensors {
+        for tensor in rest {
             let shape = tensor.shape();
 
             if shape_reference != shape {
@@ -722,22 +788,20 @@ impl TensorCheck {
     pub(crate) fn cat<const D: usize, K: BasicOps>(tensors: &[Tensor<D, K>], dim: usize) -> Self {
         let check = Self::Ok;
 
-        if tensors.is_empty() {
+        let Some((first, rest)) = tensors.split_first() else {
             return check.register(
                 "Cat",
                 TensorError::new("Can't concatenate an empty list of tensors."),
             );
-        }
+        };
 
-        let mut shape_reference = tensors.first().unwrap().shape();
-        shape_reference[dim] = 1; // We want to check every dims except the one where the
-        // concatenation happens.
-
-        for tensor in tensors {
-            let mut shape = tensor.shape();
-            shape[dim] = 1; // Ignore the concatenate dim.
-
-            if shape_reference != shape {
+        let reference = first.shape();
+        for tensor in rest {
+            let shape = tensor.shape();
+            if shape.rank() != reference.rank() {
+                return check.rank_mismatch("Cat", &reference, &shape);
+            }
+            if (0..reference.rank()).any(|i| i != dim && reference[i] != shape[i]) {
                 return check.register(
                     "Cat",
                     TensorError::new(
@@ -837,27 +901,22 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn slice<const R: usize>(shape: &Shape, slices: &[Slice]) -> Self {
-        let mut check = Self::Ok;
-        let n_dims_tensor = R;
-        let n_dims_slices = slices.len();
-
-        if n_dims_tensor < n_dims_slices {
-            check = check.register(
-                "Slice",
+    fn slice_rank(ops: &str, shape: &Shape, slices: &[Slice]) -> Self {
+        if slices.len() > shape.rank() {
+            return Self::Ok.register(
+                ops,
                 TensorError::new(
-                    "The provided slices array has a higher number of dimensions than the current \
-                     tensor.",
+                    "The provided slices array has a higher number of dimensions than the current tensor.",
                 )
-                .details(format!(
-                    "The slices array must be smaller or equal to the tensor number of \
-                     dimensions. Tensor number of dimensions: {n_dims_tensor}, slices array \
-                     length {n_dims_slices}."
-                )),
+                .details(format!("Tensor shape {shape:?}, slices array length {}.", slices.len())),
             );
         }
+        Self::Ok
+    }
 
-        for (i, slice) in slices.iter().enumerate().take(R) {
+    pub(crate) fn slice(shape: &Shape, slices: &[Slice]) -> Self {
+        let mut check = Self::slice_rank("Slice", shape, slices);
+        for (i, slice) in slices.iter().enumerate().take(shape.rank()) {
             let d_tensor = shape[i];
 
             // Check the raw end value before conversion
@@ -896,29 +955,17 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn slice_assign<const R: usize>(
+    pub(crate) fn slice_assign(
         shape: &Shape,
         shape_value: &Shape,
         slices: &[crate::Slice],
     ) -> Self {
-        let mut check = Self::Ok;
-        let n_dims_slices = slices.len();
-
-        if R < n_dims_slices {
-            check = check.register(
-                "Slice Assign",
-                TensorError::new(
-                    "The provided slices array has a higher number of dimensions than the current \
-                     tensor.",
-                )
-                .details(format!(
-                    "The slices array must be smaller or equal to the tensor number of \
-                     dimensions. Tensor number of dimensions: {R}, slices array length {n_dims_slices}."
-                )),
-            );
+        let mut check = Self::slice_rank("Slice Assign", shape, slices);
+        if shape.rank() != shape_value.rank() {
+            return check.rank_mismatch("Slice Assign", shape, shape_value);
         }
 
-        for (i, slice) in slices.iter().enumerate().take(usize::min(R, n_dims_slices)) {
+        for (i, slice) in slices.iter().enumerate().take(shape.rank()) {
             let d_tensor = shape[i];
             let d_tensor_value = shape_value[i];
             let range = slice.to_range(d_tensor);
@@ -971,11 +1018,11 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn gather<const D: usize>(dim: usize, shape: &Shape, shape_indices: &Shape) -> Self {
-        Self::check_gather_scatter_indices::<D>(Self::Ok, "Gather", dim, shape, shape_indices)
+    pub(crate) fn gather(dim: usize, shape: &Shape, shape_indices: &Shape) -> Self {
+        Self::check_gather_scatter_indices(Self::Ok, "Gather", dim, shape, shape_indices)
     }
 
-    pub(crate) fn scatter<const D: usize>(
+    pub(crate) fn scatter(
         dim: usize,
         shape: &Shape,
         shape_indices: &Shape,
@@ -983,7 +1030,7 @@ impl TensorCheck {
     ) -> Self {
         let ops = "Scatter";
         let mut check =
-            Self::check_gather_scatter_indices::<D>(Self::Ok, ops, dim, shape, shape_indices);
+            Self::check_gather_scatter_indices(Self::Ok, ops, dim, shape, shape_indices);
 
         if shape_indices != shape_value {
             check = check.register(
@@ -1002,126 +1049,101 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn scatter_nd<const D: usize, const M: usize, const DV: usize>(
-        data_shape: &Shape,
-        indices_shape: &Shape,
-        values_shape: &Shape,
-    ) -> Self {
+    // Both operations index K leading data axes and keep all index batch axes.
+    fn nd_index_depth(ops: &str, data_rank: usize, indices: &Shape) -> Result<usize, Self> {
+        let Some(&depth) = indices.last() else {
+            return Err(
+                Self::Ok.register(ops, TensorError::new("Indices tensor must have rank >= 1"))
+            );
+        };
+        if indices.num_elements() == 0 {
+            return Err(
+                Self::Ok.register(ops, TensorError::new("Indices tensor must not be empty"))
+            );
+        }
+        if depth > data_rank {
+            return Err(Self::Ok.register(
+                ops,
+                TensorError::new(format!(
+                    "Last dimension of indices (K={depth}) must be <= data rank (D={data_rank})"
+                )),
+            ));
+        }
+        Ok(depth)
+    }
+
+    pub(crate) fn scatter_nd(data: &Shape, indices: &Shape, values: &Shape) -> Self {
         let ops = "ScatterNd";
+        let depth = match Self::nd_index_depth(ops, data.rank(), indices) {
+            Ok(depth) => depth,
+            Err(check) => return check,
+        };
+        let batch_rank = indices.rank() - 1;
+        let expected = batch_rank + data.rank() - depth;
+        if values.rank() != expected {
+            return Self::Ok.register(
+                ops,
+                TensorError::new(format!(
+                    "Values rank DV={} does not match expected M-1+D-K = {expected}",
+                    values.rank()
+                )),
+            );
+        }
+
         let mut check = Self::Ok;
-
-        if M == 0 {
-            return check.register(
-                ops,
-                TensorError::new("Indices tensor must have rank >= 1".to_string()),
-            );
-        }
-
-        if indices_shape.num_elements() == 0 {
-            return check.register(
-                ops,
-                TensorError::new("Indices tensor must not be empty".to_string()),
-            );
-        }
-
-        let k = indices_shape[M - 1];
-
-        if k > D {
-            return check.register(
-                ops,
-                TensorError::new(format!(
-                    "Last dimension of indices (K={k}) must be <= data rank (D={D})"
-                )),
-            );
-        }
-
-        let expected_dv = M - 1 + D - k;
-        if DV != expected_dv {
-            check = check.register(
-                ops,
-                TensorError::new(format!(
-                    "Values rank DV={DV} does not match expected M-1+D-K = {expected_dv}"
-                )),
-            );
-        }
-
-        // Batch dims: first M-1 dims of values must equal first M-1 dims of indices
-        for i in 0..(M - 1) {
-            if values_shape[i] != indices_shape[i] {
+        for i in 0..batch_rank {
+            if values[i] != indices[i] {
                 check = check.register(
                     ops,
                     TensorError::new(format!(
                         "Batch dimension {i} mismatch: values={} vs indices={}",
-                        values_shape[i], indices_shape[i]
+                        values[i], indices[i]
                     )),
                 );
             }
         }
-
-        // Slice dims: last D-K dims of values must equal last D-K dims of data
-        for i in 0..(D - k) {
-            let val_idx = M - 1 + i;
-            let data_idx = k + i;
-            if val_idx < DV && data_idx < D && values_shape[val_idx] != data_shape[data_idx] {
+        for i in 0..(data.rank() - depth) {
+            let val_idx = batch_rank + i;
+            let data_idx = depth + i;
+            if values[val_idx] != data[data_idx] {
                 check = check.register(
                     ops,
                     TensorError::new(format!(
                         "Slice dimension mismatch at values[{val_idx}]={} vs data[{data_idx}]={}",
-                        values_shape[val_idx], data_shape[data_idx]
+                        values[val_idx], data[data_idx]
                     )),
                 );
             }
         }
-
         check
     }
 
-    pub(crate) fn gather_nd<const D: usize, const M: usize, const DV: usize>(
-        indices_shape: &Shape,
-    ) -> Self {
+    pub(crate) fn gather_nd(data_rank: usize, indices: &Shape, output_rank: usize) -> Self {
         let ops = "GatherNd";
-        let mut check = Self::Ok;
-
-        if M == 0 {
-            return check.register(
-                ops,
-                TensorError::new("Indices tensor must have rank >= 1".to_string()),
-            );
-        }
-
-        if indices_shape.num_elements() == 0 {
-            return check.register(
-                ops,
-                TensorError::new("Indices tensor must not be empty".to_string()),
-            );
-        }
-
-        let k = indices_shape[M - 1];
-
-        if k > D {
-            return check.register(
+        let depth = match Self::nd_index_depth(ops, data_rank, indices) {
+            Ok(depth) => depth,
+            Err(check) => return check,
+        };
+        let expected = indices.rank() - 1 + data_rank - depth;
+        if output_rank != expected {
+            return Self::Ok.register(
                 ops,
                 TensorError::new(format!(
-                    "Last dimension of indices (K={k}) must be <= data rank (D={D})"
+                    "Output rank DV={output_rank} does not match expected M-1+D-K = {expected}"
                 )),
             );
         }
-
-        let expected_dv = M - 1 + D - k;
-        if DV != expected_dv {
-            check = check.register(
-                ops,
-                TensorError::new(format!(
-                    "Output rank DV={DV} does not match expected M-1+D-K = {expected_dv}"
-                )),
-            );
-        }
-
-        check
+        Self::Ok
     }
 
     pub(crate) fn mask_where(input: &Shape, mask: &Shape, replacement: &Shape) -> Self {
         let mut check = Self::Ok;
+        if input.rank() != mask.rank() {
+            return check.rank_mismatch("Mask Where", input, mask);
+        }
+        if input.rank() != replacement.rank() {
+            return check.rank_mismatch("Mask Where", input, replacement);
+        }
         for dim in 0..input.num_dims() {
             let (input, mask, replacement) = (input[dim], mask[dim], replacement[dim]);
             let mut sizes = [input, mask, replacement].into_iter().filter(|&n| n != 1);
@@ -1139,33 +1161,55 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn mask_select(shape: &Shape, shape_mask: &Shape) -> Self {
-        let mut check = Self::Ok;
-
+    pub(crate) fn mask_shape(ops: &str, shape: &Shape, shape_mask: &Shape) -> Self {
         if shape != shape_mask {
-            check = check.register(
-                "Mask Select",
+            return Self::Ok.register(
+                ops,
                 TensorError::new("The mask must have the same shape as the tensor.").details(
                     format!("Tensor shape {shape:?}, mask shape {shape_mask:?}."),
                 ),
             );
         }
-
-        check
+        Self::Ok
     }
 
-    pub(crate) fn take<const D: usize, const DI: usize, const DO: usize>() -> Self {
+    pub(crate) fn mask_scatter<const D: usize, K: BasicOps>(
+        tensor: &Tensor<D, K>,
+        mask: &Tensor<D, Bool>,
+        source: &Tensor<1, K>,
+    ) -> Self {
+        let op = "Mask Scatter";
+        let device = tensor.device();
+        Self::mask_shape(op, &tensor.shape(), &mask.shape())
+            .binary_ops_device(op, &device, &mask.device())
+            .binary_ops_device(op, &device, &source.device())
+            .binary_ops_float_dtype(op, tensor, source)
+    }
+
+    pub(crate) fn mask_scatter_source(len: usize, count: usize) -> Self {
+        if len != count {
+            return Self::Ok.register(
+                "Mask Scatter",
+                TensorError::new(format!(
+                    "Source length ({len}) must equal the number of true mask entries ({count})."
+                )),
+            );
+        }
+        Self::Ok
+    }
+
+    pub(crate) fn take(input_rank: usize, indices_rank: usize, output_rank: usize) -> Self {
         let mut check = Self::Ok;
 
         // Calculate expected output dimensions
         // DO = D - 1 + DI (remove 1 dim, add DI dims)
-        let expected_do = D + DI - 1;
-        if DO != expected_do {
+        let expected_do = input_rank + indices_rank - 1;
+        if output_rank != expected_do {
             check = check.register(
                 "Take",
                 TensorError::new("Output dimension mismatch").details(format!(
                     "Expected output dimension {} (D={} + DI={} - 1) but got DO={}",
-                    expected_do, D, DI, DO
+                    expected_do, input_rank, indices_rank, output_rank
                 )),
             );
         }
@@ -1173,12 +1217,21 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn select_assign<const D: usize>(
+    pub(crate) fn select_assign(
+        input_rank: usize,
         dim: usize,
         shape_indices: &Shape,
         shape_value: &Shape,
     ) -> Self {
         let mut check = Self::Ok;
+        if shape_value.rank() != input_rank {
+            return check.register(
+                "Select Assign",
+                TensorError::new(format!(
+                    "Expected values of rank {input_rank}, got shape {shape_value}."
+                )),
+            );
+        }
 
         if shape_value[dim] != shape_indices[0] {
             check = check.register(
@@ -1196,14 +1249,17 @@ impl TensorCheck {
         check
     }
 
-    fn check_gather_scatter_indices<const D: usize>(
+    fn check_gather_scatter_indices(
         mut check: Self,
         ops: &str,
         dim: usize,
         shape: &Shape,
         shape_indices: &Shape,
     ) -> Self {
-        for i in 0..D {
+        if shape.rank() != shape_indices.rank() {
+            return check.rank_mismatch(ops, shape, shape_indices);
+        }
+        for i in 0..shape.rank() {
             if i == dim {
                 continue;
             }
@@ -1229,14 +1285,11 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn check_prelu_shape<const D: usize>(
-        shape_tensor: &Shape,
-        shape_weight: &Shape,
-    ) -> Self {
+    pub(crate) fn check_prelu_shape(shape_tensor: &Shape, shape_weight: &Shape) -> Self {
         let mut check = Self::Ok;
         if shape_weight[0] == 1 {
             check
-        } else if D >= 2 {
+        } else if shape_tensor.rank() >= 2 {
             let channels = shape_tensor[1];
             let num_weights = shape_weight[0];
             if channels != num_weights {
@@ -1267,11 +1320,7 @@ impl TensorCheck {
         }
     }
 
-    pub(crate) fn split<const D: usize>(
-        tensor_dims: &[usize],
-        split_size: usize,
-        dim: usize,
-    ) -> Self {
+    pub(crate) fn split(tensor_dims: &[usize], split_size: usize, dim: usize) -> Self {
         let mut check = Self::Ok;
         let op = "Split";
 
@@ -1287,7 +1336,7 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn split_with_sizes<const D: usize>(
+    pub(crate) fn split_with_sizes(
         tensor_dims: &[usize],
         split_sizes: &[usize],
         dim: usize,
@@ -1327,16 +1376,25 @@ impl TensorCheck {
         })
     }
 
-    /// Checks if shapes are compatible for element wise operations supporting broadcasting.
-    pub(crate) fn binary_ops_ew_shape<const D: usize>(
-        self,
-        ops: &str,
-        lhs: &Shape,
-        rhs: &Shape,
-    ) -> Self {
+    fn rank_mismatch(self, ops: &str, lhs: &Shape, rhs: &Shape) -> Self {
+        self.register(
+            ops,
+            TensorError::new(format!(
+                "Expected equal ranks, got {} and {} for shapes {lhs} and {rhs}.",
+                lhs.rank(),
+                rhs.rank()
+            )),
+        )
+    }
+
+    /// Operands must be aligned to the same rank before elementwise broadcasting.
+    pub(crate) fn binary_ops_ew_shape(self, ops: &str, lhs: &Shape, rhs: &Shape) -> Self {
         let mut check = self;
 
-        for i in 0..D {
+        if lhs.rank() != rhs.rank() {
+            return check.rank_mismatch(ops, lhs, rhs);
+        }
+        for i in 0..lhs.rank() {
             let d_lhs = lhs[i];
             let d_rhs = rhs[i];
 
@@ -1404,27 +1462,30 @@ impl TensorCheck {
     }
 
     /// Checks if expand operation is possible for the given shapes.
-    pub(crate) fn expand<const D1: usize, const D2: usize>(
+    pub(crate) fn expand(
+        expected_rank: Option<usize>,
         ops: &str,
         shape: &Shape,
         to: &Shape,
     ) -> Self {
         let mut check = TensorCheck::Ok;
 
-        if to.num_dims() != D2 {
+        if let Some(expected) = expected_rank
+            && to.rank() != expected
+        {
             return check.register(
                 ops,
                 TensorError::new(format!(
-                    "The given shape doesn't have the same number of dimensions as the target tensor. Target shape: {to}, expected rank: {D2}."
+                    "The given shape doesn't have the same number of dimensions as the target tensor. Target shape: {to}, expected rank: {expected}."
                 )),
             );
         }
 
-        let max_dims = core::cmp::max(D1, D2);
+        let max_dims = shape.rank().max(to.rank());
 
         // Calculate the starting indices for each shape array, ensuring alignment from the right.
-        let start_index_shape = max_dims.saturating_sub(D1);
-        let start_index_to = max_dims.saturating_sub(D2);
+        let start_index_shape = max_dims.saturating_sub(shape.rank());
+        let start_index_to = max_dims.saturating_sub(to.rank());
 
         for i in 0..max_dims {
             // Use 1 as the default dimension size for dimensions beyond the tensor's rank.
@@ -1464,26 +1525,17 @@ impl TensorCheck {
     }
 
     /// Checks if unfold operation is possible for the given shapes.
-    pub(crate) fn unfold<const D1: usize, const D2: usize>(
-        ops: &str,
-        _shape: &Shape,
-        _dim: usize,
-        _size: usize,
-        _step: usize,
-    ) -> Self {
-        let mut check = TensorCheck::Ok;
-
-        if D2 != D1 + 1 {
-            check = check.register(
-                ops,
+    pub(crate) fn unfold(input_rank: usize, output_rank: usize) -> Self {
+        if output_rank != input_rank + 1 {
+            return Self::Ok.register(
+                "Unfold",
                 TensorError::new("The unfold rank is incompatible with the input tensor rank.")
                     .details(format!(
-                        "The output rank '{D2}' != the input rank + 1 '{D1}'.",
+                        "The output rank '{output_rank}' != the input rank + 1 '{input_rank}'.",
                     )),
             );
         }
-
-        check
+        Self::Ok
     }
 
     /// Checks if input is compatible with convolution weights.
@@ -1559,14 +1611,15 @@ impl TensorCheck {
             check = check.binary_ops_float_dtype(ops, input, weight);
         }
 
-        if D < 1 {
+        let shape = input.shape();
+        if shape.rank() < 1 {
             return check.register(
                 ops,
                 TensorError::new("Linear requires input with at least 1 dimension."),
             );
         }
 
-        let d_in = input.dims()[D - 1];
+        let d_in = shape[shape.rank() - 1];
         let expected_in = weight.dims()[0];
         if d_in != expected_in {
             check = check.register(
@@ -1614,14 +1667,15 @@ impl TensorCheck {
         let mut check = TensorCheck::Ok.binary_ops_device(ops, &input.device(), &gamma.device());
         check = check.binary_ops_float_dtype(ops, input, gamma);
 
-        if D < 1 {
+        let shape = input.shape();
+        if shape.rank() < 1 {
             return check.register(
                 ops,
                 TensorError::new("Layer norm requires input with at least 1 dimension."),
             );
         }
 
-        let d_model = input.dims()[D - 1];
+        let d_model = shape[shape.rank() - 1];
         let gamma_dim = gamma.dims()[0];
         if d_model != gamma_dim {
             check = check.register(
@@ -1664,14 +1718,15 @@ impl TensorCheck {
         check = check.binary_ops_float_dtype(ops, input, gamma);
         check = check.binary_ops_float_dtype(ops, input, beta);
 
-        if D < 2 {
+        let shape = input.shape();
+        if shape.rank() < 2 {
             return check.register(
                 ops,
                 TensorError::new("Batch norm requires an input rank of at least 2."),
             );
         }
 
-        let channels = input.dims()[1];
+        let channels = shape[1];
         let gamma_dim = gamma.dims()[0];
         let beta_dim = beta.dims()[0];
 
@@ -1951,6 +2006,18 @@ pub(crate) mod macros {
     pub(crate) use check;
 }
 
+/// Counts concrete dimensions before reshaping or inferring a missing dimension.
+#[track_caller]
+pub(crate) fn reshape_size(dims: &[usize]) -> usize {
+    unwrap_checked(
+        dims.iter()
+            .copied()
+            .try_fold(1usize, usize::checked_mul)
+            .ok_or_else(|| format!("Element count overflows usize for shape {dims:?}.")),
+        "Reshape",
+    )
+}
+
 #[track_caller]
 pub(crate) fn unwrap_dim_index<E: core::fmt::Display>(result: Result<usize, E>, op: &str) -> usize {
     unwrap_checked(result, op)
@@ -1976,20 +2043,20 @@ mod tests {
     #[should_panic(expected = "range that exceeds the current tensor")]
     fn index_range_exceed_dimension() {
         let slices = vec![Slice::from(0..2), Slice::from(0..4), Slice::from(1..8)];
-        check!(TensorCheck::slice::<3>(&Shape::new([3, 5, 7]), &slices));
+        check!(TensorCheck::slice(&Shape::new([3, 5, 7]), &slices));
     }
 
     #[test]
     #[should_panic(expected = "higher number of dimensions than the current")]
     fn index_range_exceed_number_of_dimensions() {
         let slices = vec![Slice::from(0..1), Slice::from(0..1), Slice::from(0..1)];
-        check!(TensorCheck::slice::<2>(&Shape::new([3, 5]), &slices));
+        check!(TensorCheck::slice(&Shape::new([3, 5]), &slices));
     }
 
     #[test]
     #[should_panic(expected = "incompatible shapes")]
     fn binary_ops_shapes_no_broadcast() {
-        check!(TensorCheck::binary_ops_ew_shape::<2>(
+        check!(TensorCheck::binary_ops_ew_shape(
             TensorCheck::Ok,
             "TestOps",
             &Shape::new([3, 5]),
@@ -1999,11 +2066,104 @@ mod tests {
 
     #[test]
     fn binary_ops_shapes_with_broadcast() {
-        check!(TensorCheck::binary_ops_ew_shape::<2>(
+        check!(TensorCheck::binary_ops_ew_shape(
             TensorCheck::Ok,
             "Test",
             &Shape::new([3, 5]),
             &Shape::new([1, 5])
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "Expected equal ranks, got 2 and 1")]
+    fn binary_ops_reject_unaligned_ranks_before_indexing() {
+        check!(TensorCheck::Ok.binary_ops_ew_shape("Add", &Shape::new([3, 5]), &Shape::new([5])));
+    }
+
+    #[test]
+    fn runtime_rank_reshape_allows_changing_rank() {
+        let from = Shape::new([1, 2, 3]);
+        let to = Shape::new([2, 3]);
+        check!(TensorCheck::reshape(None, &from, &to));
+    }
+
+    #[test]
+    #[should_panic(expected = "0-dim tensor")]
+    fn runtime_rank_reshape_rejects_scalar_targets() {
+        check!(TensorCheck::reshape(
+            None,
+            &Shape::new([1]),
+            &Shape::new([0usize; 0])
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "same number of elements")]
+    fn runtime_rank_reshape_checks_element_count() {
+        check!(TensorCheck::reshape(
+            None,
+            &Shape::new([1, 2, 3]),
+            &Shape::new([3])
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "one axis per dimension")]
+    fn permute_requires_all_axes() {
+        check!(TensorCheck::permute(3, &[1, 0]));
+    }
+
+    #[test]
+    #[should_panic(expected = "Expected values of rank 2")]
+    fn select_assign_checks_values_rank_before_indexing() {
+        check!(TensorCheck::select_assign(
+            2,
+            1,
+            &Shape::new([3]),
+            &Shape::new([3])
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "The mask must have the same shape as the tensor")]
+    fn mask_scatter_rejects_different_shape_with_same_element_count() {
+        let tensor = Tensor::<2>::from([[1., 2.]]);
+        let mask = Tensor::<2, Bool>::from([[true], [false]]);
+        let _ = tensor.mask_scatter(mask, Tensor::<1>::from([5.]));
+    }
+
+    #[test]
+    #[should_panic(expected = "Source length (2) must equal the number of true mask entries (3)")]
+    fn mask_scatter_rejects_short_source() {
+        let tensor = Tensor::<1>::from([1., 2., 3.]);
+        let mask = Tensor::<1, Bool>::from([true, true, true]);
+        let _ = tensor.mask_scatter(mask, Tensor::<1>::from([4., 5.]));
+    }
+
+    #[test]
+    #[should_panic(expected = "The provided tensors do not have the same dtype")]
+    fn mask_scatter_rejects_mismatched_dtypes() {
+        let device = Device::default();
+        let tensor = Tensor::<1, Int>::from_data([1, 2], (&device, DType::I32));
+        let source = Tensor::<1, Int>::from_data([3], (&device, DType::U32));
+        let _ = tensor.mask_scatter(Tensor::<1, Bool>::from([false, true]), source);
+    }
+
+    #[test]
+    #[should_panic(expected = "Source length (1) must equal the number of true mask entries (0)")]
+    fn mask_scatter_rejects_unused_source_values() {
+        let tensor = Tensor::<1>::from([1., 2.]);
+        let mask = Tensor::<1, Bool>::from([false, false]);
+        let _ = tensor.mask_scatter(mask, Tensor::<1>::from([3.]));
+    }
+
+    #[test]
+    #[should_panic(expected = "Values rank DV=1")]
+    fn scatter_nd_checks_values_rank_before_indexing_batch_axes() {
+        check!(TensorCheck::scatter_nd(
+            &Shape::new([3]),
+            &Shape::new([2, 3, 1]),
+            &Shape::new([2])
         ));
     }
 
@@ -2066,28 +2226,25 @@ mod tests {
     #[test]
     #[should_panic(expected = "The given dimensions are out of bounds")]
     fn movedim_args_vec_out_of_bounds() {
-        check!(TensorCheck::movedim_args_vec::<3>(&vec![0, 1, 3]));
+        check!(TensorCheck::movedim_args_vec(3, &[0, 1, 3]));
     }
 
     #[test]
     #[should_panic(expected = "contain duplicates")]
     fn movedim_args_vec_duplicates() {
-        check!(TensorCheck::movedim_args_vec::<3>(&vec![0, 1, 1]));
+        check!(TensorCheck::movedim_args_vec(3, &[0, 1, 1]));
     }
 
     #[test]
     #[should_panic(expected = "source and destination must be equal")]
     fn movedim_args_length() {
-        check!(TensorCheck::movedim_args_length(
-            &vec![0, 1],
-            &vec![0, 1, 2]
-        ));
+        check!(TensorCheck::movedim_args_length(&[0, 1], &[0, 1, 2]));
     }
 
     #[test]
     #[should_panic(expected = "unsqueezed rank must be greater")]
     fn unsqueeze_dim_same_rank() {
-        check!(TensorCheck::unsqueeze_dim::<3, 3>(2));
+        check!(TensorCheck::unsqueeze_dim(3, 3, 2));
     }
 
     #[test]

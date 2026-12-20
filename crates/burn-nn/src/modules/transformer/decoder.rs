@@ -307,6 +307,7 @@ impl TransformerDecoderLayer {
             read: input.bytes() + bounds::parameters(self),
             write: instrument::tensor_bytes(&input.target),
             flops: self.flops(input),
+            fp4_flops: 0,
         }
     }
 
@@ -495,6 +496,7 @@ impl TransformerDecoder {
             read: input.bytes() + bounds::parameters(self),
             write: instrument::tensor_bytes(&input.target),
             flops: self.layers.iter().map(|layer| layer.flops(input)).sum(),
+            fp4_flops: 0,
         }
     }
 

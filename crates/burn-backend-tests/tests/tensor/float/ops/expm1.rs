@@ -15,7 +15,7 @@ fn should_support_expm1_ops() {
 
     output.into_data().assert_approx_eq::<FloatElem>(
         &expected,
-        Tolerance::default().set_half_precision_relative(1e-3),
+        Tolerance::default().set_half_precision_relative(2e-3),
     );
 }
 

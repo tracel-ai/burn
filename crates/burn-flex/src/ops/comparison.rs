@@ -97,8 +97,7 @@ where
 /// Comparison over a jointly collapsed loop nest, dispatching each
 /// innermost run to the SIMD kernels. Handles contiguous/contiguous,
 /// contiguous/broadcast-scalar and broadcast-scalar/contiguous inner
-/// runs; returns `None` for anything else (general strided inner,
-/// negative strides) so the caller's generic path takes over.
+/// runs. Other inner strides use the generic path.
 #[cfg(feature = "simd")]
 fn try_zip_cmp_f32(lhs: &FlexTensor, rhs: &FlexTensor, op: simd::CmpOp) -> Option<FlexBuf<u8>> {
     let numel = lhs.layout().num_elements();
@@ -292,9 +291,7 @@ where
                 .map(|(&a, &b)| cmp(a, b) as u8)
                 .collect()
         }
-        // Strided/broadcast fallback: collapsed loop nest first, then
-        // the legacy paths for layouts it can't handle (negative
-        // strides, rank > 8).
+        // Only over-rank layouts need the per-element StridedIter.
         _ => {
             if let Some(result) = crate::zip::zip_map(
                 lhs_storage,
@@ -304,14 +301,6 @@ where
                 |a, b| cmp(a, b) as u8,
             ) {
                 result
-            } else if lhs.layout().num_dims() == 2 {
-                crate::ops::binary::apply_2d_strided(
-                    lhs_storage,
-                    rhs_storage,
-                    lhs.layout(),
-                    rhs.layout(),
-                    |a, b| cmp(a, b) as u8,
-                )
             } else {
                 let lhs_iter = StridedIter::new(lhs.layout());
                 let rhs_iter = StridedIter::new(rhs.layout());
@@ -339,9 +328,7 @@ where
             .iter()
             .map(|&a| cmp(a, rhs) as u8)
             .collect(),
-        None => StridedIter::new(lhs.layout())
-            .map(|idx| cmp(lhs_storage[idx], rhs) as u8)
-            .collect(),
+        None => StridedIter::map_view(lhs.layout(), lhs_storage, move |a| cmp(a, rhs) as u8),
     };
 
     make_bool_tensor(result, shape, out_dtype)

@@ -358,6 +358,8 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     ///
     /// This is a no-op when casting to the current dtype within the same kind.
     ///
+    /// Quantized inputs cast to a floating dtype are dequantized directly into that dtype.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -519,7 +521,7 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     ///
     /// The dequantized tensor.
     pub fn dequantize(self) -> Tensor<D> {
-        Tensor::new(dequantize_impl(self.primitive))
+        Tensor::new(self.primitive.dequantize())
     }
 
     /// Checks element wise if the tensor is close to another tensor.
@@ -1394,10 +1396,6 @@ fn quantize_dynamic_impl(p: BridgeTensor, scheme: &QuantScheme) -> BridgeTensor 
         }
         _ => BridgeTensor::qfloat(Dispatch::quantize_dynamic(p.into_float(), scheme)),
     }
-}
-
-fn dequantize_impl(p: BridgeTensor) -> BridgeTensor {
-    BridgeTensor::float(p.into_float())
 }
 
 fn is_nan_impl(p: BridgeTensor) -> BridgeTensor {

@@ -31,7 +31,7 @@ const METADATA_BYTES: usize = 2 * size_of::<FlexTensor>() + 64;
 
 /// The number of outputs of [`infer`].
 const OUTPUTS: usize =
-    9 + if cfg!(feature = "fft") { 5 } else { 0 } + if cfg!(feature = "microgemm") { 3 } else { 0 };
+    9 + if cfg!(feature = "fft") { 6 } else { 0 } + if cfg!(feature = "microgemm") { 3 } else { 0 };
 
 /// Passes every allocation to [`System`], and records those above [`METADATA_BYTES`] while armed.
 ///
@@ -249,13 +249,14 @@ fn products([a, b, c, d]: [TensorData; 4], outputs: &mut Vec<FlexTensor>) {
 /// The FFT along the last dimension and along another one, in both directions.
 #[cfg(feature = "fft")]
 fn fft(signal: FlexTensor, signal_f64: FlexTensor, outputs: &mut Vec<FlexTensor>) {
-    use burn_flex::ops::fft::{irfft_f32, rfft_f32, rfft_f64};
+    use burn_flex::ops::fft::{irfft_f32, irfft_f64, rfft_f32, rfft_f64};
 
     let (re, im) = rfft_f32(signal.clone(), 1, None);
     let inverse = irfft_f32(re.clone(), im, 1, None);
     let (re_dim0, im_dim0) = rfft_f32(signal, 0, None);
-    let (re_f64, _) = rfft_f64(signal_f64, 1, None);
-    outputs.extend([re, inverse, re_dim0, im_dim0, re_f64]);
+    let (re_f64, im_f64) = rfft_f64(signal_f64, 1, None);
+    let inverse_f64 = irfft_f64(re_f64.clone(), im_f64, 1, None);
+    outputs.extend([re, inverse, re_dim0, im_dim0, re_f64, inverse_f64]);
 }
 
 fn run(inputs: Inputs) -> Vec<FlexTensor> {

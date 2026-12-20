@@ -3,7 +3,7 @@ use burn_std::config::{fusion::FusionLogLevel, log_fusion};
 use crate::{
     NumOperations, OperationFuser,
     search::{
-        Block, BlockOptimization,
+        Block, BlockKind, BlockOptimization,
         graph::Dag,
         merging::{MergeBlocksResult, merge_blocks},
     },
@@ -139,29 +139,47 @@ impl<O: NumOperations> BlocksOptimizer<O> {
 
         Block::sort(&mut self.blocks);
 
-        // Seed constituents so the guard can reason about the original dependency DAG through the
-        // recursive merging, then reject any contraction that would create a cycle.
+        // Seed constituents over ALL blocks so the guard sees every dependency edge (including
+        // write-after-read edges into dependent drop-only blocks), while only merging compute
+        // blocks.
         for (i, block) in self.blocks.iter_mut().enumerate() {
             block.seed_constituent(i);
         }
-        let blocks = self.blocks.iter().collect::<Vec<_>>();
-        let guard = Dag::new(&blocks).reachability();
+        let all_blocks = self.blocks.iter().collect::<Vec<_>>();
+        let guard = Dag::new(&all_blocks).reachability();
 
-        match merge_blocks(&blocks, false, &guard) {
-            MergeBlocksResult::Full(block) => {
-                self.blocks = vec![block];
-            }
-            MergeBlocksResult::Partial {
-                mut merged,
-                mut failed,
-            } => {
-                merged.append(&mut failed);
-                self.blocks = merged;
-                Block::sort(&mut self.blocks);
+        let mergeable_indices: Vec<usize> = self
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| (b.kind() == BlockKind::Compute).then_some(i))
+            .collect();
+        if mergeable_indices.len() <= 1 {
+            return self;
+        }
+        let mergeable: Vec<&Block<O>> =
+            mergeable_indices.iter().map(|&i| &self.blocks[i]).collect();
+
+        match merge_blocks(&mergeable, false, &guard) {
+            MergeBlocksResult::Full(block) => self.replace_merged(&mergeable_indices, [block]),
+            MergeBlocksResult::Partial { merged, failed } => {
+                self.replace_merged(&mergeable_indices, merged.into_iter().chain(failed))
             }
             MergeBlocksResult::Fail => {}
         }
 
         self
+    }
+
+    fn replace_merged(
+        &mut self,
+        indices: &[usize],
+        replacements: impl IntoIterator<Item = Block<O>>,
+    ) {
+        for &i in indices.iter().rev() {
+            self.blocks.remove(i);
+        }
+        self.blocks.extend(replacements);
+        Block::sort(&mut self.blocks);
     }
 }

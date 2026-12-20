@@ -19,14 +19,14 @@ fn test_int_gather_nd_2d() {
 fn test_int_scatter_nd_add() {
     let device = Default::default();
     let data = TestTensorInt::<2>::from_ints([[1, 2, 3], [4, 5, 6]], &device);
-    let indices = TestTensorInt::<2>::from_ints([[0, 0], [1, 2]], &device);
-    let values = TestTensorInt::<1>::from_ints([10, 20], &device);
+    let indices = TestTensorInt::<2>::from_ints([[0, 0], [1, 2], [0, 0]], &device);
+    let values = TestTensorInt::<1>::from_ints([10, 20, 5], &device);
 
     let output = data.scatter_nd(indices, values, IndexingUpdateOp::Add);
 
     output
         .into_data()
-        .assert_eq(&TensorData::from([[11, 2, 3], [4, 5, 26]]), false);
+        .assert_eq(&TensorData::from([[16, 2, 3], [4, 5, 26]]), false);
 }
 
 #[test]

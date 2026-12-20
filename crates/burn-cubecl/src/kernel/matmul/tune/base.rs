@@ -1,14 +1,128 @@
 use super::{block_scaled, few_rows, few_rows_block_scaled, many_rows};
 use crate::tune::{Autotune, CandidateIdentity, GroupPriority, Predictor};
 use cubecl::CubeTuneId;
+#[cfg(any(feature = "fusion", test))]
+use cubecl::Device;
 use cubecl::client::Client;
+use cubecl::ir::ElemType;
 use cubecl::std::tensor::TensorHandle;
-use cubecl::tune::{AutotuneOutput, LocalTuner, Tunable, TunableSet, local_tuner};
-use cubek::matmul::kernels::plan::{MatmulCall, MatmulPlan};
-use cubek::matmul::kernels::select::MatmulAutotune;
-use cubek::matmul::kernels::{MatmulRoutineSettings, MatmulTuneKey};
-use cubek::std::plan::Fastest;
+use cubecl::tile::launch::Decline;
+use cubecl::tile::layout::ElemAlignment;
+use cubecl::tune::{AutotuneOutput, LocalTuner, TunableSet, local_tuner};
+use cubek::matmul::Matmul;
+use cubek::matmul::kernels::tensor::{PlainTensor, StoredTensor};
+use cubek::matmul::kernels::{
+    MatmulKey, MatmulRace, MatmulReading, MatmulRoutineSettings, MatmulTensors, MatmulWorkspace,
+    OperandLayout, OperandMetadata, TensorDequantizer,
+};
+use cubek::microkernel::matmul::{MatmulDestination, MatmulRowsKind};
+use cubek::std::matmul_dimensions::{K, M, N};
+use cubek::std::tune_key::LineAlignment;
+use cubek::std::{Hardware, config::MatmulConfig};
 use std::sync::Arc;
+
+/// Inputs to one matmul autotune launch.
+#[derive(Clone)]
+pub struct MatmulTuneCall {
+    /// Device hardware capabilities.
+    pub hw: Hardware,
+    /// Compute client owning the operand buffers.
+    pub client: Client,
+    /// Autotuner device identity.
+    pub tune_id: CubeTuneId,
+    /// Left-hand operand tensor.
+    pub lhs: StoredTensor,
+    /// Right-hand operand tensor.
+    pub rhs: StoredTensor,
+    /// Output element type.
+    pub out: ElemType,
+    /// Output destination buffer handle.
+    pub destination: TensorHandle,
+    /// Framework fallback dequantizer for schemes not streamed directly.
+    pub dequantizer: Arc<dyn TensorDequantizer + Send + Sync>,
+    /// Optional caller-owned scratch workspace for last-arrival launches.
+    pub workspace: Option<MatmulWorkspace>,
+}
+
+impl MatmulTuneCall {
+    fn reading(&self) -> MatmulReading {
+        MatmulReading::from_config(
+            MatmulConfig::get(),
+            [&self.lhs, &self.rhs].map(|input| (input.kind(), input.logical_elem())),
+        )
+    }
+
+    /// Builds the autotune key for this call.
+    pub fn key(&self) -> MatmulKey {
+        let lhs_meta = self.lhs.logical_meta([M, K]);
+        let rhs_meta = self.rhs.logical_meta([K, N]);
+        let out_plain = PlainTensor::from_handle(self.destination.clone());
+        let out_align = LineAlignment::of(
+            out_plain.elem_alignment(),
+            ElemAlignment::at_start(out_plain.start_bytes(), out_plain.elem().size()),
+        );
+        MatmulKey::from_metadata(
+            self.out,
+            OperandMetadata {
+                meta: &lhs_meta,
+                kind: self.lhs.kind(),
+                elem: self.lhs.logical_elem(),
+                start_bytes: self.lhs.values().start_bytes(),
+            },
+            OperandMetadata {
+                meta: &rhs_meta,
+                kind: self.rhs.kind(),
+                elem: self.rhs.logical_elem(),
+                start_bytes: self.rhs.values().start_bytes(),
+            },
+            OperandLayout::Along(N),
+            Some(out_align),
+            out_plain.start_bytes(),
+            MatmulDestination::Buffer,
+            self.reading(),
+            self.workspace.is_some() || Matmul::supports_workspace(&self.hw),
+            None,
+        )
+    }
+
+    /// Builds validated [`MatmulTensors`] writing into `self.destination`, attaching
+    /// `self.workspace` when present.
+    pub fn tensors(&self, rows_kind: MatmulRowsKind) -> Result<MatmulTensors, Decline> {
+        let mut tensors = MatmulTensors::writing_into(
+            &self.client,
+            self.lhs.clone(),
+            self.rhs.clone(),
+            PlainTensor::from_handle(self.destination.clone()),
+            rows_kind,
+        )?
+        .with_reading(self.reading());
+        if let Some(workspace) = self.workspace.clone() {
+            tensors = tensors.with_workspace(workspace);
+        }
+        Ok(tensors)
+    }
+}
+
+/// Builds validated [`MatmulTensors`] for `settings`, lazily attaching a [`MatmulWorkspace`] only
+/// when `call` provided none and `settings` is a workspace-backed routine admitting the problem.
+pub(super) fn tensors_for_setting(
+    call: &MatmulTuneCall,
+    rows_kind: MatmulRowsKind,
+    settings: MatmulRoutineSettings,
+) -> Result<MatmulTensors, Decline> {
+    let mut tensors = call.tensors(rows_kind)?;
+    if tensors.workspace().is_none()
+        && let Some(workspace) = MatmulWorkspace::allocate_for_setting(
+            &call.client,
+            &call.hw,
+            &tensors.problem(),
+            settings,
+        )
+    {
+        tensors = tensors.with_workspace(workspace);
+    }
+    Ok(tensors)
+}
 
 /// The priority each autotune's routines ship at: a caller's to set, since which group a device
 /// measures first is a deployment's call, and fixed for the process once an autotune is first
@@ -31,31 +145,16 @@ impl Default for MatmulAutotuneGroups {
     }
 }
 
-impl MatmulAutotuneGroups {
-    /// The `autotune` race as a plan, its groups at these priorities: its fastest candidate for
-    /// the call's key, measuring first where no winner is settled for it. What a caller of cubek's
-    /// [`select`](cubek::matmul::kernels::select::selector::select) hands it as the measured
-    /// choice.
-    pub fn fastest(self, autotune: MatmulAutotune) -> MatmulPlan {
-        Box::new(Fastest::new(autotune.name(), move |call: &MatmulCall| {
-            launch_tuned(autotune, call, self)
-        }))
-    }
-}
-
 /// What a candidate of every autotune is identified by: a routine by its setting, which something
 /// other than the tuner can launch again ([`fastest_routine`]), every other by its name.
 pub(super) type RoutineIdentity = CandidateIdentity<MatmulRoutineSettings>;
 
 /// Any autotune's candidates.
 pub(super) type MatmulTunables =
-    TunableSet<MatmulTuneKey, MatmulCall, MatmulProduct, RoutineIdentity>;
-
-/// One candidate of any autotune.
-pub(super) type MatmulTunable = Tunable<MatmulTuneKey, MatmulCall, MatmulProduct, RoutineIdentity>;
+    TunableSet<MatmulKey, MatmulTuneCall, MatmulProduct, RoutineIdentity>;
 
 /// An autotune being built.
-pub(super) type CandidateList = Autotune<MatmulTuneKey, MatmulCall, MatmulProduct, RoutineIdentity>;
+pub(super) type CandidateList = Autotune<MatmulKey, MatmulTuneCall, MatmulProduct, RoutineIdentity>;
 
 /// What an autotune's candidate hands back: the product, and the client it lives on, which the
 /// autotune checks read two candidates' products through.
@@ -74,81 +173,78 @@ impl AutotuneOutput for MatmulProduct {
     }
 }
 
-/// A stored winner is read back under its table's name and its candidates' names
-/// (`autotunes.txt`). Where the kernels behind the same names change, the table takes a new
-/// version and the earlier one is left as it is, never read again: version 2, the staged routine's
-/// fill engine chosen by the launch rather than by the routine, which keeps the one-step packed
-/// candidates' names.
-static FEW_ROWS_TUNER: LocalTuner<MatmulTuneKey, CubeTuneId> = local_tuner!("few-rows-v2");
-static MANY_ROWS_TUNER: LocalTuner<MatmulTuneKey, CubeTuneId> = local_tuner!("many-rows");
-static BLOCK_SCALED_TUNER: LocalTuner<MatmulTuneKey, CubeTuneId> = local_tuner!("block-scaled");
-static FEW_ROWS_BLOCK_SCALED_TUNER: LocalTuner<MatmulTuneKey, CubeTuneId> =
+// A stored winner is read back under its table's name and its candidates' names (`autotunes.txt`).
+// Table names carry a version suffix (`few-rows-v2`, `block-scaled-v2`) to separate cached entries
+// across incompatible measurement or candidate layouts.
+static FEW_ROWS_TUNER: LocalTuner<MatmulKey, CubeTuneId> = local_tuner!("few-rows-v2");
+static MANY_ROWS_TUNER: LocalTuner<MatmulKey, CubeTuneId> = local_tuner!("many-rows");
+static BLOCK_SCALED_TUNER: LocalTuner<MatmulKey, CubeTuneId> = local_tuner!("block-scaled-v2");
+static FEW_ROWS_BLOCK_SCALED_TUNER: LocalTuner<MatmulKey, CubeTuneId> =
     local_tuner!("few-rows-block-scaled");
 
-/// `call` through `autotune`'s fastest candidate, its groups at `groups`, measuring first where no
-/// winner is settled for its key: into the call's destination, allocated once before the race
-/// where the caller gave none ([`MatmulCall::with_destination`]).
-fn launch_tuned(
-    autotune: MatmulAutotune,
-    call: &MatmulCall,
+/// `call` through `race`'s fastest candidate, its groups at `groups`, measuring first where no
+/// winner is settled for its key, writing into `call.destination`.
+pub fn launch_tuned(
+    race: MatmulRace,
+    call: MatmulTuneCall,
     groups: MatmulAutotuneGroups,
 ) -> TensorHandle {
-    let (tuner, tunables) = tunables(autotune, call, groups);
-    let call = call.clone().with_destination();
+    let (tuner, tunables) = tunables(race, &call.client, &call.tune_id, groups);
     tuner
         .execute(&call.tune_id, &call.client, tunables, call.clone())
         .handle
 }
 
-/// The routine, at its setting, `autotune` settled as the fastest for `call`, its groups at
-/// `groups`: `None` until the tuner has settled one for the call's key, and where the winner is no
-/// routine. What a caller that launches the routine itself, into a sink of its own, asks: the
-/// fused matmul, or a custom operation that writes the product with an epilogue of its own.
+/// The routine, at its setting, `race` settled as the fastest for `key` on `client`'s `device`,
+/// its groups at `groups`: `None` until the tuner has settled one for `key`, and where the winner
+/// is no routine. What a caller that launches the routine itself, into a sink of its own, asks:
+/// the fused matmul, or a custom operation that writes the product with an epilogue of its own.
 ///
 /// # Guarantees
 ///
 /// Reads the tuner and never races: a key no launch has settled yet answers `None`.
 #[cfg(any(feature = "fusion", test))]
 pub fn fastest_routine(
-    autotune: MatmulAutotune,
-    call: &MatmulCall,
+    race: MatmulRace,
+    client: &Client,
+    device: &Device,
+    key: &MatmulKey,
     groups: MatmulAutotuneGroups,
 ) -> Option<MatmulRoutineSettings> {
-    let (tuner, tunables) = tunables(autotune, call, groups);
-    let key = tunables.generate_key(call);
-    tuner
-        .winner_identity(&call.tune_id, &tunables, &key)?
-        .routine()
+    let tune_id = CubeTuneId::new(client, device);
+    let (tuner, tunables) = tunables(race, client, &tune_id, groups);
+    tuner.winner_identity(&tune_id, &tunables, key)?.routine()
 }
 
-/// `autotune`'s tuner and its candidates on `call`'s device, built on first touch.
+/// `race`'s tuner and its candidates on `client`'s device, built on first touch.
 ///
 /// The one place each set is built: a tuner caches a set per initializer type, so a second
 /// `init` site would build a second set.
 fn tunables(
-    autotune: MatmulAutotune,
-    call: &MatmulCall,
+    race: MatmulRace,
+    client: &Client,
+    tune_id: &CubeTuneId,
     groups: MatmulAutotuneGroups,
 ) -> (
-    &'static LocalTuner<MatmulTuneKey, CubeTuneId>,
+    &'static LocalTuner<MatmulKey, CubeTuneId>,
     Arc<MatmulTunables>,
 ) {
-    let predictor = Predictor::on_device(&call.client);
-    let (tuner, candidates): (_, fn(Predictor, MatmulAutotuneGroups) -> MatmulTunables) =
-        match autotune {
-            MatmulAutotune::FewRows => (&FEW_ROWS_TUNER, few_rows::candidates),
-            MatmulAutotune::ManyRows => (&MANY_ROWS_TUNER, many_rows::candidates),
-            MatmulAutotune::BlockScaled => (&BLOCK_SCALED_TUNER, block_scaled::candidates),
-            MatmulAutotune::FewRowsBlockScaled => (
-                &FEW_ROWS_BLOCK_SCALED_TUNER,
-                few_rows_block_scaled::candidates,
-            ),
-        };
-    let tunables = tuner.init(&call.tune_id, move || candidates(predictor.clone(), groups));
+    let predictor = Predictor::on_device(client);
+    let (tuner, candidates): (_, fn(Predictor, MatmulAutotuneGroups) -> MatmulTunables) = match race
+    {
+        MatmulRace::FewRows => (&FEW_ROWS_TUNER, few_rows::candidates),
+        MatmulRace::ManyRows => (&MANY_ROWS_TUNER, many_rows::candidates),
+        MatmulRace::BlockScaled => (&BLOCK_SCALED_TUNER, block_scaled::candidates),
+        MatmulRace::FewRowsBlockScaled => (
+            &FEW_ROWS_BLOCK_SCALED_TUNER,
+            few_rows_block_scaled::candidates,
+        ),
+    };
+    let tunables = tuner.init(tune_id, move || candidates(predictor.clone(), groups));
     (tuner, tunables)
 }
 
 /// An autotune measured on the call itself, its candidates keyed as the call keys them.
 pub(super) fn candidate_list() -> CandidateList {
-    CandidateList::new(MatmulCall::key)
+    CandidateList::new(MatmulTuneCall::key)
 }

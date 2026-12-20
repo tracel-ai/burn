@@ -146,7 +146,7 @@ $$
 )]
 #[cfg_attr(not(doc), doc = "`PReLu(x) = max(0,x) + alpha * min(0,x)`")]
 pub fn prelu<const D: usize>(tensor: Tensor<D>, alpha: Tensor<1>) -> Tensor<D> {
-    check!(TensorCheck::check_prelu_shape::<D>(
+    check!(TensorCheck::check_prelu_shape(
         &tensor.shape(),
         &alpha.shape()
     ));

@@ -20,7 +20,7 @@ use std::time::Duration;
 use super::cursor::{Attribution, Fusion, Placement};
 use super::members::Member;
 use super::timing::TimingQuality;
-use crate::breakdown::{Breakdown, Component, Kernel, PerMember, Variant};
+use crate::breakdown::{Breakdown, CollectiveOrigin, Component, Kernel, PerMember, Variant};
 use crate::component_path::ComponentPath;
 use crate::{Bounds, Declaration};
 
@@ -218,6 +218,18 @@ impl ComponentTree {
         std::iter::successors(Some(component), |component| {
             self.component(*component).parent
         })
+    }
+
+    /// Where a collective issued under `attribution` was issued, by the path of its component
+    /// from the root.
+    pub fn origin_of(&self, attribution: Attribution) -> CollectiveOrigin {
+        match attribution {
+            Attribution::Untagged => CollectiveOrigin::Untagged,
+            Attribution::EndOfRun => CollectiveOrigin::EndOfRun,
+            Attribution::Component(component) => {
+                CollectiveOrigin::Component(self.path_under(component, Attribution::Untagged))
+            }
+        }
     }
 
     /// `component` named the way a reader of the component a kernel sits on would say it:
@@ -600,6 +612,7 @@ mod tests {
                     read: 7,
                     write: 3,
                     flops: 3,
+                    fp4_flops: 0,
                 }),
                 ..declared("attention")
             });
@@ -610,7 +623,8 @@ mod tests {
             Some(Bounds {
                 read: 28,
                 write: 12,
-                flops: 12
+                flops: 12,
+                fp4_flops: 0,
             })
         );
     }
@@ -624,6 +638,7 @@ mod tests {
                 read,
                 write: 1,
                 flops: 2,
+                fp4_flops: 0,
             }));
             components.exit();
         }
@@ -634,6 +649,7 @@ mod tests {
                 read: 9,
                 write: 2,
                 flops: 4,
+                fp4_flops: 0,
             })
         );
     }
