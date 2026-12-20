@@ -10,7 +10,7 @@ use core::iter::Sum;
 use core::ops::AddAssign;
 
 use macerator::{
-    ReduceAdd, ReduceMax, ReduceMin, Simd, VAdd, VMaskReduce, VOrd, vload_unaligned,
+    ReduceAdd, ReduceMax, ReduceMin, Scalar, Simd, VAdd, VMaskReduce, VOrd, vload_unaligned,
     vstore_unaligned,
 };
 use num_traits::Float;
@@ -370,4 +370,117 @@ mod tests {
             );
         }
     }
+}
+
+// ============================================================================
+// Argmax / argmin (single pass)
+// ============================================================================
+
+/// Index of the first maximum of `row`, or of the first NaN if there is one.
+/// Rows too short for one vector or longer than `i32::MAX` take the scalar path.
+#[inline]
+pub fn argmax_f32(row: &[f32]) -> usize {
+    argext_f32(row, true)
+}
+
+/// Index of the first minimum of `row`, or of the first NaN if there is one.
+#[inline]
+pub fn argmin_f32(row: &[f32]) -> usize {
+    argext_f32(row, false)
+}
+
+#[inline]
+fn argext_f32(row: &[f32], is_max: bool) -> usize {
+    if row.len() > i32::MAX as usize {
+        return argext_f32_scalar(row, is_max);
+    }
+    argext_f32_simd(row, is_max)
+}
+
+/// `x` replaces the current best `b` if it is NaN and `b` is not, or if it
+/// compares strictly better. Ties keep the earlier element.
+#[inline(always)]
+fn replaces(x: f32, b: f32, is_max: bool) -> bool {
+    (x.is_nan() && !b.is_nan()) || if is_max { x > b } else { x < b }
+}
+
+fn argext_f32_scalar(row: &[f32], is_max: bool) -> usize {
+    let mut best = row[0];
+    let mut best_idx = 0;
+    for (i, &x) in row.iter().enumerate().skip(1) {
+        if replaces(x, best, is_max) {
+            best = x;
+            best_idx = i;
+        }
+    }
+    best_idx
+}
+
+/// One pass: every lane tracks its best value and that value's index, then the
+/// lanes are merged. A lane keeps its earliest best (strict compare), and the
+/// merge takes the smallest index among equal values, so the result is the
+/// first occurrence overall. NaN counts as better than any number, and the
+/// first NaN wins.
+///
+/// Indices ride along as `i32` bit patterns inside `f32` vectors so that the
+/// `f32` comparison mask can blend both with one select; blends are bitwise.
+#[macerator::with_simd]
+fn argext_f32_simd<S: Simd>(row: &[f32], is_max: bool) -> usize {
+    let lanes = S::lanes32();
+    if row.len() < lanes {
+        return argext_f32_scalar(row, is_max);
+    }
+
+    let mut lane_ids = [0i32; 64];
+    for (l, id) in lane_ids.iter_mut().enumerate().take(lanes) {
+        *id = l as i32;
+    }
+    // SAFETY: `lane_ids` holds 64 values and `lanes` is at most 64; the row
+    // loads below stay within `row` by the loop condition.
+    let mut ids = unsafe { vload_unaligned::<S, i32>(lane_ids.as_ptr()) };
+    let step = (lanes as i32).splat::<S>();
+    let mut best = unsafe { vload_unaligned::<S, f32>(row.as_ptr()) };
+    let mut best_ids = ids.reinterpret::<f32>();
+
+    let mut pos = lanes;
+    while pos + lanes <= row.len() {
+        ids += step;
+        let v = unsafe { vload_unaligned::<S, f32>(row.as_ptr().add(pos)) };
+        // Ordered self-comparison is false only for NaN.
+        let v_nan = !v.le(v);
+        let best_ok = best.le(best);
+        let beats = if is_max { v.gt(best) } else { v.lt(best) };
+        let better = beats | (v_nan & best_ok);
+        best = better.select(v, best);
+        best_ids = better.select(ids.reinterpret::<f32>(), best_ids);
+        pos += lanes;
+    }
+
+    let mut vals = [0f32; 64];
+    let mut idxs = [0i32; 64];
+    // SAFETY: both arrays hold 64 values and `lanes` is at most 64.
+    unsafe {
+        vstore_unaligned::<S, f32>(vals.as_mut_ptr(), best);
+        vstore_unaligned::<S, i32>(idxs.as_mut_ptr(), best_ids.reinterpret::<i32>());
+    }
+
+    let mut b = vals[0];
+    let mut bi = idxs[0] as usize;
+    for l in 1..lanes {
+        let (x, xi) = (vals[l], idxs[l] as usize);
+        let tie = x == b || (x.is_nan() && b.is_nan());
+        if replaces(x, b, is_max) || (tie && xi < bi) {
+            b = x;
+            bi = xi;
+        }
+    }
+    // The tail comes after every vector index, so only a strictly better
+    // value can take over.
+    for (j, &x) in row.iter().enumerate().skip(pos) {
+        if replaces(x, b, is_max) {
+            b = x;
+            bi = j;
+        }
+    }
+    bi
 }
