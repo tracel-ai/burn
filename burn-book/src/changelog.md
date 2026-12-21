@@ -1736,6 +1736,12 @@ only the selected input triangle is read. Non-positive or non-finite pivots are 
 ([#5858](https://github.com/tracel-ai/burn/pull/5858))
 [@Mikyx-1](https://github.com/Mikyx-1) [@laggui](https://github.com/laggui)
 
+##### LU and QR decompositions
+
+- LU and QR now use elementwise multiplication for rank-one updates. This avoids TF32
+  rounding of the two vectors on CUDA, improving QR reconstruction and preserving zero
+  pivots when eliminating duplicate rows.
+
 #### Signal processing (`burn-signal`)
 
 ##### FFTs of arbitrary sizes
