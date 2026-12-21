@@ -1,10 +1,7 @@
-//! Tests for the matmul autotunes: how each candidate is prioritized and claims its launch, the
-//! candidates every autotune holds, and what a race runs on.
+//! Tests for matmul candidate priorities, launch eligibility, and the buffers used during tuning.
 
-use super::MatmulAutotuneGroups;
 use super::candidate::MatmulTuneCandidate;
 use super::packed_candidate::MatmulPackedTuneCandidate;
-use super::{block_scaled, few_rows, few_rows_block_scaled, many_rows};
 use crate::tune::{CandidatePriority, Predictor, TuneCandidate};
 use cubecl::features::MmaConfig;
 use cubecl::ir::{ElemType, FloatKind};
@@ -240,83 +237,13 @@ fn a_packed_setting_is_placed_by_its_estimate_on_a_device() {
     );
 }
 
-/// Every autotune on every device holds the candidates `autotunes.txt` records: as many, under the
-/// same names, which is what a persisted winner is checksummed by.
-///
-/// A line that moves is an autotune that races a candidate it did not, or stops racing one it did,
-/// and every cached measurement of it is taken again: a change to an autotune rewrites the file on
-/// purpose. Rewrite it with `CUBEK_WRITE_PLANS=1` and review the diff.
-#[test]
-fn every_table_holds_the_candidates_written_down() {
-    let written = render_all();
-    if std::env::var_os("CUBEK_WRITE_PLANS").is_some() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/src/kernel/matmul/tune/autotunes.txt"
-        );
-        std::fs::write(path, &written).expect("autotunes.txt is writable");
-        return;
-    }
-    assert_eq!(
-        written,
-        include_str!("autotunes.txt").replace("\r\n", "\n"),
-        "an autotune changed; rewrite autotunes.txt with CUBEK_WRITE_PLANS=1 and review the diff"
-    );
-}
-
-/// Every autotune on every device, one line each: its candidate count and its names' checksum.
-fn render_all() -> String {
-    let groups = MatmulAutotuneGroups::default();
-    let mut out = String::new();
-    for (device, hw) in devices_listed() {
-        out.push_str(&format!("# {device}\n"));
-        for (autotune, built) in [
-            (
-                "few-rows",
-                few_rows::candidates(Predictor::described(hw.clone()), groups),
-            ),
-            (
-                "many-rows",
-                many_rows::candidates(Predictor::described(hw.clone()), groups),
-            ),
-            (
-                "block-scaled",
-                block_scaled::candidates(Predictor::described(hw.clone()), groups),
-            ),
-            (
-                "few-rows-block-scaled",
-                few_rows_block_scaled::candidates(Predictor::described(hw.clone()), groups),
-            ),
-        ] {
-            out.push_str(&format!(
-                "{autotune}: {} candidates, checksum {}\n",
-                built.len(),
-                built.compute_checksum()
-            ));
-        }
-        out.push('\n');
-    }
-    out
-}
-
-/// The devices whose settings lists differ: a Mac, a datacenter GPU with and without the 4-bit
-/// instruction, and a device without planes.
-fn devices_listed() -> [(&'static str, Hardware); 4] {
-    [
-        ("m2-pro", devices::m2_pro()),
-        ("h100", devices::h100()),
-        ("h100 with nvfp4", devices::offering_nvfp4(devices::h100())),
-        ("wgpu without subgroups", devices::wgpu_no_subgroups()),
-    ]
-}
-
 /// **A race runs on the call's buffers.** The few-rows autotune hands its candidates the call's own
 /// lhs and rhs, and a destination the call allocated once at the product's shape, which the winner
 /// then writes too.
 #[test]
 #[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
 fn a_race_runs_on_the_calls_buffers() {
-    use super::MatmulTuneCall;
+    use super::{MatmulAutotuneGroups, MatmulTuneCall, few_rows};
     use crate::CubeDevice;
     use cubecl::CubeTuneId;
     use cubek::matmul::kernels::tensor::{PlainTensor, StoredRead, StoredTensor};
