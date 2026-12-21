@@ -177,6 +177,7 @@ mod tests {
     use super::*;
     use crate::ops::numeric::empty_device_contiguous_dtype;
     use burn_backend::{TensorData, ops::conv::calculate_conv_output_sizes};
+    use cubek::matmul::definition::MatmulSetupError;
 
     /// Checks NHWC input gradients against host accumulation of each output-gradient contribution.
     fn assert_input_gradient(
@@ -253,19 +254,31 @@ mod tests {
             )
         };
         let checked = output();
-        dgrad_stride_phases(
+        let result = dgrad_stride_phases(
             grad.clone(),
             weights.clone(),
             checked.clone(),
             options.clone(),
-        )
-        .unwrap();
+        );
+        if lacks_f32_tile(&result) {
+            return;
+        }
+        result.unwrap();
         assert_values(checked, &expected);
         if check_kernel {
             let launched = output();
             launch_phases(&grad, &weights, &launched, &options).unwrap();
             assert_values(launched, &expected);
         }
+    }
+
+    /// A card with no f32 matrix instruction has no tile for these f32 problems: the kernel is
+    /// not meant to run there, so the test skips.
+    fn lacks_f32_tile(result: &Result<(), ConvSetupError>) -> bool {
+        matches!(
+            result,
+            Err(ConvSetupError::Matmul(MatmulSetupError::Unavailable(_)))
+        )
     }
 
     /// Checks rank-four NHWC values in batch, row, column, channel order.
