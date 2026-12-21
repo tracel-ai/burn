@@ -6,7 +6,7 @@ use cubek::convolution::{
 
 use crate::tensor::CubeTensor;
 
-/// Spatially split F32 depthwise weight gradients, written into `weight_grad`.
+/// The F32 depthwise weight gradient, split over the image.
 pub(crate) fn wgrad_depthwise<const N: usize>(
     input: CubeTensor,
     out_grad: CubeTensor,

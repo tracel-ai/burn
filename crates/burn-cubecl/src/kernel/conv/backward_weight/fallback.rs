@@ -121,8 +121,7 @@ fn direct_per_group<const N: usize>(
 /// The weight gradient of a depthwise convolution as one grouped direct convolution, written
 /// into `weight_grad`: the batch is folded into the channels so a channel is one group.
 ///
-/// Declines a half float gradient: cubek's direct kernel sums in the input dtype. Remove the
-/// decline with the cubek pin that accumulates in f32.
+/// Declines a half float gradient: cubek's direct kernel sums in the input dtype.
 pub(crate) fn wgrad_depthwise_folded<const N: usize>(
     input: CubeTensor,
     out_grad: CubeTensor,
@@ -140,7 +139,6 @@ pub(crate) fn wgrad_depthwise_folded<const N: usize>(
         return Err(ConvSetupError::Unknown);
     }
 
-    // `[N, ..spatial, C]` -> `[1, ..spatial, C * N]`.
     let mut rolled_axes = (1..rank).collect::<Vec<_>>();
     rolled_axes.push(0);
     let mut image_shape = vec![1];
@@ -148,8 +146,6 @@ pub(crate) fn wgrad_depthwise_folded<const N: usize>(
     image_shape.push(channels * batch_size);
     let image = reshape(permute(input, &rolled_axes), image_shape.into());
 
-    // `[N, ..out spatial, C_out]` -> `[C_out, ..out spatial, N]`, the gradient read as `C_out`
-    // filters of `N` channels, written into the gradient `[1, ..kernel, C_out]`.
     let filter = into_contiguous_aligned(swap_dims(out_grad, 0, dim_c));
     let swapped =
         ConvOptions::new_with_padding(options.dilation, options.padding, options.stride, channels);

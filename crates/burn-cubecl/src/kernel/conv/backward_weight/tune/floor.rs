@@ -1,18 +1,20 @@
 //! The floor under the weight gradient race: `wgrad_direct`, which serves every weight gradient.
 
-use super::base::{ConvCandidates, ConvWeightCall};
+use super::base::ConvWeightCall;
 use crate::{
-    kernel::conv::{ConvIdentity, backward_weight::wgrad_direct},
+    kernel::conv::{ConvCandidates, ConvIdentity, backward_weight::wgrad_direct, cause},
     tune::Identity,
 };
 
-pub(super) fn register<const N: usize>(autotune: ConvCandidates<N>) -> ConvCandidates<N> {
+pub fn register<const N: usize>(
+    autotune: ConvCandidates<ConvWeightCall<N>>,
+) -> ConvCandidates<ConvWeightCall<N>> {
     autotune.floor(ConvIdentity::named(
         "wgrad_direct_floor",
         |call: ConvWeightCall<N>| {
             call.produce(|call| {
                 wgrad_direct::<N>(call.input, call.out_grad, call.weight_grad, call.options)
-                    .map_err(|why| format!("{why:?}"))
+                    .map_err(cause)
             })
         },
     ))

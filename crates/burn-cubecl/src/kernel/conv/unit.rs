@@ -105,6 +105,8 @@ pub(crate) fn dgrad_unit<const N: usize>(
     })
 }
 
+/// The weight gradient on the unit lowering; it declines where its tiling cannot serve the
+/// problem, instead of falling back.
 pub(crate) fn wgrad_unit<const N: usize>(
     input: CubeTensor,
     out_grad: CubeTensor,

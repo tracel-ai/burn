@@ -4,16 +4,14 @@
 use super::base::{ConvCandidates, ConvForwardCall};
 use crate::{
     kernel::conv::{
-        ConvIdentity, ConvKernel, ConvProduct, ConvRaceKey, GemmKind, KernelCandidate, conv_im2col,
-        conv_im2col_1x1,
+        ConvKernel, ConvProduct, ConvRaceKey, GemmKind, KernelCandidate, TileCandidate, cause,
+        conv_im2col, conv_im2col_1x1, conv_tile,
         forward::depthwise::{conv_depthwise, skips_filter},
         forward::implicit_gemm::*,
-        gemm_serves,
-        tile::{TileCandidate, conv_tile},
+        register, tile_refusal,
         unit::conv_unit,
-        unit_serves,
     },
-    tune::{CandidatePriority, GroupPriority, Predictor, TuneCandidate},
+    tune::Predictor,
 };
 use burn_backend::cubecl::dtype_to_storage_type;
 use cubek::convolution::{
@@ -21,6 +19,7 @@ use cubek::convolution::{
     components::{ConvSetupError, ConvolutionOperation},
 };
 use cubek::std::Hardware;
+use std::sync::Arc;
 
 // The tilings the depthwise routine is offered under, beside the one it picks for itself.
 const DEPTHWISE_8X4_LINED: DepthwiseStrategy = DepthwiseStrategy::Fixed(DepthwiseTiling {
@@ -61,13 +60,13 @@ fn launch_tile<const N: usize>(
             &call.options,
             &call.out,
         )
-        .map_err(|why| format!("the tile setting does not serve this problem: {why:?}"))
+        .map_err(tile_refusal)
     })
 }
 
 /// How a kernel other than the tile routine launches.
 #[derive(Clone, Copy)]
-pub(super) enum Kernel {
+pub enum Kernel {
     Depthwise(DepthwiseStrategy),
     Im2col1x1,
     Im2col,
@@ -76,19 +75,21 @@ pub(super) enum Kernel {
 }
 
 /// Adds the tile settings and the other kernels to `autotune` as one group.
-pub(super) fn register<const N: usize>(
-    mut autotune: ConvCandidates<N>,
+pub fn register_candidates<const N: usize>(
+    autotune: ConvCandidates<ConvForwardCall<N>>,
     predictor: &Predictor,
-) -> ConvCandidates<N> {
-    let hw = predictor.hardware().clone();
-    let tiles = TileCandidate::list(predictor, ConvolutionOperation::Forward);
-    let group = autotune.group("conv", GroupPriority::DEFAULT);
-    autotune
-        .identified(&group, tiles, ConvIdentity::new, launch_tile::<N>)
-        .prioritized(&group, kernels(&hw), launch_kernel::<N>)
+) -> ConvCandidates<ConvForwardCall<N>> {
+    register(
+        autotune,
+        predictor,
+        ConvolutionOperation::Forward,
+        kernels(&Arc::new(predictor.hardware().clone())),
+        launch_tile::<N>,
+        launch_kernel::<N>,
+    )
 }
 
-fn kernels(hw: &Hardware) -> Vec<ForwardKernel> {
+fn kernels(hw: &Arc<Hardware>) -> Vec<ForwardKernel> {
     let named = |name, kernel| KernelCandidate::new(name, kernel, hw);
     vec![
         // Several depthwise tilings, because which one wins swings with the window's depth and
@@ -180,8 +181,8 @@ impl ConvKernel for Kernel {
             }
             Kernel::Im2col1x1 => key.is_ungrouped() && key.is_pointwise(),
             Kernel::Im2col => key.is_ungrouped() && key.lowers_f32() && key.taps() > 1,
-            Kernel::Unit(_) => unit_serves(key, hw),
-            Kernel::Gemm(kind, tile) => gemm_serves(key, hw, *kind, *tile),
+            Kernel::Unit(_) => key.served_by_unit(hw),
+            Kernel::Gemm(kind, tile) => key.served_by_gemm(hw, *kind, *tile),
         }
     }
 }
@@ -217,8 +218,6 @@ fn launch_kernel<const N: usize>(
                 conv_gemm_simple_tma::<N>(input, weight, bias, options, out, tile)
             }
         }
-        .map_err(|why: ConvSetupError| {
-            format!("{} does not serve this problem: {why:?}", candidate.name())
-        })
+        .map_err(|why: ConvSetupError| candidate.refusal(cause(why)))
     })
 }

@@ -21,7 +21,7 @@ use crate::{
 #[cfg(feature = "autotune")]
 use super::{
     backward_weight::{ConvWeightCall, conv_weight_race},
-    forward::{ConvForwardCall, conv_race},
+    forward::{ConvForwardCall, conv_forward_race},
 };
 use super::{conv_direct, im2col::is_spatial_contiguous};
 
@@ -130,7 +130,7 @@ fn conv_forward_into<const N: usize>(
         ConvStrategy::Direct => conv_direct::<N>(input, weight, bias, options, out),
         #[cfg(feature = "autotune")]
         ConvStrategy::Autotune => {
-            conv_race::<N>(ConvForwardCall {
+            conv_forward_race::<N>(ConvForwardCall {
                 input,
                 weight,
                 bias,
@@ -169,8 +169,10 @@ fn channels_contiguous(tensor: CubeTensor) -> CubeTensor {
 /// a `[positions, channels]` matrix without a copy of their own.
 fn positions_contiguous(tensor: CubeTensor) -> CubeTensor {
     let dim_c = tensor.meta.num_dims() - 1;
-    let laid = tensor.meta.strides()[dim_c] == 1
-        && is_spatial_contiguous(tensor.meta.shape(), tensor.meta.strides());
+    let (shape, strides) = (tensor.meta.shape(), tensor.meta.strides());
+    let laid = strides[dim_c] == 1
+        && strides[0] == strides[1] * shape[1]
+        && is_spatial_contiguous(shape, strides);
     match laid {
         true => tensor,
         false => into_contiguous(tensor),
@@ -315,4 +317,76 @@ pub fn conv_data_backward<const N: usize>(
     };
 
     Ok(permute_nhwc_to_nchw(weight_grad))
+}
+
+#[cfg(all(test, any(feature = "cuda", feature = "vulkan", feature = "metal")))]
+mod tests {
+    use super::*;
+    use crate::{
+        CubeDevice,
+        kernel::slice_with_steps,
+        ops::{from_data, into_data_sync},
+    };
+    use burn_backend::TensorData;
+    use burn_std::Slice;
+
+    fn tensor(shape: [usize; 4], value: f32) -> CubeTensor {
+        let len = shape.iter().product();
+        from_data(
+            TensorData::new(vec![value; len], shape),
+            &CubeDevice::default(),
+        )
+    }
+
+    #[test]
+    fn an_empty_weight_has_an_empty_gradient() {
+        let options = ConvOptions::new([1; 2], [0; 2], [1; 2], 1);
+        let grad = conv_weight_backward::<2>(
+            tensor([1, 2, 5, 5], 1.0),
+            tensor([1, 3, 3, 3], 1.0),
+            Shape::new([3, 2, 0, 3]),
+            options,
+            ConvStrategy::Direct,
+        )
+        .unwrap();
+        assert_eq!(grad.meta.shape().to_vec(), vec![3, 2, 0, 3]);
+    }
+
+    #[test]
+    fn an_empty_input_gives_a_zero_gradient() {
+        let options = ConvOptions::new([1; 2], [0; 2], [1; 2], 1);
+        let grad = conv_weight_backward::<2>(
+            tensor([0, 2, 5, 5], 1.0),
+            tensor([0, 3, 3, 3], 1.0),
+            Shape::new([3, 2, 3, 3]),
+            options,
+            ConvStrategy::Direct,
+        )
+        .unwrap();
+        let values = into_data_sync(grad).to_vec::<f32>().unwrap();
+        assert_eq!(values.len(), 54);
+        assert!(values.iter().all(|&value| value == 0.0));
+    }
+
+    #[test]
+    fn a_batch_stride_that_is_not_the_positions_stride_is_laid_out_again() {
+        let whole = tensor([4, 2, 2, 3], 1.0);
+        let every_other = slice_with_steps(
+            whole,
+            &[
+                Slice::new(0, None, 2),
+                Slice::new(0, None, 1),
+                Slice::new(0, None, 1),
+                Slice::new(0, None, 1),
+            ],
+        );
+        let laid = positions_contiguous(every_other.clone());
+        let (shape, strides) = (laid.meta.shape(), laid.meta.strides());
+        assert_eq!(strides[0], strides[1] * shape[1]);
+        assert!(is_spatial_contiguous(shape, strides));
+
+        let dense = tensor([2, 2, 2, 3], 1.0);
+        let kept = positions_contiguous(dense.clone());
+        assert_eq!(kept.meta.strides(), dense.meta.strides());
+    }
 }

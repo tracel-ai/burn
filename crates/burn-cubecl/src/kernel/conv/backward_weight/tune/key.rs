@@ -2,7 +2,7 @@ use super::base::ConvWeightCall;
 use crate::kernel::conv::{ConvRaceKey, conv_key};
 
 /// The key of the weight gradient `call` states.
-pub(super) fn create_key<const N: usize>(call: &ConvWeightCall<N>) -> ConvRaceKey {
+pub fn create_key<const N: usize>(call: &ConvWeightCall<N>) -> ConvRaceKey {
     let ConvWeightCall {
         input,
         out_grad,
@@ -16,6 +16,7 @@ pub(super) fn create_key<const N: usize>(call: &ConvWeightCall<N>) -> ConvRaceKe
         out_grad,
         out_channels,
         options.groups,
+        false,
         options,
     )
 }

@@ -9,12 +9,17 @@ use cubek::{
     std::InputBinding,
 };
 
-use crate::{kernel::conv::features_support_elements, tensor::CubeTensor};
+use crate::{
+    kernel::conv::{elems, features_support_elements},
+    tensor::CubeTensor,
+};
+use cubecl::{
+    features::Features,
+    ir::{ElemType, FloatKind},
+};
 
-/// Computes weights `[out_channels, ...kernel, in_channels]` from NHWC tensors of rank `N + 2`
-/// into `weight_grad`. CubeK splits the contraction and combines F32 partial sums before casting
-/// to the output dtype. It declines before launching where the device has no matrix instruction
-/// for the dtypes.
+/// The weight gradient with cubek's split contraction: F32 partial sums combined before the cast to
+/// the output dtype. Declines before launching where the device lacks the matrix instruction.
 pub(crate) fn wgrad_split_implicit<const N: usize>(
     input: CubeTensor,
     out_grad: CubeTensor,
@@ -38,7 +43,7 @@ pub(crate) fn wgrad_split_implicit<const N: usize>(
         out: dtype_to_storage_type(weight_grad.dtype),
     });
     let client = input.client.clone();
-    if !features_support_elements(&client.properties().features, &dtypes) {
+    if !split_supports(&client.properties().features, input.dtype) {
         return Err(ConvSetupError::Unknown);
     }
     let input_dtype = input.dtype;
@@ -59,4 +64,18 @@ pub(crate) fn wgrad_split_implicit<const N: usize>(
         },
         dtypes,
     )
+}
+
+/// Whether `features` offer the matrix instruction the split reads `dtype` through: an f32 one
+/// where it reads f32 or tf32 as stored, and the dtype's own otherwise.
+pub(crate) fn split_supports(features: &Features, dtype: DType) -> bool {
+    match dtype {
+        DType::F32 => features.matmul.mma.iter().any(|config| {
+            matches!(
+                config.a_type,
+                ElemType::Float(FloatKind::F32 | FloatKind::TF32)
+            )
+        }),
+        _ => features_support_elements(features, &elems(dtype, dtype, dtype)),
+    }
 }

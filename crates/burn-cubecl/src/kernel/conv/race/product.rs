@@ -5,10 +5,9 @@ use cubek::convolution::kernels::tiled::CubeStagedConvSettings;
 /// What a candidate of a race hands back: the output it wrote, and the client it lives on, which
 /// the autotune checks read two candidates' outputs through.
 #[derive(Clone)]
+#[cfg_attr(not(feature = "autotune-checks"), allow(dead_code))]
 pub(crate) struct ConvProduct {
-    #[cfg_attr(not(feature = "autotune-checks"), allow(dead_code))]
     client: Client,
-    #[cfg_attr(not(feature = "autotune-checks"), allow(dead_code))]
     out: CubeTensor,
 }
 

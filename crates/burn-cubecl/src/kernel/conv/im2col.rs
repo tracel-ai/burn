@@ -15,7 +15,9 @@ use cubek::convolution::components::ConvSetupError;
 use crate::{
     CubeDevice,
     kernel::{
-        AddOp, into_contiguous_aligned, launch_binop_inplace,
+        AddOp,
+        conv::cause,
+        into_contiguous_aligned, launch_binop_inplace,
         matmul::{MatmulStrategy, matmul, matmul_accepts_rhs, matmul_into},
         reduce::{KernelReduceStrategy, sum_dim_into},
         slice_assign, slice_with_steps,
@@ -1005,10 +1007,6 @@ pub(crate) fn wgrad_im2col<const N: usize>(
     }
 }
 
-fn cause(why: impl core::fmt::Debug) -> String {
-    format!("{why:?}")
-}
-
 #[cfg(all(test, any(feature = "cuda", feature = "vulkan", feature = "metal")))]
 mod tests {
     use super::*;
@@ -1060,6 +1058,30 @@ mod tests {
             [
                 0.0, 1.0, -2.0, 1.0, -2.0, 3.0, -2.0, 3.0, 5.0, 3.0, 5.0, 0.0
             ]
+        );
+    }
+
+    #[test]
+    fn a_dense_view_reshapes_over_the_same_buffer() {
+        let device = CubeDevice::default();
+        let data = (0..24).map(|value| value as f32).collect::<Vec<_>>();
+        let tensor = from_data(TensorData::new(data.clone(), [2, 3, 4]), &device);
+        let view = dense_view(&tensor, &[6, 4]);
+        assert_eq!(view.meta.shape().to_vec(), vec![6, 4]);
+        assert_eq!(view.meta.strides().to_vec(), vec![4, 1]);
+        assert_eq!(into_data_sync(view).to_vec::<f32>().unwrap(), data);
+    }
+
+    #[test]
+    fn matmul_pieces_are_summed_into_the_gradient() {
+        let device = CubeDevice::default();
+        let lhs = from_data(TensorData::new(vec![1.0f32; 8], [2, 2, 2]), &device);
+        let rhs = from_data(TensorData::new(vec![1.0f32; 8], [2, 2, 2]), &device);
+        let weight_grad = from_data(TensorData::new(vec![0.0f32; 4], [2, 2]), &device);
+        matmul_pieces_into(lhs, rhs, &weight_grad, DType::F32).unwrap();
+        assert_eq!(
+            into_data_sync(weight_grad).to_vec::<f32>().unwrap(),
+            vec![4.0; 4]
         );
     }
 }

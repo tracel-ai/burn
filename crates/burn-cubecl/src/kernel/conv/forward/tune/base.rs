@@ -1,12 +1,12 @@
 use super::{candidate, floor, key::create_key};
 use crate::{
     CubeTuneId,
-    kernel::conv::{ConvIdentity, ConvProduct, ConvRaceKey},
+    kernel::conv::{ConvCandidates, ConvProduct, ConvRaceKey, ConvTunables, race},
     tensor::CubeTensor,
     tune::{Autotune, Predictor},
 };
 use burn_backend::ops::ConvOptions;
-use cubecl::tune::{LocalTuner, TunableSet, local_tuner};
+use cubecl::tune::{LocalTuner, local_tuner};
 
 /// What one forward race call hands every candidate: the operands and the dense output they all
 /// write.
@@ -29,7 +29,7 @@ pub(crate) struct ConvForwardCall<const N: usize> {
 
 impl<const N: usize> ConvForwardCall<N> {
     /// Runs `launch` on the call, handing back the output it wrote.
-    pub(super) fn produce(
+    pub fn produce(
         self,
         launch: impl FnOnce(Self) -> Result<(), String>,
     ) -> Result<ConvProduct, String> {
@@ -38,25 +38,16 @@ impl<const N: usize> ConvForwardCall<N> {
     }
 }
 
-type ConvTunables<const N: usize> =
-    TunableSet<ConvRaceKey, ConvForwardCall<N>, ConvProduct, ConvIdentity>;
-
-pub(super) type ConvCandidates<const N: usize> =
-    Autotune<ConvRaceKey, ConvForwardCall<N>, ConvProduct, ConvIdentity>;
-
 static TUNER: LocalTuner<ConvRaceKey, CubeTuneId> = local_tuner!("conv-forward");
 
 /// Writes the convolution `call` states into `call.out` through its fastest candidate, measuring
 /// first where no winner is settled for its key.
-pub(crate) fn conv_race<const N: usize>(call: ConvForwardCall<N>) {
-    let client = call.input.client.clone();
-    let tune_id = CubeTuneId::new(&client, &call.input.device);
-    let predictor = Predictor::on_device(&client);
-    let tunables = TUNER.init(&tune_id, move || candidates::<N>(predictor.clone()));
-    TUNER.execute(&tune_id, &client, tunables, call);
+pub(crate) fn conv_forward_race<const N: usize>(call: ConvForwardCall<N>) {
+    let input = call.input.clone();
+    race(&TUNER, &input, call, candidates::<N>);
 }
 
-fn candidates<const N: usize>(predictor: Predictor) -> ConvTunables<N> {
-    let autotune = candidate::register(Autotune::new(create_key::<N>), &predictor);
+fn candidates<const N: usize>(predictor: Predictor) -> ConvTunables<ConvForwardCall<N>> {
+    let autotune = candidate::register_candidates(Autotune::new(create_key::<N>), &predictor);
     floor::register(autotune).finish()
 }

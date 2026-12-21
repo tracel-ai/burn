@@ -4,19 +4,20 @@
 use super::base::{ConvCandidates, ConvWeightCall};
 use crate::{
     kernel::conv::{
-        ConvIdentity, ConvKernel, ConvProduct, ConvRaceKey, GemmKind, KernelCandidate,
+        ConvKernel, ConvProduct, ConvRaceKey, GemmKind, KernelCandidate, TileCandidate,
         backward_weight::{
-            depthwise::wgrad_depthwise, implicit_gemm::*, split_implicit::wgrad_split_implicit,
+            depthwise::wgrad_depthwise,
+            implicit_gemm::*,
+            split_implicit::{split_supports, wgrad_split_implicit},
             wgrad_depthwise_folded,
         },
-        elems, features_support_elements, gemm_serves,
+        cause,
         im2col::{wgrad_im2col, wgrad_im2col_1x1, wgrad_im2col_1x1_split},
-        offers_tile,
-        tile::{TileCandidate, wgrad_tile},
+        register, tile_refusal,
         unit::wgrad_unit,
-        unit_serves,
+        wgrad_tile,
     },
-    tune::{GroupPriority, Predictor},
+    tune::Predictor,
 };
 use burn_backend::DType;
 use cubek::convolution::{
@@ -26,10 +27,11 @@ use cubek::convolution::{
 };
 use cubek::matmul::multi_level::routines::TileSizeSelection;
 use cubek::std::Hardware;
+use std::sync::Arc;
 
 /// How a kernel other than the tile routine launches.
 #[derive(Clone, Copy)]
-pub(super) enum Kernel {
+pub enum Kernel {
     Depthwise,
     DepthwiseFolded,
     Im2col,
@@ -43,18 +45,21 @@ pub(super) enum Kernel {
 type WeightKernel = KernelCandidate<Kernel>;
 
 /// Adds the tile settings and the other kernels to `autotune` as one group.
-pub(super) fn register<const N: usize>(
-    mut autotune: ConvCandidates<N>,
+pub fn register_candidates<const N: usize>(
+    autotune: ConvCandidates<ConvWeightCall<N>>,
     predictor: &Predictor,
-) -> ConvCandidates<N> {
-    let tiles = TileCandidate::list(predictor, ConvolutionOperation::BackwardWeight);
-    let group = autotune.group("conv", GroupPriority::DEFAULT);
-    autotune
-        .identified(&group, tiles, ConvIdentity::new, launch_tile::<N>)
-        .prioritized(&group, kernels(predictor.hardware()), launch_kernel::<N>)
+) -> ConvCandidates<ConvWeightCall<N>> {
+    register(
+        autotune,
+        predictor,
+        ConvolutionOperation::BackwardWeight,
+        kernels(&Arc::new(predictor.hardware().clone())),
+        launch_tile::<N>,
+        launch_kernel::<N>,
+    )
 }
 
-fn kernels(hw: &Hardware) -> Vec<WeightKernel> {
+fn kernels(hw: &Arc<Hardware>) -> Vec<WeightKernel> {
     let named = |name, kernel| KernelCandidate::new(name, kernel, hw);
     let unit = |name, tiling| named(name, Kernel::Unit(UnitStrategy::Fixed(tiling)));
     let gemm = |name, kind, tile| named(name, Kernel::Gemm(kind, tile));
@@ -103,27 +108,23 @@ fn kernels(hw: &Hardware) -> Vec<WeightKernel> {
 
 impl ConvKernel for Kernel {
     fn serves(&self, key: &ConvRaceKey, hw: &Hardware) -> bool {
-        let pointwise = key.is_pointwise() && key.stride.iter().all(|&stride| stride == 1);
         match self {
             Kernel::Depthwise => {
-                key.kernel_size.len() == 2
-                    && key.dtype == DType::F32
-                    && key.groups == key.in_channels
+                key.kernel_size.len() == 2 && key.dtype == DType::F32 && key.is_depthwise()
             }
-            Kernel::DepthwiseFolded => {
-                key.dtype == DType::F32 && key.groups > 1 && key.groups == key.in_channels
+            Kernel::DepthwiseFolded => key.groups > 1 && key.groups == key.in_channels,
+            Kernel::Im2col => key.is_ungrouped() && !key.is_unit_stride_pointwise(),
+            Kernel::Im2col1x1 | Kernel::Im2col1x1Split => {
+                key.is_ungrouped() && key.is_unit_stride_pointwise()
             }
-            Kernel::Im2col => key.is_ungrouped() && !pointwise,
-            Kernel::Im2col1x1 | Kernel::Im2col1x1Split => key.is_ungrouped() && pointwise,
             Kernel::Split(_) => {
-                let dtypes = elems(key.dtype, key.dtype, key.dtype);
                 key.is_ungrouped()
                     && key.is_half_or_f32()
-                    && offers_tile(hw, AcceleratedTileKind::Mma)
-                    && features_support_elements(&hw.properties.features, &dtypes)
+                    && GemmKind::offers_tile(hw, AcceleratedTileKind::Mma)
+                    && split_supports(&hw.properties.features, key.dtype)
             }
-            Kernel::Unit(_) => unit_serves(key, hw),
-            Kernel::Gemm(kind, tile) => gemm_serves(key, hw, *kind, *tile),
+            Kernel::Unit(_) => key.served_by_unit(hw),
+            Kernel::Gemm(kind, tile) => key.served_by_gemm(hw, *kind, *tile),
         }
     }
 }
@@ -140,7 +141,7 @@ fn launch_tile<const N: usize>(
             &call.weight_grad,
             &call.options,
         )
-        .map_err(|why| format!("the tile setting does not serve this problem: {why:?}"))
+        .map_err(tile_refusal)
     })
 }
 
@@ -157,59 +158,36 @@ fn launch_kernel<const N: usize>(
         } = call;
         match candidate.kernel() {
             Kernel::Depthwise => {
-                described(wgrad_depthwise::<N>(input, out_grad, weight_grad, options))
+                wgrad_depthwise::<N>(input, out_grad, weight_grad, options).map_err(cause)
             }
-            Kernel::DepthwiseFolded => described(wgrad_depthwise_folded::<N>(
-                input,
-                out_grad,
-                weight_grad,
-                options,
-            )),
+            Kernel::DepthwiseFolded => {
+                wgrad_depthwise_folded::<N>(input, out_grad, weight_grad, options).map_err(cause)
+            }
             Kernel::Im2col => wgrad_im2col::<N>(input, out_grad, weight_grad, options),
             Kernel::Im2col1x1 => wgrad_im2col_1x1::<N>(input, out_grad, weight_grad, options),
             Kernel::Im2col1x1Split => {
                 wgrad_im2col_1x1_split::<N>(input, out_grad, weight_grad, options)
             }
-            Kernel::Split(order) => described(wgrad_split_implicit::<N>(
-                input,
-                out_grad,
-                weight_grad,
-                options,
-                order,
-            )),
-            Kernel::Unit(strategy) => described(wgrad_unit::<N>(
-                input,
-                out_grad,
-                weight_grad,
-                options,
-                strategy,
-            )),
-            Kernel::Gemm(GemmKind::Sync, tile) => described(wgrad_gemm_simple_sync::<N>(
-                input,
-                out_grad,
-                weight_grad,
-                options,
-                tile,
-            )),
-            Kernel::Gemm(GemmKind::Async, tile) => described(wgrad_gemm_simple_async::<N>(
-                input,
-                out_grad,
-                weight_grad,
-                options,
-                tile,
-            )),
-            Kernel::Gemm(GemmKind::Tma, tile) => described(wgrad_gemm_simple_tma::<N>(
-                input,
-                out_grad,
-                weight_grad,
-                options,
-                tile,
-            )),
+            Kernel::Split(order) => {
+                wgrad_split_implicit::<N>(input, out_grad, weight_grad, options, order)
+                    .map_err(cause)
+            }
+            Kernel::Unit(strategy) => {
+                wgrad_unit::<N>(input, out_grad, weight_grad, options, strategy).map_err(cause)
+            }
+            Kernel::Gemm(GemmKind::Sync, tile) => {
+                wgrad_gemm_simple_sync::<N>(input, out_grad, weight_grad, options, tile)
+                    .map_err(cause)
+            }
+            Kernel::Gemm(GemmKind::Async, tile) => {
+                wgrad_gemm_simple_async::<N>(input, out_grad, weight_grad, options, tile)
+                    .map_err(cause)
+            }
+            Kernel::Gemm(GemmKind::Tma, tile) => {
+                wgrad_gemm_simple_tma::<N>(input, out_grad, weight_grad, options, tile)
+                    .map_err(cause)
+            }
         }
-        .map_err(|why| format!("{} does not serve this problem: {why}", candidate.name()))
+        .map_err(|why| candidate.refusal(why))
     })
-}
-
-fn described(result: Result<(), ConvSetupError>) -> Result<(), String> {
-    result.map_err(|why| format!("{why:?}"))
 }

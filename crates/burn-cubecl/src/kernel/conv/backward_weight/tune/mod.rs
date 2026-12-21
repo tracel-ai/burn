@@ -3,8 +3,7 @@
 //! allocated once.
 //!
 //! A candidate refuses from the key where it can and is then placed last. A refusal that needs the
-//! real shapes comes back as an error before the candidate allocates a workspace, and cubecl runs
-//! the next candidate on a spare of the call. `wgrad_direct` serves every weight gradient, so it is
+//! real shapes comes back as an error, and cubecl runs the next candidate on a spare of the call. `wgrad_direct` serves every weight gradient, so it is
 //! the floor.
 
 mod base;

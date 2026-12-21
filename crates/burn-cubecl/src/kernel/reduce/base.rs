@@ -747,3 +747,26 @@ mod tests {
         check_indexed_axis_len(u32::MAX as usize + 1);
     }
 }
+
+#[cfg(all(test, any(feature = "cuda", feature = "vulkan", feature = "metal")))]
+mod device_tests {
+    use super::*;
+    use crate::{
+        CubeDevice,
+        ops::{from_data, into_data_sync},
+    };
+    use burn_backend::TensorData;
+
+    #[test]
+    fn a_sum_is_written_into_the_given_output() {
+        let device = CubeDevice::default();
+        let data = (0..12).map(|value| value as f32).collect::<Vec<_>>();
+        let input = from_data(TensorData::new(data, [3, 2, 2]), &device);
+        let output = from_data(TensorData::new(vec![-1.0f32; 4], [1, 2, 2]), &device);
+        sum_dim_into(input, output.clone(), 0, KernelReduceStrategy::default()).unwrap();
+        assert_eq!(
+            into_data_sync(output).to_vec::<f32>().unwrap(),
+            vec![12.0, 15.0, 18.0, 21.0]
+        );
+    }
+}
