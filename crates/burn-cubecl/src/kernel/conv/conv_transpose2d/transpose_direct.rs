@@ -587,4 +587,57 @@ mod tests {
             ConvTransposeOptions::new([1, 1], [4, 0], [0, 0], [1, 1], 1),
         );
     }
+
+    /// Four output channels each summing `terms` products of `0.3` and `0.1`, which are each below
+    /// half the spacing of `E` once the sum is past the first few dozen terms. A reduction that
+    /// sums in `E` stalls there; one that sums wide and casts once is within a rounding.
+    fn assert_long_reduction_is_rounded_once<E: burn_std::Element + Copy>(
+        encode: impl Fn(f32) -> E,
+        decode: impl Fn(E) -> f32,
+        relative_tolerance: f64,
+    ) {
+        const TERMS: usize = 4096;
+        const CHANNELS: usize = 4;
+        let device = CubeDevice::default();
+        let input: Vec<E> = vec![encode(0.3); TERMS];
+        let weight: Vec<E> = vec![encode(0.1); TERMS * CHANNELS];
+        let expected =
+            TERMS as f64 * f64::from(decode(encode(0.3))) * f64::from(decode(encode(0.1)));
+
+        let actual = conv_transpose2d_direct(
+            from_data(TensorData::new(input, [1, TERMS, 1, 1]), &device),
+            from_data(TensorData::new(weight, [TERMS, CHANNELS, 1, 1]), &device),
+            None,
+            ConvTransposeOptions::new([1, 1], [0, 0], [0, 0], [1, 1], 1),
+        )
+        .expect("the kernel accepts this shape");
+
+        let actual = into_data_sync(actual).to_vec::<E>().unwrap();
+        assert_eq!(actual.len(), CHANNELS);
+        for value in actual {
+            let value = f64::from(decode(value));
+            assert!(
+                (value - expected).abs() <= expected * relative_tolerance,
+                "got {value}, want {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_f16_reduction_is_rounded_once() {
+        assert_long_reduction_is_rounded_once(
+            burn_std::f16::from_f32,
+            burn_std::f16::to_f32,
+            2f64.powi(-10),
+        );
+    }
+
+    #[test]
+    fn a_long_bf16_reduction_is_rounded_once() {
+        assert_long_reduction_is_rounded_once(
+            burn_std::bf16::from_f32,
+            burn_std::bf16::to_f32,
+            2f64.powi(-8),
+        );
+    }
 }
