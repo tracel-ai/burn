@@ -134,7 +134,22 @@ fn candidate_that_writes_wrong_values_is_flagged() {
     race(&WRONG, writes_wrong_values);
 }
 
+/// The destination holds the convolution once the race is over, though no candidate wrote it.
 #[test]
-fn real_race_passes_with_checked_output() {
-    conv_race::<2>(convolution());
+fn real_race_delivers_the_convolution_to_its_destination() {
+    let call = convolution();
+    let expected = convolution();
+    conv_direct::<2>(
+        expected.input,
+        expected.weight,
+        None,
+        expected.options,
+        expected.out.clone(),
+    )
+    .expect("the direct kernel serves");
+    let client = call.input.client.clone();
+    let out = call.out.clone();
+    conv_race::<2>(call);
+    crate::tune::check_equivalent(&client, out.into(), expected.out.into())
+        .expect("the destination holds the convolution");
 }

@@ -7,6 +7,7 @@
 //! launches, and measures nothing.
 
 mod base;
+mod checked;
 #[cfg(feature = "autotune-checks")]
 mod checks;
 mod group;
@@ -22,6 +23,7 @@ mod tests;
 mod worker;
 
 pub use base::*;
+pub(crate) use checked::CheckedOutput;
 #[cfg(feature = "autotune-checks")]
 pub(crate) use checks::check_equivalent;
 pub use group::*;

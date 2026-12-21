@@ -51,12 +51,13 @@ where
     where
         R: MatmulRoutine<M, SM>,
     {
+        let (call, product) = call.checked();
         let tensors = tensors_for_setting(&call, R::ROWS_KIND, self.settings.into())
             .map_err(|why| why.to_string())?;
         self.candidate
             .launch(&tensors)
             .map_err(|why| why.to_string())?;
-        MatmulProduct::snapshot(call.client, call.destination)
+        Ok(product)
     }
 }
 

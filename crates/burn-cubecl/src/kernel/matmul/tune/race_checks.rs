@@ -12,7 +12,8 @@
 ))]
 
 use super::{
-    base::{MatmulProduct, MatmulTunables, MatmulTuneCall, candidate_list},
+    MatmulAutotuneGroups,
+    base::{MatmulProduct, MatmulTunables, MatmulTuneCall, candidate_list, launch_tuned},
     floor,
 };
 use crate::{
@@ -26,7 +27,7 @@ use cubecl::{
     tune::{LocalTuner, Tunable, local_tuner},
 };
 use cubek::matmul::kernels::{
-    CandidateGroup, MatmulCandidate, MatmulKey, MatmulRoutine, MatmulTensors,
+    CandidateGroup, MatmulCandidate, MatmulKey, MatmulRace, MatmulRoutine, MatmulTensors,
     NO_FRAMEWORK_DEQUANTIZE, TensorDequantizer, UnitRegistersMatmulRoutine,
     UnitRegistersMatmulRoutineSettings,
     tensor::{PlainTensor, StoredTensor},
@@ -106,13 +107,15 @@ fn launched_from(call: &MatmulTuneCall, lhs: StoredTensor) {
 }
 
 fn writes_nothing(call: MatmulTuneCall) -> Result<MatmulProduct, String> {
-    MatmulProduct::snapshot(call.client, call.destination)
+    let (_, product) = call.checked();
+    Ok(product)
 }
 
 fn writes_wrong_values(call: MatmulTuneCall) -> Result<MatmulProduct, String> {
+    let (call, product) = call.checked();
     let zeros = operand(&call.client, [ROWS, DEPTH], &vec![0.0; ROWS * DEPTH]);
     launched_from(&call, zeros);
-    MatmulProduct::snapshot(call.client, call.destination)
+    Ok(product)
 }
 
 /// The decoded floor, then the candidate `second`.
@@ -139,6 +142,19 @@ fn race(
     let hw = call.hw.clone();
     let tunables = tuner.init(&call.tune_id, move || correct_then(&hw, second));
     tuner.execute(&call.tune_id.clone(), &call.client.clone(), tunables, call);
+}
+
+/// The destination holds the product once the race is over, though no candidate wrote it.
+#[test]
+fn race_delivers_the_product_to_its_destination() {
+    let call = product();
+    let key = call.key();
+    let race = MatmulRace::from_key(&call.hw, &key).expect("a float product is raced");
+    let expected = product();
+    launched_from(&expected, expected.lhs.clone());
+    launch_tuned(race, call.clone(), MatmulAutotuneGroups::default());
+    crate::tune::check_equivalent(&call.client, call.destination, expected.destination)
+        .expect("the destination holds the product");
 }
 
 /// With a tune decisions sink enabled, cubecl collects a mismatch instead of panicking, so the

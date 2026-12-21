@@ -3,13 +3,10 @@ use crate::{
     CubeTuneId,
     kernel::conv::ConvForwardKey,
     tensor::CubeTensor,
-    tune::{Autotune, CandidateIdentity, Predictor},
+    tune::{Autotune, CandidateIdentity, CheckedOutput, Predictor},
 };
 use burn_backend::ops::ConvOptions;
-use cubecl::{
-    client::Client,
-    tune::{AutotuneOutput, LocalTuner, TunableSet, local_tuner},
-};
+use cubecl::tune::{LocalTuner, TunableSet, local_tuner};
 use cubek::convolution::kernels::tiled::CubeStagedConvSettings;
 
 /// What one forward race call hands every candidate: the operands and the dense output they all
@@ -19,9 +16,8 @@ use cubek::convolution::kernels::tiled::CubeStagedConvSettings;
 ///
 /// - `input` and `weight` have their channels contiguous.
 /// - `out` is dense, channels last, of the convolution's output shape and not zeroed.
-/// - Every candidate overwrites all of `out` and reads none of it, so a candidate that fails can
-///   be followed by another on the same `out`, and one that runs again while measured writes the
-///   same values.
+/// - Every candidate overwrites all of its output and reads none of it, so a candidate that fails
+///   can be followed by another, and one that runs again while measured writes the same values.
 #[derive(Clone)]
 pub(crate) struct ConvForwardCall<const N: usize> {
     pub input: CubeTensor,
@@ -32,57 +28,24 @@ pub(crate) struct ConvForwardCall<const N: usize> {
 }
 
 impl<const N: usize> ConvForwardCall<N> {
-    /// Runs `launch` on the call, handing back the output it wrote.
+    /// Runs `launch` on the call writing a buffer of its own, handing back that buffer
+    /// ([`CheckedOutput`]).
     pub(super) fn produce(
         self,
         launch: impl FnOnce(Self) -> Result<(), String>,
     ) -> Result<ConvProduct, String> {
-        let client = self.input.client.clone();
-        let out = self.out.clone();
-        launch(self)?;
-        Ok(ConvProduct {
-            client,
-            out: settled(out),
-        })
+        let product = CheckedOutput::of(&self.input.client, &self.out.clone().into());
+        let out = CubeTensor {
+            handle: product.handle().handle,
+            ..self.out.clone()
+        };
+        launch(Self { out, ..self })?;
+        Ok(product)
     }
 }
 
-/// `out` as the candidate that just ran left it. Every candidate writes the one shared `out`, and
-/// the checks compare after all have run, so each product holds its own copy.
-#[cfg(feature = "autotune-checks")]
-fn settled(out: CubeTensor) -> CubeTensor {
-    let bytes = out
-        .client
-        .read_one(out.handle.clone())
-        .expect("the output reads back");
-    CubeTensor {
-        handle: out.client.create(bytes),
-        ..out
-    }
-}
-
-#[cfg(not(feature = "autotune-checks"))]
-fn settled(out: CubeTensor) -> CubeTensor {
-    out
-}
-
-/// What a candidate of the race hands back: the output it wrote, and the client it lives on,
-/// which the autotune checks read two candidates' outputs through.
-#[derive(Clone)]
-pub(super) struct ConvProduct {
-    /// Read only by the autotune checks.
-    #[cfg_attr(not(feature = "autotune-checks"), allow(dead_code))]
-    client: Client,
-    #[cfg_attr(not(feature = "autotune-checks"), allow(dead_code))]
-    out: CubeTensor,
-}
-
-impl AutotuneOutput for ConvProduct {
-    #[cfg(feature = "autotune-checks")]
-    fn check_equivalence(&self, other: Self) -> Result<(), String> {
-        crate::tune::check_equivalent(&self.client, self.out.clone().into(), other.out.into())
-    }
-}
+/// What a candidate of the race hands back: the output it wrote.
+pub(super) type ConvProduct = CheckedOutput;
 
 /// What a candidate of the race is identified by: a tile setting, or any other kernel by name.
 pub(super) type ConvIdentity = CandidateIdentity<CubeStagedConvSettings>;
@@ -102,7 +65,9 @@ pub(crate) fn conv_race<const N: usize>(call: ConvForwardCall<N>) {
     let tune_id = CubeTuneId::new(&client, &call.input.device);
     let predictor = Predictor::on_device(&client);
     let tunables = TUNER.init(&tune_id, move || candidates::<N>(predictor.clone()));
-    TUNER.execute(&tune_id, &client, tunables, call);
+    let out = call.out.clone().into();
+    let product = TUNER.execute(&tune_id, &client, tunables, call);
+    product.deliver(&out);
 }
 
 fn candidates<const N: usize>(predictor: Predictor) -> ConvTunables<N> {

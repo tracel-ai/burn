@@ -32,6 +32,7 @@ pub(super) fn decoded(
     let candidate = MatmulCandidate::from_settings(hw.clone(), lead.into(), CandidateGroup::Float);
     let identity = CandidateIdentity::Named(format!("{lead} decoded floor"));
     Tunable::identified(identity, move |call: MatmulTuneCall| {
+        let (call, product) = call.checked();
         let lhs = decode_input(&call, &call.lhs, MatmulOperand::Lhs).map_err(|w| w.to_string())?;
         let rhs = decode_input(&call, &call.rhs, MatmulOperand::Rhs).map_err(|w| w.to_string())?;
         let tensors = MatmulTensors::writing_into(
@@ -43,7 +44,7 @@ pub(super) fn decoded(
         )
         .map_err(|why| why.to_string())?;
         candidate.launch(&tensors).map_err(|why| why.to_string())?;
-        MatmulProduct::snapshot(call.client, call.destination)
+        Ok::<_, String>(product)
     })
 }
 
