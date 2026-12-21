@@ -1,11 +1,17 @@
 use super::{candidate, floor, key::create_key};
+#[cfg(feature = "autotune-checks")]
+use crate::ops::numeric::fill_device_dtype;
 use crate::{
     CubeTuneId,
     kernel::conv::ConvForwardKey,
     tensor::CubeTensor,
     tune::{Autotune, CandidateIdentity, Predictor},
 };
+#[cfg(feature = "autotune-checks")]
+use burn_backend::cubecl::dtype_to_storage_type;
 use burn_backend::ops::ConvOptions;
+#[cfg(feature = "autotune-checks")]
+use cubecl::prelude::InputScalar;
 use cubecl::{
     client::Client,
     tune::{AutotuneOutput, LocalTuner, TunableSet, local_tuner},
@@ -39,12 +45,22 @@ impl<const N: usize> ConvForwardCall<N> {
     ) -> Result<ConvProduct, String> {
         let client = self.input.client.clone();
         let out = self.out.clone();
+        #[cfg(feature = "autotune-checks")]
+        poison(&out);
         launch(self)?;
         Ok(ConvProduct {
             client,
             out: settled(out),
         })
     }
+}
+
+/// Fills `out` with NaN so that a candidate that writes nothing is not handed the values of the
+/// candidate before it, which the checks would read as agreement.
+#[cfg(feature = "autotune-checks")]
+fn poison(out: &CubeTensor) {
+    let nan = InputScalar::new(f32::NAN, dtype_to_storage_type(out.dtype));
+    fill_device_dtype(out.clone(), nan);
 }
 
 /// `out` as the candidate that just ran left it. Every candidate writes the one shared `out`, and
