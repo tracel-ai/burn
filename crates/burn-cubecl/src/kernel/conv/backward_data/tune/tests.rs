@@ -198,3 +198,13 @@ mod device {
         assert!(largest_allocation(&client) < refused_bytes);
     }
 }
+
+#[test]
+fn the_direct_kernel_is_raced_in_one_and_two_dims_and_not_in_three() {
+    let hw = devices::h100();
+    assert!(Kernel::Direct.serves(&key(64, 64, 3), &hw));
+    assert!(Kernel::Direct.serves(&strided(key(1, 64, 3), 2), &hw));
+    let mut volume = key(1, 64, 3);
+    volume.kernel_size = vec![3; 3];
+    assert!(!Kernel::Direct.serves(&volume, &hw));
+}

@@ -6,7 +6,7 @@ use crate::{
     kernel::conv::{
         ConvCandidates, ConvKernel, ConvProduct, ConvRaceKey, GemmKind, KernelCandidate,
         TileCandidate,
-        backward_data::{implicit_gemm::*, stride_phases::dgrad_stride_phases},
+        backward_data::{dgrad_direct, implicit_gemm::*, stride_phases::dgrad_stride_phases},
         cause, dgrad_tile,
         im2col::{dgrad_im2col, dgrad_im2col_1x1},
         register, tile_refusal,
@@ -26,6 +26,7 @@ pub(super) enum Kernel {
     Im2col,
     Im2col1x1,
     StridePhases,
+    Direct,
     Unit(UnitStrategy),
     Gemm(GemmKind, AcceleratedTileKind),
 }
@@ -53,6 +54,7 @@ fn kernels(hw: &Arc<Hardware>) -> Vec<DataKernel> {
     let gemm = |name, kind, tile| named(name, Kernel::Gemm(kind, tile));
     vec![
         named("dgrad_stride_phases", Kernel::StridePhases),
+        named("dgrad_direct", Kernel::Direct),
         named("dgrad_im2col_1x1", Kernel::Im2col1x1),
         named("dgrad_im2col", Kernel::Im2col),
         unit("dgrad_unit_narrow", UnitTiling::NARROW),
@@ -94,6 +96,7 @@ impl ConvKernel for Kernel {
                     && (2..=16).contains(&phases)
                     && key.dtype.is_float()
             }
+            Kernel::Direct => key.kernel_size.len() <= 2,
             Kernel::Im2col1x1 => key.is_pointwise() && unit_stride && key.is_ungrouped(),
             Kernel::Im2col => key.is_ungrouped() && !(key.is_pointwise() && unit_stride),
             Kernel::Unit(_) => key.served_by_unit(hw),
@@ -131,6 +134,7 @@ fn launch_kernel<const N: usize>(
         } = call;
         match candidate.kernel() {
             Kernel::StridePhases => dgrad_stride_phases::<N>(out_grad, weights, in_grad, options),
+            Kernel::Direct => dgrad_direct::<N>(out_grad, weights, in_grad, options),
             Kernel::Im2col1x1 => dgrad_im2col_1x1::<N>(out_grad, weights, in_grad, options),
             Kernel::Im2col => dgrad_im2col::<N>(out_grad, weights, in_grad, options),
             Kernel::Unit(strategy) => {
