@@ -40,19 +40,12 @@ without requiring `T` to implement those traits. For a generic child `M` and con
 mark the `C` field with `#[module(skip)]`. Your own `Forward` bounds are preserved; the derive
 does not constrain forward methods.
 
-Named and tuple structs can contain recursive children such as `Vec<Self>` or `Option<Box<Self>>`.
-Modules can also be mutually recursive through concrete fields. For example, a `Step` enum can hold a
-`Sequence` struct containing a `Vec<Step>`.
+In named and tuple structs, write recursive field types directly, for example `Vec<Self>` or
+`Option<Box<Self>>`. Modules can also be mutually recursive through concrete fields.
 These children participate in traversal, checkpoints and state transitions like any other submodule.
 
-The derive infers bounds from field types as written. The following patterns can cause a trait
+Recursion through associated types or mutual recursion between generic modules can cause a trait
 solver overflow (`E0275`).
-
-- In a generic module, an associated type hides the recursion. For example, if
-  `<Self as HasChildren>::Children` resolves to `Vec<Self>`, write `children: Vec<Self>` directly
-  so the derive can recognize the recursive field.
-- Mutually recursive types pass a generic parameter around the cycle, as in `Step<M>` holding a
-  `Sequence<M>` that contains a `Vec<Step<M>>`.
 
 Enums can also derive `Module`. A variant holds either a single unnamed field or named fields:
 
