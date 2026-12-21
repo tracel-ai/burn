@@ -1,4 +1,4 @@
-use super::scatter::adds_atomically;
+use super::scatter::{adds_atomically, atomic_storage_dtype};
 use crate::kernel::{
     AddOp, AssignOp, BinaryMaxOp, BinaryMinOp, BinaryOp, BinaryOpFamily, MulOp, OrOp,
     utils::{address_type, shape_divmod},
@@ -104,13 +104,6 @@ fn select_assign_add_atomic_kernel<T: Numeric, V: Numeric, I: Numeric>(
         if target < tensor.buffer_len() {
             tensor[target].fetch_add(T::cast_from(value[offset_value]));
         }
-    }
-}
-
-fn atomic_storage_dtype(dtype: DType) -> DType {
-    match dtype {
-        DType::Flex32 => DType::F32,
-        other => other,
     }
 }
 

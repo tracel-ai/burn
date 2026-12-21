@@ -89,7 +89,7 @@ pub enum DataError {
     QuantizedParts(#[from] crate::tensor::quantization::QuantizedPartsError),
 }
 
-/// Errors that can occur while reading host data from a tensor.
+/// Errors that can occur while reading tensor data.
 #[derive(Debug, Error)]
 pub enum TensorReadError {
     /// Tensor execution failed while reading the data from the device.

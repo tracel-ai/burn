@@ -909,7 +909,7 @@ mod tests {
     use super::*;
     use crate::GradientsParams;
     use burn::module::Param;
-    use burn::tensor::{Tensor, TensorData};
+    use burn::tensor::{DType, Tensor, TensorData};
     use burn_nn::Linear;
 
     fn given_linear_layer(weight: TensorData, bias: TensorData, device: &Device) -> Linear {
@@ -1016,7 +1016,9 @@ mod tests {
             let (f_init, g_init) = func(&x, 0.0, &d);
             let gtd_init = g_init.tensor.clone().dot(d.clone()).into_scalar::<f64>();
             println!("Initial State: f={},gtd = {}", f_init, gtd_init);
-            assert!((f_init - 13.7080059052).abs() < tol);
+            // Fusing the multiply and subtract in the F32 objective changes its rounding.
+            let expected_loss = 13.708005905151367;
+            assert!((f_init - expected_loss).abs() < tol * expected_loss);
             assert!((gtd_init - 28.5305728912).abs() < tol);
             let mut obj_func = |xb: &Tensor<1>, tv: f64, dv: &Tensor<1>| func(xb, tv, dv);
 
@@ -1038,7 +1040,8 @@ mod tests {
                 "f_final:{:?},_g_final:{:?},t_final:{:?},evals:{:?}",
                 f_final, g_f, t_final, evals
             );
-            assert!((f_final - 13.708005905151367).abs() < tol);
+            // The line search returns the original sample at step zero.
+            assert_eq!(f_final, f_init);
             assert!((g_f - 31.2450428009).abs() < tol);
             assert!((t_final - 0.0).abs() < tol);
             assert!((evals == 11));
@@ -1303,15 +1306,18 @@ mod tests {
     #[test]
     fn test_lbfgs_no_gradients_leaves_parameters_unchanged() {
         let device = Device::default().autodiff();
-        let module = Param::from_tensor(
-            Tensor::<1>::from_floats([1.0, 2.0], &device).cast(burn::tensor::DType::F64),
-        )
-        .freeze();
+        let dtype = if device.supports_dtype(DType::F64) {
+            DType::F64
+        } else {
+            DType::F32
+        };
+        let module =
+            Param::from_tensor(Tensor::<1>::from_data([1.0, 2.0], (&device, dtype))).freeze();
         let mut optimizer = LBFGSConfig::new().init();
         let (module, _) = optimizer.step(1.0, module, |_| (0.0, GradientsParams::new()));
 
         assert_eq!(optimizer.state.g_iter, 0);
-        assert_eq!(module.val().dtype(), burn::tensor::DType::F64);
+        assert_eq!(module.val().dtype(), dtype);
         module
             .val()
             .into_data()

@@ -45,6 +45,10 @@ fn assert_context_eq(actual: Tensor<3>, expected: Tensor<3>, dtype: DType) {
 #[case(DType::BF16)]
 fn cached_context_matches_full_attention_after_prefill(#[case] dtype: DType) {
     let device = crate::test_device();
+    if !device.supports_dtype(dtype) {
+        return;
+    }
+
     let mha = MultiHeadAttentionConfig::new(4, 2)
         .with_dropout(0.5)
         .init(&device)

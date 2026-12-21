@@ -1,0 +1,210 @@
+use super::{conv_tile_autotune, staged_supports_elements};
+use crate::{ops::numeric::empty_device_dtype, tensor::CubeTensor};
+use burn_backend::DType;
+use burn_backend::cubecl::dtype_to_storage_type;
+use burn_backend::ops::ConvOptions;
+use burn_std::Shape;
+use cubecl::tile::launch::Decline;
+use cubek::{
+    convolution::{
+        EndPadding, SpatialWindow,
+        components::ConvSetupError,
+        kernels::tiled::{ConvTensors, CubeStagedConvCandidate},
+    },
+    matmul::definition::{MatmulElems, MatmulGlobalElems},
+    std::InputBinding,
+};
+
+fn binding(tensor: CubeTensor) -> InputBinding {
+    let dtype = dtype_to_storage_type(tensor.dtype);
+    InputBinding::new(tensor.binding(), dtype)
+}
+
+/// The window of each spatial dim, or `None` where the end padding is neither the beginning's nor
+/// none, which the tile path does not express.
+pub(crate) fn windows(
+    stride: &[usize],
+    padding: &[(usize, usize)],
+    dilation: &[usize],
+) -> Option<Vec<SpatialWindow>> {
+    (0..stride.len())
+        .map(|dim| {
+            let (begin, end) = padding[dim];
+            let end = match (end == begin, end == 0) {
+                (true, _) => EndPadding::AsBeginning,
+                (false, true) => EndPadding::Omitted,
+                (false, false) => return None,
+            };
+            Some(SpatialWindow {
+                stride: stride[dim],
+                padding: begin,
+                dilation: dilation[dim],
+                end,
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn elems(lhs: DType, rhs: DType, out: DType) -> MatmulElems {
+    MatmulElems::from_globals(&MatmulGlobalElems {
+        lhs: dtype_to_storage_type(lhs),
+        rhs: dtype_to_storage_type(rhs),
+        out: dtype_to_storage_type(out),
+    })
+}
+
+/// Whether the channel counts describe a depthwise convolution (one input and one output channel
+/// per group across more than one group), which staged convolutions decline.
+pub(crate) fn is_depthwise_channels(
+    groups: usize,
+    input_channels: usize,
+    output_channels: usize,
+    filter_count: usize,
+    per_group_channels: usize,
+) -> bool {
+    groups > 1
+        && per_group_channels == 1
+        && filter_count == groups
+        && output_channels == groups
+        && input_channels == groups
+}
+
+/// The channels-last forward convolution on the tile path at `candidate`'s setting, written into
+/// `out`.
+///
+/// # Errors
+///
+/// Whatever the tile path declines, in which case nothing was launched.
+pub(crate) fn conv_tile<const N: usize>(
+    candidate: &CubeStagedConvCandidate,
+    input: &CubeTensor,
+    weight: &CubeTensor,
+    bias: Option<&CubeTensor>,
+    options: &ConvOptions<N>,
+    out: &CubeTensor,
+) -> Result<(), ConvSetupError> {
+    let windows = windows(&options.stride, &options.padding, &options.dilation)
+        .ok_or(ConvSetupError::Unknown)?;
+    let input_shape = input.meta.shape();
+    let weight_shape = weight.meta.shape();
+    if is_depthwise_channels(
+        options.groups,
+        input_shape[N + 1],
+        weight_shape[0],
+        weight_shape[0],
+        weight_shape[N + 1],
+    ) {
+        return Err(Decline::Unserved {
+            why: "depthwise convolution is unserved by staged convolution",
+        }
+        .into());
+    }
+    let dtypes = elems(input.dtype, weight.dtype, input.dtype);
+    if !staged_supports_elements(&input.client, &dtypes) {
+        return Err(Decline::Unserved {
+            why: "the device offers no matrix instruction for these convolution elements",
+        }
+        .into());
+    }
+    let client = input.client.clone();
+    let tensors = ConvTensors::forward(
+        &client,
+        binding(input.clone()),
+        binding(weight.clone()),
+        bias.cloned().map(binding),
+        out.clone().binding(),
+        &windows,
+        dtypes,
+    )?;
+    candidate.launch(tensors)?;
+    Ok(())
+}
+
+/// The channels-last weight gradient on the tile path.
+///
+/// # Errors
+///
+/// Whatever the tile path declines, in which case nothing was launched.
+pub(crate) fn wgrad_tile<const N: usize>(
+    input: &CubeTensor,
+    out_grad: &CubeTensor,
+    weight_shape: &Shape,
+    options: &ConvOptions<N>,
+) -> Result<CubeTensor, ConvSetupError> {
+    let windows = windows(&options.stride, &options.padding, &options.dilation)
+        .ok_or(ConvSetupError::Unknown)?;
+    if is_depthwise_channels(
+        options.groups,
+        input.meta.shape()[N + 1],
+        out_grad.meta.shape()[N + 1],
+        weight_shape[0],
+        weight_shape[N + 1],
+    ) {
+        return Err(Decline::Unserved {
+            why: "depthwise convolution is unserved by staged convolution",
+        }
+        .into());
+    }
+    let dtypes = elems(input.dtype, out_grad.dtype, out_grad.dtype);
+    if !staged_supports_elements(&input.client, &dtypes) {
+        return Err(Decline::Unserved {
+            why: "the device offers no matrix instruction for these convolution elements",
+        }
+        .into());
+    }
+    let weight_grad = empty_device_dtype(
+        input.client.clone(),
+        input.device.clone(),
+        weight_shape.clone(),
+        out_grad.dtype,
+    );
+    let client = input.client.clone();
+    let tensors = ConvTensors::backward_weight(
+        &client,
+        binding(input.clone()),
+        binding(out_grad.clone()),
+        weight_grad.clone().binding(),
+        &windows,
+        dtypes,
+    )?;
+    conv_tile_autotune(tensors)?;
+    Ok(weight_grad)
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn depthwise_channels_matches_only_one_channel_per_group_across_multiple_groups() {
+        assert!(!is_depthwise_channels(1, 32, 64, 64, 32));
+        assert!(!is_depthwise_channels(1, 1, 1, 1, 1));
+        assert!(!is_depthwise_channels(4, 32, 64, 64, 8));
+        assert!(!is_depthwise_channels(4, 4, 8, 8, 1));
+        assert!(is_depthwise_channels(32, 32, 32, 32, 1));
+    }
+}
+
+#[cfg(all(test, feature = "cuda"))]
+mod tests {
+    use super::*;
+    use crate::{CubeDevice, ops::from_data};
+    use burn_backend::TensorData;
+    use cubek::matmul::definition::MatmulSetupError;
+
+    #[test]
+    fn an_unserved_weight_gradient_returns_to_its_tuner() {
+        // CUDA offers TF32 matrix instructions, but these staged convolutions read F32 as stored.
+        let device = CubeDevice::cuda(0).unwrap();
+        let input = from_data(TensorData::new(vec![1.0_f32; 25], [1, 5, 5, 1]), &device);
+        let weight = from_data(TensorData::new(vec![1.0_f32; 18], [2, 3, 3, 1]), &device);
+        let grad = from_data(TensorData::new(vec![1.0_f32; 18], [1, 3, 3, 2]), &device);
+        let options = ConvOptions::new([1; 2], [0; 2], [1; 2], 1);
+        let shape = weight.meta.shape().clone();
+
+        assert!(matches!(
+            wgrad_tile(&input, &grad, &shape, &options),
+            Err(ConvSetupError::Matmul(MatmulSetupError::InvalidConfig(_)))
+        ));
+    }
+}

@@ -33,6 +33,11 @@ See CONTRIBUTING.md#changelog for entry guidance. -->
   stay local if the loss or parameter is outside the group. Higher-order derivatives are follow-up work.
   ([#1942](https://github.com/tracel-ai/burn/issues/1942))
 
+- The gradients of `recip` and of a division's denominator no longer square their input, which
+  overflowed `f16` for `|x| >= 256` and made the gradient zero.
+  ([#6861](https://github.com/tracel-ai/burn/pull/6861))
+  [@Ammar-S-Malik](https://github.com/Ammar-S-Malik)
+
 #### Backend extensions
 
 Backend extensions run on the remote backend without handwritten remote code: listing `Remote`
@@ -227,6 +232,14 @@ and saved on any device that reaches its storage, a remote server's included.
   first, also through a transposed view, as a tied embedding reaches the vocabulary head. The fused matmul runs a matmul's element-wise tail in the product's kernel when the
   product is reshaped before the tail reads it, as a projection that flattens its batches into
   rows does, and when an operand is stored in tiles. ([#6440](https://github.com/tracel-ai/burn/pull/6440)) [@louisfd](https://github.com/louisfd)
+- **Breaking:** `AttentionAutotuneGroups::fastest(positions)` is replaced by
+  `AttentionAutotune::new(groups).execute(&device, tensors, depth)`. Allocate
+  `[batch, queries, heads, value_dim]` with `PlainTensor::empty_contiguous` and keep the returned
+  output handle. Bind the returned view with
+  `AttentionTensors::new(&client, query, key, value, lengths, scoring, out_view)` and pass the
+  attended key depth for tuning. `execute` selects the race from `tensors` and writes to the output.
+  For `groups.of(...)`, replace `QueryPositions::One` and `QueryPositions::Many` with
+  `AttentionRace::OneQuery` and `AttentionRace::ManyQueries`, respectively. ([#6863](https://github.com/tracel-ai/burn/pull/6863), [#6869](https://github.com/tracel-ai/burn/pull/6869)) [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
 #### Device descriptions and measurements
 
@@ -344,6 +357,16 @@ Reports also include the measured cost of a kernel launch.
   ([#6260](https://github.com/tracel-ai/burn/pull/6260))
   [@nathanielsimard](https://github.com/nathanielsimard)
 
+- Added a separate block-scaled FP4 compute ceiling (`Peaks::block_scaled_fp4_flops_per_s`,
+  `PeakKey::ScaledMatmul`, `PeakFinding::ImpossibleFp4Compute`) and `Bounds::fp4_flops` so
+  roofline reports score block-scaled FP4 matrix work against the device's scaled MMA hardware
+  rate instead of its float tensor-core rate.
+  **Breaking:** Add `fp4_flops` to existing `Bounds` struct literals, `block_scaled_fp4_flops_per_s`
+  to existing `Peaks` struct literals, update `PeakKey` / `PeakFinding` matches, and replace
+  `ThroughputKey::from(key)` with `key.to_throughput(features)`. Rerun measurements saved with
+  version 11 or earlier to read them with the version 12 reader. Burn Remote bumped
+  `PROTOCOL_VERSION` to 21.
+
 - A sharded compute device whose members fuse is instrumented on every member: each kernel is
   recorded under its component and the run reads fused. `DispatchDevice::fusion_worker` is replaced
   by `fusion_workers`, one id per member.
@@ -397,6 +420,18 @@ Reports also include the measured cost of a kernel launch.
   ([#6612](https://github.com/tracel-ai/burn/pull/6612))
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
+- `CollectiveTime::origin` (a `CollectiveOrigin`) says which component issued a collective, so a
+  breakdown counts the same collective apart per component, as it does kernels. Each
+  `MemberTime::members` lists the members timed on its lane, and `Report::reads_at_lead` says
+  whether a report reads its components at the lead; it is false when two members share a device.
+  The measurement file is version 12.
+  **Breaking:** `PerMember::member_count` is removed, `MemberTime` is no longer `Copy`, and
+  `CollectiveTime` and `MemberTime` gain a field. Add `origin: CollectiveOrigin::Untagged` and
+  `members: vec![member]` (the member indices on that lane) to existing struct literals, replace
+  `member_count` with the sum of the lanes' `members.len()`, and clone a `MemberTime` where it was
+  copied. Rerun measurements saved with version 11 or earlier to read them with the version 12
+  reader.
+
 #### External backends
 
 Enable `external` to run a backend from an ordinary Cargo dependency. Construct a device with
@@ -423,13 +458,22 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
   [#6353](https://github.com/tracel-ai/burn/pull/6353),
   [#6354](https://github.com/tracel-ai/burn/pull/6354)) [@antimora](https://github.com/antimora)
 
-- Speed up Flex CPU F32 `erf`, GELU, and GELU backward on SIMD targets with hardware fused
-  multiply-add. ([#6676](https://github.com/tracel-ai/burn/pull/6676))
+- Speed up Flex CPU F32 `erf`, `tanh`, GELU, and GELU backward on SIMD targets with hardware fused
+  multiply-add. ([#6676](https://github.com/tracel-ai/burn/pull/6676),
+  [#6842](https://github.com/tracel-ai/burn/pull/6842))
   [@Kostyanikov](https://github.com/Kostyanikov)
 
 - Speed up Flex CPU `clamp` and `sign` by letting their loops vectorize, and run F32/F64 `powi`
   with integer exponents other than 0, ±1 and ±2 with SIMD, matching the scalar results bit for
   bit. ([#6351](https://github.com/tracel-ai/burn/pull/6351)) [@antimora](https://github.com/antimora)
+
+- Parallelize Flex CPU F32 transcendental SIMD operations (`exp`, `tanh`, `gelu`, `erf`, trig, and
+  related lane ops) above 64K elements instead of 4M, keeping cheap rounding and arithmetic ops at
+  4M. ([#6586](https://github.com/tracel-ai/burn/issues/6586))
+
+#### Flex strided operations
+
+- Speed up Flex CPU arithmetic, comparisons, and unary operations on strided views.
 
 #### Flex tensor allocation
 
@@ -452,8 +496,10 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
   [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
 - Speed up fused concatenation on CubeCL backends by selecting inputs from precomputed segment
-  boundaries and reading aligned output vectors from a single input.
-  ([#6618](https://github.com/tracel-ai/burn/pull/6618)) [@laggui](https://github.com/laggui),
+  boundaries and reading aligned output vectors from a single input. On CUDA, threads avoid
+  loading shapes and strides for inputs they skip.
+  ([#6618](https://github.com/tracel-ai/burn/pull/6618),
+  [#6770](https://github.com/tracel-ai/burn/pull/6770)) [@laggui](https://github.com/laggui),
   [@EthanAlmloff](https://github.com/EthanAlmloff).
 
 - Reduce fusion's CPU overhead by skipping unnecessary reduction-fuser resets.
@@ -523,6 +569,12 @@ Existing `BackendIr` implementations and imports continue to work.
 
 #### Matrix multiplication
 
+- Prevent a worker stack overflow during CubeCL matmul autotuning in debug builds, including
+  pipeline training. ([CubeK #1423](https://github.com/tracel-ai/cubek/pull/1423))
+
+- Fix a panic on GPUs using TMA when a matmul operand has leading batch dimensions of size one.
+  ([CubeK #1422](https://github.com/tracel-ai/cubek/pull/1422))
+
 - Flex matrix multiplication now preserves empty batch dimensions when broadcasting against a batch
   of size one.
 
@@ -550,7 +602,9 @@ quantized, the right operand supplies the output scheme.
 ([#6738](https://github.com/tracel-ai/burn/pull/6738))
 
 Matrix multiplication precision is now configurable through `[cubek.matmul].allow_tf32` in
-`burn.toml`. Set it to `false` to disable automatic F32-to-TF32 conversion; the default is `true`.
+`burn.toml`. Set it to `false` to disable automatic F32-to-TF32 conversion. The default is `true`,
+which lets fused and standalone tiled matmuls use TF32 matrix instructions for F32 inputs on
+supported GPUs. Each setting uses separate autotune entries for these products.
 ([#6170](https://github.com/tracel-ai/burn/pull/6170))
 
 ```toml
@@ -567,6 +621,14 @@ See [runtime configuration](./advanced/runtime-configuration.md#cubek-matmul-pre
 `Tch` and their feature flags with a supported backend, such as `Flex` for CPU execution.
 ([#5999](https://github.com/tracel-ai/burn/pull/5999),
 [#6009](https://github.com/tracel-ai/burn/pull/6009))
+
+#### Profiling windows
+
+- `Device::open_profile_window` opens a device-time window that `ProfileWindow::close` ends, for
+  work that cannot run inside the `Send` closure `Device::profile` takes, such as the replay of a
+  captured graph held by a value that is not `Send`. One window per device times each device's
+  share of work queued on several. A device without a device clock opens none, and a window
+  dropped unclosed is abandoned.
 
 #### WGPU device handling
 
@@ -792,6 +854,14 @@ whose tensors are split over `devices` (crate `burn-shard`).
 
 ### Tensors
 
+#### Binary element-wise operations
+
+- Element-wise arithmetic and comparisons now panic at the tensor API boundary when operand
+  dtypes are incompatible. Use `cast` to match dtypes before the operation. For example, use
+  `mask.cast(FloatDType::F16)` when multiplying a boolean mask by an F16 tensor.
+  Mixed float and quantized arithmetic such as `BF16 + QFloat` remains supported.
+  ([issue #6902](https://github.com/tracel-ai/burn/issues/6902))
+
 #### Boolean indexing
 
 - Support all indexing update operations for boolean `scatter` and `select_assign`, and add boolean
@@ -835,6 +905,9 @@ whose tensors are split over `devices` (crate `burn-shard`).
 
 #### Grid sampling
 
+- Fix coordinate gradients at the first and last pixel centers for bilinear `grid_sample_2d` with
+  border and reflection padding. Reflection also preserves coordinates just inside the border.
+
 - Fix bilinear `grid_sample_2d` on CubeCL backends reading the wrong y coordinates when the grid's
   last dimension is not contiguous, such as a `[N, 2, H, W]` flow field permuted to `[N, H, W, 2]`.
 
@@ -872,6 +945,9 @@ whose tensors are split over `devices` (crate `burn-shard`).
   [@b84330808](https://github.com/b84330808))
 
 #### Quantization
+
+- CubeCL backends preserve row padding when reshaping block-quantized tensors without changing
+  their row width.
 
 - **Breaking:** Remove `burn_std::quantization::pack_i8s_to_u32s`. For manual word packing, pad bytes
   to groups of four and use `u32::from_le_bytes`.
@@ -918,6 +994,15 @@ data from codes and scales already in their stored encoding, without decoding th
 
 - **Breaking:** `DataError` has a new `QuantizedParts` variant; an exhaustive `match` on
   `DataError` needs an arm for it.
+
+- On Flex, `transpose`, `swap_dims` and `permute` now preserve the original values and scales
+  of block-quantized tensors. `reshape` preserves them when adding or removing leading singleton
+  dimensions or regrouping whole blocks. `quantize` and `quantize_dynamic` use both scales when
+  both levels cover the whole tensor.
+
+- Autodiff keeps frozen quantized weights packed between forward and backward for mixed
+  float and quantized `matmul` operations. Both passes use the backend's quantized matmul.
+  ([#6503](https://github.com/tracel-ai/burn/pull/6503))
 
 #### Random operation keys
 
@@ -968,6 +1053,11 @@ own a random generator.
 - Add dtype-aware `TensorData::random_dtype`, `zeros_dtype`, and `ones_dtype` constructors.
   ([#6088](https://github.com/tracel-ai/burn/pull/6088))
 
+#### Tensor data conversion
+
+- Add `TensorData::try_into_scalar` to extract a single value in the requested dtype from tensor
+  data, including results read with `Transaction`.
+
 #### Tensor expansion
 
 - Reject `expand(Shape)` arguments whose rank differs from the output tensor rank, with a clear
@@ -976,11 +1066,18 @@ own a random generator.
 
 #### Tensor gathering and scattering
 
+- Fix lost updates for repeated indices in CubeCL `scatter_nd` with `Add` and in the backward pass
+  of `gather_nd`.
+
 - Allow `gather` and `scatter` indices smaller than the tensor on dimensions other than `dim`
   (`indices.shape[d] <= tensor.shape[d]`), like PyTorch; `scatter` updates only the covered
   positions. CubeCL also fuses these gathers with compatible element-wise operations.
   Larger indices are still rejected. Third-party backends must accept these shapes in
   `*_gather` and `*_scatter`. ([#6381](https://github.com/tracel-ai/burn/pull/6381))
+
+- Add `Tensor::mask_scatter` and `mask_scatter_async` to replace selected elements in row-major
+  order with values from a 1D tensor. Both synchronize with the device to find the selected
+  positions. ([#6515](https://github.com/tracel-ai/burn/pull/6515)) [@Yunt1](https://github.com/Yunt1)
 
 #### Tensor length
 
@@ -1040,6 +1137,9 @@ own a random generator.
   ([#6045](https://github.com/tracel-ai/burn/pull/6045))
 
 #### Tensor reshaping
+
+- Reject overflowing element counts in `reshape` and incorrect output ranks in `flatten` and
+  `squeeze_dim`. Report invalid ranks in `scatter_nd` before indexing shapes.
 
 - **Breaking:** `Tensor::reshape` now treats zeros in arrays as literal zero-length dimensions,
   matching concrete `Shape` arguments. Arrays still support `-1` inference. To preserve dimension
@@ -1119,6 +1219,11 @@ positions when sequence lengths differ.
 [@gzsombor](https://github.com/gzsombor) [@Andy2887](https://github.com/Andy2887)
 [@louisfd](https://github.com/louisfd)
 
+- On CubeCL backends, sliding-window attention skips tiles outside the window. Grouped-query
+  attention can reuse key and value tiles across query heads.
+  ([CubeK #1416](https://github.com/tracel-ai/cubek/pull/1416),
+  [CubeK #1417](https://github.com/tracel-ai/cubek/pull/1417))
+
 - Run attention's backward pass on CubeCL backends as CubeK kernels from the forward's saved
   logsumexp, rather than autodiff over the decomposed attention. The kernels take f32, f16 and
   bf16 attention without a mask, bias or softcap, causal or not; a softcap, a top-left causal
@@ -1169,8 +1274,19 @@ version 14).
   are unchanged.
 - A derived `Config`'s `new` initializes each field it takes as is with field shorthand, so
   clippy's `redundant_field_names` no longer warns on every config a crate derives.
+- Deriving `Config` on a type with generic parameters reports a clear error instead of failing in
+  the generated code.
 
 #### Convolution
+
+- Restore CubeCL forward and weight-gradient convolution autotuning when no staged kernel
+  supports the input. This speeds up F32 training in the guide and MNIST examples on CUDA.
+  Direct callers of `conv_tile_autotune` should now handle a staged decline by choosing a
+  fallback such as `PlaneWindow`.
+
+- Fix CubeCL `conv_transpose3d` skipping input contributions when a stride exceeds the dilated
+  kernel size.
+  ([#6882](https://github.com/tracel-ai/burn/pull/6882))
 
 - Avoid a full-sized gradient copy in CubeCL FP32 `conv2d` bias backward, while retaining
   single-pass accumulation for FP16/BF16 to avoid intermediate overflow.
@@ -1222,6 +1338,11 @@ version 14).
 
 #### Interpolation options
 
+- Add `Interpolate3d` and `tensor::module::interpolate3d` for resizing `[N, C, D, H, W]`
+  tensors with nearest, nearest-exact or trilinear interpolation, using an output size or scale
+  factors for all three spatial dimensions. For trilinear interpolation, select `Linear` in
+  `Interpolate3dConfig` or `Bilinear` in `Interpolate3dOptions`.
+
 **Breaking:** `InterpolateMode` variants now own their coordinate transform and cubic coefficient
 `a`. `Nearest` and `NearestExact` have fixed mappings and no overrides.
 Configurable coordinate transforms are limited to `HalfPixel` and `AlignCorners`;
@@ -1264,12 +1385,21 @@ enabled. `CosineSimilarity`, `PairwiseDistance`, `CosineEmbeddingLoss`, `Triplet
 `Initializer::Orthogonal` are now behind it. Add `linalg` to your `burn` features (or `burn-nn`
 features) to keep using them. ([#6327](https://github.com/tracel-ai/burn/pull/6327))
 
+#### LoRA on linear layers
+
+`Linear` applies LoRA and QLoRA adapters as `x @ base + scale * ((x @ a) @ b)`, avoiding the
+weight-sized adapter update and its gradient. QLoRA passes the packed base to quantized matmul.
+The new multiplication order can change rounding and overflow in low precision.
+([#6465](https://github.com/tracel-ai/burn/pull/6465))
+
 #### Module derivation
 
 `#[derive(Module)]` now supports generic fields, associated types, and recursive modules. Trait
-bounds are inferred from the actual field types, and generics can be shared between module fields
-and skipped configuration or caches. This makes reusable module definitions easier to write.
-([#6059](https://github.com/tracel-ai/burn/pull/6059))
+bounds are inferred from field types, including projections through `Self` and raw identifiers such
+as `r#T`. Generics can be shared between module fields and skipped configuration or caches.
+Mutual recursion is supported through concrete fields, such as a `Step` enum holding a `Sequence`
+struct that contains a `Vec<Step>`. ([#6059](https://github.com/tracel-ai/burn/pull/6059),
+[#6972](https://github.com/tracel-ai/burn/pull/6972))
 
 Enum variants can also hold named fields, such as `Wide { first: Linear, second: Linear }`. Their
 tensors are saved under `Wide.first` and `Wide.second`, the same paths as a tuple variant wrapping
@@ -1450,6 +1580,18 @@ For example, update custom progress logger implementations:
   correct the AlexNet checkpoint. Use `try_init_pretrained` or `try_load_pretrained_weights` to
   handle loading failures without panicking. ([#6067](https://github.com/tracel-ai/burn/pull/6067))
 
+#### Optimizer precision
+
+- Use `ModuleOptimizer::with_precision(optimizer, policy)` to choose the update dtype, keep
+  master weights, and store optimizer statistics in lower precision. Pass a policy directly to
+  `with_group(selector, optimizer, policy)` for a specific parameter group.
+  See [Optimizer precision](./building-blocks/optimizer.md#optimizer-precision) and the [BF16 AG News example](https://github.com/tracel-ai/burn/tree/main/examples/text-classification#bf16-training-on-ag-news).
+- **Breaking:** Adafactor now uses the input dtype and floors `epsilon_1` at its smallest positive normal value. For F16 or BF16 models, use
+  `ModuleOptimizer::with_precision(config.build(), OptimizerPrecision::new(FloatDType::F32))`
+  for F32 update and moment precision, including when resuming an older checkpoint.
+- Centered RMSProp treats negative variance estimates caused by rounding as zero to avoid NaN updates.
+- Optimizer checkpoints preserve saved tensor dtypes and check record structure on resume. Use `load_record` for partial imports.
+
 #### Optimizer-step metrics
 
 **Breaking:** Replace `metric_train_numeric(LearningRateMetric::new())` with
@@ -1602,6 +1744,12 @@ only the selected input triangle is read. Non-positive or non-finite pivots are 
 ([#5858](https://github.com/tracel-ai/burn/pull/5858))
 [@Mikyx-1](https://github.com/Mikyx-1) [@laggui](https://github.com/laggui)
 
+##### LU and QR decompositions
+
+- LU and QR now use elementwise multiplication for rank-one updates. This avoids TF32
+  rounding of the two vectors on CUDA, improving QR reconstruction and preserving zero
+  pivots when eliminating duplicate rows.
+
 #### Signal processing (`burn-signal`)
 
 ##### FFTs of arbitrary sizes
@@ -1610,6 +1758,12 @@ Real FFTs and their inverses now accept arbitrary sizes, removing the power-of-t
 Complex inverse FFT (`ifft`) is also available.
 ([#5840](https://github.com/tracel-ai/burn/pull/5840),
 [#5757](https://github.com/tracel-ai/burn/pull/5757))
+
+##### Flex FFTs
+
+- On Flex, `rfft` and `irfft` now preserve `f64` precision. Large transforms generate fewer
+  coefficients at runtime by reusing precomputed values for both `f32` and `f64`.
+  ([#6814](https://github.com/tracel-ai/burn/pull/6814))
 
 ##### Inverse STFT length
 

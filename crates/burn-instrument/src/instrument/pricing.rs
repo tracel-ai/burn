@@ -94,6 +94,7 @@ mod tests {
                 read,
                 write: 0,
                 flops: 0,
+                fp4_flops: 0,
             }),
         });
     }

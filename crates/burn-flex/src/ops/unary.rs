@@ -103,19 +103,6 @@ where
         return FlexTensor::new(bytes, layout, E::dtype());
     }
 
-    // Fallback for negative strides: use StridedIter for correct element order
-    if has_negative_strides {
-        let result: Vec<E> = crate::strided_index::StridedIter::new(&layout)
-            .map(|idx| op(src[idx]))
-            .collect();
-        let bytes = Bytes::from_elems(result);
-        return FlexTensor::new(
-            bytes,
-            Layout::contiguous(layout.shape().clone()),
-            E::dtype(),
-        );
-    }
-
     // General path for views/slices with offset or extra storage
     let blocks = layout.strided_blocks();
     let result = match &blocks {
@@ -123,29 +110,8 @@ where
         StridedBlocks::Single { start, len } => {
             src[*start..*start + *len].iter().map(|&x| op(x)).collect()
         }
-        // Strided: iterate over contiguous blocks
-        StridedBlocks::Multiple {
-            block_len,
-            num_blocks,
-            ..
-        } => {
-            let block_len = *block_len;
-            let num_blocks = *num_blocks;
-            let mut result = Vec::with_capacity(n);
-
-            if block_len == 1 {
-                for block_start in blocks.block_starts() {
-                    result.push(op(src[block_start]));
-                }
-            } else {
-                for block_start in blocks.block_starts() {
-                    for i in 0..block_len {
-                        result.push(op(src[block_start + i]));
-                    }
-                }
-            }
-            debug_assert_eq!(result.len(), num_blocks * block_len);
-            result
+        StridedBlocks::Multiple { .. } => {
+            crate::strided_index::StridedIter::map_view(&layout, src, op)
         }
     };
 

@@ -643,7 +643,6 @@ fn deform_col2img_kernel<F: Float, FP: Float, FAdd: FloatAtomicAddFamily>(
 
 type ProxyType<FADF, FP> = <<FADF as FloatAtomicAddFamily>::Op<FP> as FloatAtomicAdd>::ProxyType;
 
-#[cube]
 trait FloatAtomicAddFamily: Send + Sync + 'static {
     type Op<ProxyType: Float>: FloatAtomicAdd;
 }

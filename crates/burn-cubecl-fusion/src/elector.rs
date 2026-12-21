@@ -5,10 +5,8 @@
 //! operation cannot reach their tuners; the backend installs an elector that reads them instead.
 
 use cubecl::{Device, client::Client};
-use cubek::matmul::kernels::MatmulRoutineSettings;
-use cubek::matmul::kernels::plan::MatmulCall;
-use cubek::matmul::kernels::select::MatmulAutotune;
-use cubek::reduce::kernels::{ReduceCandidate, ReduceKey};
+use cubek::matmul::kernels::{MatmulKey, MatmulRace, MatmulRoutineSettings};
+use cubek::reduce::{ReduceCandidate, ReduceKey};
 use std::sync::OnceLock;
 
 /// The elector the backend installed ([`RoutineElector::install`]).
@@ -32,14 +30,15 @@ pub trait RoutineElector: Send + Sync {
         key: &ReduceKey,
     ) -> Option<ReduceCandidate>;
 
-    /// The matmul routine, at its setting, the unfused matmul's `autotune` race elected for
-    /// `call`'s key on its device: `None` where no round in this process has settled the key, or
-    /// the winner is no routine of cubek's alone (the floor, a candidate decoding its inputs
-    /// first).
+    /// The matmul routine, at its setting, the unfused matmul's `race` elected for `key` on
+    /// `client`'s `device`: `None` where no round in this process has settled the key, or the
+    /// winner is no routine of cubek's alone (the floor, a candidate decoding its inputs first).
     fn elect_matmul(
         &self,
-        autotune: MatmulAutotune,
-        call: &MatmulCall,
+        race: MatmulRace,
+        client: &Client,
+        device: &Device,
+        key: &MatmulKey,
     ) -> Option<MatmulRoutineSettings>;
 
     /// Make this the elector every fused operation reads, for the rest of the process. The first
@@ -62,11 +61,13 @@ pub(crate) fn elected_reduce(
     ELECTOR.get()?.elect_reduce(client, device, key)
 }
 
-/// The matmul routine the installed elector reads as elected for `call` on `autotune`
+/// The matmul routine the installed elector reads as elected for `key` on `race`
 /// ([`RoutineElector::elect_matmul`]), or `None` where none is installed.
 pub(crate) fn elected_matmul(
-    autotune: MatmulAutotune,
-    call: &MatmulCall,
+    race: MatmulRace,
+    client: &Client,
+    device: &Device,
+    key: &MatmulKey,
 ) -> Option<MatmulRoutineSettings> {
-    ELECTOR.get()?.elect_matmul(autotune, call)
+    ELECTOR.get()?.elect_matmul(race, client, device, key)
 }

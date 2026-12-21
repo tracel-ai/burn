@@ -148,6 +148,12 @@ impl<'a> Report<'a> {
         &self.roofline
     }
 
+    /// Whether the components are read at the lead, the first member's lane, which stands for
+    /// every member. See `TimeReading::Lead` for when a run is read that way.
+    pub fn reads_at_lead(&self) -> bool {
+        self.reading == TimeReading::Lead
+    }
+
     /// What a component's milliseconds are.
     pub(crate) fn reading(&self) -> TimeReading {
         self.reading

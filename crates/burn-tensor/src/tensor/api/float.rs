@@ -56,6 +56,11 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     ///
     #[cfg_attr(doc, doc = r#"$y_i = \sqrt{x_i^2 + y_i^2}$"#)]
     #[cfg_attr(not(doc), doc = "`y_i = sqrt(x_i^2 + y_i^2)`")]
+    ///
+    /// # Panics
+    ///
+    /// Panics if the devices differ, the shapes cannot broadcast, or the dtypes differ
+    /// after dequantizing any quantized operands to the device's default float dtype.
     pub fn hypot(self, other: Self) -> Self {
         check!(TensorCheck::binary_ops_ew("Hypot", &self, &other));
         Self::new(hypot_impl(self.primitive, other.primitive))
@@ -358,6 +363,8 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     ///
     /// This is a no-op when casting to the current dtype within the same kind.
     ///
+    /// Quantized inputs cast to a floating dtype are dequantized directly into that dtype.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -519,7 +526,7 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     ///
     /// The dequantized tensor.
     pub fn dequantize(self) -> Tensor<D> {
-        Tensor::new(dequantize_impl(self.primitive))
+        Tensor::new(self.primitive.dequantize())
     }
 
     /// Checks element wise if the tensor is close to another tensor.
@@ -879,6 +886,12 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     ///
     /// * `other` - The tensor to apply the power operation with.
     ///
+    /// # Panics
+    ///
+    /// Panics if the devices differ, the shapes cannot broadcast, or two non-quantized
+    /// operands have different dtypes. A quantized operand paired with a float tensor
+    /// is dequantized to that tensor's dtype.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -892,7 +905,7 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     /// // [[1.0, 8.0, 81.0], [5.0, 81.0, 216.0]]
     /// ```
     pub fn powf(self, other: Self) -> Self {
-        check!(TensorCheck::binary_ops_ew("Powf", &self, &other));
+        check!(TensorCheck::binary_ops_ew_quantized("Powf", &self, &other));
         Tensor::new(powf_impl(self.primitive, other.primitive))
     }
 
@@ -1274,6 +1287,11 @@ where
     #[cfg_attr(doc, doc = r#"$z_i = \atan2\(y_i, x_i\)$"#)]
     #[cfg_attr(not(doc), doc = "`z_i = atan2(y_i, x_i)`")]
     ///
+    /// # Panics
+    ///
+    /// Panics if the devices differ, the shapes cannot broadcast, or the dtypes differ
+    /// after dequantizing any quantized operands to the device's default float dtype.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -1394,10 +1412,6 @@ fn quantize_dynamic_impl(p: BridgeTensor, scheme: &QuantScheme) -> BridgeTensor 
         }
         _ => BridgeTensor::qfloat(Dispatch::quantize_dynamic(p.into_float(), scheme)),
     }
-}
-
-fn dequantize_impl(p: BridgeTensor) -> BridgeTensor {
-    BridgeTensor::float(p.into_float())
 }
 
 fn is_nan_impl(p: BridgeTensor) -> BridgeTensor {
