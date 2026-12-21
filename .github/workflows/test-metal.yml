@@ -37,6 +37,7 @@ jobs:
         run: system_profiler SPHardwareDataType SPDisplaysDataType
       - name: Tests
         env:
+          CUBECL_AUTOTUNE_RACE: ${{ github.event_name == 'schedule' && '0' || '' }}
           BURN_TEST_ENVIRONMENT: ${{ github.event_name == 'schedule' && format('nightly-{0}-{1}', github.run_id, github.run_attempt) || '' }}
         run: >-
           cargo xtask test --release --ci gpu --backend wgpu-msl --fusion ${{ matrix.fusion }}
