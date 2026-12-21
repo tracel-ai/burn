@@ -2,11 +2,9 @@ use burn_backend::ops::{ConvOptions, conv::calculate_conv_output_sizes};
 use burn_std::Shape;
 use cubek::convolution::{AcceleratedTileKind, components::ConvSetupError};
 
-#[cfg(feature = "autotune")]
-use crate::kernel::conv::dgrad_autotune;
 use crate::{
     kernel::conv::{
-        backward_data::{fallback::conv_data_backward_fallback, implicit_gemm::*},
+        backward_data::{dgrad_direct, dgrad_gemm_simple_sync},
         backward_weight::{wgrad_direct, wgrad_gemm_simple_sync},
         forward::implicit_gemm::conv_gemm_simple_sync,
     },
@@ -20,6 +18,7 @@ use crate::{
 
 #[cfg(feature = "autotune")]
 use super::{
+    backward_data::{ConvDataCall, conv_data_race},
     backward_weight::{ConvWeightCall, conv_weight_race},
     forward::{ConvForwardCall, conv_forward_race},
 };
@@ -279,8 +278,8 @@ fn conv_weight_backward_into<const N: usize>(
 
 /// Performs an N-dimensional convolution backwards data pass with the given strategy
 ///
-/// * `input` - The input feature map
-/// * `weight` - The weights (filter) applied to each kernel
+/// * `out_grad` - The output gradients
+/// * `weights` - The weights (filter) applied to each kernel
 /// * `in_shape` - The shape of the input to the layer
 /// * `options` - The options to use for the convolution
 /// * `strategy` - The convolution algorithm to use. Autotune will pick the fastest available option.
@@ -294,29 +293,66 @@ pub fn conv_data_backward<const N: usize>(
     let out_grad = permute_nchw_to_nhwc(out_grad);
     let weights = permute_nchw_to_nhwc(weights);
     let in_shape = permute_nchw_to_nhwc_shape(in_shape);
+    let dtype = out_grad.dtype;
+    if in_shape.num_elements() == 0 {
+        return Ok(permute_nhwc_to_nchw(empty_device_dtype(
+            out_grad.client.clone(),
+            out_grad.device.clone(),
+            in_shape,
+            dtype,
+        )));
+    }
+    if out_grad.meta.num_elements() == 0 || weights.meta.num_elements() == 0 {
+        return Ok(permute_nhwc_to_nchw(zeros_client(
+            out_grad.client.clone(),
+            out_grad.device.clone(),
+            in_shape,
+            dtype,
+        )));
+    }
 
-    let weight_grad = match strategy {
-        ConvStrategy::Direct => {
-            conv_data_backward_fallback::<N>(out_grad, weights, in_shape, options)?
-        }
+    let (out_grad, weights) = (positions_contiguous(out_grad), channels_contiguous(weights));
+    let in_grad = empty_device_contiguous_dtype(
+        out_grad.client.clone(),
+        out_grad.device.clone(),
+        in_shape,
+        dtype,
+    );
+    conv_data_backward_into::<N>(out_grad, weights, in_grad.clone(), options, strategy)?;
+
+    Ok(permute_nhwc_to_nchw(in_grad))
+}
+
+/// Writes the data gradient into `in_grad`, a dense tensor of the input's shape that no candidate
+/// of the strategy needs zeroed.
+fn conv_data_backward_into<const N: usize>(
+    out_grad: CubeTensor,
+    weights: CubeTensor,
+    in_grad: CubeTensor,
+    options: ConvOptions<N>,
+    strategy: ConvStrategy,
+) -> Result<(), ConvSetupError> {
+    match strategy {
+        ConvStrategy::Direct => dgrad_direct::<N>(out_grad, weights, in_grad, options),
         #[cfg(feature = "autotune")]
-        ConvStrategy::Autotune => dgrad_autotune::<N>(out_grad, weights, in_shape, options),
+        ConvStrategy::Autotune => {
+            conv_data_race::<N>(ConvDataCall::new(out_grad, weights, in_grad, options));
+            Ok(())
+        }
         ConvStrategy::ImplicitGemm => {
             if options.groups != 1 || options.stride.iter().any(|&s| s != 1) {
-                conv_data_backward_fallback::<N>(out_grad, weights, in_shape, options)?
+                dgrad_direct::<N>(out_grad, weights, in_grad, options)
             } else {
                 dgrad_gemm_simple_sync::<N>(
                     out_grad,
                     weights,
-                    in_shape,
+                    in_grad,
                     options,
                     AcceleratedTileKind::Cmma,
-                )?
+                )
             }
         }
-    };
-
-    Ok(permute_nhwc_to_nchw(weight_grad))
+    }
 }
 
 #[cfg(all(

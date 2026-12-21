@@ -17,7 +17,6 @@ mod tune_key;
 #[cfg(any(feature = "autotune", test))]
 mod unit;
 
-pub(crate) use backward_data::*;
 pub(crate) use conv_transpose2d::*;
 pub(crate) use conv_transpose3d::*;
 pub(crate) use deform_conv_transpose2d::*;
