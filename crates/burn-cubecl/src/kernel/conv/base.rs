@@ -1,4 +1,4 @@
-use burn_backend::ops::ConvOptions;
+use burn_backend::ops::{ConvOptions, conv::calculate_conv_output_sizes};
 use burn_std::Shape;
 use cubek::convolution::{AcceleratedTileKind, components::ConvSetupError};
 
@@ -10,7 +10,11 @@ use crate::{
         backward_weight::{fallback::conv_weight_backward_fallback, implicit_gemm::*},
         forward::implicit_gemm::conv_gemm_simple_sync,
     },
-    ops::{permute_nchw_to_nhwc, permute_nchw_to_nhwc_shape, permute_nhwc_to_nchw},
+    kernel::into_contiguous_aligned,
+    ops::{
+        numeric::{empty_device_contiguous_dtype, empty_device_dtype},
+        permute, permute_nchw_to_nhwc, permute_nchw_to_nhwc_shape, permute_nhwc_to_nchw,
+    },
     tensor::CubeTensor,
 };
 
@@ -18,9 +22,9 @@ use crate::{
 use super::check_pointwise;
 use super::conv_direct;
 #[cfg(feature = "autotune")]
-use super::forward::conv_autotune;
+use super::forward::{ConvForwardCall, conv_race};
 #[cfg(feature = "autotune")]
-use super::{conv_tile, wgrad_tile};
+use super::wgrad_tile;
 
 /// The strategy to be used when launching a convolution kernel.
 pub enum ConvStrategy {
@@ -68,10 +72,10 @@ pub fn conv_forward<const N: usize>(
     Ok(permute_nhwc_to_nchw(out))
 }
 
-/// Whether the tile path is tried before `strategy`'s own candidates. A pointwise convolution
-/// under autotune is one matmul, so it leaves the tile path to be raced against that matmul.
+/// Whether the weight gradient tries the tile path before `strategy`'s own candidates. A pointwise
+/// convolution under autotune is one matmul, so it leaves the tile path to be raced against it.
 #[cfg(feature = "autotune")]
-fn tile_goes_first<const N: usize>(
+fn wgrad_tile_goes_first<const N: usize>(
     strategy: &ConvStrategy,
     kernel_shape: &[usize],
     options: &ConvOptions<N>,
@@ -97,24 +101,102 @@ pub fn conv_forward_nhwc<const N: usize>(
     options: ConvOptions<N>,
     strategy: ConvStrategy,
 ) -> Result<CubeTensor, ConvSetupError> {
-    #[cfg(feature = "autotune")]
-    if tile_goes_first(&strategy, &weight.meta.shape()[1..N + 1], &options) {
-        let tiled = conv_tile::<N>(&input, &weight, bias.as_ref(), &options);
-        if let Ok(out) = tiled {
-            return Ok(out);
-        }
+    let in_channels = input.meta.shape()[N + 1];
+    let (input, weight) = (channels_contiguous(input), channels_contiguous(weight));
+    let weight = depthwise_channels_innermost::<N>(weight, options.groups, in_channels);
+    let mut shape = calculate_conv_output_sizes(
+        &weight.meta.shape()[1..N + 1],
+        &options.stride,
+        &options.padding,
+        &options.dilation,
+        &input.meta.shape()[1..N + 1],
+    );
+    shape.insert(0, input.meta.shape()[0]);
+    shape.push(weight.meta.shape()[0]);
+    let shape = Shape::from(shape);
+    if shape.num_elements() == 0 {
+        return Ok(empty_device_dtype(
+            input.client.clone(),
+            input.device.clone(),
+            shape,
+            input.dtype,
+        ));
     }
+    let out = empty_device_contiguous_dtype(
+        input.client.clone(),
+        input.device.clone(),
+        shape,
+        input.dtype,
+    );
+    conv_forward_into::<N>(input, weight, bias, options, strategy, out.clone())?;
+    Ok(out)
+}
+
+/// Writes the convolution into `out`, a dense tensor of its output shape that no candidate of the
+/// strategy needs zeroed.
+fn conv_forward_into<const N: usize>(
+    input: CubeTensor,
+    weight: CubeTensor,
+    bias: Option<CubeTensor>,
+    options: ConvOptions<N>,
+    strategy: ConvStrategy,
+    out: CubeTensor,
+) -> Result<(), ConvSetupError> {
     match strategy {
-        ConvStrategy::Direct => conv_direct::<N>(input, weight, bias, options),
+        ConvStrategy::Direct => conv_direct::<N>(input, weight, bias, options, out),
         #[cfg(feature = "autotune")]
-        ConvStrategy::Autotune => Ok(conv_autotune::<N>(input, weight, bias, options)),
+        ConvStrategy::Autotune => {
+            conv_race::<N>(ConvForwardCall {
+                input,
+                weight,
+                bias,
+                options,
+                out,
+            });
+            Ok(())
+        }
         ConvStrategy::ImplicitGemm => {
             if options.groups != 1 {
-                conv_direct::<N>(input, weight, bias, options)
+                conv_direct::<N>(input, weight, bias, options, out)
             } else {
-                conv_gemm_simple_sync::<N>(input, weight, bias, options, AcceleratedTileKind::Cmma)
+                conv_gemm_simple_sync::<N>(
+                    input,
+                    weight,
+                    bias,
+                    options,
+                    out,
+                    AcceleratedTileKind::Cmma,
+                )
             }
         }
+    }
+}
+
+/// `tensor` with its channels contiguous, copied once at the op's entry so no kernel copies it.
+fn channels_contiguous(tensor: CubeTensor) -> CubeTensor {
+    let dim_c = tensor.meta.num_dims() - 1;
+    match tensor.meta.strides()[dim_c] != 1 {
+        true => into_contiguous_aligned(tensor),
+        false => tensor,
+    }
+}
+
+/// A depthwise `[channels, taps.., 1]` weight laid out with its channels contiguous, so the
+/// depthwise kernels read it wide; any other weight as it is.
+fn depthwise_channels_innermost<const N: usize>(
+    weight: CubeTensor,
+    groups: usize,
+    in_channels: usize,
+) -> CubeTensor {
+    let shape = weight.meta.shape();
+    let depthwise =
+        N == 2 && groups > 1 && groups == in_channels && shape[0] == groups && shape[N + 1] == 1;
+    match depthwise && weight.meta.strides()[0] != 1 {
+        true => {
+            let laid = into_contiguous_aligned(permute(weight, &[1, 2, 0, 3]));
+            permute(laid, &[2, 0, 1, 3])
+        }
+        false => weight,
     }
 }
 
@@ -137,7 +219,7 @@ pub fn conv_weight_backward<const N: usize>(
     let weight_shape = permute_nchw_to_nhwc_shape(weight_shape);
 
     #[cfg(feature = "autotune")]
-    if tile_goes_first(&strategy, &weight_shape[1..N + 1], &options) {
+    if wgrad_tile_goes_first(&strategy, &weight_shape[1..N + 1], &options) {
         let tiled = wgrad_tile::<N>(&input, &out_grad, &weight_shape, &options);
         if let Ok(weight_grad) = tiled {
             return Ok(permute_nhwc_to_nchw(weight_grad));
@@ -218,10 +300,30 @@ mod tests {
         let unit = ConvOptions::new([1; 2], [0; 2], [1; 2], 1);
         let strided = ConvOptions::new([2; 2], [0; 2], [1; 2], 1);
 
-        assert!(!tile_goes_first(&ConvStrategy::Autotune, &[1, 1], &unit));
-        assert!(tile_goes_first(&ConvStrategy::Autotune, &[3, 3], &unit));
-        assert!(tile_goes_first(&ConvStrategy::Autotune, &[1, 1], &strided));
-        assert!(tile_goes_first(&ConvStrategy::ImplicitGemm, &[1, 1], &unit));
-        assert!(!tile_goes_first(&ConvStrategy::Direct, &[3, 3], &unit));
+        assert!(!wgrad_tile_goes_first(
+            &ConvStrategy::Autotune,
+            &[1, 1],
+            &unit
+        ));
+        assert!(wgrad_tile_goes_first(
+            &ConvStrategy::Autotune,
+            &[3, 3],
+            &unit
+        ));
+        assert!(wgrad_tile_goes_first(
+            &ConvStrategy::Autotune,
+            &[1, 1],
+            &strided
+        ));
+        assert!(wgrad_tile_goes_first(
+            &ConvStrategy::ImplicitGemm,
+            &[1, 1],
+            &unit
+        ));
+        assert!(!wgrad_tile_goes_first(
+            &ConvStrategy::Direct,
+            &[3, 3],
+            &unit
+        ));
     }
 }

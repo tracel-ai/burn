@@ -2,12 +2,14 @@ use super::{conv_tile_autotune, staged_supports_elements};
 use crate::{ops::numeric::empty_device_dtype, tensor::CubeTensor};
 use burn_backend::DType;
 use burn_backend::cubecl::dtype_to_storage_type;
-use burn_backend::ops::{ConvOptions, conv::calculate_conv_output_sizes};
+use burn_backend::ops::ConvOptions;
 use burn_std::Shape;
 use cubecl::tile::launch::Decline;
 use cubek::{
     convolution::{
-        EndPadding, SpatialWindow, components::ConvSetupError, kernels::tiled::ConvTensors,
+        EndPadding, SpatialWindow,
+        components::ConvSetupError,
+        kernels::tiled::{ConvTensors, CubeStagedConvCandidate},
     },
     matmul::definition::{MatmulElems, MatmulGlobalElems},
     std::InputBinding,
@@ -20,31 +22,30 @@ fn binding(tensor: CubeTensor) -> InputBinding {
 
 /// The window of each spatial dim, or `None` where the end padding is neither the beginning's nor
 /// none, which the tile path does not express.
-fn windows<const N: usize>(options: &ConvOptions<N>) -> Option<[SpatialWindow; N]> {
-    let mut windows = [SpatialWindow {
-        stride: 1,
-        padding: 0,
-        dilation: 1,
-        end: EndPadding::AsBeginning,
-    }; N];
-    for (dim, window) in windows.iter_mut().enumerate() {
-        let (begin, end) = options.padding[dim];
-        let end = match (end == begin, end == 0) {
-            (true, _) => EndPadding::AsBeginning,
-            (false, true) => EndPadding::Omitted,
-            (false, false) => return None,
-        };
-        *window = SpatialWindow {
-            stride: options.stride[dim],
-            padding: begin,
-            dilation: options.dilation[dim],
-            end,
-        };
-    }
-    Some(windows)
+pub(crate) fn windows(
+    stride: &[usize],
+    padding: &[(usize, usize)],
+    dilation: &[usize],
+) -> Option<Vec<SpatialWindow>> {
+    (0..stride.len())
+        .map(|dim| {
+            let (begin, end) = padding[dim];
+            let end = match (end == begin, end == 0) {
+                (true, _) => EndPadding::AsBeginning,
+                (false, true) => EndPadding::Omitted,
+                (false, false) => return None,
+            };
+            Some(SpatialWindow {
+                stride: stride[dim],
+                padding: begin,
+                dilation: dilation[dim],
+                end,
+            })
+        })
+        .collect()
 }
 
-fn elems(lhs: DType, rhs: DType, out: DType) -> MatmulElems {
+pub(crate) fn elems(lhs: DType, rhs: DType, out: DType) -> MatmulElems {
     MatmulElems::from_globals(&MatmulGlobalElems {
         lhs: dtype_to_storage_type(lhs),
         rhs: dtype_to_storage_type(rhs),
@@ -54,7 +55,7 @@ fn elems(lhs: DType, rhs: DType, out: DType) -> MatmulElems {
 
 /// Whether the channel counts describe a depthwise convolution (one input and one output channel
 /// per group across more than one group), which staged convolutions decline.
-fn is_depthwise_channels(
+pub(crate) fn is_depthwise_channels(
     groups: usize,
     input_channels: usize,
     output_channels: usize,
@@ -68,18 +69,22 @@ fn is_depthwise_channels(
         && input_channels == groups
 }
 
-/// The channels-last forward convolution on the tile path.
+/// The channels-last forward convolution on the tile path at `candidate`'s setting, written into
+/// `out`.
 ///
 /// # Errors
 ///
 /// Whatever the tile path declines, in which case nothing was launched.
 pub(crate) fn conv_tile<const N: usize>(
+    candidate: &CubeStagedConvCandidate,
     input: &CubeTensor,
     weight: &CubeTensor,
     bias: Option<&CubeTensor>,
     options: &ConvOptions<N>,
-) -> Result<CubeTensor, ConvSetupError> {
-    let windows = windows(options).ok_or(ConvSetupError::Unknown)?;
+    out: &CubeTensor,
+) -> Result<(), ConvSetupError> {
+    let windows = windows(&options.stride, &options.padding, &options.dilation)
+        .ok_or(ConvSetupError::Unknown)?;
     let input_shape = input.meta.shape();
     let weight_shape = weight.meta.shape();
     if is_depthwise_channels(
@@ -101,22 +106,6 @@ pub(crate) fn conv_tile<const N: usize>(
         }
         .into());
     }
-    let kernel = &weight_shape[1..N + 1];
-    let mut shape = calculate_conv_output_sizes(
-        kernel,
-        &options.stride,
-        &options.padding,
-        &options.dilation,
-        &input_shape[1..N + 1],
-    );
-    shape.insert(0, input_shape[0]);
-    shape.push(weight_shape[0]);
-    let out = empty_device_dtype(
-        input.client.clone(),
-        input.device.clone(),
-        shape.into(),
-        input.dtype,
-    );
     let client = input.client.clone();
     let tensors = ConvTensors::forward(
         &client,
@@ -127,8 +116,8 @@ pub(crate) fn conv_tile<const N: usize>(
         &windows,
         dtypes,
     )?;
-    conv_tile_autotune(tensors)?;
-    Ok(out)
+    candidate.launch(tensors)?;
+    Ok(())
 }
 
 /// The channels-last weight gradient on the tile path.
@@ -142,7 +131,8 @@ pub(crate) fn wgrad_tile<const N: usize>(
     weight_shape: &Shape,
     options: &ConvOptions<N>,
 ) -> Result<CubeTensor, ConvSetupError> {
-    let windows = windows(options).ok_or(ConvSetupError::Unknown)?;
+    let windows = windows(&options.stride, &options.padding, &options.dilation)
+        .ok_or(ConvSetupError::Unknown)?;
     if is_depthwise_channels(
         options.groups,
         input.meta.shape()[N + 1],
@@ -203,7 +193,7 @@ mod tests {
     use cubek::matmul::definition::MatmulSetupError;
 
     #[test]
-    fn unserved_convolutions_return_to_the_forward_and_weight_gradient_tuners() {
+    fn an_unserved_weight_gradient_returns_to_its_tuner() {
         // CUDA offers TF32 matrix instructions, but these staged convolutions read F32 as stored.
         let device = CubeDevice::cuda(0).unwrap();
         let input = from_data(TensorData::new(vec![1.0_f32; 25], [1, 5, 5, 1]), &device);
@@ -212,14 +202,9 @@ mod tests {
         let options = ConvOptions::new([1; 2], [0; 2], [1; 2], 1);
         let shape = weight.meta.shape().clone();
 
-        for result in [
-            conv_tile(&input, &weight, None, &options),
+        assert!(matches!(
             wgrad_tile(&input, &grad, &shape, &options),
-        ] {
-            assert!(matches!(
-                result,
-                Err(ConvSetupError::Matmul(MatmulSetupError::InvalidConfig(_)))
-            ));
-        }
+            Err(ConvSetupError::Matmul(MatmulSetupError::InvalidConfig(_)))
+        ));
     }
 }

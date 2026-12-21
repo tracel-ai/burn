@@ -1,8 +1,5 @@
 use burn_backend::cubecl::dtype_to_storage_type;
-use burn_backend::{
-    DType,
-    ops::{ConvOptions, conv::calculate_conv_output_sizes},
-};
+use burn_backend::{DType, ops::ConvOptions};
 use burn_std::{Metadata, Shape, Slice};
 use core::iter;
 use cubecl::{
@@ -18,8 +15,8 @@ use cubek::convolution::components::ConvSetupError;
 use crate::{
     CubeDevice,
     kernel::{
-        AddOp, into_contiguous_aligned, launch_binop,
-        matmul::{MatmulStrategy, matmul},
+        AddOp, into_contiguous_aligned, launch_binop_inplace,
+        matmul::{MatmulStrategy, matmul, matmul_accepts_rhs, matmul_into},
         reduce::{KernelReduceStrategy, reduce_dim},
         slice_assign, slice_with_steps,
         utils::{address_type, decompose_linear, shape_divmod, split_dim},
@@ -67,30 +64,29 @@ pub(crate) fn batches_per_run(
     Ok(1)
 }
 
+/// A pointwise convolution as one matmul into `out`.
+///
+/// # Assumptions
+///
+/// What `ConvForwardCall` states of its operands and `out`.
 pub fn conv_im2col_1x1<const N: usize>(
     input: CubeTensor,
     weight: CubeTensor,
     bias: Option<CubeTensor>,
     options: ConvOptions<N>,
-) -> Result<CubeTensor, ConvSetupError> {
+    out: CubeTensor,
+) -> Result<(), ConvSetupError> {
     let rank = input.meta.num_dims();
     let dim_c = rank - 1;
 
-    let out_channels = weight.meta.shape()[0];
-
     check_pointwise_strided(&weight.meta.shape()[1..dim_c], &options)?;
 
-    let out_shape = calculate_conv_output_sizes(
-        &weight.meta.shape()[1..dim_c],
-        &options.stride,
-        &options.padding,
-        &options.dilation,
-        &input.meta.shape()[1..dim_c],
-    );
+    // Permute to N-major, while keeping memory layout K-major. K-major for both sides is the most
+    // efficient for matmul, and allows skipping a contiguous kernel
+    let weight = swap_dims(reshape_weight(weight), 0, 1); // [K, N]
+    matmul_accepts_rhs(&weight)?;
 
-    let mut split_m = vec![input.meta.shape()[0]];
-    split_m.extend(out_shape.iter().copied());
-
+    let out_shape = out.meta.shape()[1..dim_c].to_vec();
     let input = match options.stride.iter().all(|stride| *stride == 1) {
         true => input,
         false => strided_spatial_view(input, &out_shape, &options.stride),
@@ -99,34 +95,53 @@ pub fn conv_im2col_1x1<const N: usize>(
     let input = reshape_input(input); // [(NHW), C] : [M, K]
     let dtype = input.dtype;
 
-    // Permute to N-major, while keeping memory layout K-major. K-major for both sides is the most
-    // efficient for matmul, and allows skipping a contiguous kernel
-    let weight = swap_dims(reshape_weight(weight), 0, 1); // [K, N]
+    matmul_into(
+        input,
+        weight,
+        rows_view(&out),
+        dtype,
+        MatmulStrategy::default(),
+    )?;
+    add_bias_in_place(out, bias);
+    Ok(())
+}
 
-    let out = matmul(input, weight, None, MatmulStrategy::default(), dtype)?; // [M, N]
+/// `out`, a dense channels-last tensor, as the matrix `[positions, channels]` over its buffer.
+fn rows_view(out: &CubeTensor) -> CubeTensor {
+    let shape = out.meta.shape();
+    let channels = shape[shape.len() - 1];
+    let mut rows = out.clone();
+    *rows.meta = Metadata::new(
+        [out.meta.num_elements() / channels, channels],
+        [channels, 1],
+    );
+    rows
+}
 
-    // Skip reshape to avoid potential `into_contiguous`. We're only splitting dims so it's safe.
-    let mut out = split_dim(out, 0, &split_m); // [N, H, W, C]
-
+fn add_bias_in_place(out: CubeTensor, bias: Option<CubeTensor>) {
     if let Some(bias) = bias {
+        let rank = out.meta.num_dims();
         let mut bias_shape = iter::repeat_n(1, rank - 1).collect::<Vec<_>>();
-        bias_shape.push(out_channels);
-        let bias = reshape(bias, bias_shape.into());
-        out = launch_binop::<AddOp>(out, bias);
+        bias_shape.push(out.meta.shape()[rank - 1]);
+        launch_binop_inplace::<AddOp>(out, reshape(bias, bias_shape.into()));
     }
-
-    Ok(out)
 }
 
 /// Explicit lowering for small dense F32 filters, including devices without
 /// a compatible accelerated convolution tile. Keep the temporary bounded:
-/// the convolution used by weight-gradient fallback can have a huge filter.
+/// the convolution used by weight-gradient fallback can have a huge filter. A workspace over the
+/// bound is declined.
+///
+/// # Assumptions
+///
+/// What `ConvForwardCall` states of its operands and `out`.
 pub fn conv_im2col<const N: usize>(
     input: CubeTensor,
     weight: CubeTensor,
     bias: Option<CubeTensor>,
     options: ConvOptions<N>,
-) -> Result<CubeTensor, ConvSetupError> {
+    out: CubeTensor,
+) -> Result<(), ConvSetupError> {
     if options.groups != 1 {
         return Err(ConvSetupError::Groups(options.groups));
     }
@@ -134,60 +149,50 @@ pub fn conv_im2col<const N: usize>(
     let dim_c = rank - 1;
     let kernel_shape = weight.meta.shape()[1..dim_c].to_vec();
     let taps = kernel_shape.iter().product::<usize>();
-    // These declines depend only on exact fields of the autotune key.
     if input.dtype != DType::F32 || taps <= 1 || taps > 49 {
         return Err(ConvSetupError::Unknown);
     }
-    let out_shape = calculate_conv_output_sizes(
-        &kernel_shape,
-        &options.stride,
-        &options.padding,
-        &options.dilation,
-        &input.meta.shape()[1..dim_c],
-    );
-    let mut split_m = vec![input.meta.shape()[0]];
-    split_m.extend_from_slice(&out_shape);
-    let rows = split_m.iter().product::<usize>();
+    let out_shape = out.meta.shape()[1..dim_c].to_vec();
+    let rows = out.meta.num_elements() / out.meta.shape()[dim_c];
     let cols = taps * input.meta.shape()[dim_c];
 
-    // Spatial sizes are bucketed in the tune key. A cached selection must
-    // still work when a larger shape crosses this workspace limit, so run
-    // direct convolution instead of declining on that cache hit.
-    let Some(columns) = forward_columns(&input, rows, cols) else {
-        return super::conv_direct(input, weight, bias, options);
-    };
-
-    let out_channels = weight.meta.shape()[0];
-    let dtype = input.dtype;
-    // Materialize a channel-contiguous input once, rather than gather a
-    // channel-first view independently for every kernel tap.
-    let input = into_contiguous_aligned(input);
-    let columns = im2col_matrix::<N>(input, columns, &out_shape, &kernel_shape, &options);
-    let weight = swap_dims(reshape(weight, Shape::new([out_channels, cols])), 0, 1);
-    let out = matmul(columns, weight, None, MatmulStrategy::default(), dtype)?;
-    let mut out = split_dim(out, 0, &split_m);
-    if let Some(bias) = bias {
-        let mut bias_shape = vec![1; rank];
-        bias_shape[dim_c] = out_channels;
-        out = launch_binop::<AddOp>(out, reshape(bias, bias_shape.into()));
+    if !fits_workspace(&input, rows, cols) {
+        return Err(ConvSetupError::Unknown);
     }
-    Ok(out)
+    let out_channels = weight.meta.shape()[0];
+    let weight = swap_dims(reshape(weight, Shape::new([out_channels, cols])), 0, 1);
+    matmul_accepts_rhs(&weight)?;
+
+    let dtype = input.dtype;
+    let columns = forward_columns(&input, rows, cols);
+    let columns = im2col_matrix::<N>(input, columns, &out_shape, &kernel_shape, &options);
+    matmul_into(
+        columns,
+        weight,
+        rows_view(&out),
+        dtype,
+        MatmulStrategy::default(),
+    )?;
+    add_bias_in_place(out, bias);
+    Ok(())
 }
 
-fn forward_columns(input: &CubeTensor, rows: usize, cols: usize) -> Option<CubeTensor> {
+fn fits_workspace(input: &CubeTensor, rows: usize, cols: usize) -> bool {
     const MAX_WORKSPACE_BYTES: usize = 128 * 1024 * 1024;
-    let bytes = rows.checked_mul(cols)?.checked_mul(input.dtype.size())?;
-    if bytes > MAX_WORKSPACE_BYTES {
-        return None;
-    }
+    rows.checked_mul(cols)
+        .and_then(|elems| elems.checked_mul(input.dtype.size()))
+        .is_some_and(|bytes| bytes <= MAX_WORKSPACE_BYTES)
+}
+
+fn forward_columns(input: &CubeTensor, rows: usize, cols: usize) -> CubeTensor {
     // The budget counts dense rows. A pitched allocator can double the size
     // of narrow rows, so request contiguous storage explicitly.
-    Some(empty_device_contiguous_dtype(
+    empty_device_contiguous_dtype(
         input.client.clone(),
         input.device.clone(),
         Shape::new([rows, cols]),
         input.dtype,
-    ))
+    )
 }
 
 /// Reshapes NHWC input to [(N, H, W), C]
@@ -1047,10 +1052,11 @@ mod tests {
         // A 1x2 filter over a 4096x4097 image: pitched 16-byte rows would
         // allocate 256 MiB even though the logical workspace is only 128 MiB.
         let rows = 4096 * 4096;
-        let columns = forward_columns(&input, rows, 2).unwrap();
+        assert!(fits_workspace(&input, rows, 2));
+        let columns = forward_columns(&input, rows, 2);
         assert_eq!(&columns.meta.strides()[..], &[2, 1]);
         assert_eq!(columns.handle.size(), 128 * 1024 * 1024);
-        assert!(forward_columns(&input, rows + 1, 2).is_none());
+        assert!(!fits_workspace(&input, rows + 1, 2));
     }
 
     #[test]
