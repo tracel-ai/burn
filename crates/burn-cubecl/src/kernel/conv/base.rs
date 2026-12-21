@@ -13,7 +13,7 @@ use crate::{
     kernel::into_contiguous_aligned,
     ops::{
         numeric::{empty_device_contiguous_dtype, empty_device_dtype},
-        permute_nchw_to_nhwc, permute_nchw_to_nhwc_shape, permute_nhwc_to_nchw,
+        permute, permute_nchw_to_nhwc, permute_nchw_to_nhwc_shape, permute_nhwc_to_nchw,
     },
     tensor::CubeTensor,
 };
@@ -101,7 +101,9 @@ pub fn conv_forward_nhwc<const N: usize>(
     options: ConvOptions<N>,
     strategy: ConvStrategy,
 ) -> Result<CubeTensor, ConvSetupError> {
+    let in_channels = input.meta.shape()[N + 1];
     let (input, weight) = (channels_contiguous(input), channels_contiguous(weight));
+    let weight = depthwise_channels_innermost::<N>(weight, options.groups, in_channels);
     let mut shape = calculate_conv_output_sizes(
         &weight.meta.shape()[1..N + 1],
         &options.stride,
@@ -176,6 +178,25 @@ fn channels_contiguous(tensor: CubeTensor) -> CubeTensor {
     match tensor.meta.strides()[dim_c] != 1 {
         true => into_contiguous_aligned(tensor),
         false => tensor,
+    }
+}
+
+/// A depthwise `[channels, taps.., 1]` weight laid out with its channels contiguous, so the
+/// depthwise kernels read it wide; any other weight as it is.
+fn depthwise_channels_innermost<const N: usize>(
+    weight: CubeTensor,
+    groups: usize,
+    in_channels: usize,
+) -> CubeTensor {
+    let shape = weight.meta.shape();
+    let depthwise =
+        N == 2 && groups > 1 && groups == in_channels && shape[0] == groups && shape[N + 1] == 1;
+    match depthwise && weight.meta.strides()[0] != 1 {
+        true => {
+            let laid = into_contiguous_aligned(permute(weight, &[1, 2, 0, 3]));
+            permute(laid, &[2, 0, 1, 3])
+        }
+        false => weight,
     }
 }
 
