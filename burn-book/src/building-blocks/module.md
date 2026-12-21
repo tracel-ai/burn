@@ -41,9 +41,12 @@ mark the `C` field with `#[module(skip)]`. Your own `Forward` bounds are preserv
 does not constrain forward methods.
 
 Named and tuple structs can contain recursive children such as `Vec<Self>` or `Option<Box<Self>>`.
-Modules can also be recursive through each other, such as an enum with a variant holding a struct that
-contains a `Vec` of that enum.
+Modules can also be mutually recursive through concrete fields. For example, a `Step` enum can hold a
+`Sequence` struct containing a `Vec<Step>`.
 These children participate in traversal, checkpoints and state transitions like any other submodule.
+
+If both types pass a generic parameter around the cycle (`Step<M>` and `Sequence<M>`), the inferred
+bounds can still cause a trait solver overflow.
 
 Enums can also derive `Module`. A variant holds either a single unnamed field or named fields:
 

@@ -1,5 +1,5 @@
 use super::codegen_struct::ModuleFieldType;
-use syn::{DeriveInput, Field, Generics, Type, parse_quote, visit::Visit};
+use syn::{DeriveInput, Field, Generics, Ident, Type, ext::IdentExt, parse_quote, visit::Visit};
 
 /// Infer requirements from field types, not from every generic appearing inside them.
 /// A `Wrapper<T>` can implement Module without requiring `T: Module`.
@@ -71,7 +71,11 @@ fn field_bound_types<'a>(ty: &'a Type, name: &syn::Ident) -> Vec<&'a Type> {
     }
 }
 
-/// Whether `ty` names one of `generics`' type, const or lifetime parameters.
+fn same_ident(left: &Ident, right: &Ident) -> bool {
+    left.unraw() == right.unraw()
+}
+
+/// Whether `ty` depends on a generic parameter, directly or through `Self`.
 fn mentions_generic(ty: &Type, generics: &Generics) -> bool {
     struct Finder<'a> {
         generics: &'a Generics,
@@ -79,15 +83,16 @@ fn mentions_generic(ty: &Type, generics: &Generics) -> bool {
     }
     impl<'ast> Visit<'ast> for Finder<'_> {
         fn visit_type_path(&mut self, ty: &'ast syn::TypePath) {
-            // A parameter is a bare one-segment path: `T`, or `T::Assoc` starting with it.
+            // In `<Self as Trait>::Child`, Self carries the enclosing type's generics.
             if ty.qself.is_none()
                 && ty.path.leading_colon.is_none()
                 && let Some(first) = ty.path.segments.first()
-                && self.generics.params.iter().any(|param| match param {
-                    syn::GenericParam::Type(t) => t.ident == first.ident,
-                    syn::GenericParam::Const(c) => c.ident == first.ident,
-                    syn::GenericParam::Lifetime(_) => false,
-                })
+                && (first.ident == "Self"
+                    || self.generics.params.iter().any(|param| match param {
+                        syn::GenericParam::Type(t) => same_ident(&t.ident, &first.ident),
+                        syn::GenericParam::Const(c) => same_ident(&c.ident, &first.ident),
+                        syn::GenericParam::Lifetime(_) => false,
+                    }))
             {
                 self.found = true;
             }
@@ -97,7 +102,10 @@ fn mentions_generic(ty: &Type, generics: &Generics) -> bool {
         fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
             // A const parameter used as an array length or a const argument.
             if let Some(ident) = expr.path.get_ident()
-                && self.generics.const_params().any(|c| c.ident == *ident)
+                && self
+                    .generics
+                    .const_params()
+                    .any(|c| same_ident(&c.ident, ident))
             {
                 self.found = true;
             }
@@ -105,7 +113,11 @@ fn mentions_generic(ty: &Type, generics: &Generics) -> bool {
         }
 
         fn visit_lifetime(&mut self, lifetime: &'ast syn::Lifetime) {
-            if self.generics.lifetimes().any(|l| l.lifetime == *lifetime) {
+            if self
+                .generics
+                .lifetimes()
+                .any(|l| same_ident(&l.lifetime.ident, &lifetime.ident))
+            {
                 self.found = true;
             }
         }
@@ -172,6 +184,14 @@ mod tests {
         assert!(mentions_generic(&parse_quote!(T::Child), &generics));
         assert!(mentions_generic(&parse_quote!([Step; N]), &generics));
         assert!(mentions_generic(&parse_quote!(&'a Step), &generics));
+    }
+
+    #[test]
+    fn generic_names_ignore_raw_identifier_syntax() {
+        let generics: Generics = parse_quote!(<'a, T, const N: usize>);
+        assert!(mentions_generic(&parse_quote!(r#T), &generics));
+        assert!(mentions_generic(&parse_quote!([Step; r#N]), &generics));
+        assert!(mentions_generic(&parse_quote!(&'r#a Step), &generics));
     }
 
     #[test]
