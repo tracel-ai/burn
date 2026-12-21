@@ -27,6 +27,59 @@ pub struct ConvAutotuneKey {
 }
 
 #[derive(Hash, Eq, PartialEq, Debug, Clone, Serialize, Deserialize, AutotuneKey)]
+/// Autotune key of the forward convolution race.
+///
+/// Every channel count and spatial extent is exact, since the tile candidates prepare their launch
+/// from the key and a bucketed extent would prepare another problem; only the batch is anchored.
+/// The widths are how wide each operand can be read along its channels, as the tile path keys them.
+pub struct ConvForwardKey {
+    pub kernel_size: Vec<usize>,
+    pub stride: Vec<usize>,
+    pub padding: Vec<(usize, usize)>,
+    pub dilation: Vec<usize>,
+    pub groups: usize,
+    pub in_channels: usize,
+    pub out_channels: usize,
+    pub shape: Vec<usize>,
+    #[autotune(anchor)]
+    pub batch_size: usize,
+    pub has_bias: bool,
+    pub dtype: DType,
+
+    pub lhs_shape_align: u8,
+    pub lhs_stride_align: u8,
+    pub rhs_shape_align: u8,
+    pub rhs_stride_align: u8,
+    pub lhs_width: usize,
+    pub rhs_width: usize,
+}
+
+impl ConvForwardKey {
+    /// The input channels of one group.
+    pub fn in_channels_per_group(&self) -> usize {
+        self.in_channels / self.groups
+    }
+
+    /// Whether every channel is its own group and has one filter.
+    pub fn is_depthwise(&self) -> bool {
+        self.groups == self.in_channels && self.groups == self.out_channels
+    }
+
+    /// The taps of one filter.
+    pub fn taps(&self) -> usize {
+        self.kernel_size.iter().product()
+    }
+
+    /// Whether every output position reads the one input position under it: a 1x1 filter with no
+    /// padding and no dilation, at any stride.
+    pub fn is_pointwise(&self) -> bool {
+        self.kernel_size.iter().all(|&size| size == 1)
+            && self.padding.iter().all(|&pad| pad == (0, 0))
+            && self.dilation.iter().all(|&dilation| dilation == 1)
+    }
+}
+
+#[derive(Hash, Eq, PartialEq, Debug, Clone, Serialize, Deserialize, AutotuneKey)]
 /// Autotune key representative of matmul versions
 pub struct ConvTranspose2dAutotuneKey {
     pub kernel_size: [usize; 2],

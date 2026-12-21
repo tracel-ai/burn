@@ -1,10 +1,6 @@
 //! F32 implicit convolution candidates for devices without a suitable matrix accelerator.
 
-use burn_backend::{
-    DType,
-    cubecl::dtype_to_storage_type,
-    ops::{ConvOptions, conv::calculate_conv_output_sizes},
-};
+use burn_backend::{DType, cubecl::dtype_to_storage_type, ops::ConvOptions};
 use burn_std::Shape;
 use cubek::{
     convolution::{
@@ -17,7 +13,7 @@ use cubek::{
 
 use super::{
     backward_data::fallback::conv_data_backward_fallback,
-    backward_weight::fallback::conv_weight_backward_fallback, conv_direct,
+    backward_weight::fallback::conv_weight_backward_fallback,
 };
 use crate::{ops::numeric::empty_device_dtype, tensor::CubeTensor};
 
@@ -58,39 +54,22 @@ pub(crate) fn conv_unit<const N: usize>(
     weight: CubeTensor,
     bias: Option<CubeTensor>,
     options: ConvOptions<N>,
+    out: CubeTensor,
     strategy: UnitStrategy,
-) -> Result<CubeTensor, ConvSetupError> {
+) -> Result<(), ConvSetupError> {
     check(&input, &weight.meta.shape()[1..N + 1], &options)?;
-    let mut shape = calculate_conv_output_sizes(
-        &weight.meta.shape()[1..N + 1],
-        &options.stride,
-        &options.padding,
-        &options.dilation,
-        &input.meta.shape()[1..N + 1],
-    );
-    shape.insert(0, input.meta.shape()[0]);
-    shape.push(weight.meta.shape()[0]);
-    let output = empty_device_dtype(
-        input.client.clone(),
-        input.device.clone(),
-        shape.into(),
-        input.dtype,
-    );
-    let result = launch_ref(
+    launch_ref(
         &Strategy::Unit(strategy),
         &input.client,
         ConvolutionInputs::Forward {
             input: binding(&input),
             weight: binding(&weight),
             bias: bias.as_ref().map(binding),
-            out: output.clone().binding(),
+            out: out.binding(),
         },
         args(&options),
         MatmulElems::from_single_dtype(dtype_to_storage_type(input.dtype)),
-    );
-    with_shape_fallback(result.map(|()| output), || {
-        conv_direct(input, weight, bias, options)
-    })
+    )
 }
 
 pub(crate) fn dgrad_unit<const N: usize>(

@@ -4,15 +4,15 @@
 //! model autotunes against `conv_direct` alone — the accelerated candidates all decline before
 //! they are timed. This wrapper reaches the one routine that does accept it.
 
-use crate::{ops::numeric::empty_device_dtype, tensor::CubeTensor};
+use crate::tensor::CubeTensor;
 use burn_backend::cubecl::dtype_to_storage_type;
-use burn_backend::ops::{ConvOptions, conv::calculate_conv_output_sizes};
+use burn_backend::ops::ConvOptions;
 use cubek::convolution::{
     ConvolutionArgs, DepthwiseStrategy, DepthwiseTensors, components::ConvSetupError,
     launch_depthwise,
 };
 
-fn skip_large_filter(filter_shape: &[usize]) -> bool {
+pub(crate) fn skips_filter(filter_shape: &[usize]) -> bool {
     // The tile routine expands the filter taps into IR. Weight-gradient fallback
     // uses the output-gradient map as its filter, so even a 3x3 layer can arrive
     // here with a 160x160 window. More channels do not bound that expansion:
@@ -37,8 +37,9 @@ pub fn conv_depthwise<const N: usize>(
     weight: CubeTensor,
     bias: Option<CubeTensor>,
     options: ConvOptions<N>,
+    out: CubeTensor,
     strategy: DepthwiseStrategy,
-) -> Result<CubeTensor, ConvSetupError> {
+) -> Result<(), ConvSetupError> {
     if N != 2 {
         return Err(ConvSetupError::Unknown);
     }
@@ -48,34 +49,13 @@ pub fn conv_depthwise<const N: usize>(
 
     let out_dtype = input.dtype;
     let rank = input.meta.shape().num_dims();
-    let batch_size = input.meta.shape()[0];
     let dim_c = rank - 1;
-    let shape = &input.meta.shape()[1..dim_c];
-
-    let out_channels = weight.meta.shape()[0];
     let weight_shape = &weight.meta.shape()[1..dim_c];
 
-    // Reject before allocating output or launching any of the depthwise tilings.
-    if skip_large_filter(weight_shape) {
+    // Reject before launching any of the depthwise tilings.
+    if skips_filter(weight_shape) {
         return Err(ConvSetupError::Unknown);
     }
-
-    let mut out_shape = calculate_conv_output_sizes(
-        weight_shape,
-        &options.stride,
-        &options.padding,
-        &options.dilation,
-        shape,
-    );
-    out_shape.insert(0, batch_size);
-    out_shape.push(out_channels);
-
-    let out = empty_device_dtype(
-        input.client.clone(),
-        input.device.clone(),
-        out_shape.into(),
-        out_dtype,
-    );
 
     let padding = options.padding_begin();
     let args = ConvolutionArgs::<2> {
@@ -92,10 +72,10 @@ pub fn conv_depthwise<const N: usize>(
     let tensors = DepthwiseTensors {
         input: input.binding(),
         weight: weight.binding(),
-        out: out.clone().binding(),
+        out: out.binding(),
     };
 
     launch_depthwise(&client, tensors, args, options.groups, dtype, strategy)?;
 
-    Ok(out)
+    Ok(())
 }

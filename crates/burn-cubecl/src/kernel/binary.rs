@@ -296,6 +296,38 @@ pub(crate) fn launch_binop<O: BinaryOpFamily>(lhs: CubeTensor, rhs: CubeTensor) 
     })
 }
 
+/// `lhs = lhs op rhs` over `lhs`'s own buffer, whoever else holds a handle to it.
+///
+/// # Assumptions
+///
+/// `lhs` is dense and `rhs` broadcasts onto it.
+pub(crate) fn launch_binop_inplace<O: BinaryOpFamily>(lhs: CubeTensor, rhs: CubeTensor) {
+    let num_elems = lhs.meta.num_elements();
+    if num_elems == 0 {
+        return;
+    }
+    let vector_size = Ord::min(max_vector_size(&lhs), max_vector_size(&rhs));
+    let dtype = lhs.dtype;
+    let client = lhs.client.clone();
+    let working_units = num_elems / vector_size as usize;
+    let cube_dim = CubeDim::new(&client, working_units);
+    let cube_count = calculate_cube_count_elemwise(&client, working_units, cube_dim);
+
+    unsafe {
+        kernel_binop::launch_unchecked::<O>(
+            &client,
+            cube_count,
+            cube_dim,
+            address_type!(lhs, rhs),
+            vector_size,
+            lhs.clone().into_linear_view(),
+            rhs.into_linear_view_like(&lhs),
+            lhs.as_linear_view_alias(0),
+            dtype_to_storage_type(dtype),
+        );
+    }
+}
+
 pub(crate) fn launch_scalar_binop<O: BinaryOpFamily>(
     tensor: CubeTensor,
     scalar: InputScalar,
