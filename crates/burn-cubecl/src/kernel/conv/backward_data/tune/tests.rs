@@ -123,7 +123,7 @@ fn the_tile_path_declines_a_depthwise_or_a_strided_and_dilated_data_gradient_fro
     assert!(staged_key(&both, ConvolutionOperation::Forward).is_some());
 }
 
-#[cfg(all(test, feature = "cuda"))]
+#[cfg(all(test, any(feature = "cuda", feature = "hip")))]
 mod device {
     use super::super::{base::ConvDataCall, key::create_key};
     use crate::{CubeDevice, ops::from_data};
