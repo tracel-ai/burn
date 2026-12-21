@@ -1,5 +1,5 @@
 use burn_backend::{cubecl::dtype_to_storage_type, ops::ConvOptions};
-use burn_std::{Metadata, Shape};
+use burn_std::Metadata;
 use cubek::{
     convolution::{
         AcceleratedTileKind, ConvAlgorithm, ConvolutionArgs, ConvolutionInputs, Strategy,
@@ -9,8 +9,7 @@ use cubek::{
     std::InputBinding,
 };
 
-use super::fallback::conv_data_backward_fallback;
-use crate::{CubeDevice, ops::numeric::empty_device_dtype, tensor::CubeTensor};
+use crate::{CubeDevice, tensor::CubeTensor};
 
 /// Selects one residue in each NHWC spatial axis using metadata and a storage offset.
 /// Preserves rank, batch, channels, dtype, and device. Spatial axes shrink by `stride`.
@@ -40,15 +39,23 @@ fn spatial_phase<const N: usize>(
     )
 }
 
-/// Computes NHWC input gradients from NHWC output gradients and channel-last weights.
+/// Computes NHWC input gradients from NHWC output gradients and channel-last weights into
+/// `in_grad`.
 /// Splits input pixels by their spatial coordinates modulo the convolution stride.
 /// Each phase uses a unit-stride convolution with only the matching filter taps.
+///
+/// Declines, before launching anything, what its views cannot read: the operands are read as they
+/// are, never copied.
+///
+/// # Assumptions
+///
+/// What `ConvDataCall` states of its operands and `in_grad`.
 pub(crate) fn dgrad_stride_phases<const N: usize>(
     out_grad: CubeTensor,
     weights: CubeTensor,
-    input_shape: Shape,
+    in_grad: CubeTensor,
     options: ConvOptions<N>,
-) -> Result<CubeTensor, ConvSetupError> {
+) -> Result<(), ConvSetupError> {
     if options.groups != 1 {
         return Err(ConvSetupError::Groups(options.groups));
     }
@@ -69,12 +76,9 @@ pub(crate) fn dgrad_stride_phases<const N: usize>(
         return Err(ConvSetupError::Unknown);
     }
     let out_grad = crate::kernel::untile(out_grad);
-    let out_grad = if out_grad.meta.strides()[N + 1] != 1 {
-        crate::kernel::into_contiguous_aligned(out_grad)
-    } else {
-        out_grad
-    };
-    let weights = crate::kernel::into_contiguous_aligned(weights);
+    if out_grad.meta.strides()[N + 1] != 1 {
+        return Err(ConvSetupError::Unknown);
+    }
     let contraction = weights.meta.shape()[..N + 1]
         .iter()
         .try_fold(1usize, |size, extent| size.checked_mul(*extent));
@@ -84,6 +88,7 @@ pub(crate) fn dgrad_stride_phases<const N: usize>(
     let alignment = out_grad.client.properties().io_width() as usize / 8;
     // CUDA supports byte-offset pointers; keep each view aligned to vector I/O.
     // These constraints use channel counts and stride alignment held by the tuning key.
+    let input_shape = in_grad.meta.shape();
     if !(input_shape[N + 1] * out_grad.dtype.size()).is_multiple_of(alignment)
         || weights.meta.strides()[N + 1] != 1
         || weights.meta.strides()[..N + 1]
@@ -93,8 +98,7 @@ pub(crate) fn dgrad_stride_phases<const N: usize>(
     {
         return Err(ConvSetupError::Unknown);
     }
-    // A cached shape can cross the layout's coordinate limits. Keep that case
-    // usable through the existing fallback instead of failing a cached selection.
+    // The layout's coordinate limits.
     if !input_shape[..N + 1]
         .iter()
         .try_fold(1usize, |size, extent| size.checked_mul(*extent))
@@ -106,18 +110,10 @@ pub(crate) fn dgrad_stride_phases<const N: usize>(
                 > i32::MAX as u128
         })
     {
-        return conv_data_backward_fallback(out_grad, weights, input_shape, options);
+        return Err(ConvSetupError::Unknown);
     }
 
-    let input_grad = empty_device_dtype(
-        out_grad.client.clone(),
-        out_grad.device.clone(),
-        input_shape.clone(),
-        out_grad.dtype,
-    );
-    launch_phases(&out_grad, &weights, &input_grad, &options)
-        .map(|()| input_grad)
-        .or_else(|_| conv_data_backward_fallback(out_grad, weights, input_shape, options))
+    launch_phases(&out_grad, &weights, &in_grad, &options)
 }
 
 /// Reads NHWC gradients and channel-last weights into disjoint views of the NHWC input gradient.
@@ -179,6 +175,7 @@ fn launch_phases<const N: usize>(
 #[cfg(all(test, feature = "cuda"))]
 mod tests {
     use super::*;
+    use crate::ops::numeric::empty_device_contiguous_dtype;
     use burn_backend::{TensorData, ops::conv::calculate_conv_output_sizes};
 
     /// Checks NHWC input gradients against host accumulation of each output-gradient contribution.
@@ -247,14 +244,27 @@ mod tests {
             }
         }
         let grad = crate::ops::from_data(TensorData::new(grad_values, grad_shape), &device);
-        let checked =
-            dgrad_stride_phases(grad.clone(), weights.clone(), shape.into(), options.clone())
-                .unwrap();
+        let output = || {
+            empty_device_contiguous_dtype(
+                grad.client.clone(),
+                device.clone(),
+                shape.into(),
+                grad.dtype,
+            )
+        };
+        let checked = output();
+        dgrad_stride_phases(
+            grad.clone(),
+            weights.clone(),
+            checked.clone(),
+            options.clone(),
+        )
+        .unwrap();
         assert_values(checked, &expected);
         if check_kernel {
-            let output = empty_device_dtype(grad.client.clone(), device, shape.into(), grad.dtype);
-            launch_phases(&grad, &weights, &output, &options).unwrap();
-            assert_values(output, &expected);
+            let launched = output();
+            launch_phases(&grad, &weights, &launched, &options).unwrap();
+            assert_values(launched, &expected);
         }
     }
 
@@ -313,7 +323,7 @@ mod tests {
         );
     }
     #[test]
-    fn stride_phases_accept_channel_strided_weights() {
+    fn stride_phases_decline_channel_strided_weights_without_launching() {
         let device = CubeDevice::cuda(0).unwrap();
         let weights: Vec<f32> = (0..8 * 32 * 4 * 4)
             .map(|index| (index % 7) as f32 / 8.0)
@@ -325,19 +335,13 @@ mod tests {
             .map(|index| (index % 5) as f32 / 4.0)
             .collect();
         let gradients = crate::ops::from_data(TensorData::new(gradients, [2, 4, 5, 8]), &device);
-        let shape = Shape::new([2, 11, 13, 32]);
+        let in_grad = empty_device_contiguous_dtype(
+            gradients.client.clone(),
+            device,
+            [2, 11, 13, 32].into(),
+            gradients.dtype,
+        );
         let options = ConvOptions::new([2; 2], [0; 2], [1; 2], 1);
-        let expected = conv_data_backward_fallback(
-            gradients.clone(),
-            weights.clone(),
-            shape.clone(),
-            options.clone(),
-        )
-        .unwrap();
-        let expected = crate::ops::into_data_sync(expected)
-            .try_to_vec::<f32>()
-            .unwrap();
-        let actual = dgrad_stride_phases(gradients, weights, shape, options).unwrap();
-        assert_values(actual, &expected);
+        assert!(dgrad_stride_phases(gradients, weights, in_grad, options).is_err());
     }
 }
