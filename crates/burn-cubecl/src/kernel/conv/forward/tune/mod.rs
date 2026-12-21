@@ -11,6 +11,8 @@ mod candidate;
 mod floor;
 mod key;
 #[cfg(test)]
+mod race_checks;
+#[cfg(test)]
 mod tests;
 
 pub(crate) use base::{ConvForwardCall, conv_race};

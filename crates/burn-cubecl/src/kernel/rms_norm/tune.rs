@@ -377,3 +377,97 @@ mod tests {
         }
     }
 }
+
+/// The autotune under the autotune checks, on a device: a candidate that writes nothing, or writes
+/// values another candidate does not, must be flagged against a correct one.
+#[cfg(all(
+    test,
+    feature = "autotune-checks",
+    any(feature = "cuda", feature = "wgpu", feature = "metal")
+))]
+mod checked_race {
+    use super::*;
+
+    const ROWS: usize = 3;
+    const WIDTH: usize = 64;
+
+    static SILENT: LocalTuner<RmsNormKey, CubeTuneId> = local_tuner!("rms-norm-silent");
+    static WRONG: LocalTuner<RmsNormKey, CubeTuneId> = local_tuner!("rms-norm-wrong");
+
+    fn rows(client: &Client, scale: f32) -> PlainTensor {
+        let values: Vec<f32> = (0..ROWS * WIDTH)
+            .map(|i| scale * ((i % 13) as f32 * 0.1 - 0.5) + 0.25)
+            .collect();
+        let handle = client.create_from_slice(bytemuck::cast_slice(&values));
+        let f32 = ElemType::Float(FloatKind::F32);
+        PlainTensor::from_handle(TensorHandle::new(handle, [ROWS, WIDTH], [WIDTH, 1], f32))
+    }
+
+    fn race() -> RmsNormRace {
+        let client = crate::CubeDevice::default().client();
+        let f32 = ElemType::Float(FloatKind::F32);
+        let call = RmsNormCall {
+            input: rows(&client, 1.0),
+            weight: PlainTensor::zeros(&client, &[WIDTH], [1], f32),
+            client: client.clone(),
+            epsilon: 1e-6,
+        };
+        let (out, _) = PlainTensor::empty_contiguous(&client, [ROWS, WIDTH].into(), f32);
+        RmsNormRace { call, out }
+    }
+
+    fn floor_run(race: RmsNormRace) -> Result<RmsNormOutput, String> {
+        let predictor = Predictor::on_device(&race.call.client);
+        RmsNormTuneCandidate::floor(&predictor).run(race)
+    }
+
+    fn writes_nothing(race: RmsNormRace) -> Result<RmsNormOutput, String> {
+        Ok(RmsNormOutput {
+            client: race.call.client.clone(),
+            handle: race.out,
+        })
+    }
+
+    fn writes_wrong_values(race: RmsNormRace) -> Result<RmsNormOutput, String> {
+        let input = rows(&race.call.client, 3.0);
+        floor_run(RmsNormRace {
+            call: RmsNormCall { input, ..race.call },
+            out: race.out,
+        })
+    }
+
+    fn flagged(
+        tuner: &'static LocalTuner<RmsNormKey, CubeTuneId>,
+        second: fn(RmsNormRace) -> Result<RmsNormOutput, String>,
+    ) {
+        let race = race();
+        let client = race.call.client.clone();
+        let id = CubeTuneId::new(&client, &crate::CubeDevice::default());
+        let tunables = tuner.init(&id, move || {
+            let mut autotune =
+                Autotune::<RmsNormKey, RmsNormRace, RmsNormOutput, RmsNormIdentity>::new(
+                    |race: &RmsNormRace| RmsNormKey::from(&race.call.input),
+                );
+            let group = autotune.group("tile", GroupPriority::DEFAULT);
+            autotune
+                .candidate(&group, RmsNormIdentity::named("correct", floor_run))
+                .candidate_after(&group, RmsNormIdentity::named("second", second))
+                .finish()
+        });
+        tuner.execute(&id, &client, tunables, race);
+    }
+
+    /// With a tune decisions sink enabled, cubecl collects a mismatch instead of panicking, so
+    /// the two tests then fail on "did not panic": a loud failure, never a false pass.
+    #[test]
+    #[should_panic(expected = "should match the reference output")]
+    fn candidate_that_writes_nothing_is_flagged() {
+        flagged(&SILENT, writes_nothing);
+    }
+
+    #[test]
+    #[should_panic(expected = "should match the reference output")]
+    fn candidate_that_writes_wrong_values_is_flagged() {
+        flagged(&WRONG, writes_wrong_values);
+    }
+}

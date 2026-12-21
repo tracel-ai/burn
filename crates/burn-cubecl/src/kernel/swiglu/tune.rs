@@ -299,3 +299,94 @@ mod tests {
         }
     }
 }
+
+/// The autotune under the autotune checks, on a device: a candidate that writes nothing, or writes
+/// values another candidate does not, must be flagged against a correct one.
+#[cfg(all(
+    test,
+    feature = "autotune-checks",
+    any(feature = "cuda", feature = "wgpu", feature = "metal")
+))]
+mod checked_race {
+    use super::*;
+    use cubek::matmul::kernels::tensor::PlainTensor;
+
+    const ROWS: usize = 3;
+    const WIDTH: usize = 128;
+
+    static SILENT: LocalTuner<SwigluKey, CubeTuneId> = local_tuner!("swiglu-silent");
+    static WRONG: LocalTuner<SwigluKey, CubeTuneId> = local_tuner!("swiglu-wrong");
+
+    fn fused_rows(client: &Client, scale: f32) -> PlainTensor {
+        let values: Vec<f32> = (0..ROWS * WIDTH)
+            .map(|i| scale * ((i % 13) as f32 * 0.1 - 0.5))
+            .collect();
+        let handle = client.create_from_slice(bytemuck::cast_slice(&values));
+        let f32 = ElemType::Float(FloatKind::F32);
+        PlainTensor::from_handle(TensorHandle::new(handle, [ROWS, WIDTH], [WIDTH, 1], f32))
+    }
+
+    fn race() -> SwigluRace {
+        let client = crate::CubeDevice::default().client();
+        let call = SwigluCall {
+            both: fused_rows(&client, 1.0),
+            client: client.clone(),
+        };
+        let out = SwigluTensors::allocate_out(&client, &call.both).expect("an f32 row is gated");
+        SwigluRace { call, out }
+    }
+
+    fn floor_run(race: SwigluRace) -> Result<SwigluOutput, String> {
+        let predictor = Predictor::on_device(&race.call.client);
+        SwigluTuneCandidate::floor(&predictor).run(race)
+    }
+
+    fn writes_nothing(race: SwigluRace) -> Result<SwigluOutput, String> {
+        Ok(SwigluOutput {
+            client: race.call.client.clone(),
+            handle: race.out,
+        })
+    }
+
+    fn writes_wrong_values(race: SwigluRace) -> Result<SwigluOutput, String> {
+        let both = fused_rows(&race.call.client, 0.0);
+        floor_run(SwigluRace {
+            call: SwigluCall { both, ..race.call },
+            out: race.out,
+        })
+    }
+
+    fn flagged(
+        tuner: &'static LocalTuner<SwigluKey, CubeTuneId>,
+        second: fn(SwigluRace) -> Result<SwigluOutput, String>,
+    ) {
+        let race = race();
+        let client = race.call.client.clone();
+        let id = CubeTuneId::new(&client, &crate::CubeDevice::default());
+        let tunables = tuner.init(&id, move || {
+            let mut autotune = Autotune::<SwigluKey, SwigluRace, SwigluOutput, SwigluIdentity>::new(
+                |race: &SwigluRace| SwigluKey::from(&race.call.both),
+            );
+            let group = autotune.group("tile", GroupPriority::DEFAULT);
+            autotune
+                .candidate(&group, SwigluIdentity::named("correct", floor_run))
+                .candidate_after(&group, SwigluIdentity::named("second", second))
+                .finish()
+        });
+        tuner.execute(&id, &client, tunables, race);
+    }
+
+    /// With a tune decisions sink enabled, cubecl collects a mismatch instead of panicking, so
+    /// the two tests then fail on "did not panic": a loud failure, never a false pass.
+    #[test]
+    #[should_panic(expected = "should match the reference output")]
+    fn candidate_that_writes_nothing_is_flagged() {
+        flagged(&SILENT, writes_nothing);
+    }
+
+    #[test]
+    #[should_panic(expected = "should match the reference output")]
+    fn candidate_that_writes_wrong_values_is_flagged() {
+        flagged(&WRONG, writes_wrong_values);
+    }
+}
