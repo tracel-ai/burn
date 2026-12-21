@@ -748,7 +748,15 @@ mod tests {
     }
 }
 
-#[cfg(all(test, any(feature = "cuda", feature = "vulkan", feature = "metal")))]
+#[cfg(all(
+    test,
+    any(
+        feature = "cuda",
+        feature = "hip",
+        feature = "vulkan",
+        feature = "metal"
+    )
+))]
 mod device_tests {
     use super::*;
     use crate::{

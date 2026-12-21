@@ -1007,7 +1007,15 @@ pub(crate) fn wgrad_im2col<const N: usize>(
     }
 }
 
-#[cfg(all(test, any(feature = "cuda", feature = "vulkan", feature = "metal")))]
+#[cfg(all(
+    test,
+    any(
+        feature = "cuda",
+        feature = "hip",
+        feature = "vulkan",
+        feature = "metal"
+    )
+))]
 mod tests {
     use super::*;
     use crate::{

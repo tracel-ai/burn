@@ -150,7 +150,15 @@ fn read_width(tensor: &CubeTensor, groups: usize) -> usize {
         .unwrap_or(1)
 }
 
-#[cfg(all(test, any(feature = "cuda", feature = "vulkan", feature = "metal")))]
+#[cfg(all(
+    test,
+    any(
+        feature = "cuda",
+        feature = "hip",
+        feature = "vulkan",
+        feature = "metal"
+    )
+))]
 mod tests {
     use super::*;
     use crate::{CubeDevice, ops::from_data};

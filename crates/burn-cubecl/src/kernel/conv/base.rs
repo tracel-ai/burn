@@ -319,7 +319,15 @@ pub fn conv_data_backward<const N: usize>(
     Ok(permute_nhwc_to_nchw(weight_grad))
 }
 
-#[cfg(all(test, any(feature = "cuda", feature = "vulkan", feature = "metal")))]
+#[cfg(all(
+    test,
+    any(
+        feature = "cuda",
+        feature = "hip",
+        feature = "vulkan",
+        feature = "metal"
+    )
+))]
 mod tests {
     use super::*;
     use crate::{

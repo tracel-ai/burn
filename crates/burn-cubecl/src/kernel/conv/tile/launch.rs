@@ -296,7 +296,15 @@ mod unit_tests {
     }
 }
 
-#[cfg(all(test, any(feature = "cuda", feature = "vulkan", feature = "metal")))]
+#[cfg(all(
+    test,
+    any(
+        feature = "cuda",
+        feature = "hip",
+        feature = "vulkan",
+        feature = "metal"
+    )
+))]
 mod tests {
     use super::*;
     use crate::{CubeDevice, ops::from_data};
