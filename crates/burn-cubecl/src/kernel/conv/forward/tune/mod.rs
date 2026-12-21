@@ -10,8 +10,7 @@ mod base;
 mod candidate;
 mod floor;
 mod key;
-#[cfg(test)]
-mod race_checks;
+crate::tune::checks_tests_mod!(race_checks);
 #[cfg(test)]
 mod tests;
 

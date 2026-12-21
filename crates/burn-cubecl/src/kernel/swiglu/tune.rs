@@ -5,7 +5,7 @@
 
 use crate::tune::{
     Arithmetic, Autotune, CandidateIdentity, CandidatePriority, CheckedOutput, GroupPriority,
-    Identity, Predictor, TuneCandidate,
+    HasDestination, Identity, Predictor, TuneCandidate,
 };
 use cubecl::client::Client;
 use cubecl::ir::{ElemType, FloatKind};
@@ -30,15 +30,26 @@ struct SwigluRace {
     pub out: TensorHandle,
 }
 
-/// What an autotune's candidate hands back: the output it wrote.
-type SwigluOutput = CheckedOutput;
+impl HasDestination for SwigluRace {
+    fn client(&self) -> Client {
+        self.call.client.clone()
+    }
+
+    fn destination(&self) -> TensorHandle {
+        self.out.clone()
+    }
+
+    fn with_destination(self, out: TensorHandle) -> Self {
+        Self { out, ..self }
+    }
+}
 
 /// What a candidate of the autotune is identified by: the candidate itself, so a launch outside a
 /// round reads the launches the winner prepared in it, or the floor by name.
 type SwigluIdentity = CandidateIdentity<SwigluRoutineCandidate<CubeSwigluRoutine>>;
 
 /// The autotune's candidates, as the tuner holds them.
-type SwigluTunables = Arc<TunableSet<SwigluKey, SwigluRace, SwigluOutput, SwigluIdentity>>;
+type SwigluTunables = Arc<TunableSet<SwigluKey, SwigluRace, CheckedOutput, SwigluIdentity>>;
 
 static TUNER: LocalTuner<SwigluKey, CubeTuneId> = local_tuner!("activation");
 
@@ -47,8 +58,7 @@ static TUNER: LocalTuner<SwigluKey, CubeTuneId> = local_tuner!("activation");
 /// # Guarantees
 ///
 /// - The output is allocated once, before the race: every candidate of a round writes into it,
-///   and so does the winner's run on the call. Under the autotune checks each candidate writes a
-///   buffer of its own and the winner's is copied into it ([`CheckedOutput`]).
+///   and so does the winner's run on the call.
 /// - Fused rows with no elements are not tuned: the floor hands back an empty output of the
 ///   gate's shape.
 pub fn launch_tuned(call: SwigluCall, device: &Device, tile: GroupPriority) -> TensorHandle {
@@ -66,9 +76,20 @@ pub fn launch_tuned(call: SwigluCall, device: &Device, tile: GroupPriority) -> T
     // Keyed by the device: the set is built from what this device supports.
     let id = CubeTuneId::new(&client, device);
     let tunables = tunables(&id, &client, tile);
-    let destination = out.clone();
-    let product = TUNER.execute(&id, &client, tunables, SwigluRace { call, out });
-    product.deliver(&destination);
+    race_into(&id, &client, tunables, SwigluRace { call, out })
+}
+
+/// `race`'s call through the autotune, its output left in `race.out`.
+fn race_into(
+    id: &CubeTuneId,
+    client: &Client,
+    tunables: SwigluTunables,
+    race: SwigluRace,
+) -> TensorHandle {
+    let destination = race.out.clone();
+    TUNER
+        .execute(id, client, tunables, race)
+        .deliver(&destination);
     destination
 }
 
@@ -128,8 +149,8 @@ fn tunables(id: &CubeTuneId, client: &Client, tile: GroupPriority) -> SwigluTuna
 fn candidates(
     predictor: Predictor,
     priority: GroupPriority,
-) -> TunableSet<SwigluKey, SwigluRace, SwigluOutput, SwigluIdentity> {
-    let mut autotune = Autotune::<SwigluKey, SwigluRace, SwigluOutput, SwigluIdentity>::new(
+) -> TunableSet<SwigluKey, SwigluRace, CheckedOutput, SwigluIdentity> {
+    let mut autotune = Autotune::<SwigluKey, SwigluRace, CheckedOutput, SwigluIdentity>::new(
         |race: &SwigluRace| SwigluKey::from(&race.call.both),
     );
     let tile = autotune.group("tile", priority);
@@ -188,13 +209,12 @@ where
     R: SwigluRoutine<M> + Routine<Microkernel = M, Blueprint = SwigluBlueprint<M>>,
 {
     /// The gate of `race`'s call at this candidate's setting, written into the race's output.
-    fn run(&self, race: SwigluRace) -> Result<SwigluOutput, String> {
-        let SwigluRace { call, out } = race;
-        let output = CheckedOutput::of(&call.client, &out);
+    fn run(&self, race: SwigluRace) -> Result<CheckedOutput, String> {
+        let (SwigluRace { call, out }, output) = CheckedOutput::swapped(race);
         self.candidate
-            .launch_contiguous(&call, output.handle())
-            .map(|_| output)
-            .map_err(|error| error.to_string())
+            .launch_contiguous(&call, out)
+            .map_err(|error| error.to_string())?;
+        Ok(output)
     }
 }
 
@@ -225,6 +245,8 @@ where
         self.candidate.prepared(key)
     }
 }
+
+crate::tune::checks_tests_mod!(race_checks);
 
 #[cfg(all(test, any(feature = "cuda", feature = "wgpu", feature = "metal")))]
 mod tests {
@@ -268,127 +290,22 @@ mod tests {
         assert_eq!(output_memory(&raced.out), output_memory(&race.out));
     }
 
-    /// **A race allocates no output.** Every candidate that runs writes the gate into the race's
-    /// one output.
+    /// **A race writes the call's output only without the checks.** Every candidate that runs
+    /// writes the gate into the race's one output, and under the checks into a buffer of its own.
     #[test]
-    #[cfg(not(feature = "autotune-checks"))]
     fn every_candidate_writes_the_races_output() {
         let race = race_of_three_rows();
         let predictor = Predictor::on_device(&race.call.client);
         let outputs = SwigluTuneCandidate::list(CubeSwigluRoutine, &predictor)
             .iter()
             .filter_map(|candidate| candidate.run(race.clone()).ok())
-            .map(|output| output_memory(&output.handle()))
             .collect::<Vec<_>>();
         assert!(!outputs.is_empty(), "the floor runs everywhere");
         for output in outputs {
-            assert_eq!(output, output_memory(&race.out));
-        }
-    }
-}
-
-/// The autotune under the autotune checks, on a device: a candidate that writes nothing, or writes
-/// values another candidate does not, must be flagged against a correct one.
-#[cfg(all(
-    test,
-    feature = "autotune-checks",
-    any(feature = "cuda", feature = "wgpu", feature = "metal")
-))]
-mod checked_race {
-    use super::*;
-    use cubek::matmul::kernels::tensor::PlainTensor;
-
-    const ROWS: usize = 3;
-    const WIDTH: usize = 128;
-
-    static SILENT: LocalTuner<SwigluKey, CubeTuneId> = local_tuner!("swiglu-silent");
-    static WRONG: LocalTuner<SwigluKey, CubeTuneId> = local_tuner!("swiglu-wrong");
-
-    fn fused_rows(client: &Client, scale: f32) -> PlainTensor {
-        let values: Vec<f32> = (0..ROWS * WIDTH)
-            .map(|i| scale * ((i % 13) as f32 * 0.1 - 0.5))
-            .collect();
-        let handle = client.create_from_slice(bytemuck::cast_slice(&values));
-        let f32 = ElemType::Float(FloatKind::F32);
-        PlainTensor::from_handle(TensorHandle::new(handle, [ROWS, WIDTH], [WIDTH, 1], f32))
-    }
-
-    fn race() -> SwigluRace {
-        let client = crate::CubeDevice::default().client();
-        let call = SwigluCall {
-            both: fused_rows(&client, 1.0),
-            client: client.clone(),
-        };
-        let out = SwigluTensors::allocate_out(&client, &call.both).expect("an f32 row is gated");
-        SwigluRace { call, out }
-    }
-
-    fn floor_run(race: SwigluRace) -> Result<SwigluOutput, String> {
-        let predictor = Predictor::on_device(&race.call.client);
-        SwigluTuneCandidate::floor(&predictor).run(race)
-    }
-
-    fn writes_nothing(race: SwigluRace) -> Result<SwigluOutput, String> {
-        Ok(CheckedOutput::of(&race.call.client, &race.out))
-    }
-
-    fn writes_wrong_values(race: SwigluRace) -> Result<SwigluOutput, String> {
-        let both = fused_rows(&race.call.client, 0.0);
-        floor_run(SwigluRace {
-            call: SwigluCall { both, ..race.call },
-            out: race.out,
-        })
-    }
-
-    fn flagged(
-        tuner: &'static LocalTuner<SwigluKey, CubeTuneId>,
-        second: fn(SwigluRace) -> Result<SwigluOutput, String>,
-    ) {
-        let race = race();
-        let client = race.call.client.clone();
-        let id = CubeTuneId::new(&client, &crate::CubeDevice::default());
-        let tunables = tuner.init(&id, move || {
-            let mut autotune = Autotune::<SwigluKey, SwigluRace, SwigluOutput, SwigluIdentity>::new(
-                |race: &SwigluRace| SwigluKey::from(&race.call.both),
+            assert_eq!(
+                output.is_buffer_of(&race.out),
+                cfg!(not(feature = "autotune-checks"))
             );
-            let group = autotune.group("tile", GroupPriority::DEFAULT);
-            autotune
-                .candidate(&group, SwigluIdentity::named("correct", floor_run))
-                .candidate_after(&group, SwigluIdentity::named("second", second))
-                .finish()
-        });
-        tuner.execute(&id, &client, tunables, race);
-    }
-
-    /// The returned gate holds the rows' gate once the race is over, though no candidate wrote it.
-    #[test]
-    fn race_delivers_the_gate_to_its_output() {
-        let race = race();
-        let hw = Hardware::from_client(&race.call.client);
-        let expected = SwigluRoutineCandidate::floor(&hw)
-            .launch(&race.call)
-            .expect("the floor gates every float row");
-        let client = race.call.client.clone();
-        let delivered = launch_tuned(
-            race.call,
-            &crate::CubeDevice::default(),
-            GroupPriority::DEFAULT,
-        );
-        crate::tune::check_equivalent(&client, delivered, expected)
-            .expect("the output holds the gate");
-    }
-
-    /// With a tune decisions sink enabled, cubecl collects a mismatch instead of panicking, so
-    /// the two tests then fail on "did not panic": a loud failure, never a false pass.
-    #[test]
-    #[should_panic(expected = "should match the reference output")]
-    fn candidate_that_writes_nothing_is_flagged() {
-        flagged(&SILENT, writes_nothing);
-    }
-
-    #[test]
-    #[should_panic(expected = "should match the reference output")]
-    fn candidate_that_writes_wrong_values_is_flagged() {
-        flagged(&WRONG, writes_wrong_values);
+        }
     }
 }

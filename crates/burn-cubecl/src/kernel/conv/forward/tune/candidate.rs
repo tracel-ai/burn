@@ -1,7 +1,7 @@
 //! The candidates of the forward race: the tile routine at each of its settings, and the other
 //! forward kernels, each by name.
 
-use super::base::{ConvCandidates, ConvForwardCall, ConvIdentity, ConvProduct};
+use super::base::{ConvCandidates, ConvForwardCall, ConvIdentity};
 use crate::{
     kernel::conv::{
         ConvForwardKey, conv_im2col, conv_im2col_1x1,
@@ -10,7 +10,7 @@ use crate::{
         tile::{conv_tile, elems, is_depthwise_channels, windows},
         unit::conv_unit,
     },
-    tune::{Arithmetic, CandidatePriority, GroupPriority, Predictor, TuneCandidate},
+    tune::{Arithmetic, CandidatePriority, CheckedOutput, GroupPriority, Predictor, TuneCandidate},
 };
 use burn_backend::{DType, cubecl::dtype_to_storage_type, ops::conv::calculate_conv_output_sizes};
 use cubecl::features::Tma;
@@ -61,7 +61,7 @@ struct TileCandidate {
 }
 
 impl TileCandidate {
-    fn launch<const N: usize>(&self, call: ConvForwardCall<N>) -> Result<ConvProduct, String> {
+    fn launch<const N: usize>(&self, call: ConvForwardCall<N>) -> Result<CheckedOutput, String> {
         call.produce(|call| {
             conv_tile::<N>(
                 &self.candidate,
@@ -329,7 +329,7 @@ fn offers_tile(hw: &Hardware, tile: AcceleratedTileKind) -> bool {
 }
 
 impl KernelCandidate {
-    fn launch<const N: usize>(&self, call: ConvForwardCall<N>) -> Result<ConvProduct, String> {
+    fn launch<const N: usize>(&self, call: ConvForwardCall<N>) -> Result<CheckedOutput, String> {
         call.produce(|call| {
             let ConvForwardCall {
                 input,

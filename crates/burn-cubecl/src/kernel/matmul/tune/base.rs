@@ -1,5 +1,7 @@
 use super::{block_scaled, few_rows, few_rows_block_scaled, many_rows};
-use crate::tune::{Autotune, CandidateIdentity, CheckedOutput, GroupPriority, Predictor};
+use crate::tune::{
+    Autotune, CandidateIdentity, CheckedOutput, GroupPriority, HasDestination, Predictor,
+};
 use cubecl::CubeTuneId;
 #[cfg(any(feature = "fusion", test))]
 use cubecl::Device;
@@ -44,6 +46,23 @@ pub struct MatmulTuneCall {
     pub workspace: Option<MatmulWorkspace>,
 }
 
+impl HasDestination for MatmulTuneCall {
+    fn client(&self) -> Client {
+        self.client.clone()
+    }
+
+    fn destination(&self) -> TensorHandle {
+        self.destination.clone()
+    }
+
+    fn with_destination(self, destination: TensorHandle) -> Self {
+        Self {
+            destination,
+            ..self
+        }
+    }
+}
+
 impl MatmulTuneCall {
     fn reading(&self) -> MatmulReading {
         MatmulReading::from_config(
@@ -83,17 +102,6 @@ impl MatmulTuneCall {
             self.workspace.is_some() || Matmul::supports_workspace(&self.hw),
             None,
         )
-    }
-
-    /// `self` writing into a buffer of its own, and that buffer as the candidate's product: the
-    /// destination itself without the autotune checks ([`CheckedOutput`]).
-    pub(super) fn checked(self) -> (Self, MatmulProduct) {
-        let product = CheckedOutput::of(&self.client, &self.destination);
-        let call = Self {
-            destination: product.handle(),
-            ..self
-        };
-        (call, product)
     }
 
     /// Builds validated [`MatmulTensors`] writing into `self.destination`, attaching
@@ -162,13 +170,10 @@ pub(super) type RoutineIdentity = CandidateIdentity<MatmulRoutineSettings>;
 
 /// Any autotune's candidates.
 pub(super) type MatmulTunables =
-    TunableSet<MatmulKey, MatmulTuneCall, MatmulProduct, RoutineIdentity>;
+    TunableSet<MatmulKey, MatmulTuneCall, CheckedOutput, RoutineIdentity>;
 
 /// An autotune being built.
-pub(super) type CandidateList = Autotune<MatmulKey, MatmulTuneCall, MatmulProduct, RoutineIdentity>;
-
-/// What an autotune's candidate hands back: the product it wrote.
-pub(super) type MatmulProduct = CheckedOutput;
+pub(super) type CandidateList = Autotune<MatmulKey, MatmulTuneCall, CheckedOutput, RoutineIdentity>;
 
 // A stored winner is read back under its table's name and its candidates' names (`autotunes.txt`).
 // Table names carry a version suffix (`few-rows-v2`, `block-scaled-v2`) to separate cached entries

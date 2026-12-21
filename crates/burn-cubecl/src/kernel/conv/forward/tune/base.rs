@@ -3,10 +3,14 @@ use crate::{
     CubeTuneId,
     kernel::conv::ConvForwardKey,
     tensor::CubeTensor,
-    tune::{Autotune, CandidateIdentity, CheckedOutput, Predictor},
+    tune::{Autotune, CandidateIdentity, CheckedOutput, HasDestination, Predictor},
 };
 use burn_backend::ops::ConvOptions;
-use cubecl::tune::{LocalTuner, TunableSet, local_tuner};
+use cubecl::{
+    client::Client,
+    std::tensor::TensorHandle,
+    tune::{LocalTuner, TunableSet, local_tuner},
+};
 use cubek::convolution::kernels::tiled::CubeStagedConvSettings;
 
 /// What one forward race call hands every candidate: the operands and the dense output they all
@@ -28,33 +32,43 @@ pub(crate) struct ConvForwardCall<const N: usize> {
 }
 
 impl<const N: usize> ConvForwardCall<N> {
-    /// Runs `launch` on the call writing a buffer of its own, handing back that buffer
-    /// ([`CheckedOutput`]).
+    /// Runs `launch` on the call writing a buffer of its own, handing back that buffer.
     pub(super) fn produce(
         self,
         launch: impl FnOnce(Self) -> Result<(), String>,
-    ) -> Result<ConvProduct, String> {
-        let product = CheckedOutput::of(&self.input.client, &self.out.clone().into());
-        let out = CubeTensor {
-            handle: product.handle().handle,
-            ..self.out.clone()
-        };
-        launch(Self { out, ..self })?;
+    ) -> Result<CheckedOutput, String> {
+        let (call, product) = CheckedOutput::swapped(self);
+        launch(call)?;
         Ok(product)
     }
 }
 
-/// What a candidate of the race hands back: the output it wrote.
-pub(super) type ConvProduct = CheckedOutput;
+impl<const N: usize> HasDestination for ConvForwardCall<N> {
+    fn client(&self) -> Client {
+        self.input.client.clone()
+    }
+
+    fn destination(&self) -> TensorHandle {
+        self.out.clone().into()
+    }
+
+    fn with_destination(self, destination: TensorHandle) -> Self {
+        let out = CubeTensor {
+            handle: destination.handle,
+            ..self.out
+        };
+        Self { out, ..self }
+    }
+}
 
 /// What a candidate of the race is identified by: a tile setting, or any other kernel by name.
 pub(super) type ConvIdentity = CandidateIdentity<CubeStagedConvSettings>;
 
 type ConvTunables<const N: usize> =
-    TunableSet<ConvForwardKey, ConvForwardCall<N>, ConvProduct, ConvIdentity>;
+    TunableSet<ConvForwardKey, ConvForwardCall<N>, CheckedOutput, ConvIdentity>;
 
 pub(super) type ConvCandidates<const N: usize> =
-    Autotune<ConvForwardKey, ConvForwardCall<N>, ConvProduct, ConvIdentity>;
+    Autotune<ConvForwardKey, ConvForwardCall<N>, CheckedOutput, ConvIdentity>;
 
 static TUNER: LocalTuner<ConvForwardKey, CubeTuneId> = local_tuner!("conv-forward");
 
@@ -65,7 +79,7 @@ pub(crate) fn conv_race<const N: usize>(call: ConvForwardCall<N>) {
     let tune_id = CubeTuneId::new(&client, &call.input.device);
     let predictor = Predictor::on_device(&client);
     let tunables = TUNER.init(&tune_id, move || candidates::<N>(predictor.clone()));
-    let out = call.out.clone().into();
+    let out = call.destination();
     let product = TUNER.execute(&tune_id, &client, tunables, call);
     product.deliver(&out);
 }

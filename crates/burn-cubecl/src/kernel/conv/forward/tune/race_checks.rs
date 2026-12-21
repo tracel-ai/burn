@@ -1,18 +1,7 @@
-//! The forward race under the autotune checks, on a device: a candidate that writes nothing must
-//! not pass the check by handing back what the candidate before it wrote.
-#![cfg(all(
-    feature = "autotune-checks",
-    any(
-        feature = "wgpu",
-        feature = "metal",
-        feature = "cpu",
-        feature = "cuda",
-        feature = "hip"
-    )
-))]
+//! The forward race under the autotune checks, on a device.
 
 use super::{
-    base::{ConvCandidates, ConvForwardCall, ConvIdentity, ConvProduct, conv_race},
+    base::{ConvCandidates, ConvForwardCall, ConvIdentity, conv_race},
     key::create_key,
 };
 use crate::{
@@ -22,62 +11,58 @@ use crate::{
         from_data,
         numeric::{empty_device_contiguous_dtype, fill_device_dtype},
     },
-    tune::{GroupPriority, Identity},
+    tensor::CubeTensor,
+    tune::{
+        CheckedOutput, GroupPriority, Identity, check_equivalent,
+        flagged::{flagged_tests, ramp, unwritten_like},
+    },
 };
-use burn_backend::cubecl::dtype_to_storage_type;
-use burn_backend::{DType, ops::ConvOptions};
+use burn_backend::{DType, cubecl::dtype_to_storage_type, ops::ConvOptions};
 use burn_std::{Shape, TensorData};
 use cubecl::{
     prelude::InputScalar,
-    tune::{LocalTuner, TunableSet, local_tuner},
+    tune::{LocalTuner, TunableSet},
 };
 
 const HEIGHT: usize = 13;
 const WIDTH: usize = 11;
 const CHANNELS: usize = 6;
 const KERNEL: usize = 3;
+const WRONG_VALUE: f32 = 777.0;
 
-static SILENT: LocalTuner<ConvForwardKey, CubeTuneId> = local_tuner!("conv-forward-silent");
-static WRONG: LocalTuner<ConvForwardKey, CubeTuneId> = local_tuner!("conv-forward-wrong");
-
-fn values(count: usize) -> Vec<f32> {
-    (0..count).map(|i| (i % 13) as f32 * 0.1 - 0.5).collect()
-}
-
-/// A same-padded 3x3 convolution of channels-last operands, writing into an unzeroed `out`.
+/// A same-padded 3x3 convolution of channels-last operands, writing into an unwritten `out`.
 fn convolution() -> ConvForwardCall<2> {
     let device = CubeDevice::default();
     let input_shape = [1, HEIGHT, WIDTH, CHANNELS];
     let weight_shape = [CHANNELS, KERNEL, KERNEL, CHANNELS];
-    let input = from_data(
-        TensorData::new(values(input_shape.iter().product()), input_shape),
-        &device,
-    );
-    let weight = from_data(
-        TensorData::new(values(weight_shape.iter().product()), weight_shape),
-        &device,
-    );
+    let operand = |shape: [usize; 4]| {
+        let count = shape.iter().product();
+        from_data(TensorData::new(ramp(count, 1.0), shape), &device)
+    };
+    let (input, weight) = (operand(input_shape), operand(weight_shape));
     let out = empty_device_contiguous_dtype(
         input.client.clone(),
         device,
         Shape::from(input_shape),
         DType::F32,
     );
+    let unwritten = unwritten_like(&input.client, &out.clone().into());
     ConvForwardCall {
         input,
         weight,
         bias: None,
         options: ConvOptions::new([1; 2], [1; 2], [1; 2], 1),
-        out,
+        out: CubeTensor {
+            handle: unwritten.handle,
+            ..out
+        },
     }
 }
 
-const WRONG_VALUE: f32 = 777.0;
-
 /// `conv_direct`, then the candidate `second`.
 fn correct_then(
-    second: fn(ConvForwardCall<2>) -> Result<ConvProduct, String>,
-) -> TunableSet<ConvForwardKey, ConvForwardCall<2>, ConvProduct, ConvIdentity> {
+    second: fn(ConvForwardCall<2>) -> Result<CheckedOutput, String>,
+) -> TunableSet<ConvForwardKey, ConvForwardCall<2>, CheckedOutput, ConvIdentity> {
     let mut autotune = ConvCandidates::<2>::new(create_key::<2>);
     let group = autotune.group("conv", GroupPriority::DEFAULT);
     autotune
@@ -97,11 +82,11 @@ fn correct_then(
         .finish()
 }
 
-fn writes_nothing(call: ConvForwardCall<2>) -> Result<ConvProduct, String> {
+fn writes_nothing(call: ConvForwardCall<2>) -> Result<CheckedOutput, String> {
     call.produce(|_| Ok(()))
 }
 
-fn writes_wrong_values(call: ConvForwardCall<2>) -> Result<ConvProduct, String> {
+fn writes_wrong_values(call: ConvForwardCall<2>) -> Result<CheckedOutput, String> {
     call.produce(|call| {
         let wrong = InputScalar::new(WRONG_VALUE, dtype_to_storage_type(call.out.dtype));
         fill_device_dtype(call.out, wrong);
@@ -111,7 +96,7 @@ fn writes_wrong_values(call: ConvForwardCall<2>) -> Result<ConvProduct, String> 
 
 fn race(
     tuner: &'static LocalTuner<ConvForwardKey, CubeTuneId>,
-    second: fn(ConvForwardCall<2>) -> Result<ConvProduct, String>,
+    second: fn(ConvForwardCall<2>) -> Result<CheckedOutput, String>,
 ) {
     let call = convolution();
     let client = call.input.client.clone();
@@ -120,25 +105,11 @@ fn race(
     tuner.execute(&tune_id, &client, tunables, call);
 }
 
-/// With a tune decisions sink enabled, cubecl collects a mismatch instead of panicking, so the
-/// two flagged tests then fail on "did not panic": a loud failure, never a false pass.
-#[test]
-#[should_panic(expected = "should match the reference output")]
-fn candidate_that_writes_nothing_is_flagged() {
-    race(&SILENT, writes_nothing);
-}
+flagged_tests!(ConvForwardKey, race, writes_nothing, writes_wrong_values);
 
 #[test]
-#[should_panic(expected = "should match the reference output")]
-fn candidate_that_writes_wrong_values_is_flagged() {
-    race(&WRONG, writes_wrong_values);
-}
-
-/// The destination holds the convolution once the race is over, though no candidate wrote it.
-#[test]
-fn real_race_delivers_the_convolution_to_its_destination() {
-    let call = convolution();
-    let expected = convolution();
+fn race_delivers_the_convolution_to_its_destination() {
+    let (call, expected) = (convolution(), convolution());
     conv_direct::<2>(
         expected.input,
         expected.weight,
@@ -150,6 +121,6 @@ fn real_race_delivers_the_convolution_to_its_destination() {
     let client = call.input.client.clone();
     let out = call.out.clone();
     conv_race::<2>(call);
-    crate::tune::check_equivalent(&client, out.into(), expected.out.into())
+    check_equivalent(&client, out.into(), expected.out.into())
         .expect("the destination holds the convolution");
 }

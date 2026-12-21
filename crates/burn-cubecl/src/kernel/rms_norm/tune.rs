@@ -5,7 +5,7 @@
 
 use crate::tune::{
     Arithmetic, Autotune, CandidateIdentity, CandidatePriority, CheckedOutput, GroupPriority,
-    Identity, Predictor, TuneCandidate,
+    HasDestination, Identity, Predictor, TuneCandidate,
 };
 use cubecl::client::Client;
 use cubecl::ir::{ElemType, FloatKind};
@@ -31,14 +31,25 @@ struct RmsNormRace {
     pub out: TensorHandle,
 }
 
-/// What an autotune's candidate hands back: the output it wrote.
-type RmsNormOutput = CheckedOutput;
+impl HasDestination for RmsNormRace {
+    fn client(&self) -> Client {
+        self.call.client.clone()
+    }
+
+    fn destination(&self) -> TensorHandle {
+        self.out.clone()
+    }
+
+    fn with_destination(self, out: TensorHandle) -> Self {
+        Self { out, ..self }
+    }
+}
 
 /// What a candidate of the autotune is identified by: the candidate itself, or the floor by name.
 type RmsNormIdentity = CandidateIdentity<RmsNormCandidate>;
 
 /// The autotune's candidates, as the tuner holds them.
-type RmsNormTunables = Arc<TunableSet<RmsNormKey, RmsNormRace, RmsNormOutput, RmsNormIdentity>>;
+type RmsNormTunables = Arc<TunableSet<RmsNormKey, RmsNormRace, CheckedOutput, RmsNormIdentity>>;
 
 static TUNER: LocalTuner<RmsNormKey, CubeTuneId> = local_tuner!("norm");
 
@@ -47,8 +58,7 @@ static TUNER: LocalTuner<RmsNormKey, CubeTuneId> = local_tuner!("norm");
 /// # Guarantees
 ///
 /// - The output is allocated once, before the race: every candidate of a round writes into it,
-///   and so does the winner's run on the call. Under the autotune checks each candidate writes a
-///   buffer of its own and the winner's is copied into it ([`CheckedOutput`]).
+///   and so does the winner's run on the call.
 /// - An input with no elements launches nothing and is not tuned: it hands back an empty output of
 ///   the input's shape.
 pub fn launch_tuned(call: RmsNormCall, device: &Device, tile: GroupPriority) -> TensorHandle {
@@ -66,9 +76,20 @@ pub fn launch_tuned(call: RmsNormCall, device: &Device, tile: GroupPriority) -> 
     // Keyed by the device: the set is built from what this device supports.
     let id = CubeTuneId::new(&client, device);
     let tunables = tunables(&id, &client, tile);
-    let destination = out.clone();
-    let product = TUNER.execute(&id, &client, tunables, RmsNormRace { call, out });
-    product.deliver(&destination);
+    race_into(&id, &client, tunables, RmsNormRace { call, out })
+}
+
+/// `race`'s call through the autotune, its output left in `race.out`.
+fn race_into(
+    id: &CubeTuneId,
+    client: &Client,
+    tunables: RmsNormTunables,
+    race: RmsNormRace,
+) -> TensorHandle {
+    let destination = race.out.clone();
+    TUNER
+        .execute(id, client, tunables, race)
+        .deliver(&destination);
     destination
 }
 
@@ -135,8 +156,8 @@ fn tunables(id: &CubeTuneId, client: &Client, tile: GroupPriority) -> RmsNormTun
 fn candidates(
     predictor: Predictor,
     priority: GroupPriority,
-) -> TunableSet<RmsNormKey, RmsNormRace, RmsNormOutput, RmsNormIdentity> {
-    let mut autotune = Autotune::<RmsNormKey, RmsNormRace, RmsNormOutput, RmsNormIdentity>::new(
+) -> TunableSet<RmsNormKey, RmsNormRace, CheckedOutput, RmsNormIdentity> {
+    let mut autotune = Autotune::<RmsNormKey, RmsNormRace, CheckedOutput, RmsNormIdentity>::new(
         |race: &RmsNormRace| RmsNormKey::from(&race.call.input),
     );
     let tile = autotune.group("tile", priority);
@@ -216,13 +237,12 @@ where
     R: RmsNormRoutine<M> + Routine<Microkernel = M, Blueprint = RmsNormBlueprint<M>>,
 {
     /// The norm of `race`'s call at this candidate's setting, written into the race's output.
-    fn run(&self, race: RmsNormRace) -> Result<RmsNormOutput, String> {
-        let RmsNormRace { call, out } = race;
-        let output = CheckedOutput::of(&call.client, &out);
+    fn run(&self, race: RmsNormRace) -> Result<CheckedOutput, String> {
+        let (RmsNormRace { call, out }, output) = CheckedOutput::swapped(race);
         self.candidate
-            .launch_contiguous(&call, output.handle())
-            .map(|_| output)
-            .map_err(|error| error.to_string())
+            .launch_contiguous(&call, out)
+            .map_err(|error| error.to_string())?;
+        Ok(output)
     }
 }
 
@@ -253,6 +273,8 @@ where
         self.candidate.prepared(key)
     }
 }
+
+crate::tune::checks_tests_mod!(race_checks);
 
 #[cfg(test)]
 mod tests {
@@ -304,11 +326,10 @@ mod tests {
         assert_eq!(output_memory(&raced.out), output_memory(&race.out));
     }
 
-    /// **A race allocates no output.** Every candidate that runs writes the norm into the race's
-    /// one output.
+    /// **A race writes the call's output only without the checks.** Every candidate that runs
+    /// writes the norm into the race's one output, and under the checks into a buffer of its own.
     #[test]
     #[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
-    #[cfg(not(feature = "autotune-checks"))]
     fn every_candidate_writes_the_races_output() {
         let race = race_of_three_rows();
         let hw = Predictor::on_device(&race.call.client);
@@ -325,11 +346,13 @@ mod tests {
                     .map(|candidate| candidate.run(race.clone())),
             )
             .filter_map(Result::ok)
-            .map(|output| output_memory(&output.handle()))
             .collect::<Vec<_>>();
         assert!(!outputs.is_empty(), "the floor runs everywhere");
         for output in outputs {
-            assert_eq!(output, output_memory(&race.out));
+            assert_eq!(
+                output.is_buffer_of(&race.out),
+                cfg!(not(feature = "autotune-checks"))
+            );
         }
     }
 
@@ -362,119 +385,5 @@ mod tests {
                 }
             }
         }
-    }
-}
-
-/// The autotune under the autotune checks, on a device: a candidate that writes nothing, or writes
-/// values another candidate does not, must be flagged against a correct one.
-#[cfg(all(
-    test,
-    feature = "autotune-checks",
-    any(feature = "cuda", feature = "wgpu", feature = "metal")
-))]
-mod checked_race {
-    use super::*;
-
-    const ROWS: usize = 3;
-    const WIDTH: usize = 64;
-
-    static SILENT: LocalTuner<RmsNormKey, CubeTuneId> = local_tuner!("rms-norm-silent");
-    static WRONG: LocalTuner<RmsNormKey, CubeTuneId> = local_tuner!("rms-norm-wrong");
-
-    fn rows(client: &Client, scale: f32) -> PlainTensor {
-        let values: Vec<f32> = (0..ROWS * WIDTH)
-            .map(|i| scale * ((i % 13) as f32 * 0.1 - 0.5) + 0.25)
-            .collect();
-        let handle = client.create_from_slice(bytemuck::cast_slice(&values));
-        let f32 = ElemType::Float(FloatKind::F32);
-        PlainTensor::from_handle(TensorHandle::new(handle, [ROWS, WIDTH], [WIDTH, 1], f32))
-    }
-
-    fn race() -> RmsNormRace {
-        let client = crate::CubeDevice::default().client();
-        let f32 = ElemType::Float(FloatKind::F32);
-        let call = RmsNormCall {
-            input: rows(&client, 1.0),
-            weight: PlainTensor::from_handle(TensorHandle::new(
-                client.create_from_slice(bytemuck::cast_slice(&[1.0f32; WIDTH])),
-                [WIDTH],
-                [1],
-                f32,
-            )),
-            client: client.clone(),
-            epsilon: 1e-6,
-        };
-        let (out, _) = PlainTensor::empty_contiguous(&client, [ROWS, WIDTH].into(), f32);
-        RmsNormRace { call, out }
-    }
-
-    fn floor_run(race: RmsNormRace) -> Result<RmsNormOutput, String> {
-        let predictor = Predictor::on_device(&race.call.client);
-        RmsNormTuneCandidate::floor(&predictor).run(race)
-    }
-
-    fn writes_nothing(race: RmsNormRace) -> Result<RmsNormOutput, String> {
-        Ok(CheckedOutput::of(&race.call.client, &race.out))
-    }
-
-    fn writes_wrong_values(race: RmsNormRace) -> Result<RmsNormOutput, String> {
-        let input = rows(&race.call.client, 3.0);
-        floor_run(RmsNormRace {
-            call: RmsNormCall { input, ..race.call },
-            out: race.out,
-        })
-    }
-
-    fn flagged(
-        tuner: &'static LocalTuner<RmsNormKey, CubeTuneId>,
-        second: fn(RmsNormRace) -> Result<RmsNormOutput, String>,
-    ) {
-        let race = race();
-        let client = race.call.client.clone();
-        let id = CubeTuneId::new(&client, &crate::CubeDevice::default());
-        let tunables = tuner.init(&id, move || {
-            let mut autotune =
-                Autotune::<RmsNormKey, RmsNormRace, RmsNormOutput, RmsNormIdentity>::new(
-                    |race: &RmsNormRace| RmsNormKey::from(&race.call.input),
-                );
-            let group = autotune.group("tile", GroupPriority::DEFAULT);
-            autotune
-                .candidate(&group, RmsNormIdentity::named("correct", floor_run))
-                .candidate_after(&group, RmsNormIdentity::named("second", second))
-                .finish()
-        });
-        tuner.execute(&id, &client, tunables, race);
-    }
-
-    /// The returned norm holds the rows' norm once the race is over, though no candidate wrote it.
-    #[test]
-    fn race_delivers_the_norm_to_its_output() {
-        let race = race();
-        let hw = Hardware::from_client(&race.call.client);
-        let expected = RmsNormRoutineCandidate::floor(&hw)
-            .launch(&race.call)
-            .expect("the floor norms every float row");
-        let client = race.call.client.clone();
-        let delivered = launch_tuned(
-            race.call,
-            &crate::CubeDevice::default(),
-            GroupPriority::DEFAULT,
-        );
-        crate::tune::check_equivalent(&client, delivered, expected)
-            .expect("the output holds the norm");
-    }
-
-    /// With a tune decisions sink enabled, cubecl collects a mismatch instead of panicking, so
-    /// the two tests then fail on "did not panic": a loud failure, never a false pass.
-    #[test]
-    #[should_panic(expected = "should match the reference output")]
-    fn candidate_that_writes_nothing_is_flagged() {
-        flagged(&SILENT, writes_nothing);
-    }
-
-    #[test]
-    #[should_panic(expected = "should match the reference output")]
-    fn candidate_that_writes_wrong_values_is_flagged() {
-        flagged(&WRONG, writes_wrong_values);
     }
 }

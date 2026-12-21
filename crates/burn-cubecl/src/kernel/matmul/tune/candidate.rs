@@ -1,8 +1,8 @@
 //! The candidate the many-rows and few-rows autotunes race a float routine as
 //! ([`MatmulTuneCandidate`]).
 
-use super::base::{MatmulProduct, MatmulTuneCall, tensors_for_setting};
-use crate::tune::{CandidatePriority, Predictor, TuneCandidate};
+use super::base::{MatmulTuneCall, tensors_for_setting};
+use crate::tune::{CandidatePriority, CheckedOutput, Predictor, TuneCandidate};
 use cubek::matmul::kernels::{
     CandidateGroup, MatmulCandidate, MatmulKey, MatmulPrepared, MatmulRoutine,
     MatmulRoutineProblem, MatmulRoutineSettings,
@@ -47,11 +47,11 @@ where
     pub(super) fn launch<M: MatmulMicrokernel, SM>(
         &self,
         call: MatmulTuneCall,
-    ) -> Result<MatmulProduct, String>
+    ) -> Result<CheckedOutput, String>
     where
         R: MatmulRoutine<M, SM>,
     {
-        let (call, product) = call.checked();
+        let (call, product) = CheckedOutput::swapped(call);
         let tensors = tensors_for_setting(&call, R::ROWS_KIND, self.settings.into())
             .map_err(|why| why.to_string())?;
         self.candidate
