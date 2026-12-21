@@ -1,8 +1,11 @@
-//! The tile convolution, cubek's one tile contraction over a gathered input. The forward launches
-//! it as a candidate of its own race; the weight gradient races its settings here.
+//! The tile convolution, cubek's one tile contraction over a gathered input.
 
+mod candidate;
+mod key;
 mod launch;
-mod tune;
 
-pub(crate) use launch::{conv_tile, elems, is_depthwise_channels, wgrad_tile, windows};
-pub use tune::*;
+pub(crate) use candidate::TileCandidate;
+use launch::{is_depthwise_channels, windows};
+
+pub(crate) use key::staged_key;
+pub(crate) use launch::{conv_tile, elems, features_support_elements, wgrad_tile};

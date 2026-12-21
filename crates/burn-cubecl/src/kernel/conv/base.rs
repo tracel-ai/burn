@@ -3,28 +3,27 @@ use burn_std::Shape;
 use cubek::convolution::{AcceleratedTileKind, components::ConvSetupError};
 
 #[cfg(feature = "autotune")]
-use crate::kernel::conv::{backward_weight::wgrad_autotune, dgrad_autotune};
+use crate::kernel::conv::dgrad_autotune;
 use crate::{
     kernel::conv::{
         backward_data::{fallback::conv_data_backward_fallback, implicit_gemm::*},
-        backward_weight::{fallback::conv_weight_backward_fallback, implicit_gemm::*},
+        backward_weight::{wgrad_direct, wgrad_gemm_simple_sync},
         forward::implicit_gemm::conv_gemm_simple_sync,
     },
-    kernel::into_contiguous_aligned,
+    kernel::{into_contiguous, into_contiguous_aligned},
     ops::{
-        numeric::{empty_device_contiguous_dtype, empty_device_dtype},
+        numeric::{empty_device_contiguous_dtype, empty_device_dtype, zeros_client},
         permute, permute_nchw_to_nhwc, permute_nchw_to_nhwc_shape, permute_nhwc_to_nchw,
     },
     tensor::CubeTensor,
 };
 
 #[cfg(feature = "autotune")]
-use super::check_pointwise;
-use super::conv_direct;
-#[cfg(feature = "autotune")]
-use super::forward::{ConvForwardCall, conv_race};
-#[cfg(feature = "autotune")]
-use super::wgrad_tile;
+use super::{
+    backward_weight::{ConvWeightCall, conv_weight_race},
+    forward::{ConvForwardCall, conv_forward_race},
+};
+use super::{conv_direct, im2col::is_spatial_contiguous};
 
 /// The strategy to be used when launching a convolution kernel.
 pub enum ConvStrategy {
@@ -70,21 +69,6 @@ pub fn conv_forward<const N: usize>(
     let out = conv_forward_nhwc(input, weight, bias, options, strategy)?;
 
     Ok(permute_nhwc_to_nchw(out))
-}
-
-/// Whether the weight gradient tries the tile path before `strategy`'s own candidates. A pointwise
-/// convolution under autotune is one matmul, so it leaves the tile path to be raced against it.
-#[cfg(feature = "autotune")]
-fn wgrad_tile_goes_first<const N: usize>(
-    strategy: &ConvStrategy,
-    kernel_shape: &[usize],
-    options: &ConvOptions<N>,
-) -> bool {
-    match strategy {
-        ConvStrategy::Direct => false,
-        ConvStrategy::Autotune => check_pointwise(kernel_shape, options).is_err(),
-        ConvStrategy::ImplicitGemm => true,
-    }
 }
 
 /// Performs an N-dimensional convolution with the given strategy on NHWC inputs/outputs
@@ -146,7 +130,7 @@ fn conv_forward_into<const N: usize>(
         ConvStrategy::Direct => conv_direct::<N>(input, weight, bias, options, out),
         #[cfg(feature = "autotune")]
         ConvStrategy::Autotune => {
-            conv_race::<N>(ConvForwardCall {
+            conv_forward_race::<N>(ConvForwardCall {
                 input,
                 weight,
                 bias,
@@ -178,6 +162,20 @@ fn channels_contiguous(tensor: CubeTensor) -> CubeTensor {
     match tensor.meta.strides()[dim_c] != 1 {
         true => into_contiguous_aligned(tensor),
         false => tensor,
+    }
+}
+
+/// `tensor` with its channels and its positions contiguous, so the pointwise lowerings read it as
+/// a `[positions, channels]` matrix without a copy of their own.
+fn positions_contiguous(tensor: CubeTensor) -> CubeTensor {
+    let dim_c = tensor.meta.num_dims() - 1;
+    let (shape, strides) = (tensor.meta.shape(), tensor.meta.strides());
+    let laid = strides[dim_c] == 1
+        && strides[0] == strides[1] * shape[1]
+        && is_spatial_contiguous(shape, strides);
+    match laid {
+        true => tensor,
+        false => into_contiguous(tensor),
     }
 }
 
@@ -217,36 +215,66 @@ pub fn conv_weight_backward<const N: usize>(
     let input = permute_nchw_to_nhwc(input);
     let out_grad = permute_nchw_to_nhwc(out_grad);
     let weight_shape = permute_nchw_to_nhwc_shape(weight_shape);
-
-    #[cfg(feature = "autotune")]
-    if wgrad_tile_goes_first(&strategy, &weight_shape[1..N + 1], &options) {
-        let tiled = wgrad_tile::<N>(&input, &out_grad, &weight_shape, &options);
-        if let Ok(weight_grad) = tiled {
-            return Ok(permute_nhwc_to_nchw(weight_grad));
-        }
+    let dtype = out_grad.dtype;
+    if weight_shape.num_elements() == 0 {
+        return Ok(permute_nhwc_to_nchw(empty_device_dtype(
+            input.client.clone(),
+            input.device.clone(),
+            weight_shape,
+            dtype,
+        )));
     }
-    let weight_grad = match strategy {
-        ConvStrategy::Direct => {
-            conv_weight_backward_fallback::<N>(input, out_grad, weight_shape, options)
-        }
+    if input.meta.num_elements() == 0 || out_grad.meta.num_elements() == 0 {
+        return Ok(permute_nhwc_to_nchw(zeros_client(
+            input.client.clone(),
+            input.device.clone(),
+            weight_shape,
+            dtype,
+        )));
+    }
+
+    let (input, out_grad) = (positions_contiguous(input), positions_contiguous(out_grad));
+    let weight_grad = empty_device_contiguous_dtype(
+        input.client.clone(),
+        input.device.clone(),
+        weight_shape,
+        dtype,
+    );
+    conv_weight_backward_into::<N>(input, out_grad, weight_grad.clone(), options, strategy)?;
+
+    Ok(permute_nhwc_to_nchw(weight_grad))
+}
+
+/// Writes the weight gradient into `weight_grad`, a dense tensor of the weight's shape that no
+/// candidate of the strategy needs zeroed.
+fn conv_weight_backward_into<const N: usize>(
+    input: CubeTensor,
+    out_grad: CubeTensor,
+    weight_grad: CubeTensor,
+    options: ConvOptions<N>,
+    strategy: ConvStrategy,
+) -> Result<(), ConvSetupError> {
+    match strategy {
+        ConvStrategy::Direct => wgrad_direct::<N>(input, out_grad, weight_grad, options),
         #[cfg(feature = "autotune")]
-        ConvStrategy::Autotune => Ok(wgrad_autotune::<N>(input, out_grad, weight_shape, options)),
+        ConvStrategy::Autotune => {
+            conv_weight_race::<N>(ConvWeightCall::new(input, out_grad, weight_grad, options));
+            Ok(())
+        }
         ConvStrategy::ImplicitGemm => {
             if options.groups != 1 {
-                conv_weight_backward_fallback::<N>(input, out_grad, weight_shape, options)
+                wgrad_direct::<N>(input, out_grad, weight_grad, options)
             } else {
                 wgrad_gemm_simple_sync::<N>(
                     input,
                     out_grad,
-                    weight_shape,
+                    weight_grad,
                     options,
                     AcceleratedTileKind::Cmma,
                 )
             }
         }
-    }?;
-
-    Ok(permute_nhwc_to_nchw(weight_grad))
+    }
 }
 
 /// Performs an N-dimensional convolution backwards data pass with the given strategy
@@ -291,39 +319,82 @@ pub fn conv_data_backward<const N: usize>(
     Ok(permute_nhwc_to_nchw(weight_grad))
 }
 
-#[cfg(all(test, feature = "autotune"))]
+#[cfg(all(
+    test,
+    any(
+        feature = "cuda",
+        feature = "hip",
+        feature = "vulkan",
+        feature = "metal"
+    )
+))]
 mod tests {
     use super::*;
+    use crate::{
+        CubeDevice,
+        kernel::slice_with_steps,
+        ops::{from_data, into_data_sync},
+    };
+    use burn_backend::TensorData;
+    use burn_std::Slice;
+
+    fn tensor(shape: [usize; 4], value: f32) -> CubeTensor {
+        let len = shape.iter().product();
+        from_data(
+            TensorData::new(vec![value; len], shape),
+            &CubeDevice::default(),
+        )
+    }
 
     #[test]
-    fn only_a_pointwise_autotuned_convolution_leaves_the_tile_path_to_the_race() {
-        let unit = ConvOptions::new([1; 2], [0; 2], [1; 2], 1);
-        let strided = ConvOptions::new([2; 2], [0; 2], [1; 2], 1);
+    fn an_empty_weight_has_an_empty_gradient() {
+        let options = ConvOptions::new([1; 2], [0; 2], [1; 2], 1);
+        let grad = conv_weight_backward::<2>(
+            tensor([1, 2, 5, 5], 1.0),
+            tensor([1, 3, 3, 3], 1.0),
+            Shape::new([3, 2, 0, 3]),
+            options,
+            ConvStrategy::Direct,
+        )
+        .unwrap();
+        assert_eq!(grad.meta.shape().to_vec(), vec![3, 2, 0, 3]);
+    }
 
-        assert!(!wgrad_tile_goes_first(
-            &ConvStrategy::Autotune,
-            &[1, 1],
-            &unit
-        ));
-        assert!(wgrad_tile_goes_first(
-            &ConvStrategy::Autotune,
-            &[3, 3],
-            &unit
-        ));
-        assert!(wgrad_tile_goes_first(
-            &ConvStrategy::Autotune,
-            &[1, 1],
-            &strided
-        ));
-        assert!(wgrad_tile_goes_first(
-            &ConvStrategy::ImplicitGemm,
-            &[1, 1],
-            &unit
-        ));
-        assert!(!wgrad_tile_goes_first(
-            &ConvStrategy::Direct,
-            &[3, 3],
-            &unit
-        ));
+    #[test]
+    fn an_empty_input_gives_a_zero_gradient() {
+        let options = ConvOptions::new([1; 2], [0; 2], [1; 2], 1);
+        let grad = conv_weight_backward::<2>(
+            tensor([0, 2, 5, 5], 1.0),
+            tensor([0, 3, 3, 3], 1.0),
+            Shape::new([3, 2, 3, 3]),
+            options,
+            ConvStrategy::Direct,
+        )
+        .unwrap();
+        let values = into_data_sync(grad).try_to_vec::<f32>().unwrap();
+        assert_eq!(values.len(), 54);
+        assert!(values.iter().all(|&value| value == 0.0));
+    }
+
+    #[test]
+    fn a_batch_stride_that_is_not_the_positions_stride_is_laid_out_again() {
+        let whole = tensor([4, 2, 2, 4], 1.0);
+        let every_other = slice_with_steps(
+            whole,
+            &[
+                Slice::new(0, None, 2),
+                Slice::new(0, None, 1),
+                Slice::new(0, None, 1),
+                Slice::new(0, None, 1),
+            ],
+        );
+        let laid = positions_contiguous(every_other.clone());
+        let (shape, strides) = (laid.meta.shape(), laid.meta.strides());
+        assert_eq!(strides[0], strides[1] * shape[1]);
+        assert!(is_spatial_contiguous(shape, strides));
+
+        let dense = tensor([2, 2, 2, 4], 1.0);
+        let kept = positions_contiguous(dense.clone());
+        assert_eq!(kept.meta.strides(), dense.meta.strides());
     }
 }

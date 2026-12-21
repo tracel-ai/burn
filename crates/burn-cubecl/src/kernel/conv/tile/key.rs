@@ -1,0 +1,93 @@
+//! The tile path's reading of a race key.
+
+use super::{elems, is_depthwise_channels, windows};
+use crate::kernel::conv::ConvRaceKey;
+use burn_backend::ops::conv::calculate_conv_output_sizes;
+use cubek::convolution::{
+    components::ConvolutionOperation,
+    kernels::tiled::{ConvBias, CubeStagedConvTuneKey, SpatialDim},
+};
+
+/// The convolution `key` states as the tile path keys `operation`, or `None` where the tile path
+/// does not serve it: a depthwise convolution, or an end padding neither the beginning's nor
+/// none.
+pub(crate) fn staged_key(
+    key: &ConvRaceKey,
+    operation: ConvolutionOperation,
+) -> Option<CubeStagedConvTuneKey> {
+    let channels = key.in_channels_per_group();
+    if is_depthwise_channels(
+        key.groups,
+        key.in_channels,
+        key.out_channels,
+        key.out_channels,
+        channels,
+    ) {
+        return None;
+    }
+    let windows = windows(&key.stride, &key.padding, &key.dilation)?;
+    let out = calculate_conv_output_sizes(
+        &key.kernel_size,
+        &key.stride,
+        &key.padding,
+        &key.dilation,
+        &key.shape,
+    );
+    let dtypes = elems(key.dtype, key.dtype, key.dtype);
+    Some(CubeStagedConvTuneKey {
+        operation,
+        lhs: dtypes.lhs_global,
+        rhs: dtypes.rhs_global,
+        out: dtypes.acc_global,
+        sum: dtypes.acc_register,
+        batch_count: key.batch_size,
+        group_count: key.groups,
+        in_channel_count: channels,
+        out_channel_count: key.out_channels / key.groups,
+        spatial: (0..windows.len())
+            .map(|dim| SpatialDim {
+                gathered_cells: key.shape[dim],
+                tap_count: key.kernel_size[dim],
+                out_cells: out[dim],
+                window: windows[dim],
+            })
+            .collect(),
+        bias: match key.has_bias {
+            true => ConvBias::PerChannel,
+            false => ConvBias::Absent,
+        },
+        lhs_width_elems: key.lhs_width,
+        rhs_width_elems: key.rhs_width,
+    })
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use crate::kernel::conv::dense_key;
+
+    #[test]
+    fn a_dense_key_states_the_tile_problem_with_its_exact_extents() {
+        for operation in [
+            ConvolutionOperation::Forward,
+            ConvolutionOperation::BackwardWeight,
+        ] {
+            let staged =
+                staged_key(&dense_key(1, 64, 3), operation).expect("a dense convolution is staged");
+            assert_eq!(staged.operation, operation);
+            assert_eq!(staged.in_channel_count, 64);
+            assert_eq!(staged.spatial[0].gathered_cells, 17);
+            assert_eq!(staged.spatial[0].out_cells, 17);
+        }
+    }
+
+    #[test]
+    fn a_depthwise_key_is_not_staged() {
+        for operation in [
+            ConvolutionOperation::Forward,
+            ConvolutionOperation::BackwardWeight,
+        ] {
+            assert!(staged_key(&dense_key(64, 64, 3), operation).is_none());
+        }
+    }
+}

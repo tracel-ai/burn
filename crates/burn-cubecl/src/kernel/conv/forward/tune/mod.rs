@@ -10,8 +10,7 @@ mod base;
 mod candidate;
 mod floor;
 mod key;
-crate::tune::checks_tests_mod!(race_checks);
 #[cfg(test)]
 mod tests;
 
-pub(crate) use base::{ConvForwardCall, conv_race};
+pub(crate) use base::{ConvForwardCall, conv_forward_race};

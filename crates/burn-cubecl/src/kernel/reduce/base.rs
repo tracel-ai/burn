@@ -484,6 +484,40 @@ pub fn reduce_dim(
     launch_reduce(strategy, &device, tensors, scratch).map(|_| output)
 }
 
+/// Sums `input` along `dim` into `output`, a dense tensor of `input`'s shape with `dim` set to 1.
+///
+/// # Assumptions
+///
+/// No axis of `input` is empty.
+pub(crate) fn sum_dim_into(
+    input: CubeTensor,
+    output: CubeTensor,
+    dim: usize,
+    strategy: KernelReduceStrategy,
+) -> Result<(), cubek::reduce::ReduceError> {
+    let input = crate::kernel::untile(input);
+    let config = ReduceOperation::Sum;
+    let elements = ReduceElements::for_operation(config, dtype_to_elem_type(input.dtype), None);
+    let client = input.client.clone();
+    let device = input.device.clone();
+    let scratch = ReduceScratch {
+        shape: input.meta.shape().to_vec(),
+        axis: dim,
+        operation: config,
+        elements,
+        output_mode: ReduceOutputMode::Single,
+    };
+    let tensors = ReduceTensors::new(
+        &client,
+        input.binding(),
+        output.binding(),
+        dim,
+        config,
+        elements,
+    )?;
+    launch_reduce(strategy, &device, tensors, scratch).map(|_| ())
+}
+
 /// Reduce the given `axis` of `input`, returning the values **and** their indices from a
 /// single kernel launch.
 ///
@@ -711,5 +745,36 @@ mod tests {
     fn indexed_axis_length_must_fit_u32() {
         check_indexed_axis_len(u32::MAX as usize);
         check_indexed_axis_len(u32::MAX as usize + 1);
+    }
+}
+
+#[cfg(all(
+    test,
+    any(
+        feature = "cuda",
+        feature = "hip",
+        feature = "vulkan",
+        feature = "metal"
+    )
+))]
+mod device_tests {
+    use super::*;
+    use crate::{
+        CubeDevice,
+        ops::{from_data, into_data_sync},
+    };
+    use burn_backend::TensorData;
+
+    #[test]
+    fn a_sum_is_written_into_the_given_output() {
+        let device = CubeDevice::default();
+        let data = (0..12).map(|value| value as f32).collect::<Vec<_>>();
+        let input = from_data(TensorData::new(data, [3, 2, 2]), &device);
+        let output = from_data(TensorData::new(vec![-1.0f32; 4], [1, 2, 2]), &device);
+        sum_dim_into(input, output.clone(), 0, KernelReduceStrategy::default()).unwrap();
+        assert_eq!(
+            into_data_sync(output).try_to_vec::<f32>().unwrap(),
+            vec![12.0, 15.0, 18.0, 21.0]
+        );
     }
 }

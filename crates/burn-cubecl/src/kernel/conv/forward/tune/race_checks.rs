@@ -1,12 +1,12 @@
 //! The forward race under the autotune checks, on a device.
 
 use super::{
-    base::{ConvCandidates, ConvForwardCall, ConvIdentity, conv_race},
+    base::{ConvForwardCall, conv_forward_race},
     key::create_key,
 };
 use crate::{
     CubeDevice, CubeTuneId,
-    kernel::conv::{ConvForwardKey, conv_direct},
+    kernel::conv::{ConvCandidates, ConvIdentity, ConvRaceKey, conv_direct},
     ops::{
         from_data,
         numeric::{empty_device_contiguous_dtype, fill_device_dtype},
@@ -62,8 +62,8 @@ fn convolution() -> ConvForwardCall<2> {
 /// `conv_direct`, then the candidate `second`.
 fn correct_then(
     second: fn(ConvForwardCall<2>) -> Result<CheckedOutput, String>,
-) -> TunableSet<ConvForwardKey, ConvForwardCall<2>, CheckedOutput, ConvIdentity> {
-    let mut autotune = ConvCandidates::<2>::new(create_key::<2>);
+) -> TunableSet<ConvRaceKey, ConvForwardCall<2>, CheckedOutput, ConvIdentity> {
+    let mut autotune = ConvCandidates::<ConvForwardCall<2>>::new(create_key::<2>);
     let group = autotune.group("conv", GroupPriority::DEFAULT);
     autotune
         .candidate(
@@ -95,7 +95,7 @@ fn writes_wrong_values(call: ConvForwardCall<2>) -> Result<CheckedOutput, String
 }
 
 fn race(
-    tuner: &'static LocalTuner<ConvForwardKey, CubeTuneId>,
+    tuner: &'static LocalTuner<ConvRaceKey, CubeTuneId>,
     second: fn(ConvForwardCall<2>) -> Result<CheckedOutput, String>,
 ) {
     let call = convolution();
@@ -105,7 +105,7 @@ fn race(
     tuner.execute(&tune_id, &client, tunables, call);
 }
 
-flagged_tests!(ConvForwardKey, race, writes_nothing, writes_wrong_values);
+flagged_tests!(ConvRaceKey, race, writes_nothing, writes_wrong_values);
 
 #[test]
 fn race_delivers_the_convolution_to_its_destination() {
@@ -120,7 +120,7 @@ fn race_delivers_the_convolution_to_its_destination() {
     .expect("the direct kernel serves");
     let client = call.input.client.clone();
     let out = call.out.clone();
-    conv_race::<2>(call);
+    conv_forward_race::<2>(call);
     check_equivalent(&client, out.into(), expected.out.into())
         .expect("the destination holds the convolution");
 }
