@@ -370,7 +370,7 @@ mod tests {
 
     #[test]
     fn a_batch_stride_that_is_not_the_positions_stride_is_laid_out_again() {
-        let whole = tensor([4, 2, 2, 3], 1.0);
+        let whole = tensor([4, 2, 2, 4], 1.0);
         let every_other = slice_with_steps(
             whole,
             &[
@@ -385,7 +385,7 @@ mod tests {
         assert_eq!(strides[0], strides[1] * shape[1]);
         assert!(is_spatial_contiguous(shape, strides));
 
-        let dense = tensor([2, 2, 2, 3], 1.0);
+        let dense = tensor([2, 2, 2, 4], 1.0);
         let kept = positions_contiguous(dense.clone());
         assert_eq!(kept.meta.strides(), dense.meta.strides());
     }

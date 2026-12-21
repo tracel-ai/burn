@@ -1077,7 +1077,12 @@ mod tests {
         let device = CubeDevice::default();
         let lhs = from_data(TensorData::new(vec![1.0f32; 8], [2, 2, 2]), &device);
         let rhs = from_data(TensorData::new(vec![1.0f32; 8], [2, 2, 2]), &device);
-        let weight_grad = from_data(TensorData::new(vec![0.0f32; 4], [2, 2]), &device);
+        let weight_grad = empty_device_contiguous_dtype(
+            device.client(),
+            device.clone(),
+            Shape::new([2, 2]),
+            DType::F32,
+        );
         matmul_pieces_into(lhs, rhs, &weight_grad, DType::F32).unwrap();
         assert_eq!(
             into_data_sync(weight_grad).to_vec::<f32>().unwrap(),

@@ -20,8 +20,8 @@ pub(crate) fn wgrad_direct<const N: usize>(
     weight_grad: CubeTensor,
     options: ConvOptions<N>,
 ) -> Result<(), ConvSetupError> {
-    if weight_grad.dtype == DType::F32 {
-        return direct_f32(input, out_grad, weight_grad, options);
+    if !matches!(weight_grad.dtype, DType::F16 | DType::BF16) {
+        return direct(input, out_grad, weight_grad, options);
     }
     let dtype = weight_grad.dtype;
     let wide = empty_device_contiguous_dtype(
@@ -30,7 +30,7 @@ pub(crate) fn wgrad_direct<const N: usize>(
         weight_grad.meta.shape().clone(),
         DType::F32,
     );
-    direct_f32(
+    direct(
         cast(input, DType::F32),
         cast(out_grad, DType::F32),
         wide.clone(),
@@ -46,7 +46,7 @@ pub(crate) fn wgrad_direct<const N: usize>(
     Ok(())
 }
 
-fn direct_f32<const N: usize>(
+fn direct<const N: usize>(
     input: CubeTensor,
     out_grad: CubeTensor,
     weight_grad: CubeTensor,
