@@ -153,7 +153,7 @@ fn contains_self(ty: &Type, name: &syn::Ident) -> bool {
                     .path
                     .segments
                     .first()
-                    .is_some_and(|s| s.ident == "Self" || s.ident == *self.name)
+                    .is_some_and(|s| s.ident == "Self" || same_ident(&s.ident, self.name))
             {
                 self.found = true;
             }
@@ -192,6 +192,14 @@ mod tests {
         assert!(mentions_generic(&parse_quote!(r#T), &generics));
         assert!(mentions_generic(&parse_quote!([Step; r#N]), &generics));
         assert!(mentions_generic(&parse_quote!(&'r#a Step), &generics));
+    }
+
+    #[test]
+    fn recursive_type_names_ignore_raw_identifier_syntax() {
+        assert!(contains_self(
+            &parse_quote!(Vec<r#Tree<r#T>>),
+            &parse_quote!(Tree)
+        ));
     }
 
     #[test]
