@@ -11,12 +11,48 @@ use super::{
 use cubecl::{
     CubeType,
     io::read_masked,
-    prelude::{barrier::BarrierExpand, *},
+    prelude::{
+        Pending,
+        barrier::{Barrier, BarrierExpand},
+        *,
+    },
     std::tensor::{
         ViewOperations, ViewOperationsExpand, ViewOperationsMut, ViewOperationsMutExpand,
         layout::Coords1d,
     },
+    unexpanded,
 };
+
+macro_rules! impl_unexpanded_view_operations {
+    ($ty:ty) => {
+        impl<E: CubePrimitive> ViewOperations<E, Coords1d> for $ty {
+            fn read(&self, _: Coords1d) -> E {
+                unexpanded!()
+            }
+            fn read_checked(&self, _: Coords1d) -> E {
+                unexpanded!()
+            }
+            fn read_masked(&self, _: Coords1d, _: E) -> E {
+                unexpanded!()
+            }
+            fn read_unchecked(&self, _: Coords1d) -> E {
+                unexpanded!()
+            }
+            fn as_linear_slice(&self, _: Coords1d, _: Coords1d) -> &[E] {
+                unexpanded!()
+            }
+            fn tensor_map_load(&self, _: &Barrier, _: &mut [E], _: Coords1d) {
+                unexpanded!()
+            }
+            fn shape(&self) -> Coords1d {
+                unexpanded!()
+            }
+            fn is_in_bounds(&self, _: Coords1d) -> bool {
+                unexpanded!()
+            }
+        }
+    };
+}
 
 #[allow(dead_code, reason = "only used in expand")]
 #[derive(CubeType)]
@@ -41,7 +77,7 @@ impl GlobalInput {
     }
 }
 
-impl<E: CubePrimitive> ViewOperations<E, Coords1d> for GlobalInput {}
+impl_unexpanded_view_operations!(GlobalInput);
 impl<E: CubePrimitive> ViewOperationsExpand<E, Coords1d> for GlobalInputExpand {
     #[allow(clippy::too_many_arguments)]
     fn __expand_read_method(
@@ -199,7 +235,7 @@ fn read_block_line<E: Scalar, N: Size>(
     line
 }
 
-impl<E: CubePrimitive> ViewOperations<E, Coords1d> for FusedInput {}
+impl_unexpanded_view_operations!(FusedInput);
 impl<E: CubePrimitive> ViewOperationsExpand<E, Coords1d> for FusedInputExpand {
     #[allow(clippy::too_many_arguments)]
     fn __expand_read_method(
@@ -357,7 +393,7 @@ impl FusedOutput {
     }
 }
 
-impl<E: CubePrimitive> ViewOperations<E, Coords1d> for FusedOutput {}
+impl_unexpanded_view_operations!(FusedOutput);
 impl<E: CubePrimitive> ViewOperationsExpand<E, Coords1d> for FusedOutputExpand {
     #[allow(clippy::too_many_arguments)]
     fn __expand_read_method(
@@ -445,7 +481,20 @@ impl<E: CubePrimitive> ViewOperationsExpand<E, Coords1d> for FusedOutputExpand {
     }
 }
 
-impl<E: CubePrimitive> ViewOperationsMut<E, Coords1d> for FusedOutput {}
+impl<E: CubePrimitive> ViewOperationsMut<E, Coords1d> for FusedOutput {
+    fn write(&self, _: Coords1d, _: E) {
+        unexpanded!()
+    }
+    fn write_checked(&self, _: Coords1d, _: E) {
+        unexpanded!()
+    }
+    fn as_linear_slice_mut(&self, _: Coords1d, _: Coords1d) -> &mut [E] {
+        unexpanded!()
+    }
+    fn tensor_map_store(&self, _: &[E], _: Coords1d) -> Pending<()> {
+        unexpanded!()
+    }
+}
 impl<E: CubePrimitive> ViewOperationsMutExpand<E, Coords1d> for FusedOutputExpand {
     #[allow(clippy::too_many_arguments)]
     fn __expand_write_method(
