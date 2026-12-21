@@ -150,7 +150,7 @@ pub(crate) fn conv_key<const N: usize>(
 
 /// How wide the tile path can read `tensor` along its channels, which it splits into `groups`,
 /// from the strides and start it has.
-fn read_width(tensor: &CubeTensor, groups: usize) -> usize {
+pub(crate) fn read_width(tensor: &CubeTensor, groups: usize) -> usize {
     let shape = tensor.meta.shape();
     let strides = tensor.meta.strides();
     let dim_c = shape.num_dims() - 1;
