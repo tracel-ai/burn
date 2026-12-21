@@ -12,7 +12,7 @@ use crate::{
 };
 use burn_backend::cubecl::dtype_to_storage_type;
 use burn_backend::{
-    Shape,
+    DType, Shape,
     ops::{ConvTransposeOptions, conv::calculate_conv_transpose_output_size},
 };
 use cubecl::{
@@ -74,17 +74,20 @@ pub fn conv_transpose2d_direct(
 /// dilation test out of the reduction, since divisibility depends only on spatial position.
 ///
 /// Reuse of the weight across *spatial* positions is left on the table; that needs shared-memory
-/// tiling over a blocked launch, which is the shape of the implicit-GEMM candidates
-/// `dgrad_autotune` already offers one level up.
+/// tiling over a blocked launch, which is the shape of the implicit-GEMM candidates of the data
+/// gradient race.
+///
+/// The reduction sums in `A`, one cast to `E` at the write, so a half float output does not lose
+/// the terms that fall below its spacing.
 #[cube(launch, address_type = "dynamic")]
-fn conv_transpose2d_direct_nhwc_kernel<E: Numeric, N: Size>(
+fn conv_transpose2d_direct_nhwc_kernel<E: Numeric, A: Numeric, N: Size>(
     input: &Tensor<E>,
     weight: &Tensor<Vector<E, N>>,
     bias: ComptimeOption<&[Vector<E, N>]>,
     mut output: LinearViewMut<'_, Vector<E, N>>,
     out_shape: Sequence<FastDivmod<usize>>,
     args: ConvArgs,
-    #[define(E)] _dtype: ElemType,
+    #[define(E, A)] _dtypes: [ElemType; 2],
 ) {
     if ABSOLUTE_POS >= output.shape() {
         terminate!();
@@ -134,8 +137,10 @@ fn conv_transpose2d_direct_nhwc_kernel<E: Numeric, N: Size>(
     let idx_input_batch = batch * input.stride(0);
     let idx_weight_oc = oc_out % out_c_per_group;
 
-    let bias: ComptimeOption<Vector<E, N>> = bias.as_ref().map(|bias| bias[oc_out / line]);
-    let mut sum = bias.unwrap_or(Vector::broadcast(E::from_int(0)));
+    let bias: ComptimeOption<Vector<A, N>> = bias
+        .as_ref()
+        .map(|bias| Vector::<A, N>::cast_from(bias[oc_out / line]));
+    let mut sum = bias.unwrap_or(Vector::broadcast(A::from_int(0)));
 
     for in_y in y_start..y_end {
         // The range already bounds `in_y * stride` by the numerator, so only `kernel_y`'s
@@ -158,16 +163,18 @@ fn conv_transpose2d_direct_nhwc_kernel<E: Numeric, N: Size>(
                         // One input element feeds all `line` output channels: loaded once into
                         // a register, broadcast across the vector. The weight read beside it is
                         // `line` consecutive addresses in one instruction.
-                        let value = input[idx_input + in_c * input.stride(3)];
+                        let value = A::cast_from(input[idx_input + in_c * input.stride(3)]);
                         sum += Vector::broadcast(value)
-                            * weight[(idx_weight + in_c * weight.stride(0)) / line];
+                            * Vector::<A, N>::cast_from(
+                                weight[(idx_weight + in_c * weight.stride(0)) / line],
+                            );
                     }
                 }
             }
         }
     }
 
-    output.write(ABSOLUTE_POS, sum);
+    output.write(ABSOLUTE_POS, Vector::<E, N>::cast_from(sum));
 }
 
 /// Perform a 2D convolution transposition on NHWC tensors using the direct algorithm.
@@ -180,30 +187,11 @@ fn conv_transpose2d_direct_nhwc_kernel<E: Numeric, N: Size>(
 ///
 /// The output is `[batch, height, width, out_channels]`.
 pub fn conv_transpose2d_direct_nhwc(
-    mut input: CubeTensor,
-    mut weight: CubeTensor,
+    input: CubeTensor,
+    weight: CubeTensor,
     bias: Option<CubeTensor>,
     options: ConvTransposeOptions<2>,
 ) -> Result<CubeTensor, ConvSetupError> {
-    // Both tensors arrive permuted from NCHW, so the channel axis is the one that is *not*
-    // contiguous — exactly the axis this kernel wants dense.
-    //
-    // The weight is a correctness requirement, not tuning. The kernel indexes it without
-    // applying `stride(3)` and divides the whole element offset by the vector width, so it
-    // needs unit stride on that axis *and* every outer stride to be a multiple of the width.
-    // `into_contiguous_aligned` tests precisely that pair — it returns early only for a
-    // row-major (optionally pitched) layout — so it is called unconditionally rather than
-    // behind a `strides[3] != 1` guard, which would be the weaker of the two conditions.
-    weight = into_contiguous_aligned(weight);
-
-    // The input is addressed through all four strides, so any layout is correct here and this
-    // is purely a measured call: on the conv1d data gradient the copy costs less than the
-    // strided reads it saves on most shapes, though the margin narrowed once the channel axis
-    // was vectorized and each read began serving a whole register of channels.
-    if input.meta.strides()[3] != 1 {
-        input = into_contiguous_aligned(input);
-    }
-
     let [batch_size, in_height, in_width, _] = input.meta.shape().dims();
     let [_, kernel_0, kernel_1, out_c_per_group] = weight.meta.shape().dims();
     let out_channels = out_c_per_group * options.groups;
@@ -237,6 +225,43 @@ pub fn conv_transpose2d_direct_nhwc(
         Shape::new([batch_size, out_0, out_1, out_channels]),
         input.dtype,
     );
+    conv_transpose2d_direct_nhwc_into(input, weight, bias, options, output.clone())?;
+    Ok(output)
+}
+
+/// The same transposed convolution written into `output`, whose extents are the ones it covers:
+/// `options.padding_out` is not read, since the output's shape already says it.
+///
+/// # Assumptions
+///
+/// `output` is dense, channels last, of `out_channels` channels, and its spatial extents are
+/// reachable by the input's: every position of it is written, the ones no input position
+/// contributes to with zero.
+pub fn conv_transpose2d_direct_nhwc_into(
+    mut input: CubeTensor,
+    mut weight: CubeTensor,
+    bias: Option<CubeTensor>,
+    options: ConvTransposeOptions<2>,
+    output: CubeTensor,
+) -> Result<(), ConvSetupError> {
+    // Both tensors arrive permuted from NCHW, so the channel axis is the one that is *not*
+    // contiguous — exactly the axis this kernel wants dense.
+    //
+    // The weight is a correctness requirement, not tuning. The kernel indexes it without
+    // applying `stride(3)` and divides the whole element offset by the vector width, so it
+    // needs unit stride on that axis *and* every outer stride to be a multiple of the width.
+    // `into_contiguous_aligned` tests precisely that pair — it returns early only for a
+    // row-major (optionally pitched) layout — so it is called unconditionally rather than
+    // behind a `strides[3] != 1` guard, which would be the weaker of the two conditions.
+    weight = into_contiguous_aligned(weight);
+
+    // The input is addressed through all four strides, so any layout is correct here and this
+    // is purely a measured call: on the conv1d data gradient the copy costs less than the
+    // strided reads it saves on most shapes, though the margin narrowed once the channel axis
+    // was vectorized and each read began serving a whole register of channels.
+    if input.meta.strides()[3] != 1 {
+        input = into_contiguous_aligned(input);
+    }
 
     // Vectorize along the output channels, the axis threads already run along: a thread then
     // owns `line` of them, so one input element feeds `line` multiply-accumulates from a single
@@ -254,6 +279,10 @@ pub fn conv_transpose2d_direct_nhwc(
     let cube_dim = CubeDim::new(&input.client, working_units);
     let cube_count = calculate_cube_count_elemwise(&input.client, working_units, cube_dim);
     let dtype = input.dtype;
+    let accumulator = match dtype {
+        DType::F16 | DType::BF16 => DType::F32,
+        _ => dtype,
+    };
 
     conv_transpose2d_direct_nhwc_kernel::launch(
         &output.client,
@@ -275,10 +304,13 @@ pub fn conv_transpose2d_direct_nhwc(
             options.padding[1],
             options.groups,
         ),
-        dtype_to_storage_type(dtype),
+        [
+            dtype_to_storage_type(dtype),
+            dtype_to_storage_type(accumulator),
+        ],
     );
 
-    Ok(output)
+    Ok(())
 }
 
 /// The kernel against the definition of a transposed convolution, computed on the host.
@@ -582,7 +614,7 @@ mod tests {
         )
         .expect("the kernel accepts this shape");
 
-        let actual = into_data_sync(actual).to_vec::<E>().unwrap();
+        let actual = into_data_sync(actual).try_to_vec::<E>().unwrap();
         assert_eq!(actual.len(), CHANNELS);
         for value in actual {
             let value = f64::from(decode(value));
