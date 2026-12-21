@@ -1,5 +1,5 @@
 use super::candidate::Kernel;
-use crate::kernel::conv::{ConvKernel, ConvRaceKey, GemmKind, dense_key, offers_tile, staged_key};
+use crate::kernel::conv::{ConvKernel, ConvRaceKey, GemmKind, dense_key, tile::staged_key};
 use burn_backend::DType;
 use cubek::convolution::components::ConvolutionOperation;
 use cubek::convolution::{AcceleratedTileKind, UnitStrategy, UnitTiling};
@@ -69,7 +69,7 @@ fn a_strided_key_is_served_by_no_implicit_gemm() {
     let gemm = Kernel::Gemm(GemmKind::Sync, AcceleratedTileKind::Mma);
     assert_eq!(
         gemm.serves(&key(1, 64, 3), &hw),
-        offers_tile(&hw, AcceleratedTileKind::Mma)
+        GemmKind::offers_tile(&hw, AcceleratedTileKind::Mma)
     );
     assert!(!gemm.serves(&strided(key(1, 64, 3), 2), &hw));
 }

@@ -1,24 +1,24 @@
 //! The candidates of the data gradient race: the tile routine at each of its settings, and the
 //! other data gradient kernels, each by name.
 
-use super::base::{ConvCandidates, ConvDataCall};
+use super::base::ConvDataCall;
 use crate::{
     kernel::conv::{
-        ConvIdentity, ConvKernel, ConvProduct, ConvRaceKey, GemmKind, KernelCandidate,
+        ConvCandidates, ConvKernel, ConvProduct, ConvRaceKey, GemmKind, KernelCandidate,
+        TileCandidate,
         backward_data::{implicit_gemm::*, stride_phases::dgrad_stride_phases},
-        gemm_serves,
+        cause, dgrad_tile,
         im2col::{dgrad_im2col, dgrad_im2col_1x1},
-        tile::{TileCandidate, dgrad_tile},
+        register, tile_refusal,
         unit::dgrad_unit,
-        unit_serves,
     },
-    tune::{GroupPriority, Predictor},
+    tune::Predictor,
 };
 use cubek::convolution::{
-    AcceleratedTileKind, UnitStrategy, UnitTiling,
-    components::{ConvSetupError, ConvolutionOperation},
+    AcceleratedTileKind, UnitStrategy, UnitTiling, components::ConvolutionOperation,
 };
 use cubek::std::Hardware;
+use std::sync::Arc;
 
 /// How a kernel other than the tile routine launches.
 #[derive(Clone, Copy)]
@@ -33,18 +33,21 @@ pub(super) enum Kernel {
 type DataKernel = KernelCandidate<Kernel>;
 
 /// Adds the tile settings and the other kernels to `autotune` as one group.
-pub(super) fn register<const N: usize>(
-    mut autotune: ConvCandidates<N>,
+pub(super) fn register_candidates<const N: usize>(
+    autotune: ConvCandidates<ConvDataCall<N>>,
     predictor: &Predictor,
-) -> ConvCandidates<N> {
-    let tiles = TileCandidate::list(predictor, ConvolutionOperation::BackwardData);
-    let group = autotune.group("conv", GroupPriority::DEFAULT);
-    autotune
-        .identified(&group, tiles, ConvIdentity::new, launch_tile::<N>)
-        .prioritized(&group, kernels(predictor.hardware()), launch_kernel::<N>)
+) -> ConvCandidates<ConvDataCall<N>> {
+    register(
+        autotune,
+        predictor,
+        ConvolutionOperation::BackwardData,
+        kernels(&Arc::new(predictor.hardware().clone())),
+        launch_tile::<N>,
+        launch_kernel::<N>,
+    )
 }
 
-fn kernels(hw: &Hardware) -> Vec<DataKernel> {
+fn kernels(hw: &Arc<Hardware>) -> Vec<DataKernel> {
     let named = |name, kernel| KernelCandidate::new(name, kernel, hw);
     let unit = |name, tiling| named(name, Kernel::Unit(UnitStrategy::Fixed(tiling)));
     let gemm = |name, kind, tile| named(name, Kernel::Gemm(kind, tile));
@@ -93,8 +96,8 @@ impl ConvKernel for Kernel {
             }
             Kernel::Im2col1x1 => key.is_pointwise() && unit_stride && key.is_ungrouped(),
             Kernel::Im2col => key.is_ungrouped() && !(key.is_pointwise() && unit_stride),
-            Kernel::Unit(_) => unit_serves(key, hw),
-            Kernel::Gemm(kind, tile) => unit_stride && gemm_serves(key, hw, *kind, *tile),
+            Kernel::Unit(_) => key.served_by_unit(hw),
+            Kernel::Gemm(kind, tile) => unit_stride && key.served_by_gemm(hw, *kind, *tile),
         }
     }
 }
@@ -111,7 +114,7 @@ fn launch_tile<const N: usize>(
             &call.in_grad,
             &call.options,
         )
-        .map_err(|why| format!("the tile setting does not serve this problem: {why:?}"))
+        .map_err(tile_refusal)
     })
 }
 
@@ -126,7 +129,7 @@ fn launch_kernel<const N: usize>(
             in_grad,
             options,
         } = call;
-        let result: Result<(), ConvSetupError> = match candidate.kernel() {
+        match candidate.kernel() {
             Kernel::StridePhases => dgrad_stride_phases::<N>(out_grad, weights, in_grad, options),
             Kernel::Im2col1x1 => dgrad_im2col_1x1::<N>(out_grad, weights, in_grad, options),
             Kernel::Im2col => dgrad_im2col::<N>(out_grad, weights, in_grad, options),
@@ -142,7 +145,7 @@ fn launch_kernel<const N: usize>(
             Kernel::Gemm(GemmKind::Tma, tile) => {
                 dgrad_gemm_simple_tma::<N>(out_grad, weights, in_grad, options, tile)
             }
-        };
-        result.map_err(|why| format!("{} does not serve this problem: {why:?}", candidate.name()))
+        }
+        .map_err(|why| candidate.refusal(cause(why)))
     })
 }

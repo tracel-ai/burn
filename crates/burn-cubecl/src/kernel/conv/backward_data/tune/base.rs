@@ -1,12 +1,12 @@
 use super::{candidate, floor, key::create_key};
 use crate::{
     CubeTuneId,
-    kernel::conv::{ConvIdentity, ConvProduct, ConvRaceKey},
+    kernel::conv::{ConvProduct, ConvRaceKey, ConvTunables, race},
     tensor::CubeTensor,
     tune::{Autotune, Predictor},
 };
 use burn_backend::ops::ConvOptions;
-use cubecl::tune::{LocalTuner, TunableSet, local_tuner};
+use cubecl::tune::{LocalTuner, local_tuner};
 
 /// What one data gradient race call hands every candidate: the operands and the dense gradient
 /// they all write.
@@ -52,25 +52,16 @@ impl<const N: usize> ConvDataCall<N> {
     }
 }
 
-type ConvTunables<const N: usize> =
-    TunableSet<ConvRaceKey, ConvDataCall<N>, ConvProduct, ConvIdentity>;
-
-pub(super) type ConvCandidates<const N: usize> =
-    Autotune<ConvRaceKey, ConvDataCall<N>, ConvProduct, ConvIdentity>;
-
 static TUNER: LocalTuner<ConvRaceKey, CubeTuneId> = local_tuner!("conv-data");
 
 /// Writes the data gradient `call` states into `call.in_grad` through its fastest candidate,
 /// measuring first where no winner is settled for its key.
 pub(crate) fn conv_data_race<const N: usize>(call: ConvDataCall<N>) {
-    let client = call.out_grad.client.clone();
-    let tune_id = CubeTuneId::new(&client, &call.out_grad.device);
-    let predictor = Predictor::on_device(&client);
-    let tunables = TUNER.init(&tune_id, move || candidates::<N>(predictor.clone()));
-    TUNER.execute(&tune_id, &client, tunables, call);
+    let out_grad = call.out_grad.clone();
+    race(&TUNER, &out_grad, call, candidates::<N>);
 }
 
-fn candidates<const N: usize>(predictor: Predictor) -> ConvTunables<N> {
-    let autotune = candidate::register(Autotune::new(create_key::<N>), &predictor);
+fn candidates<const N: usize>(predictor: Predictor) -> ConvTunables<ConvDataCall<N>> {
+    let autotune = candidate::register_candidates(Autotune::new(create_key::<N>), &predictor);
     floor::register(autotune).finish()
 }
