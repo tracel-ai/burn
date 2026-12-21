@@ -1,8 +1,5 @@
-//! The burn side of the depthwise convolution routine.
-//!
-//! `launch_convolution_forward` rejects `groups != 1` outright, so every depthwise layer in a
-//! model autotunes against `conv_direct` alone — the accelerated candidates all decline before
-//! they are timed. This wrapper reaches the one routine that does accept it.
+//! The burn side of the depthwise convolution routine, which the implicit gemm launch cannot
+//! reach since it rejects `groups != 1`.
 
 use crate::tensor::CubeTensor;
 use burn_backend::cubecl::dtype_to_storage_type;
@@ -21,17 +18,15 @@ pub(crate) fn skips_filter(filter_shape: &[usize]) -> bool {
     filter_shape.iter().product::<usize>() > 256
 }
 
-/// Perform a depthwise 2D convolution: one filter per channel, `groups == channels`, under the
-/// stated [`DepthwiseStrategy`].
+/// Perform a depthwise 2D convolution, one filter per channel, under the stated
+/// [`DepthwiseStrategy`], writing into `out`.
 ///
-/// The strategy is a parameter rather than always [`DepthwiseStrategy::Routine`] because the
-/// tiling is what the tuner has to choose: the same routine runs 8% faster over an encoder's
-/// depthwise layers when the tile is picked per shape than under any single one of them, and only
-/// timing says which.
+/// The strategy is a parameter because the tiling is what the tuner has to choose, and only timing
+/// says which fits a shape. A bias is declined: the convolutions this targets carry none.
 ///
-/// A bias is not folded in here. The convolutions this targets carry none — every grouped shape
-/// in the model has `has_bias: false` — and adding one would be a second pass over the output
-/// that the caller can already express.
+/// # Assumptions
+///
+/// What `ConvForwardCall` states of its operands and `out`.
 pub fn conv_depthwise<const N: usize>(
     input: CubeTensor,
     weight: CubeTensor,

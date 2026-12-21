@@ -1,11 +1,7 @@
 use burn_backend::cubecl::autotune::{RACED_PRIORITY, raced_group};
-use burn_backend::cubecl::dtype_to_storage_type;
 use burn_backend::ops::ConvOptions;
 use burn_std::Shape;
-use cubecl::{
-    ir::ElemType,
-    tune::{Anchor, LocalTuner, Tunable, TunableSet, local_tuner},
-};
+use cubecl::tune::{Anchor, LocalTuner, Tunable, TunableSet, local_tuner};
 use cubek::convolution::{AcceleratedTileKind, UnitStrategy, UnitTiling};
 
 use crate::{
@@ -16,6 +12,7 @@ use crate::{
             fallback::conv_data_backward_fallback, implicit_gemm::*,
             stride_phases::dgrad_stride_phases,
         },
+        channel_alignment,
         im2col::{dgrad_im2col, dgrad_im2col_1x1},
         unit::dgrad_unit,
     },
@@ -267,21 +264,8 @@ fn create_key<const N: usize>(
         groups,
     } = options.clone();
 
-    let lhs_stride_align = if out_grad.meta.strides()[dim_c] == 1 {
-        stride_align(
-            out_grad.meta.strides(),
-            dtype_to_storage_type(out_grad.dtype),
-        )
-    } else {
-        0
-    };
-    let lhs_shape_align = pow2_factor(out_channels).min(lhs_stride_align);
-    let rhs_stride_align = if weights.meta.strides()[dim_c] == 1 {
-        stride_align(weights.meta.strides(), dtype_to_storage_type(weights.dtype))
-    } else {
-        0
-    };
-    let rhs_shape_align = pow2_factor(in_channels).min(rhs_stride_align);
+    let (lhs_shape_align, lhs_stride_align) = channel_alignment(out_grad, out_channels);
+    let (rhs_shape_align, rhs_stride_align) = channel_alignment(weights, in_channels);
 
     CubeAutotuneKey::Conv(ConvAutotuneKey::new(
         kernel_size,
@@ -300,26 +284,4 @@ fn create_key<const N: usize>(
         rhs_shape_align,
         rhs_stride_align,
     ))
-}
-
-/// Maximum factor relevant for strides. Currently set to 2^10 because that's 128-byte swizzle's
-/// repeat number, so it's the largest align that can have performance impacts.
-const MAX_STRIDE_FACTOR: u32 = 10;
-
-/// Defines the non-contiguous stride alignment in terms of powers of two
-fn stride_align(strides: &[usize], elem: ElemType) -> u8 {
-    let max = MAX_STRIDE_FACTOR;
-    let dim_c = strides.len() - 1;
-    let factor = strides[..dim_c]
-        .iter()
-        .map(|it| (*it * elem.size_bits()) / 8)
-        .map(|it| it.trailing_zeros())
-        .min()
-        .unwrap_or(max);
-    factor.min(max) as u8
-}
-
-/// Defines the potential vectorization.
-fn pow2_factor(axis: usize) -> u8 {
-    axis.trailing_zeros().min(4) as u8
 }

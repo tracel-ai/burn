@@ -17,6 +17,7 @@ use cubek::{
 /// * `weight` - The weights (filter) applied to each kernel
 /// * `bias` - The bias added to each channel
 /// * `options` - The options to use for the convolution
+/// * `out` - The dense output of the convolution's shape, written in full
 pub fn conv_gemm_simple_sync<const N: usize>(
     input: CubeTensor,
     weight: CubeTensor,
@@ -74,6 +75,7 @@ pub fn conv_gemm_simple_async<const N: usize>(
 /// * `weight` - The weights (filter) applied to each kernel
 /// * `bias` - The bias added to each channel
 /// * `options` - The options to use for the convolution
+/// * `out` - The dense output of the convolution's shape, written in full
 pub fn conv_gemm_simple_tma<const N: usize>(
     input: CubeTensor,
     weight: CubeTensor,
@@ -102,6 +104,7 @@ pub fn conv_gemm_simple_tma<const N: usize>(
 /// * `weight` - The weights (filter) applied to each kernel
 /// * `bias` - The bias added to each channel
 /// * `options` - The options to use for the convolution
+/// * `out` - The dense output of the convolution's shape, written in full
 pub fn launch_convolution_forward<const N: usize>(
     strategy: &Strategy,
     input: CubeTensor,

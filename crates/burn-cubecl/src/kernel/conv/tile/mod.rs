@@ -1,6 +1,5 @@
-//! The tile convolution, cubek's one tile contraction over a gathered input for the forward and
-//! both backwards. The weight gradient has its own autotune here; the forward's settings race
-//! with the other forward kernels.
+//! The tile convolution, cubek's one tile contraction over a gathered input. The forward launches
+//! it as a candidate of its own race; the weight gradient races its settings here.
 
 mod launch;
 mod tune;

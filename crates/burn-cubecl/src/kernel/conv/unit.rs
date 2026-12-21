@@ -49,6 +49,12 @@ fn args<const N: usize>(options: &ConvOptions<N>) -> ConvolutionArgs<N> {
     }
 }
 
+/// The unit routine at `strategy`, writing into `out`. It declines what its launcher cannot take,
+/// never falling back, so the race places the next candidate.
+///
+/// # Assumptions
+///
+/// What `ConvForwardCall` states of its operands and `out`.
 pub(crate) fn conv_unit<const N: usize>(
     input: CubeTensor,
     weight: CubeTensor,

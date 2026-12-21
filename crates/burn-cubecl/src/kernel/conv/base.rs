@@ -72,10 +72,10 @@ pub fn conv_forward<const N: usize>(
     Ok(permute_nhwc_to_nchw(out))
 }
 
-/// Whether the tile path is tried before `strategy`'s own candidates. A pointwise convolution
-/// under autotune is one matmul, so it leaves the tile path to be raced against that matmul.
+/// Whether the weight gradient tries the tile path before `strategy`'s own candidates. A pointwise
+/// convolution under autotune is one matmul, so it leaves the tile path to be raced against it.
 #[cfg(feature = "autotune")]
-fn tile_goes_first<const N: usize>(
+fn wgrad_tile_goes_first<const N: usize>(
     strategy: &ConvStrategy,
     kernel_shape: &[usize],
     options: &ConvOptions<N>,
@@ -219,7 +219,7 @@ pub fn conv_weight_backward<const N: usize>(
     let weight_shape = permute_nchw_to_nhwc_shape(weight_shape);
 
     #[cfg(feature = "autotune")]
-    if tile_goes_first(&strategy, &weight_shape[1..N + 1], &options) {
+    if wgrad_tile_goes_first(&strategy, &weight_shape[1..N + 1], &options) {
         let tiled = wgrad_tile::<N>(&input, &out_grad, &weight_shape, &options);
         if let Ok(weight_grad) = tiled {
             return Ok(permute_nhwc_to_nchw(weight_grad));
@@ -300,10 +300,30 @@ mod tests {
         let unit = ConvOptions::new([1; 2], [0; 2], [1; 2], 1);
         let strided = ConvOptions::new([2; 2], [0; 2], [1; 2], 1);
 
-        assert!(!tile_goes_first(&ConvStrategy::Autotune, &[1, 1], &unit));
-        assert!(tile_goes_first(&ConvStrategy::Autotune, &[3, 3], &unit));
-        assert!(tile_goes_first(&ConvStrategy::Autotune, &[1, 1], &strided));
-        assert!(tile_goes_first(&ConvStrategy::ImplicitGemm, &[1, 1], &unit));
-        assert!(!tile_goes_first(&ConvStrategy::Direct, &[3, 3], &unit));
+        assert!(!wgrad_tile_goes_first(
+            &ConvStrategy::Autotune,
+            &[1, 1],
+            &unit
+        ));
+        assert!(wgrad_tile_goes_first(
+            &ConvStrategy::Autotune,
+            &[3, 3],
+            &unit
+        ));
+        assert!(wgrad_tile_goes_first(
+            &ConvStrategy::Autotune,
+            &[1, 1],
+            &strided
+        ));
+        assert!(wgrad_tile_goes_first(
+            &ConvStrategy::ImplicitGemm,
+            &[1, 1],
+            &unit
+        ));
+        assert!(!wgrad_tile_goes_first(
+            &ConvStrategy::Direct,
+            &[3, 3],
+            &unit
+        ));
     }
 }

@@ -8,6 +8,7 @@ use burn_backend::cubecl::dtype_to_storage_type;
 use burn_backend::{TensorMetadata, bf16, f16};
 use cubecl::{
     calculate_cube_count_elemwise, intrinsic,
+    ir::VectorSize,
     prelude::*,
     std::tensor::layout::linear::{LinearView, LinearViewMut},
 };
@@ -247,17 +248,7 @@ pub(crate) fn launch_binop<O: BinaryOpFamily>(lhs: CubeTensor, rhs: CubeTensor) 
 
         unsafe {
             if lhs.can_mut_broadcast(&rhs) {
-                kernel_binop::launch_unchecked::<O>(
-                    &client,
-                    cube_count,
-                    cube_dim,
-                    address_type!(lhs, rhs),
-                    vector_size,
-                    lhs.clone().into_linear_view(),
-                    rhs.into_linear_view_like(&lhs),
-                    lhs.as_linear_view_alias(0),
-                    dtype_to_storage_type(dtype),
-                );
+                launch_into_lhs::<O>(lhs.clone(), rhs, vector_size);
 
                 lhs
             } else if rhs.can_mut_broadcast(&lhs) {
@@ -302,17 +293,20 @@ pub(crate) fn launch_binop<O: BinaryOpFamily>(lhs: CubeTensor, rhs: CubeTensor) 
 ///
 /// `lhs` is dense and `rhs` broadcasts onto it.
 pub(crate) fn launch_binop_inplace<O: BinaryOpFamily>(lhs: CubeTensor, rhs: CubeTensor) {
-    let num_elems = lhs.meta.num_elements();
-    if num_elems == 0 {
+    if lhs.meta.num_elements() == 0 {
         return;
     }
     let vector_size = Ord::min(max_vector_size(&lhs), max_vector_size(&rhs));
-    let dtype = lhs.dtype;
+    launch_into_lhs::<O>(lhs, rhs, vector_size);
+}
+
+fn launch_into_lhs<O: BinaryOpFamily>(lhs: CubeTensor, rhs: CubeTensor, vector_size: VectorSize) {
     let client = lhs.client.clone();
-    let working_units = num_elems / vector_size as usize;
+    let working_units = lhs.meta.num_elements() / vector_size as usize;
     let cube_dim = CubeDim::new(&client, working_units);
     let cube_count = calculate_cube_count_elemwise(&client, working_units, cube_dim);
 
+    // SAFETY: the view of `lhs` and its alias cover the same buffer, which `rhs` only reads.
     unsafe {
         kernel_binop::launch_unchecked::<O>(
             &client,
@@ -323,7 +317,7 @@ pub(crate) fn launch_binop_inplace<O: BinaryOpFamily>(lhs: CubeTensor, rhs: Cube
             lhs.clone().into_linear_view(),
             rhs.into_linear_view_like(&lhs),
             lhs.as_linear_view_alias(0),
-            dtype_to_storage_type(dtype),
+            dtype_to_storage_type(lhs.dtype),
         );
     }
 }

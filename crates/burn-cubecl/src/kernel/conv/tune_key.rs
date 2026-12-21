@@ -1,6 +1,35 @@
-use burn_backend::DType;
+use burn_backend::{DType, cubecl::dtype_to_storage_type};
 use cubecl::AutotuneKey;
 use serde::{Deserialize, Serialize};
+
+use crate::tensor::CubeTensor;
+
+/// The widest stride factor a key tells apart: 2^10, the repeat of a 128-byte swizzle, the
+/// largest alignment that changes performance.
+const MAX_STRIDE_FACTOR: u32 = 10;
+
+/// The largest power of two of vectorization a key tells apart.
+const MAX_SHAPE_FACTOR: u32 = 4;
+
+/// How aligned the strides of `tensor` leave its rows, and how wide its `channels` can be read
+/// through them, both as powers of two: `(shape_align, stride_align)`. Zero when its channels are
+/// not contiguous.
+pub(crate) fn channel_alignment(tensor: &CubeTensor, channels: usize) -> (u8, u8) {
+    let strides = tensor.meta.strides();
+    let dim_c = strides.len() - 1;
+    if strides[dim_c] != 1 {
+        return (0, 0);
+    }
+    let elem = dtype_to_storage_type(tensor.dtype);
+    let stride_align = strides[..dim_c]
+        .iter()
+        .map(|stride| (stride * elem.size_bits() / 8).trailing_zeros())
+        .min()
+        .unwrap_or(MAX_STRIDE_FACTOR)
+        .min(MAX_STRIDE_FACTOR) as u8;
+    let shape_align = (channels.trailing_zeros().min(MAX_SHAPE_FACTOR) as u8).min(stride_align);
+    (shape_align, stride_align)
+}
 
 #[derive(Hash, Eq, PartialEq, Debug, Clone, Serialize, Deserialize, AutotuneKey)]
 /// Autotune key representative of matmul versions
