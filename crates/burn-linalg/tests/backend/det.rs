@@ -74,10 +74,10 @@ fn test_det_3x3_singular_linearly_dependent() {
 #[test]
 fn test_det_20x20_singular_linearly_dependent() {
     let device = Default::default();
-    let mut tensor = TestTensor::random([1, 20, 20], Distribution::Default, &device);
-    // Copy the row directly so the matrix is exactly singular in the working dtype.
-    // Scaling a random f32 row can round each element independently and only produce
-    // an approximately dependent row.
+    // Duplicating row 5 should cancel the last nonzero entry in row 17 exactly.
+    // A TF32 outer product rounds the pivot row's 1 + 2^-12 to 1, leaving a false pivot.
+    let mut tensor = TestTensor::eye(20, &device).unsqueeze_dim::<3>(0);
+    tensor = tensor.slice_fill(s![.., 5, 17], 1.0 + 1.0 / 4096.0);
     let lin_dep_row = tensor.clone().slice(s![.., 5, ..]);
     tensor = tensor.slice_assign(s![.., 17, ..], lin_dep_row);
     let det_tensor = det::<3, 2, 1>(tensor);
