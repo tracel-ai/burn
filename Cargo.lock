@@ -934,7 +934,7 @@ checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
 name = "burn"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-core",
  "burn-derive",
@@ -952,7 +952,7 @@ dependencies = [
 
 [[package]]
 name = "burn-autodiff"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-backend",
  "burn-flex",
@@ -967,7 +967,7 @@ dependencies = [
 
 [[package]]
 name = "burn-backend"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-std",
  "cubecl",
@@ -986,7 +986,7 @@ dependencies = [
 
 [[package]]
 name = "burn-backend-extension"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -995,7 +995,7 @@ dependencies = [
 
 [[package]]
 name = "burn-backend-tests"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-autodiff",
  "burn-backend",
@@ -1016,7 +1016,7 @@ dependencies = [
 
 [[package]]
 name = "burn-capture"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-backend",
  "burn-ir",
@@ -1029,7 +1029,7 @@ dependencies = [
 
 [[package]]
 name = "burn-communication"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "axum",
  "burn-backend",
@@ -1050,7 +1050,7 @@ dependencies = [
 
 [[package]]
 name = "burn-core"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-backend",
  "burn-backend-extension",
@@ -1084,7 +1084,7 @@ dependencies = [
 
 [[package]]
 name = "burn-cpu"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-backend",
  "burn-cubecl",
@@ -1094,7 +1094,7 @@ dependencies = [
 
 [[package]]
 name = "burn-cubecl"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "branches",
  "burn-backend",
@@ -1116,7 +1116,7 @@ dependencies = [
 
 [[package]]
 name = "burn-cubecl-fusion"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "branches",
  "burn-backend",
@@ -1135,7 +1135,7 @@ dependencies = [
 
 [[package]]
 name = "burn-cuda"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-backend",
  "burn-cubecl",
@@ -1145,7 +1145,7 @@ dependencies = [
 
 [[package]]
 name = "burn-dataset"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "branches",
  "burn-std",
@@ -1179,7 +1179,7 @@ dependencies = [
 
 [[package]]
 name = "burn-derive"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-einsum",
  "derive-new",
@@ -1191,7 +1191,7 @@ dependencies = [
 
 [[package]]
 name = "burn-dispatch"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-autodiff",
  "burn-backend",
@@ -1210,11 +1210,11 @@ dependencies = [
 
 [[package]]
 name = "burn-einsum"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 
 [[package]]
 name = "burn-flex"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "aligned-vec",
  "burn-backend",
@@ -1234,7 +1234,7 @@ dependencies = [
 
 [[package]]
 name = "burn-fusion"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-backend",
  "burn-ir",
@@ -1248,7 +1248,7 @@ dependencies = [
 
 [[package]]
 name = "burn-instrument"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-fusion",
  "burn-instrument-macros",
@@ -1263,7 +1263,7 @@ dependencies = [
 
 [[package]]
 name = "burn-instrument-macros"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1272,7 +1272,7 @@ dependencies = [
 
 [[package]]
 name = "burn-instrument-report"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-instrument",
  "burn-tensor",
@@ -1281,7 +1281,7 @@ dependencies = [
 
 [[package]]
 name = "burn-ir"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-backend",
  "burn-derive",
@@ -1293,7 +1293,7 @@ dependencies = [
 
 [[package]]
 name = "burn-linalg"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-autodiff",
  "burn-core",
@@ -1308,7 +1308,7 @@ dependencies = [
 
 [[package]]
 name = "burn-nn"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-core",
  "burn-linalg",
@@ -1318,7 +1318,7 @@ dependencies = [
 
 [[package]]
 name = "burn-no-std-tests"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
  "burn-flex",
@@ -1327,7 +1327,7 @@ dependencies = [
 
 [[package]]
 name = "burn-optim"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-core",
  "burn-derive",
@@ -1342,7 +1342,7 @@ dependencies = [
 
 [[package]]
 name = "burn-pack"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-std",
  "byteorder",
@@ -1354,7 +1354,7 @@ dependencies = [
 
 [[package]]
 name = "burn-remote"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "blake3",
  "burn-backend",
@@ -1386,7 +1386,7 @@ dependencies = [
 
 [[package]]
 name = "burn-rl"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-core",
  "derive-new",
@@ -1395,7 +1395,7 @@ dependencies = [
 
 [[package]]
 name = "burn-rocm"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-backend",
  "burn-cubecl",
@@ -1405,7 +1405,7 @@ dependencies = [
 
 [[package]]
 name = "burn-router"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-backend",
  "burn-flex",
@@ -1422,7 +1422,7 @@ dependencies = [
 
 [[package]]
 name = "burn-shard"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-backend",
  "burn-flex",
@@ -1436,7 +1436,7 @@ dependencies = [
 
 [[package]]
 name = "burn-signal"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-autodiff",
  "burn-core",
@@ -1454,7 +1454,7 @@ dependencies = [
 
 [[package]]
 name = "burn-std"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1485,7 +1485,7 @@ dependencies = [
 
 [[package]]
 name = "burn-store"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-core",
  "burn-nn",
@@ -1506,7 +1506,7 @@ dependencies = [
 
 [[package]]
 name = "burn-tensor"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "branches",
  "burn-backend",
@@ -1523,7 +1523,7 @@ dependencies = [
 
 [[package]]
 name = "burn-train"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "async-channel",
  "burn-core",
@@ -1554,7 +1554,7 @@ dependencies = [
 
 [[package]]
 name = "burn-vision"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "aligned-vec",
  "bon",
@@ -1577,7 +1577,7 @@ dependencies = [
 
 [[package]]
 name = "burn-wgpu"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn-backend",
  "burn-cubecl",
@@ -2372,7 +2372,7 @@ dependencies = [
 [[package]]
 name = "cubecl"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=dc5195f5714d1d3a408cb8fe42f6e8f187a007a1#dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+source = "git+https://github.com/tracel-ai/cubecl?rev=4ee581eb1b93051daa308e9fd53da44585cfd245#4ee581eb1b93051daa308e9fd53da44585cfd245"
 dependencies = [
  "cubecl-core",
  "cubecl-cpu",
@@ -2392,7 +2392,7 @@ dependencies = [
 [[package]]
 name = "cubecl-common"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=dc5195f5714d1d3a408cb8fe42f6e8f187a007a1#dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+source = "git+https://github.com/tracel-ai/cubecl?rev=4ee581eb1b93051daa308e9fd53da44585cfd245#4ee581eb1b93051daa308e9fd53da44585cfd245"
 dependencies = [
  "async-channel",
  "bytemuck",
@@ -2428,7 +2428,7 @@ dependencies = [
 [[package]]
 name = "cubecl-core"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=dc5195f5714d1d3a408cb8fe42f6e8f187a007a1#dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+source = "git+https://github.com/tracel-ai/cubecl?rev=4ee581eb1b93051daa308e9fd53da44585cfd245#4ee581eb1b93051daa308e9fd53da44585cfd245"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -2458,7 +2458,7 @@ dependencies = [
 [[package]]
 name = "cubecl-cpp"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=dc5195f5714d1d3a408cb8fe42f6e8f187a007a1#dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+source = "git+https://github.com/tracel-ai/cubecl?rev=4ee581eb1b93051daa308e9fd53da44585cfd245#4ee581eb1b93051daa308e9fd53da44585cfd245"
 dependencies = [
  "bytemuck",
  "cubecl-common",
@@ -2479,7 +2479,7 @@ dependencies = [
 [[package]]
 name = "cubecl-cpu"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=dc5195f5714d1d3a408cb8fe42f6e8f187a007a1#dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+source = "git+https://github.com/tracel-ai/cubecl?rev=4ee581eb1b93051daa308e9fd53da44585cfd245#4ee581eb1b93051daa308e9fd53da44585cfd245"
 dependencies = [
  "bytemuck",
  "crossbeam-utils",
@@ -2500,7 +2500,7 @@ dependencies = [
 [[package]]
 name = "cubecl-cuda"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=dc5195f5714d1d3a408cb8fe42f6e8f187a007a1#dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+source = "git+https://github.com/tracel-ai/cubecl?rev=4ee581eb1b93051daa308e9fd53da44585cfd245#4ee581eb1b93051daa308e9fd53da44585cfd245"
 dependencies = [
  "bytemuck",
  "cubecl-common",
@@ -2520,7 +2520,7 @@ dependencies = [
 [[package]]
 name = "cubecl-environment"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=dc5195f5714d1d3a408cb8fe42f6e8f187a007a1#dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+source = "git+https://github.com/tracel-ai/cubecl?rev=4ee581eb1b93051daa308e9fd53da44585cfd245#4ee581eb1b93051daa308e9fd53da44585cfd245"
 dependencies = [
  "branches",
  "buildid",
@@ -2546,7 +2546,7 @@ dependencies = [
 [[package]]
 name = "cubecl-hip"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=dc5195f5714d1d3a408cb8fe42f6e8f187a007a1#dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+source = "git+https://github.com/tracel-ai/cubecl?rev=4ee581eb1b93051daa308e9fd53da44585cfd245#4ee581eb1b93051daa308e9fd53da44585cfd245"
 dependencies = [
  "bytemuck",
  "cubecl-common",
@@ -2579,7 +2579,7 @@ dependencies = [
 [[package]]
 name = "cubecl-ir"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=dc5195f5714d1d3a408cb8fe42f6e8f187a007a1#dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+source = "git+https://github.com/tracel-ai/cubecl?rev=4ee581eb1b93051daa308e9fd53da44585cfd245#4ee581eb1b93051daa308e9fd53da44585cfd245"
 dependencies = [
  "bumpalo",
  "cubecl-common",
@@ -2609,7 +2609,7 @@ dependencies = [
 [[package]]
 name = "cubecl-llvm"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=dc5195f5714d1d3a408cb8fe42f6e8f187a007a1#dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+source = "git+https://github.com/tracel-ai/cubecl?rev=4ee581eb1b93051daa308e9fd53da44585cfd245#4ee581eb1b93051daa308e9fd53da44585cfd245"
 dependencies = [
  "cc",
  "cubecl-common",
@@ -2629,7 +2629,7 @@ dependencies = [
 [[package]]
 name = "cubecl-macros"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=dc5195f5714d1d3a408cb8fe42f6e8f187a007a1#dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+source = "git+https://github.com/tracel-ai/cubecl?rev=4ee581eb1b93051daa308e9fd53da44585cfd245#4ee581eb1b93051daa308e9fd53da44585cfd245"
 dependencies = [
  "darling 0.24.1",
  "derive_more",
@@ -2645,7 +2645,7 @@ dependencies = [
 [[package]]
 name = "cubecl-macros-internal"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=dc5195f5714d1d3a408cb8fe42f6e8f187a007a1#dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+source = "git+https://github.com/tracel-ai/cubecl?rev=4ee581eb1b93051daa308e9fd53da44585cfd245#4ee581eb1b93051daa308e9fd53da44585cfd245"
 dependencies = [
  "darling 0.24.1",
  "inflections",
@@ -2657,7 +2657,7 @@ dependencies = [
 [[package]]
 name = "cubecl-metal"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=dc5195f5714d1d3a408cb8fe42f6e8f187a007a1#dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+source = "git+https://github.com/tracel-ai/cubecl?rev=4ee581eb1b93051daa308e9fd53da44585cfd245#4ee581eb1b93051daa308e9fd53da44585cfd245"
 dependencies = [
  "block2",
  "bytemuck",
@@ -2681,7 +2681,7 @@ dependencies = [
 [[package]]
 name = "cubecl-monitoring"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=dc5195f5714d1d3a408cb8fe42f6e8f187a007a1#dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+source = "git+https://github.com/tracel-ai/cubecl?rev=4ee581eb1b93051daa308e9fd53da44585cfd245#4ee581eb1b93051daa308e9fd53da44585cfd245"
 dependencies = [
  "cfg_aliases",
  "cubecl-ir",
@@ -2694,7 +2694,7 @@ dependencies = [
 [[package]]
 name = "cubecl-opt"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=dc5195f5714d1d3a408cb8fe42f6e8f187a007a1#dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+source = "git+https://github.com/tracel-ai/cubecl?rev=4ee581eb1b93051daa308e9fd53da44585cfd245#4ee581eb1b93051daa308e9fd53da44585cfd245"
 dependencies = [
  "cubecl-common",
  "cubecl-ir",
@@ -2714,7 +2714,7 @@ dependencies = [
 [[package]]
 name = "cubecl-runtime"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=dc5195f5714d1d3a408cb8fe42f6e8f187a007a1#dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+source = "git+https://github.com/tracel-ai/cubecl?rev=4ee581eb1b93051daa308e9fd53da44585cfd245#4ee581eb1b93051daa308e9fd53da44585cfd245"
 dependencies = [
  "bytemuck",
  "cfg-if",
@@ -2744,7 +2744,7 @@ dependencies = [
 [[package]]
 name = "cubecl-server"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=dc5195f5714d1d3a408cb8fe42f6e8f187a007a1#dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+source = "git+https://github.com/tracel-ai/cubecl?rev=4ee581eb1b93051daa308e9fd53da44585cfd245#4ee581eb1b93051daa308e9fd53da44585cfd245"
 dependencies = [
  "bytemuck",
  "cfg-if",
@@ -2772,7 +2772,7 @@ dependencies = [
 [[package]]
 name = "cubecl-spirv"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=dc5195f5714d1d3a408cb8fe42f6e8f187a007a1#dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+source = "git+https://github.com/tracel-ai/cubecl?rev=4ee581eb1b93051daa308e9fd53da44585cfd245#4ee581eb1b93051daa308e9fd53da44585cfd245"
 dependencies = [
  "bitflags 2.13.2",
  "cubecl-common",
@@ -2794,7 +2794,7 @@ dependencies = [
 [[package]]
 name = "cubecl-std"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=dc5195f5714d1d3a408cb8fe42f6e8f187a007a1#dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+source = "git+https://github.com/tracel-ai/cubecl?rev=4ee581eb1b93051daa308e9fd53da44585cfd245#4ee581eb1b93051daa308e9fd53da44585cfd245"
 dependencies = [
  "cubecl-common",
  "cubecl-core",
@@ -2810,7 +2810,7 @@ dependencies = [
 [[package]]
 name = "cubecl-tile"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=dc5195f5714d1d3a408cb8fe42f6e8f187a007a1#dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+source = "git+https://github.com/tracel-ai/cubecl?rev=4ee581eb1b93051daa308e9fd53da44585cfd245#4ee581eb1b93051daa308e9fd53da44585cfd245"
 dependencies = [
  "cubecl-core",
  "cubecl-ir",
@@ -2824,7 +2824,7 @@ dependencies = [
 [[package]]
 name = "cubecl-wgpu"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=dc5195f5714d1d3a408cb8fe42f6e8f187a007a1#dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+source = "git+https://github.com/tracel-ai/cubecl?rev=4ee581eb1b93051daa308e9fd53da44585cfd245#4ee581eb1b93051daa308e9fd53da44585cfd245"
 dependencies = [
  "ash",
  "bytemuck",
@@ -2858,7 +2858,7 @@ dependencies = [
 [[package]]
 name = "cubecl-zspace"
 version = "0.12.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubecl?rev=dc5195f5714d1d3a408cb8fe42f6e8f187a007a1#dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+source = "git+https://github.com/tracel-ai/cubecl?rev=4ee581eb1b93051daa308e9fd53da44585cfd245#4ee581eb1b93051daa308e9fd53da44585cfd245"
 dependencies = [
  "serde",
  "smallvec",
@@ -2867,7 +2867,7 @@ dependencies = [
 [[package]]
 name = "cubek"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=8b50339f80956f2d759a44e88bd8fa4907130935#8b50339f80956f2d759a44e88bd8fa4907130935"
+source = "git+https://github.com/tracel-ai/cubek?rev=57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9#57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9"
 dependencies = [
  "cubecl",
  "cubek-attention",
@@ -2890,7 +2890,7 @@ dependencies = [
 [[package]]
 name = "cubek-attention"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=8b50339f80956f2d759a44e88bd8fa4907130935#8b50339f80956f2d759a44e88bd8fa4907130935"
+source = "git+https://github.com/tracel-ai/cubek?rev=57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9#57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9"
 dependencies = [
  "bytemuck",
  "cubecl",
@@ -2904,7 +2904,7 @@ dependencies = [
 [[package]]
 name = "cubek-attention-backward"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=8b50339f80956f2d759a44e88bd8fa4907130935#8b50339f80956f2d759a44e88bd8fa4907130935"
+source = "git+https://github.com/tracel-ai/cubek?rev=57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9#57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9"
 dependencies = [
  "cubecl",
  "cubek-microkernel",
@@ -2915,7 +2915,7 @@ dependencies = [
 [[package]]
 name = "cubek-compose"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=8b50339f80956f2d759a44e88bd8fa4907130935#8b50339f80956f2d759a44e88bd8fa4907130935"
+source = "git+https://github.com/tracel-ai/cubek?rev=57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9#57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9"
 dependencies = [
  "cubecl",
  "cubek-microkernel",
@@ -2926,7 +2926,7 @@ dependencies = [
 [[package]]
 name = "cubek-convolution"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=8b50339f80956f2d759a44e88bd8fa4907130935#8b50339f80956f2d759a44e88bd8fa4907130935"
+source = "git+https://github.com/tracel-ai/cubek?rev=57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9#57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9"
 dependencies = [
  "bytemuck",
  "cubecl",
@@ -2942,7 +2942,7 @@ dependencies = [
 [[package]]
 name = "cubek-fft"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=8b50339f80956f2d759a44e88bd8fa4907130935#8b50339f80956f2d759a44e88bd8fa4907130935"
+source = "git+https://github.com/tracel-ai/cubek?rev=57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9#57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9"
 dependencies = [
  "cubecl",
  "thiserror 2.0.21",
@@ -2951,7 +2951,7 @@ dependencies = [
 [[package]]
 name = "cubek-interpolate"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=8b50339f80956f2d759a44e88bd8fa4907130935#8b50339f80956f2d759a44e88bd8fa4907130935"
+source = "git+https://github.com/tracel-ai/cubek?rev=57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9#57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9"
 dependencies = [
  "cubecl",
  "cubecl-common",
@@ -2965,7 +2965,7 @@ dependencies = [
 [[package]]
 name = "cubek-matmul"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=8b50339f80956f2d759a44e88bd8fa4907130935#8b50339f80956f2d759a44e88bd8fa4907130935"
+source = "git+https://github.com/tracel-ai/cubek?rev=57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9#57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9"
 dependencies = [
  "cubecl",
  "cubecl-common",
@@ -2979,7 +2979,7 @@ dependencies = [
 [[package]]
 name = "cubek-microkernel"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=8b50339f80956f2d759a44e88bd8fa4907130935#8b50339f80956f2d759a44e88bd8fa4907130935"
+source = "git+https://github.com/tracel-ai/cubek?rev=57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9#57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9"
 dependencies = [
  "cubecl",
  "cubek-std",
@@ -2990,7 +2990,7 @@ dependencies = [
 [[package]]
 name = "cubek-pool"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=8b50339f80956f2d759a44e88bd8fa4907130935#8b50339f80956f2d759a44e88bd8fa4907130935"
+source = "git+https://github.com/tracel-ai/cubek?rev=57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9#57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9"
 dependencies = [
  "cubecl",
  "cubecl-common",
@@ -3002,7 +3002,7 @@ dependencies = [
 [[package]]
 name = "cubek-quant"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=8b50339f80956f2d759a44e88bd8fa4907130935#8b50339f80956f2d759a44e88bd8fa4907130935"
+source = "git+https://github.com/tracel-ai/cubek?rev=57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9#57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9"
 dependencies = [
  "cubecl",
  "cubecl-common",
@@ -3014,7 +3014,7 @@ dependencies = [
 [[package]]
 name = "cubek-random"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=8b50339f80956f2d759a44e88bd8fa4907130935#8b50339f80956f2d759a44e88bd8fa4907130935"
+source = "git+https://github.com/tracel-ai/cubek?rev=57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9#57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9"
 dependencies = [
  "cubecl",
  "cubecl-common",
@@ -3030,7 +3030,7 @@ dependencies = [
 [[package]]
 name = "cubek-reduce"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=8b50339f80956f2d759a44e88bd8fa4907130935#8b50339f80956f2d759a44e88bd8fa4907130935"
+source = "git+https://github.com/tracel-ai/cubek?rev=57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9#57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9"
 dependencies = [
  "cubecl",
  "cubek-microkernel",
@@ -3043,7 +3043,7 @@ dependencies = [
 [[package]]
 name = "cubek-rms-norm"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=8b50339f80956f2d759a44e88bd8fa4907130935#8b50339f80956f2d759a44e88bd8fa4907130935"
+source = "git+https://github.com/tracel-ai/cubek?rev=57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9#57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9"
 dependencies = [
  "cubecl",
  "cubek-compose",
@@ -3056,7 +3056,7 @@ dependencies = [
 [[package]]
 name = "cubek-std"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=8b50339f80956f2d759a44e88bd8fa4907130935#8b50339f80956f2d759a44e88bd8fa4907130935"
+source = "git+https://github.com/tracel-ai/cubek?rev=57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9#57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9"
 dependencies = [
  "cubecl",
  "cubecl-common",
@@ -3069,7 +3069,7 @@ dependencies = [
 [[package]]
 name = "cubek-swiglu"
 version = "0.4.0-pre.3"
-source = "git+https://github.com/tracel-ai/cubek?rev=8b50339f80956f2d759a44e88bd8fa4907130935#8b50339f80956f2d759a44e88bd8fa4907130935"
+source = "git+https://github.com/tracel-ai/cubek?rev=57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9#57c2ae8befa1305e9e0128a5ebe7473bfc25e6a9"
 dependencies = [
  "cubecl",
  "cubek-compose",
@@ -3119,7 +3119,7 @@ dependencies = [
 
 [[package]]
 name = "custom-csv-dataset"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
  "burn-dataset",
@@ -3131,7 +3131,7 @@ dependencies = [
 
 [[package]]
 name = "custom-cubecl-kernel"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
  "burn-cubecl",
@@ -3141,7 +3141,7 @@ dependencies = [
 
 [[package]]
 name = "custom-image-dataset"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
  "flate2",
@@ -3150,7 +3150,7 @@ dependencies = [
 
 [[package]]
 name = "custom-learning-strategy"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
  "guide",
@@ -3159,7 +3159,7 @@ dependencies = [
 
 [[package]]
 name = "custom-renderer"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
  "guide",
@@ -3167,7 +3167,7 @@ dependencies = [
 
 [[package]]
 name = "custom-training-loop"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
  "guide",
@@ -3175,7 +3175,7 @@ dependencies = [
 
 [[package]]
 name = "custom-wgpu-kernel"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
  "burn-cubecl",
@@ -3978,7 +3978,7 @@ dependencies = [
 
 [[package]]
 name = "external-backend"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
  "burn-flex",
@@ -4726,7 +4726,7 @@ dependencies = [
 
 [[package]]
 name = "guide"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
  "log",
@@ -5282,7 +5282,7 @@ checksum = "6e44b0a4eaa4c82f441d50a963f2d5f05a787240aeee097597033e72accfd22f"
 
 [[package]]
 name = "import-model-weights"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
  "burn-store",
@@ -5864,7 +5864,7 @@ checksum = "bf36173d4167ed999940f804952e6b08197cae5ad5d572eb4db150ce8ad5d58f"
 
 [[package]]
 name = "layer-parallelism-text"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
  "text-classification",
@@ -6351,7 +6351,7 @@ dependencies = [
 
 [[package]]
 name = "mnist"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
  "log",
@@ -6360,7 +6360,7 @@ dependencies = [
 
 [[package]]
 name = "mnist-inference-web"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
  "console_error_panic_hook",
@@ -6378,7 +6378,7 @@ checksum = "4a0b3262dc837d2513fe2ef31ff8461352ef932dcca31ba0c0abe33547cf6b9b"
 
 [[package]]
 name = "modern-lstm"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
  "polars",
@@ -7278,7 +7278,7 @@ checksum = "c1b04fb49957986fdce4d6ee7a65027d55d4b6d2265e5848bbb507b58ccfdb6f"
 
 [[package]]
 name = "p2p-remote-training"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "blake3",
  "burn",
@@ -8559,7 +8559,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "pytorch-reader"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "bytemuck",
  "byteorder",
@@ -8575,7 +8575,7 @@ dependencies = [
 
 [[package]]
 name = "pytorch-tests"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
  "burn-store",
@@ -9188,7 +9188,7 @@ dependencies = [
 
 [[package]]
 name = "remote-inference-web"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "blake3",
  "burn",
@@ -9200,7 +9200,7 @@ dependencies = [
 
 [[package]]
 name = "remote-mnist"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
  "clap",
@@ -9638,7 +9638,7 @@ dependencies = [
 
 [[package]]
 name = "safetensors-tests"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
  "burn-autodiff",
@@ -9879,7 +9879,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
 ]
@@ -10098,7 +10098,7 @@ dependencies = [
 
 [[package]]
 name = "simple-regression"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
  "log",
@@ -10669,7 +10669,7 @@ dependencies = [
 
 [[package]]
 name = "text-classification"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
  "burn-instrument-report",
@@ -10681,7 +10681,7 @@ dependencies = [
 
 [[package]]
 name = "text-generation"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
  "derive-new",
@@ -12098,7 +12098,7 @@ dependencies = [
 
 [[package]]
 name = "wgan"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 dependencies = [
  "burn",
  "image",
