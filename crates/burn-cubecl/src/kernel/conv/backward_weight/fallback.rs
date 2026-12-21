@@ -1,9 +1,9 @@
 use burn_backend::ops::ConvOptions;
-use burn_std::Slice;
+use burn_std::{DType, Slice};
 use cubek::convolution::components::ConvSetupError;
 
 use crate::{
-    kernel::{conv::conv_direct, into_contiguous_aligned, slice, slice_assign_into},
+    kernel::{cast, conv::conv_direct, into_contiguous_aligned, slice, slice_assign_into},
     ops::{numeric::empty_device_contiguous_dtype, permute, reshape, swap_dims},
     tensor::CubeTensor,
 };
@@ -11,7 +11,42 @@ use crate::{
 /// The weight gradient as a direct convolution of the input by the output gradient, written into
 /// `weight_grad`: the batch and the input channels trade places, through copies of the operands
 /// that are a workspace of this call. It serves every weight gradient, so it is the floor.
+///
+/// The kernel sums in its element type, which a half float loses over the batch and the image, so
+/// a half float gradient is computed in f32 and cast back.
 pub(crate) fn wgrad_direct<const N: usize>(
+    input: CubeTensor,
+    out_grad: CubeTensor,
+    weight_grad: CubeTensor,
+    options: ConvOptions<N>,
+) -> Result<(), ConvSetupError> {
+    if weight_grad.dtype == DType::F32 {
+        return direct_f32(input, out_grad, weight_grad, options);
+    }
+    let dtype = weight_grad.dtype;
+    let wide = empty_device_contiguous_dtype(
+        weight_grad.client.clone(),
+        weight_grad.device.clone(),
+        weight_grad.meta.shape().clone(),
+        DType::F32,
+    );
+    direct_f32(
+        cast(input, DType::F32),
+        cast(out_grad, DType::F32),
+        wide.clone(),
+        options,
+    )?;
+    let region: Vec<Slice> = wide
+        .meta
+        .shape()
+        .iter()
+        .map(|&size| Slice::from(0..size))
+        .collect();
+    slice_assign_into(weight_grad, &region, cast(wide, dtype));
+    Ok(())
+}
+
+fn direct_f32<const N: usize>(
     input: CubeTensor,
     out_grad: CubeTensor,
     weight_grad: CubeTensor,
