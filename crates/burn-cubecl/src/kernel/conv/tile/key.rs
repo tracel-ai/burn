@@ -2,7 +2,7 @@
 
 use super::{elems, is_depthwise_channels, windows};
 use crate::{
-    kernel::conv::{ConvKey, channel_alignment},
+    kernel::conv::{ConvRaceKey, channel_alignment},
     tensor::CubeTensor,
 };
 use burn_backend::ops::{ConvOptions, conv::calculate_conv_output_sizes};
@@ -19,7 +19,7 @@ const MOST_WIDTH_POWER: u32 = 5;
 /// does not serve it: a depthwise convolution, or an end padding neither the beginning's nor
 /// none.
 pub(crate) fn staged_key(
-    key: &ConvKey,
+    key: &ConvRaceKey,
     operation: ConvolutionOperation,
 ) -> Option<CubeStagedConvTuneKey> {
     let channels = key.in_channels_per_group();
@@ -80,7 +80,7 @@ pub(crate) fn conv_key<const N: usize>(
     rhs_channels: usize,
     rhs_groups: usize,
     options: &ConvOptions<N>,
-) -> ConvKey {
+) -> ConvRaceKey {
     let dtype = input.dtype;
     let dim_c = input.meta.shape().num_dims() - 1;
     let in_channels = input.meta.shape()[dim_c];
@@ -88,7 +88,7 @@ pub(crate) fn conv_key<const N: usize>(
     let (lhs_shape_align, lhs_stride_align) = channel_alignment(input, in_channels);
     let (rhs_shape_align, rhs_stride_align) = channel_alignment(rhs, rhs_channels);
 
-    ConvKey {
+    ConvRaceKey {
         kernel_size: weight.meta.shape()[1..dim_c].to_vec(),
         stride: options.stride.to_vec(),
         padding: options.padding.to_vec(),

@@ -1,33 +1,14 @@
 use super::candidate::Kernel;
-use crate::kernel::conv::ConvKey;
+use crate::kernel::conv::{ConvKernel, ConvRaceKey, GemmKind, dense_key, staged_key};
 use burn_backend::DType;
+use cubek::convolution::components::ConvolutionOperation;
 use cubek::convolution::{
     AcceleratedTileKind, UnitStrategy, UnitTiling, backward_weight::split::PartialColumnOrder,
 };
 use cubek::std::devices;
 
-use crate::kernel::conv::forward::GemmKind;
-
-fn key(groups: usize, channels: usize, kernel: usize) -> ConvKey {
-    ConvKey {
-        kernel_size: vec![kernel; 2],
-        stride: vec![1; 2],
-        padding: vec![(kernel / 2, kernel / 2); 2],
-        dilation: vec![1; 2],
-        groups,
-        in_channels: channels,
-        out_channels: channels,
-        shape: vec![17, 17],
-        batch_size: 4,
-        has_bias: false,
-        dtype: DType::F32,
-        lhs_shape_align: 4,
-        lhs_stride_align: 4,
-        rhs_shape_align: 4,
-        rhs_stride_align: 4,
-        lhs_width: 4,
-        rhs_width: 4,
-    }
+fn key(groups: usize, channels: usize, kernel: usize) -> ConvRaceKey {
+    dense_key(groups, channels, kernel)
 }
 
 #[test]
@@ -82,4 +63,33 @@ fn an_integer_key_is_served_by_no_matrix_kernel() {
     integer.dtype = DType::I32;
     assert!(!Kernel::Gemm(GemmKind::Sync, AcceleratedTileKind::Cmma).serves(&integer, &hw));
     assert!(!Kernel::Split(PartialColumnOrder::ChannelsLast).serves(&integer, &hw));
+}
+
+#[test]
+fn a_dense_key_states_the_weight_gradient_tile_problem() {
+    let staged = staged_key(&key(1, 64, 3), ConvolutionOperation::BackwardWeight)
+        .expect("a dense convolution is staged");
+    assert_eq!(staged.operation, ConvolutionOperation::BackwardWeight);
+    assert_eq!(staged.in_channel_count, 64);
+    assert_eq!(staged.spatial[0].gathered_cells, 17);
+    assert!(staged_key(&key(64, 64, 3), ConvolutionOperation::BackwardWeight).is_none());
+}
+
+#[test]
+fn a_device_without_matrix_instructions_refuses_the_matrix_kernels_from_the_key() {
+    let mut hw = devices::h100();
+    devices::features(&mut hw).matmul.mma.clear();
+    devices::features(&mut hw).matmul.cmma.clear();
+    let dense = key(1, 64, 3);
+    assert!(!Kernel::Split(PartialColumnOrder::ChannelsLast).serves(&dense, &hw));
+    assert!(!Kernel::Gemm(GemmKind::Sync, AcceleratedTileKind::Mma).serves(&dense, &hw));
+    assert!(Kernel::Im2col.serves(&dense, &hw));
+}
+
+#[test]
+fn a_filter_of_many_taps_is_refused_by_the_unit_lowerings() {
+    let hw = devices::h100();
+    let unit = Kernel::Unit(UnitStrategy::Fixed(UnitTiling::NARROW));
+    assert!(unit.serves(&key(1, 64, 3), &hw));
+    assert!(!unit.serves(&key(1, 64, 8), &hw));
 }

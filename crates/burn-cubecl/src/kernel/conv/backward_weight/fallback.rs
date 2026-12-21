@@ -4,17 +4,13 @@ use cubek::convolution::components::ConvSetupError;
 
 use crate::{
     kernel::{conv::conv_direct, into_contiguous_aligned, slice, slice_assign_into},
-    ops::{numeric::empty_device_contiguous_dtype, swap_dims},
+    ops::{numeric::empty_device_contiguous_dtype, permute, reshape, swap_dims},
     tensor::CubeTensor,
 };
 
 /// The weight gradient as a direct convolution of the input by the output gradient, written into
-/// `weight_grad`. It serves every weight gradient, so it is the floor of the race.
-///
-/// The batch is the convolution's channels and the input channels are its batch. The direct kernel
-/// reads channels at unit stride, so each operand is copied once into that order, a workspace of
-/// this call alone; the kernel writes the gradient through the swapped view of `weight_grad`. A
-/// grouped gradient runs one convolution per group.
+/// `weight_grad`: the batch and the input channels trade places, through copies of the operands
+/// that are a workspace of this call. It serves every weight gradient, so it is the floor.
 pub(crate) fn wgrad_direct<const N: usize>(
     input: CubeTensor,
     out_grad: CubeTensor,
@@ -22,6 +18,9 @@ pub(crate) fn wgrad_direct<const N: usize>(
     options: ConvOptions<N>,
 ) -> Result<(), ConvSetupError> {
     let dim_c = input.meta.num_dims() - 1;
+    if options.groups > 1 && options.groups == input.meta.shape()[dim_c] {
+        return wgrad_depthwise_folded(input, out_grad, weight_grad, options);
+    }
     let input = into_contiguous_aligned(swap_dims(input, 0, dim_c));
     let out_grad = into_contiguous_aligned(swap_dims(out_grad, 0, dim_c));
     match options.groups {
@@ -84,6 +83,44 @@ fn direct_per_group<const N: usize>(
     Ok(())
 }
 
+/// The weight gradient of a depthwise convolution as one grouped direct convolution, written
+/// into `weight_grad`: the batch is folded into the channels so a channel is one group.
+pub(crate) fn wgrad_depthwise_folded<const N: usize>(
+    input: CubeTensor,
+    out_grad: CubeTensor,
+    weight_grad: CubeTensor,
+    options: ConvOptions<N>,
+) -> Result<(), ConvSetupError> {
+    let rank = input.meta.num_dims();
+    let dim_c = rank - 1;
+    let batch_size = input.meta.shape()[0];
+    let channels = input.meta.shape()[dim_c];
+    if options.groups == 1 || options.groups != channels {
+        return Err(ConvSetupError::Unknown);
+    }
+
+    // `[N, ..spatial, C]` -> `[1, ..spatial, C * N]`.
+    let mut rolled_axes = (1..rank).collect::<Vec<_>>();
+    rolled_axes.push(0);
+    let mut image_shape = vec![1];
+    image_shape.extend(input.meta.shape()[1..dim_c].iter().copied());
+    image_shape.push(channels * batch_size);
+    let image = reshape(permute(input, &rolled_axes), image_shape.into());
+
+    // `[N, ..out spatial, C_out]` -> `[C_out, ..out spatial, N]`, the gradient read as `C_out`
+    // filters of `N` channels, written into the gradient `[1, ..kernel, C_out]`.
+    let filter = into_contiguous_aligned(swap_dims(out_grad, 0, dim_c));
+    let swapped =
+        ConvOptions::new_with_padding(options.dilation, options.padding, options.stride, channels);
+    conv_direct::<N>(
+        image,
+        filter,
+        None,
+        swapped,
+        swap_dims(weight_grad, 0, dim_c),
+    )
+}
+
 #[cfg(all(test, any(feature = "cuda", feature = "vulkan", feature = "metal")))]
 mod tests {
     use super::*;
@@ -96,8 +133,6 @@ mod tests {
     const BATCH: usize = 3;
     const SIZE: usize = 7;
     const KERNEL: usize = 3;
-    const CHANNELS_IN: usize = 4;
-    const CHANNELS_OUT: usize = 6;
 
     fn values(len: usize, salt: usize) -> Vec<f32> {
         (0..len)
@@ -111,12 +146,16 @@ mod tests {
     }
 
     /// The weight gradient of the NHWC `input` and `grad`, summed tap by tap on the host.
-    fn reference(input: &[f32], grad: &[f32], options: &ConvOptions<2>) -> Vec<f32> {
+    fn reference(
+        input: &[f32],
+        grad: &[f32],
+        options: &ConvOptions<2>,
+        (cin, cout): (usize, usize),
+    ) -> Vec<f32> {
         let (out_h, out_w) = (output_size(options, 0), output_size(options, 1));
-        let (in_per_group, out_per_group) =
-            (CHANNELS_IN / options.groups, CHANNELS_OUT / options.groups);
-        let mut expected = vec![0.0; CHANNELS_OUT * KERNEL * KERNEL * in_per_group];
-        for out in 0..CHANNELS_OUT {
+        let (in_per_group, out_per_group) = (cin / options.groups, cout / options.groups);
+        let mut expected = vec![0.0; cout * KERNEL * KERNEL * in_per_group];
+        for out in 0..cout {
             let group = out / out_per_group;
             for (tap_y, tap_x) in (0..KERNEL).flat_map(|y| (0..KERNEL).map(move |x| (y, x))) {
                 for local in 0..in_per_group {
@@ -133,10 +172,10 @@ mod tests {
                             && (0..SIZE as isize).contains(&read_x)
                         {
                             let read = ((batch * SIZE + read_y as usize) * SIZE + read_x as usize)
-                                * CHANNELS_IN
+                                * cin
                                 + group * in_per_group
                                 + local;
-                            let grad_at = ((batch * out_h + y) * out_w + x) * CHANNELS_OUT + out;
+                            let grad_at = ((batch * out_h + y) * out_w + x) * cout + out;
                             sum += input[read] * grad[grad_at];
                         }
                     }
@@ -149,14 +188,18 @@ mod tests {
     }
 
     fn assert_floor_matches_reference(options: ConvOptions<2>) {
+        assert_matches_reference((4, 6), options);
+    }
+
+    fn assert_matches_reference((cin, cout): (usize, usize), options: ConvOptions<2>) {
         let device = CubeDevice::default();
         let (out_h, out_w) = (output_size(&options, 0), output_size(&options, 1));
-        let in_per_group = CHANNELS_IN / options.groups;
-        let input = values(BATCH * SIZE * SIZE * CHANNELS_IN, 1);
-        let grad = values(BATCH * out_h * out_w * CHANNELS_OUT, 5);
-        let expected = reference(&input, &grad, &options);
+        let in_per_group = cin / options.groups;
+        let input = values(BATCH * SIZE * SIZE * cin, 1);
+        let grad = values(BATCH * out_h * out_w * cout, 5);
+        let expected = reference(&input, &grad, &options, (cin, cout));
 
-        let weight_shape = [CHANNELS_OUT, KERNEL, KERNEL, in_per_group];
+        let weight_shape = [cout, KERNEL, KERNEL, in_per_group];
         let weight_grad = empty_device_contiguous_dtype(
             device.client(),
             device.clone(),
@@ -164,14 +207,8 @@ mod tests {
             DType::F32,
         );
         wgrad_direct::<2>(
-            from_data(
-                TensorData::new(input, [BATCH, SIZE, SIZE, CHANNELS_IN]),
-                &device,
-            ),
-            from_data(
-                TensorData::new(grad, [BATCH, out_h, out_w, CHANNELS_OUT]),
-                &device,
-            ),
+            from_data(TensorData::new(input, [BATCH, SIZE, SIZE, cin]), &device),
+            from_data(TensorData::new(grad, [BATCH, out_h, out_w, cout]), &device),
             weight_grad.clone(),
             options,
         )
@@ -201,5 +238,10 @@ mod tests {
     #[test]
     fn the_floor_writes_each_group_into_its_own_slice_of_the_gradient() {
         assert_floor_matches_reference(ConvOptions::new([1, 1], [1, 1], [1, 1], 2));
+    }
+
+    #[test]
+    fn a_depthwise_gradient_with_a_multiplier_is_written_in_one_folded_launch() {
+        assert_matches_reference((4, 8), ConvOptions::new([2, 1], [1, 1], [1, 1], 4));
     }
 }

@@ -1,18 +1,19 @@
-//! The candidate under the weight gradient race that serves every problem.
+//! The floor under the weight gradient race: `wgrad_direct`, which serves every weight gradient.
 
-use super::base::{ConvProduct, ConvWeightCall};
-use crate::kernel::conv::backward_weight::fallback::wgrad_direct;
+use super::base::{ConvCandidates, ConvWeightCall};
+use crate::{
+    kernel::conv::{ConvIdentity, backward_weight::wgrad_direct},
+    tune::Identity,
+};
 
-/// [`wgrad_direct`], which asks nothing of the device or the shapes.
-pub(super) fn launch_floor<const N: usize>(call: ConvWeightCall<N>) -> Result<ConvProduct, String> {
-    let product = ConvProduct::of(&call);
-    let ConvWeightCall {
-        input,
-        out_grad,
-        weight_grad,
-        options,
-    } = call;
-    wgrad_direct::<N>(input, out_grad, weight_grad, options)
-        .map_err(|why| format!("the direct floor failed: {why:?}"))?;
-    Ok(product)
+pub(super) fn register<const N: usize>(autotune: ConvCandidates<N>) -> ConvCandidates<N> {
+    autotune.floor(ConvIdentity::named(
+        "wgrad_direct_floor",
+        |call: ConvWeightCall<N>| {
+            call.produce(|call| {
+                wgrad_direct::<N>(call.input, call.out_grad, call.weight_grad, call.options)
+                    .map_err(|why| format!("{why:?}"))
+            })
+        },
+    ))
 }

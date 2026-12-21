@@ -65,7 +65,7 @@ pub struct ConvAutotuneKey {
 /// Every channel count and spatial extent is exact, since the tile candidates prepare their launch
 /// from the key and a bucketed extent would prepare another problem; only the batch is anchored.
 /// The widths are how wide each operand can be read along its channels, as the tile path keys them.
-pub struct ConvKey {
+pub struct ConvRaceKey {
     pub kernel_size: Vec<usize>,
     pub stride: Vec<usize>,
     pub padding: Vec<(usize, usize)>,
@@ -87,7 +87,7 @@ pub struct ConvKey {
     pub rhs_width: usize,
 }
 
-impl ConvKey {
+impl ConvRaceKey {
     /// The input channels of one group.
     pub fn in_channels_per_group(&self) -> usize {
         self.in_channels / self.groups
@@ -101,6 +101,16 @@ impl ConvKey {
     /// The taps of one filter.
     pub fn taps(&self) -> usize {
         self.kernel_size.iter().product()
+    }
+
+    /// Whether the convolution has a single group.
+    pub fn is_ungrouped(&self) -> bool {
+        self.groups == 1
+    }
+
+    /// Whether the elements are one of the floats the matrix kernels read.
+    pub fn is_half_or_f32(&self) -> bool {
+        matches!(self.dtype, DType::F16 | DType::BF16 | DType::F32)
     }
 
     /// Whether the filter is an F32 one the unit and im2col lowerings take.

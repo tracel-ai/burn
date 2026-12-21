@@ -14,4 +14,3 @@ mod key;
 mod tests;
 
 pub(crate) use base::{ConvForwardCall, conv_race};
-pub(crate) use candidate::{GemmKind, offers_tile};

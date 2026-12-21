@@ -8,6 +8,7 @@ mod deform_conv_transpose2d;
 mod direct;
 mod forward;
 mod im2col;
+mod race;
 #[cfg(feature = "autotune")]
 mod tile;
 
@@ -23,6 +24,7 @@ pub(crate) use deform_conv_transpose2d::*;
 pub(crate) use deform_conv2d::*;
 pub(crate) use direct::*;
 pub(crate) use im2col::*;
+pub(crate) use race::*;
 
 pub use base::*;
 pub use conv_transpose2d::{ConvTranspose2dStrategy, conv_transpose2d};

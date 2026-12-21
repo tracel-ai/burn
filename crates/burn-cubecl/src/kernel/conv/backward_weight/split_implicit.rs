@@ -9,11 +9,12 @@ use cubek::{
     std::InputBinding,
 };
 
-use crate::tensor::CubeTensor;
+use crate::{kernel::conv::features_support_elements, tensor::CubeTensor};
 
 /// Computes weights `[out_channels, ...kernel, in_channels]` from NHWC tensors of rank `N + 2`
 /// into `weight_grad`. CubeK splits the contraction and combines F32 partial sums before casting
-/// to the output dtype.
+/// to the output dtype. It declines before launching where the device has no matrix instruction
+/// for the dtypes.
 pub(crate) fn wgrad_split_implicit<const N: usize>(
     input: CubeTensor,
     out_grad: CubeTensor,
@@ -37,6 +38,9 @@ pub(crate) fn wgrad_split_implicit<const N: usize>(
         out: dtype_to_storage_type(weight_grad.dtype),
     });
     let client = input.client.clone();
+    if !features_support_elements(&client.properties().features, &dtypes) {
+        return Err(ConvSetupError::Unknown);
+    }
     let input_dtype = input.dtype;
     let out_grad_dtype = out_grad.dtype;
     cubek::convolution::backward_weight::split::launch_accelerated::<N>(

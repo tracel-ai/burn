@@ -1,19 +1,21 @@
 //! The candidates of the forward race: the tile routine at each of its settings, and the other
 //! forward kernels, each by name.
 
-use super::base::{ConvCandidates, ConvForwardCall, ConvIdentity, ConvProduct};
+use super::base::{ConvCandidates, ConvForwardCall};
 use crate::{
     kernel::conv::{
-        ConvKey, conv_im2col, conv_im2col_1x1,
+        ConvIdentity, ConvKernel, ConvProduct, ConvRaceKey, GemmKind, KernelCandidate, conv_im2col,
+        conv_im2col_1x1,
         forward::depthwise::{conv_depthwise, skips_filter},
         forward::implicit_gemm::*,
+        gemm_serves,
         tile::{TileCandidate, conv_tile},
         unit::conv_unit,
+        unit_serves,
     },
     tune::{CandidatePriority, GroupPriority, Predictor, TuneCandidate},
 };
 use burn_backend::cubecl::dtype_to_storage_type;
-use cubecl::features::Tma;
 use cubek::convolution::{
     AcceleratedTileKind, DepthwiseStrategy, DepthwiseTiling, UnitStrategy, UnitTiling,
     components::{ConvSetupError, ConvolutionOperation},
@@ -73,21 +75,6 @@ pub(super) enum Kernel {
     Gemm(GemmKind, AcceleratedTileKind),
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum GemmKind {
-    Sync,
-    Async,
-    Tma,
-}
-
-/// A kernel other than the tile routine, named as its cached winner is.
-#[derive(Clone)]
-pub(super) struct KernelCandidate {
-    pub(super) name: &'static str,
-    pub(super) kernel: Kernel,
-    pub(super) hardware: Hardware,
-}
-
 /// Adds the tile settings and the other kernels to `autotune` as one group.
 pub(super) fn register<const N: usize>(
     mut autotune: ConvCandidates<N>,
@@ -98,19 +85,11 @@ pub(super) fn register<const N: usize>(
     let group = autotune.group("conv", GroupPriority::DEFAULT);
     autotune
         .identified(&group, tiles, ConvIdentity::new, launch_tile::<N>)
-        .prioritized(
-            &group,
-            kernels(&hw),
-            |kernel: &KernelCandidate, call: ConvForwardCall<N>| kernel.launch(call),
-        )
+        .prioritized(&group, kernels(&hw), launch_kernel::<N>)
 }
 
-fn kernels(hw: &Hardware) -> Vec<KernelCandidate> {
-    let named = |name, kernel| KernelCandidate {
-        name,
-        kernel,
-        hardware: hw.clone(),
-    };
+fn kernels(hw: &Hardware) -> Vec<ForwardKernel> {
+    let named = |name, kernel| KernelCandidate::new(name, kernel, hw);
     vec![
         // Several depthwise tilings, because which one wins swings with the window's depth and
         // the block's width in a way the shape does not predict.
@@ -187,16 +166,11 @@ fn kernels(hw: &Hardware) -> Vec<KernelCandidate> {
     ]
 }
 
-impl Kernel {
-    /// Whether the kernel can serve the convolution `key` states on `hw`; the real shapes can
-    /// still refuse it at launch.
-    pub(super) fn serves(&self, key: &ConvKey, hw: &Hardware) -> bool {
-        let rank = key.kernel_size.len();
-        let ungrouped = key.groups == 1;
-        let f32_filter = key.lowers_f32();
+impl ConvKernel for Kernel {
+    fn serves(&self, key: &ConvRaceKey, hw: &Hardware) -> bool {
         match self {
             Kernel::Depthwise(_) => {
-                rank == 2
+                key.kernel_size.len() == 2
                     && !key.has_bias
                     && key.is_depthwise()
                     && !skips_filter(&key.kernel_size)
@@ -204,82 +178,47 @@ impl Kernel {
                         .properties
                         .supports_type(dtype_to_storage_type(key.dtype))
             }
-            Kernel::Im2col1x1 => ungrouped && key.is_pointwise(),
-            Kernel::Im2col => ungrouped && f32_filter && key.taps() > 1,
-            Kernel::Unit(_) => {
-                ungrouped
-                    && f32_filter
-                    && (1..=3).contains(&rank)
-                    && hw.properties.hardware.num_cpu_cores.is_none()
-            }
-            Kernel::Gemm(kind, tile) => {
-                let tma = !matches!(kind, GemmKind::Tma)
-                    || hw.properties.features.tma.contains(Tma::Base);
-                ungrouped && tma && offers_tile(hw, *tile)
-            }
+            Kernel::Im2col1x1 => key.is_ungrouped() && key.is_pointwise(),
+            Kernel::Im2col => key.is_ungrouped() && key.lowers_f32() && key.taps() > 1,
+            Kernel::Unit(_) => unit_serves(key, hw),
+            Kernel::Gemm(kind, tile) => gemm_serves(key, hw, *kind, *tile),
         }
     }
 }
 
-pub(crate) fn offers_tile(hw: &Hardware, tile: AcceleratedTileKind) -> bool {
-    let matmul = &hw.properties.features.matmul;
-    match tile {
-        AcceleratedTileKind::Cmma => matmul.cmma.iter().next().is_some(),
-        AcceleratedTileKind::Mma => matmul.mma.iter().next().is_some(),
-    }
-}
+type ForwardKernel = KernelCandidate<Kernel>;
 
-impl KernelCandidate {
-    fn launch<const N: usize>(&self, call: ConvForwardCall<N>) -> Result<ConvProduct, String> {
-        call.produce(|call| {
-            let ConvForwardCall {
-                input,
-                weight,
-                bias,
-                options,
-                out,
-            } = call;
-            match self.kernel {
-                Kernel::Depthwise(strategy) => {
-                    conv_depthwise::<N>(input, weight, bias, options, out, strategy)
-                }
-                Kernel::Im2col1x1 => conv_im2col_1x1::<N>(input, weight, bias, options, out),
-                Kernel::Im2col => conv_im2col::<N>(input, weight, bias, options, out),
-                Kernel::Unit(strategy) => {
-                    conv_unit::<N>(input, weight, bias, options, out, strategy)
-                }
-                Kernel::Gemm(GemmKind::Sync, tile) => {
-                    conv_gemm_simple_sync::<N>(input, weight, bias, options, out, tile)
-                }
-                Kernel::Gemm(GemmKind::Async, tile) => {
-                    conv_gemm_simple_async::<N>(input, weight, bias, options, out, tile)
-                }
-                Kernel::Gemm(GemmKind::Tma, tile) => {
-                    conv_gemm_simple_tma::<N>(input, weight, bias, options, out, tile)
-                }
+fn launch_kernel<const N: usize>(
+    candidate: &ForwardKernel,
+    call: ConvForwardCall<N>,
+) -> Result<ConvProduct, String> {
+    call.produce(|call| {
+        let ConvForwardCall {
+            input,
+            weight,
+            bias,
+            options,
+            out,
+        } = call;
+        match candidate.kernel() {
+            Kernel::Depthwise(strategy) => {
+                conv_depthwise::<N>(input, weight, bias, options, out, strategy)
             }
-            .map_err(|why: ConvSetupError| {
-                format!("{} does not serve this problem: {why:?}", self.name)
-            })
+            Kernel::Im2col1x1 => conv_im2col_1x1::<N>(input, weight, bias, options, out),
+            Kernel::Im2col => conv_im2col::<N>(input, weight, bias, options, out),
+            Kernel::Unit(strategy) => conv_unit::<N>(input, weight, bias, options, out, strategy),
+            Kernel::Gemm(GemmKind::Sync, tile) => {
+                conv_gemm_simple_sync::<N>(input, weight, bias, options, out, tile)
+            }
+            Kernel::Gemm(GemmKind::Async, tile) => {
+                conv_gemm_simple_async::<N>(input, weight, bias, options, out, tile)
+            }
+            Kernel::Gemm(GemmKind::Tma, tile) => {
+                conv_gemm_simple_tma::<N>(input, weight, bias, options, out, tile)
+            }
+        }
+        .map_err(|why: ConvSetupError| {
+            format!("{} does not serve this problem: {why:?}", candidate.name())
         })
-    }
-}
-
-impl TuneCandidate for KernelCandidate {
-    type Strategy = &'static str;
-    type Key = ConvKey;
-    type Blueprint = ();
-
-    fn strategy(&self) -> &&'static str {
-        &self.name
-    }
-
-    /// Below every tile setting whose time is predicted, so that with nothing measured the tile
-    /// routine goes first and a kernel is the fallback; last where the key refuses it.
-    fn priority(&self, key: &ConvKey) -> CandidatePriority {
-        match self.kernel.serves(key, &self.hardware) {
-            true => CandidatePriority::UNPREDICTED,
-            false => CandidatePriority::LAST,
-        }
-    }
+    })
 }

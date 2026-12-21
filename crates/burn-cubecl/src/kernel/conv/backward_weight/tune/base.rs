@@ -1,79 +1,68 @@
-//! The weight gradient's one autotune race: the tile settings and the other weight gradient
-//! kernels compete for a key, every candidate writing into the dense gradient the caller
-//! allocated once.
-
-use super::{
-    candidate::{KernelCandidate, kernels, launch_tile},
-    floor::launch_floor,
-};
+use super::{candidate, floor, key::create_key};
 use crate::{
     CubeTuneId,
-    kernel::conv::{
-        ConvKey,
-        tile::{TileCandidate, conv_key},
-    },
+    kernel::conv::{ConvIdentity, ConvProduct, ConvRaceKey},
     tensor::CubeTensor,
-    tune::{Autotune, CandidateIdentity, GroupPriority, Identity, Predictor},
+    tune::{Autotune, Predictor},
 };
 use burn_backend::ops::ConvOptions;
-use cubecl::client::Client;
-use cubecl::std::tensor::TensorHandle;
-use cubecl::tune::{AutotuneOutput, LocalTuner, TunableSet, local_tuner};
-use cubek::convolution::{
-    components::ConvolutionOperation, kernels::tiled::CubeStagedConvSettings,
-};
+use cubecl::tune::{LocalTuner, TunableSet, local_tuner};
 
-/// What one weight gradient race call hands every candidate: the operands and the gradient they
-/// all write.
+/// What one weight gradient race call hands every candidate: the operands and the dense gradient
+/// they all write.
 ///
 /// # Assumptions
 ///
-/// `input` and `out_grad` are channels-last with their channels and spatial positions contiguous,
-/// and share one float dtype. `weight_grad` is dense, channels-last, of the weight's shape and
-/// holds no value a candidate reads. Every candidate overwrites all of it, so one that failed can
-/// be followed by another.
+/// - `input` and `out_grad` have their channels and their spatial positions contiguous, and share
+///   one float dtype.
+/// - `weight_grad` is dense, channels last, of the weight's shape and not zeroed.
+/// - Every candidate overwrites all of `weight_grad` and reads none of it, so a candidate that
+///   fails can be followed by another on the same `weight_grad`, and one that runs again while
+///   measured writes the same values.
 #[derive(Clone)]
 pub(crate) struct ConvWeightCall<const N: usize> {
-    pub input: CubeTensor,
-    pub out_grad: CubeTensor,
-    pub weight_grad: CubeTensor,
-    pub options: ConvOptions<N>,
+    pub(super) input: CubeTensor,
+    pub(super) out_grad: CubeTensor,
+    pub(super) weight_grad: CubeTensor,
+    pub(super) options: ConvOptions<N>,
 }
 
-/// What a candidate hands back: the gradient it wrote, and the client it lives on, which the
-/// autotune checks read two candidates' gradients through.
-#[derive(Clone)]
-pub(super) struct ConvProduct {
-    #[cfg_attr(not(feature = "autotune-checks"), allow(dead_code))]
-    pub client: Client,
-    #[cfg_attr(not(feature = "autotune-checks"), allow(dead_code))]
-    pub handle: TensorHandle,
-}
-
-impl ConvProduct {
-    pub(super) fn of<const N: usize>(call: &ConvWeightCall<N>) -> Self {
+impl<const N: usize> ConvWeightCall<N> {
+    pub(crate) fn new(
+        input: CubeTensor,
+        out_grad: CubeTensor,
+        weight_grad: CubeTensor,
+        options: ConvOptions<N>,
+    ) -> Self {
         Self {
-            client: call.weight_grad.client.clone(),
-            handle: call.weight_grad.clone().into(),
+            input,
+            out_grad,
+            weight_grad,
+            options,
         }
     }
-}
 
-impl AutotuneOutput for ConvProduct {
-    #[cfg(feature = "autotune-checks")]
-    fn check_equivalence(&self, other: Self) -> Result<(), String> {
-        crate::tune::check_equivalent(&self.client, self.handle.clone(), other.handle)
+    /// Runs `launch` on the call, handing back the gradient it wrote.
+    pub(super) fn produce(
+        self,
+        launch: impl FnOnce(Self) -> Result<(), String>,
+    ) -> Result<ConvProduct, String> {
+        let weight_grad = self.weight_grad.clone();
+        ConvProduct::produce(weight_grad, || launch(self))
     }
 }
 
-/// What a candidate of the race is identified by: a tile setting, or any other kernel by name.
-pub(super) type ConvIdentity = CandidateIdentity<CubeStagedConvSettings>;
+type ConvTunables<const N: usize> =
+    TunableSet<ConvRaceKey, ConvWeightCall<N>, ConvProduct, ConvIdentity>;
 
-static TUNER: LocalTuner<ConvKey, CubeTuneId> = local_tuner!("conv-weight");
+pub(super) type ConvCandidates<const N: usize> =
+    Autotune<ConvRaceKey, ConvWeightCall<N>, ConvProduct, ConvIdentity>;
+
+static TUNER: LocalTuner<ConvRaceKey, CubeTuneId> = local_tuner!("conv-weight");
 
 /// Writes the weight gradient `call` states into `call.weight_grad` through its fastest
 /// candidate, measuring first where no winner is settled for its key.
-pub(crate) fn wgrad_race<const N: usize>(call: ConvWeightCall<N>) {
+pub(crate) fn conv_weight_race<const N: usize>(call: ConvWeightCall<N>) {
     let client = call.input.client.clone();
     let tune_id = CubeTuneId::new(&client, &call.input.device);
     let predictor = Predictor::on_device(&client);
@@ -81,36 +70,7 @@ pub(crate) fn wgrad_race<const N: usize>(call: ConvWeightCall<N>) {
     TUNER.execute(&tune_id, &client, tunables, call);
 }
 
-type Tunables<const N: usize> = TunableSet<ConvKey, ConvWeightCall<N>, ConvProduct, ConvIdentity>;
-
-fn candidates<const N: usize>(predictor: Predictor) -> Tunables<N> {
-    let hw = predictor.hardware().clone();
-    let tiles = TileCandidate::list(&predictor, ConvolutionOperation::BackwardWeight);
-    let mut autotune = Autotune::new(create_key::<N>);
-    let group = autotune.group("conv", GroupPriority::DEFAULT);
-    autotune
-        .identified(&group, tiles, ConvIdentity::new, launch_tile::<N>)
-        .prioritized(&group, kernels(&hw), |kernel: &KernelCandidate, call| {
-            kernel.launch::<N>(call)
-        })
-        .floor(ConvIdentity::named("wgrad_direct_floor", launch_floor::<N>))
-        .finish()
-}
-
-fn create_key<const N: usize>(call: &ConvWeightCall<N>) -> ConvKey {
-    let ConvWeightCall {
-        input,
-        out_grad,
-        weight_grad,
-        options,
-    } = call;
-    let out_channels = weight_grad.meta.shape()[0];
-    conv_key(
-        input,
-        weight_grad,
-        out_grad,
-        out_channels,
-        options.groups,
-        options,
-    )
+fn candidates<const N: usize>(predictor: Predictor) -> ConvTunables<N> {
+    let autotune = candidate::register(Autotune::new(create_key::<N>), &predictor);
+    floor::register(autotune).finish()
 }

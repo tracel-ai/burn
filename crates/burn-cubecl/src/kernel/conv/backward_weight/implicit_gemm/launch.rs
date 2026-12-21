@@ -83,7 +83,7 @@ pub(crate) fn wgrad_gemm_simple_tma<const N: usize>(
 /// * `out_grad` - The output gradients
 /// * `weight_grad` - The dense weight gradient the result is written into
 /// * `options` - The options to use for the convolution
-pub fn launch_backwards_weight<const N: usize>(
+pub(crate) fn launch_backwards_weight<const N: usize>(
     strategy: &Strategy,
     input: CubeTensor,
     out_grad: CubeTensor,

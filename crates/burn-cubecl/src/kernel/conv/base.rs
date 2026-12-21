@@ -7,10 +7,10 @@ use crate::kernel::conv::dgrad_autotune;
 use crate::{
     kernel::conv::{
         backward_data::{fallback::conv_data_backward_fallback, implicit_gemm::*},
-        backward_weight::{fallback::wgrad_direct, implicit_gemm::*},
+        backward_weight::{wgrad_direct, wgrad_gemm_simple_sync},
         forward::implicit_gemm::conv_gemm_simple_sync,
     },
-    kernel::into_contiguous_aligned,
+    kernel::{into_contiguous, into_contiguous_aligned},
     ops::{
         numeric::{empty_device_contiguous_dtype, empty_device_dtype, zeros_client},
         permute, permute_nchw_to_nhwc, permute_nchw_to_nhwc_shape, permute_nhwc_to_nchw,
@@ -20,7 +20,7 @@ use crate::{
 
 #[cfg(feature = "autotune")]
 use super::{
-    backward_weight::{ConvWeightCall, wgrad_race},
+    backward_weight::{ConvWeightCall, conv_weight_race},
     forward::{ConvForwardCall, conv_race},
 };
 use super::{conv_direct, im2col::is_spatial_contiguous};
@@ -173,7 +173,7 @@ fn positions_contiguous(tensor: CubeTensor) -> CubeTensor {
         && is_spatial_contiguous(tensor.meta.shape(), tensor.meta.strides());
     match laid {
         true => tensor,
-        false => into_contiguous_aligned(tensor),
+        false => into_contiguous(tensor),
     }
 }
 
@@ -256,12 +256,7 @@ fn conv_weight_backward_into<const N: usize>(
         ConvStrategy::Direct => wgrad_direct::<N>(input, out_grad, weight_grad, options),
         #[cfg(feature = "autotune")]
         ConvStrategy::Autotune => {
-            wgrad_race::<N>(ConvWeightCall {
-                input,
-                out_grad,
-                weight_grad,
-                options,
-            });
+            conv_weight_race::<N>(ConvWeightCall::new(input, out_grad, weight_grad, options));
             Ok(())
         }
         ConvStrategy::ImplicitGemm => {

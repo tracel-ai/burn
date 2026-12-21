@@ -103,7 +103,7 @@ pub(crate) fn conv_tile<const N: usize>(
         .into());
     }
     let dtypes = elems(input.dtype, weight.dtype, input.dtype);
-    if !staged_supports_elements(&input.client, &dtypes) {
+    if !features_support_elements(&input.client.properties().features, &dtypes) {
         return Err(Decline::Unserved {
             why: "the device offers no matrix instruction for these convolution elements",
         }
@@ -151,7 +151,7 @@ pub(crate) fn wgrad_tile<const N: usize>(
         .into());
     }
     let dtypes = elems(input.dtype, out_grad.dtype, out_grad.dtype);
-    if !staged_supports_elements(&input.client, &dtypes) {
+    if !features_support_elements(&input.client.properties().features, &dtypes) {
         return Err(Decline::Unserved {
             why: "the device offers no matrix instruction for these convolution elements",
         }
@@ -170,13 +170,9 @@ pub(crate) fn wgrad_tile<const N: usize>(
     Ok(())
 }
 
-/// Whether `client`'s device advertises a plane matrix instruction multiplying `dtypes`'s global
-/// inputs into its register accumulator, which every staged convolution setting requires.
-fn staged_supports_elements(client: &Client, dtypes: &MatmulElems) -> bool {
-    features_support_elements(&client.properties().features, dtypes)
-}
-
-fn features_support_elements(features: &Features, dtypes: &MatmulElems) -> bool {
+/// Whether `features` advertise a plane matrix instruction multiplying `dtypes`'s global inputs
+/// into its register accumulator, which every staged convolution setting requires.
+pub(crate) fn features_support_elements(features: &Features, dtypes: &MatmulElems) -> bool {
     let e2m1 = ElemType::Float(FloatKind::E2M1);
     let (lhs, rhs, sum) = (dtypes.lhs_global, dtypes.rhs_global, dtypes.acc_register);
     if lhs == e2m1 || rhs == e2m1 {

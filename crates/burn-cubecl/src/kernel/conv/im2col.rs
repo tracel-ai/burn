@@ -425,15 +425,15 @@ pub fn dgrad_im2col_1x1<const N: usize>(
 /// input[(n, h, w), c_in]` — a tall reduction into a small output, which the
 /// fallback's "convolve the input by the gradient" framing hides from the
 /// matmul tuner.
-pub fn wgrad_im2col_1x1<const N: usize>(
+pub(crate) fn wgrad_im2col_1x1<const N: usize>(
     input: CubeTensor,
     out_grad: CubeTensor,
     weight_grad: CubeTensor,
     options: ConvOptions<N>,
-) -> Result<(), ConvSetupError> {
+) -> Result<(), String> {
     let dim_c = input.meta.num_dims() - 1;
 
-    check_pointwise(&weight_grad.meta.shape()[1..dim_c], &options)?;
+    check_pointwise(&weight_grad.meta.shape()[1..dim_c], &options).map_err(cause)?;
 
     let input = reshape_input(input); // [(NHW), C_in] : [M, N]
     let out_grad = reshape_input(out_grad); // [(NHW), C_out] : [M, K]
@@ -449,8 +449,8 @@ pub fn wgrad_im2col_1x1<const N: usize>(
         rows_view(&weight_grad), // [C_out, C_in]
         dtype,
         MatmulStrategy::default(),
-    )?;
-    Ok(())
+    )
+    .map_err(cause)
 }
 
 /// How few rows of the contraction a single piece may be left with.
@@ -513,20 +513,21 @@ fn split_count(k: usize) -> Option<usize> {
 /// decides per shape: the cut is a large win where the output is small and a
 /// small loss where it is not, and which side a shape falls on is exactly the
 /// kind of thing measuring answers better than a rule.
-pub fn wgrad_im2col_1x1_split<const N: usize>(
+pub(crate) fn wgrad_im2col_1x1_split<const N: usize>(
     input: CubeTensor,
     out_grad: CubeTensor,
     weight_grad: CubeTensor,
     options: ConvOptions<N>,
-) -> Result<(), ConvSetupError> {
+) -> Result<(), String> {
     let dim_c = input.meta.num_dims() - 1;
 
-    check_pointwise(&weight_grad.meta.shape()[1..dim_c], &options)?;
+    check_pointwise(&weight_grad.meta.shape()[1..dim_c], &options).map_err(cause)?;
 
     // The key holds the batch only anchored, so whether the contraction can be cut turns on the
     // real shape and is refused here.
     let rows: usize = input.meta.shape()[..dim_c].iter().product();
-    let split = split_count(rows).ok_or(ConvSetupError::Unknown)?;
+    let split = split_count(rows)
+        .ok_or_else(|| format!("the contraction of {rows} rows has no equal cut"))?;
     let per = rows / split;
 
     let input = reshape_input(input); // [M, C_in]
@@ -556,7 +557,7 @@ fn matmul_pieces_into(
     rhs: CubeTensor,
     weight_grad: &CubeTensor,
     dtype: DType,
-) -> Result<(), ConvSetupError> {
+) -> Result<(), String> {
     let (split, rows) = (lhs.meta.shape()[0], lhs.meta.shape()[1]);
     let cols = rhs.meta.shape()[2];
     let partials = empty_device_contiguous_dtype(
@@ -565,14 +566,14 @@ fn matmul_pieces_into(
         Shape::new([split, rows, cols]),
         dtype,
     );
-    matmul_into(lhs, rhs, partials.clone(), dtype, MatmulStrategy::default())?;
+    matmul_into(lhs, rhs, partials.clone(), dtype, MatmulStrategy::default()).map_err(cause)?;
     sum_dim_into(
         partials,
         dense_view(weight_grad, &[1, rows, cols]),
         0,
         KernelReduceStrategy::default(),
     )
-    .map_err(|_| ConvSetupError::Unknown)
+    .map_err(cause)
 }
 
 /// One kernel tap's gather slices: the image window and the column window it
@@ -950,22 +951,17 @@ fn col2im_kernel<E: Numeric, A: Numeric>(
 ///
 /// The cost is the materialisation: see [`im2col`]. That is the trade this
 /// makes, and it is why it is offered to autotune rather than taken as a rule.
-pub fn wgrad_im2col<const N: usize>(
+pub(crate) fn wgrad_im2col<const N: usize>(
     input: CubeTensor,
     out_grad: CubeTensor,
     weight_grad: CubeTensor,
     options: ConvOptions<N>,
-) -> Result<(), ConvSetupError> {
+) -> Result<(), String> {
     let rank = input.meta.num_dims();
     let dim_c = rank - 1;
 
     if options.groups != 1 {
-        return Err(ConvSetupError::Groups(options.groups));
-    }
-    // A pointwise convolution's columns are a copy of the input feeding the
-    // matmul `wgrad_im2col_1x1` already runs without one, so this can only lose.
-    if check_pointwise(&weight_grad.meta.shape()[1..dim_c], &options).is_ok() {
-        return Err(ConvSetupError::Unknown);
+        return Err(cause(ConvSetupError::Groups(options.groups)));
     }
 
     let out_channels = weight_grad.meta.shape()[0];
@@ -976,12 +972,12 @@ pub fn wgrad_im2col<const N: usize>(
     let cols = kernel_shape.iter().product::<usize>() * in_channels;
     let rows = out_grad.meta.shape()[..dim_c].iter().product::<usize>();
 
-    let columns = empty_device_dtype(
-        input.client.clone(),
-        input.device.clone(),
-        Shape::new([rows, cols]),
-        input.dtype,
-    );
+    if !fits_workspace(&input, rows, cols) {
+        return Err(format!(
+            "the columns of {rows} rows by {cols} exceed the workspace budget"
+        ));
+    }
+    let columns = forward_columns(&input, rows, cols);
     let columns = im2col_matrix::<N>(input, columns, &out_shape, &kernel_shape, &options);
 
     let out_grad = reshape_input(out_grad); // [m, c_out]
@@ -1003,10 +999,14 @@ pub fn wgrad_im2col<const N: usize>(
                 dense_view(&weight_grad, &[out_channels, cols]), // the columns' order
                 dtype,
                 MatmulStrategy::default(),
-            )?;
-            Ok(())
+            )
+            .map_err(cause)
         }
     }
+}
+
+fn cause(why: impl core::fmt::Debug) -> String {
+    format!("{why:?}")
 }
 
 #[cfg(all(test, any(feature = "cuda", feature = "vulkan", feature = "metal")))]

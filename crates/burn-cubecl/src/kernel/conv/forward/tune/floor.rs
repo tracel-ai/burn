@@ -1,7 +1,10 @@
 //! The floor under the forward race: `conv_direct`, which serves every convolution.
 
-use super::base::{ConvCandidates, ConvForwardCall, ConvIdentity};
-use crate::{kernel::conv::conv_direct, tune::Identity};
+use super::base::{ConvCandidates, ConvForwardCall};
+use crate::{
+    kernel::conv::{ConvIdentity, conv_direct},
+    tune::Identity,
+};
 
 pub(super) fn register<const N: usize>(autotune: ConvCandidates<N>) -> ConvCandidates<N> {
     autotune.floor(ConvIdentity::named(

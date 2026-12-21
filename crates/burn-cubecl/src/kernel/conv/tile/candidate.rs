@@ -1,6 +1,6 @@
 use super::staged_key;
 use crate::{
-    kernel::conv::ConvKey,
+    kernel::conv::ConvRaceKey,
     tune::{Arithmetic, CandidatePriority, Predictor, TuneCandidate},
 };
 use cubek::convolution::{
@@ -36,7 +36,7 @@ impl TileCandidate {
 
 impl TuneCandidate for TileCandidate {
     type Strategy = CubeStagedConvSettings;
-    type Key = ConvKey;
+    type Key = ConvRaceKey;
     type Blueprint = CubeStagedConvPrepared;
 
     fn strategy(&self) -> &CubeStagedConvSettings {
@@ -45,7 +45,7 @@ impl TuneCandidate for TileCandidate {
 
     /// Its estimate timed at the device's peaks; last where the key is one the tile path does not
     /// state or its routine declines.
-    fn priority(&self, key: &ConvKey) -> CandidatePriority {
+    fn priority(&self, key: &ConvRaceKey) -> CandidatePriority {
         let Some(staged) = staged_key(key, self.operation) else {
             return CandidatePriority::LAST;
         };
@@ -55,7 +55,7 @@ impl TuneCandidate for TileCandidate {
             .priority_of(self.candidate.estimate(&staged), arithmetic)
     }
 
-    fn blueprint(&self, key: &ConvKey) -> Option<CubeStagedConvPrepared> {
+    fn blueprint(&self, key: &ConvRaceKey) -> Option<CubeStagedConvPrepared> {
         self.candidate.prepared(&staged_key(key, self.operation)?)
     }
 }

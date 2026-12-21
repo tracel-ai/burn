@@ -1,5 +1,7 @@
-use super::candidate::{GemmKind, Kernel, KernelCandidate};
-use crate::kernel::conv::{ConvKey, staged_key};
+use super::candidate::Kernel;
+use crate::kernel::conv::{
+    ConvKernel, ConvRaceKey, GemmKind, KernelCandidate, dense_key, staged_key,
+};
 use crate::tune::{CandidatePriority, TuneCandidate};
 use burn_backend::DType;
 use cubecl::features::Tma;
@@ -7,26 +9,8 @@ use cubek::convolution::components::ConvolutionOperation;
 use cubek::convolution::{AcceleratedTileKind, DepthwiseStrategy, UnitStrategy, UnitTiling};
 use cubek::std::devices;
 
-fn key(groups: usize, channels: usize, kernel: usize) -> ConvKey {
-    ConvKey {
-        kernel_size: vec![kernel; 2],
-        stride: vec![1; 2],
-        padding: vec![(1, 1); 2],
-        dilation: vec![1; 2],
-        groups,
-        in_channels: channels,
-        out_channels: channels,
-        shape: vec![17, 17],
-        batch_size: 4,
-        has_bias: false,
-        dtype: DType::F32,
-        lhs_shape_align: 4,
-        lhs_stride_align: 4,
-        rhs_shape_align: 4,
-        rhs_stride_align: 4,
-        lhs_width: 4,
-        rhs_width: 4,
-    }
+fn key(groups: usize, channels: usize, kernel: usize) -> ConvRaceKey {
+    dense_key(groups, channels, kernel)
 }
 
 #[test]
@@ -80,11 +64,11 @@ fn a_device_without_tma_refuses_the_tma_kernels_from_the_key() {
 #[test]
 fn a_serving_kernel_is_placed_below_every_predicted_tile_and_above_a_refusal() {
     let hw = devices::h100();
-    let kernel = KernelCandidate {
-        name: "conv_unit_narrow",
-        kernel: Kernel::Unit(UnitStrategy::Fixed(UnitTiling::NARROW)),
-        hardware: hw,
-    };
+    let kernel = KernelCandidate::new(
+        "conv_unit_narrow",
+        Kernel::Unit(UnitStrategy::Fixed(UnitTiling::NARROW)),
+        &hw,
+    );
     assert_eq!(
         kernel.priority(&key(1, 64, 3)),
         CandidatePriority::UNPREDICTED
