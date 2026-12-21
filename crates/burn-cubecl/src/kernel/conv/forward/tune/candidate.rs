@@ -1,11 +1,11 @@
 //! The candidates of the forward race: the tile routine at each of its settings, and the other
 //! forward kernels, each by name.
 
-use super::base::{ConvCandidates, ConvForwardCall};
+use super::base::ConvForwardCall;
 use crate::{
     kernel::conv::{
-        ConvKernel, ConvProduct, ConvRaceKey, GemmKind, KernelCandidate, TileCandidate, cause,
-        conv_im2col, conv_im2col_1x1, conv_tile,
+        ConvCandidates, ConvKernel, ConvProduct, ConvRaceKey, GemmKind, KernelCandidate,
+        TileCandidate, cause, conv_im2col, conv_im2col_1x1, conv_tile,
         forward::depthwise::{conv_depthwise, skips_filter},
         forward::implicit_gemm::*,
         register, tile_refusal,

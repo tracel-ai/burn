@@ -37,8 +37,6 @@ pub(crate) use race::{
     KernelCandidate, conv_key, race, register, tile_refusal,
 };
 #[cfg(feature = "autotune")]
-pub(crate) use tile::{
-    TileCandidate, conv_tile, elems, features_support_elements, staged_key, wgrad_tile,
-};
+pub(crate) use tile::{TileCandidate, conv_tile, elems, features_support_elements, wgrad_tile};
 
 pub(crate) use tune_key::*;

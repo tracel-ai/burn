@@ -153,7 +153,7 @@ fn launch_staged<const N: usize>(
     options: &ConvOptions<N>,
     (output_channels, filter_count, per_group_channels): (usize, usize, usize),
     dtypes: MatmulElems,
-    tensors: impl FnOnce(&Client, &[SpatialWindow], MatmulElems) -> Result<ConvTensors, ConvSetupError>,
+    tensors: impl FnOnce(&Client, &[SpatialWindow], MatmulElems) -> Result<ConvTensors, Decline>,
 ) -> Result<(), ConvSetupError> {
     let windows = windows(&options.stride, &options.padding, &options.dilation)
         .ok_or(ConvSetupError::Unknown)?;

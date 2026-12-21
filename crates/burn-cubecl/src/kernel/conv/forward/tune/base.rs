@@ -1,7 +1,7 @@
 use super::{candidate, floor, key::create_key};
 use crate::{
     CubeTuneId,
-    kernel::conv::{ConvCandidates, ConvProduct, ConvRaceKey, ConvTunables, race},
+    kernel::conv::{ConvProduct, ConvRaceKey, ConvTunables, race},
     tensor::CubeTensor,
     tune::{Autotune, Predictor},
 };

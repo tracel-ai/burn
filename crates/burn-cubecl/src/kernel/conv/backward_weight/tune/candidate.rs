@@ -1,10 +1,11 @@
 //! The candidates of the weight gradient race: the tile routine at each of its settings, and the
 //! other weight gradient kernels, each by name.
 
-use super::base::{ConvCandidates, ConvWeightCall};
+use super::base::ConvWeightCall;
 use crate::{
     kernel::conv::{
-        ConvKernel, ConvProduct, ConvRaceKey, GemmKind, KernelCandidate, TileCandidate,
+        ConvCandidates, ConvKernel, ConvProduct, ConvRaceKey, GemmKind, KernelCandidate,
+        TileCandidate,
         backward_weight::{
             depthwise::wgrad_depthwise,
             implicit_gemm::*,
@@ -21,9 +22,8 @@ use crate::{
 };
 use burn_backend::DType;
 use cubek::convolution::{
-    AcceleratedTileKind, UnitStrategy, UnitTiling,
-    backward_weight::split::PartialColumnOrder,
-    components::{ConvSetupError, ConvolutionOperation},
+    AcceleratedTileKind, UnitStrategy, UnitTiling, backward_weight::split::PartialColumnOrder,
+    components::ConvolutionOperation,
 };
 use cubek::matmul::multi_level::routines::TileSizeSelection;
 use cubek::std::Hardware;

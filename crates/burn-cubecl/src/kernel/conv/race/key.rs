@@ -168,6 +168,7 @@ mod tests {
             &tensor([8, 3, 3, 8]),
             8,
             1,
+            false,
             &ConvOptions::new([1; 2], [1; 2], [1; 2], 1),
         )
     }

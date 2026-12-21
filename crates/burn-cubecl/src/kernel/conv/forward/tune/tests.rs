@@ -1,7 +1,6 @@
 use super::candidate::Kernel;
 use crate::kernel::conv::{ConvKernel, GemmKind, KernelCandidate, dense_key};
 use crate::tune::{CandidatePriority, TuneCandidate};
-use burn_backend::DType;
 use cubecl::features::Tma;
 use cubek::convolution::{AcceleratedTileKind, DepthwiseStrategy, UnitStrategy, UnitTiling};
 use cubek::std::devices;
