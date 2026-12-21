@@ -45,7 +45,7 @@ pub(crate) use checks_tests_mod;
 checks_tests_mod!(pub(crate) flagged);
 
 pub use base::*;
-pub(crate) use checked::{CheckedOutput, HasDestination};
+pub(crate) use checked::{CheckedOutput, HasDestination, Written};
 #[cfg(feature = "autotune-checks")]
 pub(crate) use checks::check_equivalent;
 pub use group::*;

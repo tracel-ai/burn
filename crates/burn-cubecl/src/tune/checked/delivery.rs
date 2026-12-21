@@ -31,13 +31,13 @@ fn delivery_copies_every_byte_of_a_tiled_buffer() {
     let values = ramp(3 * 5 * 8 * 4 * 2 * 2 * 2, 1.0);
     let product = CheckedOutput {
         client: client.clone(),
-        handle: tiled(&client, &values),
+        handles: vec![tiled(&client, &values)],
     };
     let destination = unwritten_like(&client, &tiled(&client, &values));
     let destination = TensorHandle::from_metadata(
         destination.handle,
-        *product.handle.metadata.clone(),
-        product.handle.dtype,
+        *product.handles[0].metadata.clone(),
+        product.handles[0].dtype,
     );
 
     product.deliver(&destination);

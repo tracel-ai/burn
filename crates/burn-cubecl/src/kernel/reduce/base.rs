@@ -481,7 +481,7 @@ pub fn reduce_dim(
         config,
         elements,
     )?;
-    launch_reduce(strategy, &device, tensors, scratch).map(|_| output)
+    launch_reduce(strategy, &device, tensors, scratch, &[&output]).map(|_| output)
 }
 
 /// Reduce the given `axis` of `input`, returning the values **and** their indices from a
@@ -575,7 +575,8 @@ pub fn reduce_dim_with_indices(
         elements,
         dtype_to_elem_type(indices_dtype),
     )?;
-    launch_reduce(strategy, &device, tensors, scratch).map(|_| (values, indices))
+    launch_reduce(strategy, &device, tensors, scratch, &[&values, &indices])
+        .map(|_| (values, indices))
 }
 
 /// The reduction a [`ReduceWorkspace`] is sized for. Only a kernel that splits a row across cubes
@@ -668,6 +669,7 @@ fn launch_reduce(
     #[cfg_attr(not(feature = "autotune"), allow(unused_variables))] device: &CubeDevice,
     tensors: ReduceTensors,
     scratch: ReduceScratch,
+    #[cfg_attr(not(feature = "autotune"), allow(unused_variables))] outputs: &[&CubeTensor],
 ) -> Result<(), ReduceError> {
     let with_scratch =
         |tensors: ReduceTensors| tensors.with_workspace(scratch.allocate(tensors.client()));
@@ -684,7 +686,18 @@ fn launch_reduce(
         }
         #[cfg(feature = "autotune")]
         KernelReduceStrategy::Autotune => {
-            launch_tuned(ReduceTuneInputs { tensors, scratch }, device);
+            let outputs = outputs
+                .iter()
+                .map(|output| TensorHandle::from((*output).clone()))
+                .collect();
+            launch_tuned(
+                ReduceTuneInputs {
+                    tensors,
+                    scratch,
+                    outputs,
+                },
+                device,
+            );
             Ok(())
         }
     }

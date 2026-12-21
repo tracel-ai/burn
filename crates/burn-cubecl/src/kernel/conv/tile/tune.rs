@@ -2,12 +2,13 @@
 //! Once tuning starts, the tuner keeps its own fallback if no staged candidate wins.
 
 use crate::tune::{
-    Arithmetic, Autotune, CandidateIdentity, CandidatePriority, Ceiling, GroupPriority, Identity,
-    MatrixLists, Predictor, Roofline, TuneCandidate,
+    Arithmetic, Autotune, CandidateIdentity, CandidatePriority, Ceiling, CheckedOutput,
+    GroupPriority, Identity, MatrixLists, Predictor, Roofline, TuneCandidate, Written,
 };
 use cubecl::client::Client;
 use cubecl::features::Features;
 use cubecl::ir::{ElemType, FloatKind};
+use cubecl::std::tensor::TensorHandle;
 use cubecl::throughput::{CmmaDims, MemoryAccess, ThroughputKey};
 use cubecl::tile::launch::Decline;
 use cubecl::tune::{LocalTuner, TunableSet, local_tuner};
@@ -28,11 +29,16 @@ const FLOOR_NAME: &str = "conv-tile-floor";
 /// What a candidate of the autotune is identified by: its settings, or the floor by name.
 type TileConvIdentity = CandidateIdentity<CubeStagedConvSettings>;
 
+/// A convolution and the buffer it writes.
+type TileConvInputs = Written<ConvTensors>;
+
 /// The autotune as it is built, before it closes into its candidates.
-type TileConvAutotune = Autotune<CubeStagedConvTuneKey, ConvTensors, (), TileConvIdentity>;
+type TileConvAutotune =
+    Autotune<CubeStagedConvTuneKey, TileConvInputs, CheckedOutput, TileConvIdentity>;
 
 /// The autotune's candidates.
-type TileConvTunables = TunableSet<CubeStagedConvTuneKey, ConvTensors, (), TileConvIdentity>;
+type TileConvTunables =
+    TunableSet<CubeStagedConvTuneKey, TileConvInputs, CheckedOutput, TileConvIdentity>;
 
 static TUNER: LocalTuner<CubeStagedConvTuneKey, ServiceId> = local_tuner!("tile-conv");
 
@@ -101,7 +107,7 @@ fn all_decline_key(list: &[CubeStagedConvCandidate], key: &CubeStagedConvTuneKey
 ///
 /// Returns a [`Decline`] if no staged setting serves the input, the cached staged winner
 /// rejects it, or the cached winner is the tuner's fallback.
-pub fn conv_tile_autotune(tensors: ConvTensors) -> Result<(), Decline> {
+pub fn conv_tile_autotune(tensors: ConvTensors, out: TensorHandle) -> Result<(), Decline> {
     if tensors.is_empty() {
         return Ok(());
     }
@@ -118,7 +124,7 @@ pub fn conv_tile_autotune(tensors: ConvTensors) -> Result<(), Decline> {
     let key = CubeStagedConvTuneKey::of(&tensors, &dev.hw);
     match TUNER.winner_identity(&id, &tunables, &key) {
         Some(CandidateIdentity::Routine(settings)) => {
-            launch_winner(&id, &client, &dev.list, &settings, tunables, tensors)
+            launch_winner(&id, &client, &dev.list, &settings, tunables, tensors, out)
         }
         Some(CandidateIdentity::Named(_)) => Err(Decline::Unserved {
             why: "the cached convolution winner is the tile floor",
@@ -136,7 +142,7 @@ pub fn conv_tile_autotune(tensors: ConvTensors) -> Result<(), Decline> {
                 }
                 return Err(decline);
             }
-            TUNER.execute(&id, &client, tunables, tensors);
+            TUNER.execute(&id, &client, tunables, Written::new(tensors, out));
             Ok(())
         }
     }
@@ -154,6 +160,7 @@ fn launch_winner(
         TileConvTunables,
     >,
     tensors: ConvTensors,
+    #[cfg_attr(not(feature = "autotune-checks"), allow(unused_variables))] out: TensorHandle,
 ) -> Result<(), Decline> {
     let candidate = list
         .iter()
@@ -162,7 +169,7 @@ fn launch_winner(
     #[cfg(feature = "autotune-checks")]
     {
         candidate.serves(&tensors)?;
-        TUNER.execute(id, client, tunables, tensors);
+        TUNER.execute(id, client, tunables, Written::new(tensors, out));
         Ok(())
     }
     #[cfg(not(feature = "autotune-checks"))]
@@ -268,8 +275,8 @@ fn ceiling(key: &CubeStagedConvTuneKey, hw: &Hardware) -> Ceiling {
 fn candidates(list: Arc<[CubeStagedConvCandidate]>, predictor: Predictor) -> TileConvTunables {
     let hw = predictor.hardware().clone();
     let keyed = hw.clone();
-    let mut autotune = TileConvAutotune::new(move |tensors: &ConvTensors| {
-        CubeStagedConvTuneKey::of(tensors, &keyed)
+    let mut autotune = TileConvAutotune::new(move |inputs: &TileConvInputs| {
+        CubeStagedConvTuneKey::of(&inputs.operands, &keyed)
     });
     let tile = autotune.group(TILE_GROUP, GroupPriority::DEFAULT);
     let floor = (list.clone(), hw.clone());
@@ -282,29 +289,37 @@ fn candidates(list: Arc<[CubeStagedConvCandidate]>, predictor: Predictor) -> Til
         .collect();
     autotune
         .bounded(
-            move |key: &CubeStagedConvTuneKey, tensors: &ConvTensors| Roofline {
-                client: tensors.client().clone(),
+            move |key: &CubeStagedConvTuneKey, inputs: &TileConvInputs| Roofline {
+                client: inputs.operands.client().clone(),
                 ceiling: ceiling(key, &hw),
-                work: tensors.demand(),
+                work: inputs.operands.demand(),
             },
         )
-        .identified(&tile, raced, CandidateIdentity::new, |raced, tensors| {
-            raced.candidate.launch(tensors).map_err(|refusal| {
-                format!(
-                    "{} does not serve this problem: {refusal:?}",
-                    raced.strategy()
-                )
+        .identified(&tile, raced, CandidateIdentity::new, |raced, inputs| {
+            let client = inputs.operands.client().clone();
+            inputs.run(&client, |tensors| {
+                raced.candidate.launch(tensors).map_err(|refusal| {
+                    format!(
+                        "{} does not serve this problem: {refusal:?}",
+                        raced.strategy()
+                    )
+                })
             })
         })
         .floor(<TileConvIdentity as Identity>::named(
             FLOOR_NAME,
-            move |tensors: ConvTensors| {
+            move |inputs: TileConvInputs| {
                 let (list, hw) = &floor;
-                launch_floor(list, hw, tensors).map_err(|refusal| format!("{refusal:?}"))
+                let client = inputs.operands.client().clone();
+                inputs.run(&client, |tensors| {
+                    launch_floor(list, hw, tensors).map_err(|refusal| format!("{refusal:?}"))
+                })
             },
         ))
         .finish()
 }
+
+crate::tune::checks_tests_mod!(race_checks);
 
 #[cfg(test)]
 mod tests {

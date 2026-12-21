@@ -3,10 +3,11 @@
 
 use super::super::ArrivalCounterReserver;
 use crate::tune::{
-    Arithmetic, Autotune, CandidatePriority, Ceiling, GroupPriority, Predictor, Roofline,
-    TuneCandidate,
+    Arithmetic, Autotune, CandidatePriority, Ceiling, CheckedOutput, GroupPriority, Predictor,
+    Roofline, TuneCandidate,
 };
 use alloc::{vec, vec::Vec};
+use cubecl::std::tensor::TensorHandle;
 use cubecl::throughput::MemoryAccess;
 use cubecl::tune::{LocalTuner, Tunable, TunableSet, local_tuner};
 use cubecl::{CubeTuneId, Device};
@@ -72,7 +73,8 @@ impl AttentionAutotune {
     /// `depth.min(key_count) <= u32::MAX`, `query_count <= u32::MAX`, and for
     /// [`QueryLayout::EndToEnd`] `total_count <= u32::MAX`.
     /// Every operand element type is supported by `device` for arithmetic and buffer usage.
-    /// The output and optional logsumexp buffers are disjoint from each other and from all inputs.
+    /// The output and optional logsumexp buffers are disjoint from each other and from all inputs,
+    /// and `outputs` are those buffers.
     /// Any attached workspace satisfies the [`AttentionWorkspace`] assumptions.
     ///
     /// # Guarantees
@@ -84,8 +86,14 @@ impl AttentionAutotune {
     ///
     /// Panics for packed KV caches (use CubeK's [`AttentionStrategy::Heuristic`] for them), zero
     /// problem extents, or operand element types unsupported by `device`.
-    pub fn execute(&self, device: &Device, tensors: AttentionTensors, depth: usize) {
-        launch_tuned_race(self.groups, device, tensors, depth);
+    pub fn execute(
+        &self,
+        device: &Device,
+        tensors: AttentionTensors,
+        outputs: Vec<TensorHandle>,
+        depth: usize,
+    ) {
+        launch_tuned_race(self.groups, device, tensors, outputs, depth);
     }
 }
 
@@ -96,6 +104,7 @@ fn launch_tuned_race(
     groups: AttentionAutotuneGroups,
     device: &Device,
     tensors: AttentionTensors,
+    outputs: Vec<TensorHandle>,
     depth_count: usize,
 ) {
     let race = AttentionRace::from_problem(tensors.problem());
@@ -105,6 +114,7 @@ fn launch_tuned_race(
     let routines = groups.of(race);
     let inputs = AttentionTuneInputs {
         tensors,
+        outputs,
         device: device.clone(),
         depth_count,
         keep_arrivals: true,
@@ -120,6 +130,8 @@ fn launch_tuned_race(
 #[derive(Clone)]
 struct AttentionTuneInputs {
     pub tensors: AttentionTensors,
+    /// The buffers the attention writes: its output, then its logsumexp where bound.
+    pub outputs: Vec<TensorHandle>,
     pub device: Device,
     pub depth_count: usize,
     pub keep_arrivals: bool,
@@ -180,7 +192,7 @@ fn attach_workspace(
     Ok(inputs.tensors.with_workspace(workspace))
 }
 
-type ForwardAutotune = Autotune<AttentionKey, AttentionTuneInputs, ()>;
+type ForwardAutotune = Autotune<AttentionKey, AttentionTuneInputs, CheckedOutput>;
 
 /// Input tag passed to [`Autotune::measured_on`]: names depth-clamped, spread-page,
 /// populated-query-ends measurement so persisted winners from earlier measurement layouts are
@@ -369,7 +381,7 @@ fn forward_autotune(candidates: Vec<AttentionCandidate>) -> ForwardAutotune {
 fn many_queries_tunables(
     predictor: &Predictor,
     priority: GroupPriority,
-) -> TunableSet<AttentionKey, AttentionTuneInputs, ()> {
+) -> TunableSet<AttentionKey, AttentionTuneInputs, CheckedOutput> {
     let launchers = AttentionCandidateLauncher::list(&many_queries_kernels(predictor), predictor);
     let mut autotune = forward_autotune(candidates_of(&launchers));
     let routines = autotune.group(MICROKERNEL_GROUP, priority);
@@ -385,7 +397,7 @@ fn many_queries_tunables(
 fn one_query_tunables(
     predictor: &Predictor,
     priority: GroupPriority,
-) -> TunableSet<AttentionKey, AttentionTuneInputs, ()> {
+) -> TunableSet<AttentionKey, AttentionTuneInputs, CheckedOutput> {
     let shuffle_launchers =
         AttentionCandidateLauncher::list(&one_query_shuffle_kernels(predictor), predictor);
     let fragment_launchers = one_query_fragment_launchers(predictor);
@@ -413,7 +425,7 @@ fn tunables(
     race: AttentionRace,
     predictor: &Predictor,
     priority: GroupPriority,
-) -> TunableSet<AttentionKey, AttentionTuneInputs, ()> {
+) -> TunableSet<AttentionKey, AttentionTuneInputs, CheckedOutput> {
     match race {
         AttentionRace::ManyQueries => many_queries_tunables(predictor, priority),
         AttentionRace::OneQuery => one_query_tunables(predictor, priority),
@@ -432,8 +444,14 @@ fn one_query_roofline(_key: &AttentionKey, inputs: &AttentionTuneInputs) -> Roof
 }
 
 /// Both autotunes' floor: the unit kernel's lead.
-fn unit_lead() -> Tunable<AttentionKey, AttentionTuneInputs, ()> {
-    Tunable::new("unit-attention-lead", |inputs: AttentionTuneInputs| {
+fn unit_lead() -> Tunable<AttentionKey, AttentionTuneInputs, CheckedOutput> {
+    Tunable::new("unit-attention-lead", run_unit_lead)
+}
+
+fn run_unit_lead(inputs: AttentionTuneInputs) -> Result<CheckedOutput, String> {
+    let client = inputs.tensors.client().clone();
+    let outputs = inputs.outputs.clone();
+    CheckedOutput::written_by(&client, &outputs, || {
         let attention = Attention::new(AttentionStrategy::Specific(AttentionKernel::Unit));
         let bytes = attention.workspace_bytes(&inputs.tensors);
         let tensors = attach_workspace(inputs, bytes)?;
@@ -468,15 +486,19 @@ impl AttentionCandidateLauncher {
             .collect()
     }
 
-    fn launch(&self, inputs: AttentionTuneInputs) -> Result<(), String> {
+    fn launch(&self, inputs: AttentionTuneInputs) -> Result<CheckedOutput, String> {
         let declined = |why| format!("{} does not serve this attention: {why:?}", self.strategy());
-        let bytes = self
-            .candidate
-            .workspace_bytes(&inputs.tensors)
-            .map_err(declined)?
-            .unwrap_or_default();
-        let tensors = attach_workspace(inputs, bytes)?;
-        self.candidate.launch(&tensors).map_err(declined)
+        let client = inputs.tensors.client().clone();
+        let outputs = inputs.outputs.clone();
+        CheckedOutput::written_by(&client, &outputs, || {
+            let bytes = self
+                .candidate
+                .workspace_bytes(&inputs.tensors)
+                .map_err(declined)?
+                .unwrap_or_default();
+            let tensors = attach_workspace(inputs, bytes)?;
+            self.candidate.launch(&tensors).map_err(declined)
+        })
     }
 
     fn warn_estimate_failed(&self, why: impl core::fmt::Debug) -> CandidatePriority {
@@ -526,6 +548,8 @@ impl TuneCandidate for AttentionCandidateLauncher {
         }
     }
 }
+
+crate::tune::checks_tests_mod!(race_checks);
 
 #[cfg(test)]
 mod tests {
@@ -882,6 +906,7 @@ mod tests {
         let inputs = AttentionTuneInputs {
             tensors: tensors.with_workspace(workspace),
             device,
+            outputs: Vec::new(),
             depth_count: 1,
             keep_arrivals: false,
         };
@@ -907,6 +932,7 @@ mod tests {
         let inputs = AttentionTuneInputs {
             tensors,
             device,
+            outputs: Vec::new(),
             depth_count: 1,
             keep_arrivals: false,
         };
@@ -933,6 +959,7 @@ mod tests {
         let inputs = AttentionTuneInputs {
             tensors: tensors.with_workspace(workspace),
             device,
+            outputs: Vec::new(),
             depth_count: 1,
             keep_arrivals: false,
         };
@@ -989,6 +1016,7 @@ mod tests {
         let inputs = AttentionTuneInputs {
             tensors,
             device,
+            outputs: Vec::new(),
             depth_count: 4,
             keep_arrivals: false,
         };
@@ -1024,6 +1052,7 @@ mod tests {
         let single_pool = AttentionTuneInputs {
             tensors: paged,
             device,
+            outputs: Vec::new(),
             depth_count: 4,
             keep_arrivals: false,
         };
@@ -1037,6 +1066,7 @@ mod tests {
         let dense_inputs = AttentionTuneInputs {
             tensors: dense,
             device,
+            outputs: Vec::new(),
             depth_count: 1,
             keep_arrivals: false,
         };
@@ -1058,6 +1088,7 @@ mod tests {
         let inputs = AttentionTuneInputs {
             tensors,
             device,
+            outputs: Vec::new(),
             depth_count: 4,
             keep_arrivals: false,
         };
@@ -1112,6 +1143,7 @@ mod tests {
             let call = AttentionTuneInputs {
                 tensors,
                 device: device.clone(),
+                outputs: Vec::new(),
                 depth_count: queries,
                 keep_arrivals: false,
             };

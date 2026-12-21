@@ -1,7 +1,8 @@
 //! Choosing a backward pass's strategy by measurement.
 
 use crate::tune::{
-    Arithmetic, Autotune, CandidatePriority, GroupPriority, Predictor, TuneCandidate,
+    Arithmetic, Autotune, CandidatePriority, CheckedOutput, GroupPriority, Predictor,
+    TuneCandidate, Written,
 };
 use cubecl::tune::{LocalTuner, Tunable, local_tuner};
 use cubecl::{CubeTuneId, Device};
@@ -14,7 +15,9 @@ use cubek::attention_backward::{AttentionBackwardGradients, AttentionBackwardTen
 use cubek::std::Hardware;
 use cubek::std::routine::EstimatedProblem;
 
-type AttentionBackwardAutotune = Autotune<AttentionBackwardKey, AttentionBackwardTensors, ()>;
+type BackwardInputs = Written<AttentionBackwardTensors>;
+
+type AttentionBackwardAutotune = Autotune<AttentionBackwardKey, BackwardInputs, CheckedOutput>;
 
 /// The gradients of the attention `tensors` state, through whichever strategy and setting
 /// measures fastest for this problem on `device`.
@@ -34,8 +37,8 @@ pub(crate) fn launch_backward_tuned(
     // code lives; a cached winner is an index into the candidate list.
     static TUNER: LocalTuner<AttentionBackwardKey, CubeTuneId> = local_tuner!("attention-backward");
     let tunables = TUNER.init(&id, move || {
-        let mut autotune = AttentionBackwardAutotune::new(|tensors: &AttentionBackwardTensors| {
-            AttentionBackwardKey::from(&tensors.problem())
+        let mut autotune = AttentionBackwardAutotune::new(|inputs: &BackwardInputs| {
+            AttentionBackwardKey::from(&inputs.operands.problem())
         });
         let strategies = autotune.group("microkernel", GroupPriority::DEFAULT);
         autotune = match predictor.hardware().plane_dim() {
@@ -66,27 +69,40 @@ pub(crate) fn launch_backward_tuned(
         };
         autotune.floor(unit_lead(predictor.hardware())).finish()
     });
-    TUNER.execute(&id, &client, tunables, tensors.clone());
-    tensors.into_gradients()
+    let gradients = tensors.clone().into_gradients();
+    let inputs = Written {
+        operands: tensors,
+        outputs: vec![
+            gradients.query.clone(),
+            gradients.key.clone(),
+            gradients.value.clone(),
+        ],
+    };
+    TUNER.execute(&id, &client, tunables, inputs);
+    gradients
 }
 
 /// The autotune's floor: the unit strategy's lead, which asks nothing of the hardware and serves
 /// any problem on any device.
-fn unit_lead(hw: &Hardware) -> Tunable<AttentionBackwardKey, AttentionBackwardTensors, ()> {
+fn unit_lead(hw: &Hardware) -> Tunable<AttentionBackwardKey, BackwardInputs, CheckedOutput> {
     let hw = hw.clone();
-    Tunable::new(
-        "unit-attention-backward-lead",
-        move |tensors: AttentionBackwardTensors| {
-            let strategy = UnitAttentionBackward;
-            let lead = strategy.lead(&hw);
-            strategy
-                .launch_on(&hw, tensors, &lead)
-                .map(|_| ())
-                .map_err(|why| {
-                    format!("the unit strategy's lead does not serve this problem: {why:?}")
-                })
-        },
-    )
+    Tunable::new("unit-attention-backward-lead", move |inputs| {
+        run_unit_lead(&hw, inputs)
+    })
+}
+
+fn run_unit_lead(hw: &Hardware, inputs: BackwardInputs) -> Result<CheckedOutput, String> {
+    let client = inputs.operands.client().clone();
+    inputs.run(&client, |tensors| launch_unit_lead(hw, tensors))
+}
+
+fn launch_unit_lead(hw: &Hardware, tensors: AttentionBackwardTensors) -> Result<(), String> {
+    let strategy = UnitAttentionBackward;
+    let lead = strategy.lead(hw);
+    strategy
+        .launch_on(hw, tensors, &lead)
+        .map(|_| ())
+        .map_err(|why| format!("the unit strategy's lead does not serve this problem: {why:?}"))
 }
 
 /// One strategy at one of its settings, as the backward pass's autotune races it, on the device it
@@ -112,10 +128,10 @@ impl<S: AttentionBackwardLaunch + Copy> AttentionBackwardTuneCandidate<S> {
             .collect()
     }
 
-    /// `tensors`' gradients written by the strategy at its setting
-    /// ([`AttentionBackwardCandidate::launch`]).
-    fn launch(&self, tensors: AttentionBackwardTensors) -> Result<(), String> {
-        self.candidate.launch(tensors)
+    /// The gradients the strategy writes at its setting ([`AttentionBackwardCandidate::launch`]).
+    fn launch(&self, inputs: BackwardInputs) -> Result<CheckedOutput, String> {
+        let client = inputs.operands.client().clone();
+        inputs.run(&client, |tensors| self.candidate.launch(tensors))
     }
 }
 
@@ -143,6 +159,8 @@ impl<S: AttentionBackwardLaunch> TuneCandidate for AttentionBackwardTuneCandidat
             .priority_of_launches(&estimates, problem.demand(), arithmetic)
     }
 }
+
+crate::tune::checks_tests_mod!(race_checks);
 
 #[cfg(test)]
 mod tests {

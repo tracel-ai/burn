@@ -3,11 +3,12 @@
 
 use crate::kernel::reduce::ReduceScratch;
 use crate::tune::{
-    Arithmetic, Autotune, CandidateIdentity, CandidatePriority, Ceiling, GroupPriority, Identity,
-    Predictor, Roofline, TuneCandidate,
+    Arithmetic, Autotune, CandidateIdentity, CandidatePriority, Ceiling, CheckedOutput,
+    GroupPriority, Identity, Predictor, Roofline, TuneCandidate,
 };
 use cubecl::client::Client;
 use cubecl::ir::{ElemType, FloatKind};
+use cubecl::std::tensor::TensorHandle;
 use cubecl::throughput::MemoryAccess;
 use cubecl::tune::{LocalTuner, TunableSet, local_tuner};
 use cubecl::{CubeTuneId, Device};
@@ -21,10 +22,10 @@ use std::sync::Arc;
 type ReduceIdentity = CandidateIdentity<ReduceCandidate>;
 
 /// The autotune as it is built, before it closes into its candidates.
-type ReduceAutotune = Autotune<ReduceKey, ReduceTuneInputs, (), ReduceIdentity>;
+type ReduceAutotune = Autotune<ReduceKey, ReduceTuneInputs, CheckedOutput, ReduceIdentity>;
 
 /// The autotune's candidates, as the tuner holds them.
-type ReduceTunables = Arc<TunableSet<ReduceKey, ReduceTuneInputs, (), ReduceIdentity>>;
+type ReduceTunables = Arc<TunableSet<ReduceKey, ReduceTuneInputs, CheckedOutput, ReduceIdentity>>;
 
 static TUNER: LocalTuner<ReduceKey, CubeTuneId> = local_tuner!("reduce");
 
@@ -35,6 +36,8 @@ pub(crate) struct ReduceTuneInputs {
     pub tensors: ReduceTensors,
     /// The workspace allocated for a routine that takes one.
     pub scratch: ReduceScratch,
+    /// The buffers the reduction writes: its values, and its indices where it gives them.
+    pub outputs: Vec<TensorHandle>,
 }
 
 impl ReduceTuneInputs {
@@ -45,15 +48,17 @@ impl ReduceTuneInputs {
         }
     }
 
-    fn launch(&self, candidate: &ReduceCandidate) -> Result<(), String> {
-        let result = match candidate.takes_workspace() {
-            true => {
-                let workspace = self.scratch.allocate(self.tensors.client());
-                candidate.launch(&self.tensors.with_workspace(workspace))
-            }
-            false => candidate.launch(&self.tensors),
-        };
-        result.map_err(|decline| decline.to_string())
+    fn launch(&self, candidate: &ReduceCandidate) -> Result<CheckedOutput, String> {
+        CheckedOutput::written_by(self.tensors.client(), &self.outputs, || {
+            let result = match candidate.takes_workspace() {
+                true => {
+                    let workspace = self.scratch.allocate(self.tensors.client());
+                    candidate.launch(&self.tensors.with_workspace(workspace))
+                }
+                false => candidate.launch(&self.tensors),
+            };
+            result.map_err(|decline| decline.to_string())
+        })
     }
 }
 
@@ -134,7 +139,9 @@ impl TuneCandidate for ReduceTuneCandidate {
 
 /// Every routine's candidates on `hw`, identified by their routine and setting, over the unit
 /// routine as the floor, which serves every problem on every device.
-fn candidates(predictor: Predictor) -> TunableSet<ReduceKey, ReduceTuneInputs, (), ReduceIdentity> {
+fn candidates(
+    predictor: Predictor,
+) -> TunableSet<ReduceKey, ReduceTuneInputs, CheckedOutput, ReduceIdentity> {
     // Named, so a winner timed without the zeroing it needs is not read back from a warm cache.
     let mut autotune = ReduceAutotune::measured_on(
         ReduceTuneInputs::key,
@@ -160,14 +167,21 @@ fn candidates(predictor: Predictor) -> TunableSet<ReduceKey, ReduceTuneInputs, (
         })
         .floor(ReduceIdentity::named(
             "unit-direct-reduce floor",
-            |inputs: ReduceTuneInputs| {
-                Reduce::new(ReduceStrategy::Specific(ReduceKernel::Unit))
-                    .launch(inputs.tensors)
-                    .map_err(|error| error.to_string())
-            },
+            unit_floor,
         ))
         .finish()
 }
+
+fn unit_floor(inputs: ReduceTuneInputs) -> Result<CheckedOutput, String> {
+    let client = inputs.tensors.client().clone();
+    CheckedOutput::written_by(&client, &inputs.outputs, || {
+        Reduce::new(ReduceStrategy::Specific(ReduceKernel::Unit))
+            .launch(inputs.tensors)
+            .map_err(|error| error.to_string())
+    })
+}
+
+crate::tune::checks_tests_mod!(race_checks);
 
 #[cfg(test)]
 mod tests {
@@ -302,6 +316,7 @@ mod tests {
             let handle = client.empty(size_of::<u32>());
             let output = TensorHandle::new_contiguous([1, 1], handle.clone(), elements.out);
             let inputs = ReduceTuneInputs {
+                outputs: vec![output.clone()],
                 tensors: ReduceTensors::new(
                     &client,
                     input.clone().binding(),

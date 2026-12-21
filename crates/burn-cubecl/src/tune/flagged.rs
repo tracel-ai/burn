@@ -1,6 +1,7 @@
 //! What the device tests of the autotune checks share: a candidate that writes nothing, or writes
 //! values another candidate does not, must be flagged against a correct one.
 
+use super::checked::unwritten_bytes;
 use cubecl::{
     client::Client,
     ir::{ElemType, FloatKind},
@@ -30,16 +31,22 @@ pub(crate) fn f32_tensor(client: &Client, shape: &[usize], values: &[f32]) -> Te
 /// a destination that nothing wrote cannot hold the result by chance.
 pub(crate) fn unwritten_like(client: &Client, template: &TensorHandle) -> TensorHandle {
     let count: usize = template.shape().iter().product();
-    let bytes = match template.dtype {
-        ElemType::Float(_) => bytemuck::cast_slice(&vec![f32::NAN; count]).to_vec(),
-        dtype => vec![u8::MAX; count * dtype.size()],
-    };
+    let bytes = unwritten_bytes(template.dtype, count);
     TensorHandle::new(
         client.create_from_slice(&bytes),
         template.shape().clone(),
         template.strides().clone(),
         template.dtype,
     )
+}
+
+/// Overwrites the `f32` buffer `target` with `value`, as a candidate that writes wrong values
+/// would.
+pub(crate) fn overwrite(client: &Client, target: &TensorHandle, value: f32) {
+    let count = target.handle.size_in_used() as usize / target.dtype.size();
+    let source = f32_tensor(client, &[count], &vec![value; count]);
+    let flat = TensorHandle::new(target.handle.clone(), [count], [1], target.dtype);
+    cubecl::std::tensor::copy_into(client, source.binding(), flat.binding(), target.dtype);
 }
 
 fn contiguous_strides(shape: &[usize]) -> Vec<usize> {
@@ -51,16 +58,24 @@ fn contiguous_strides(shape: &[usize]) -> Vec<usize> {
 }
 
 /// The two tests every autotune owes: its race of a correct candidate then `$writes_nothing`, and
-/// then `$writes_wrong_values`, panics. `$race(tuner, candidate)` runs such a race on `$key`.
+/// then `$writes_wrong_values`, panics. `$race(tuner, candidate)` runs such a race on `$key`, its
+/// tuner identified by `$id`, which is `CubeTuneId` where none is named.
 ///
 /// With a tune decisions sink enabled, cubecl collects a mismatch instead of panicking, so these
 /// then fail on "did not panic": a loud failure, never a false pass.
 macro_rules! flagged_tests {
     ($key:ty, $race:path, $writes_nothing:path, $writes_wrong_values:path) => {
-        static SILENT: cubecl::tune::LocalTuner<$key, cubecl::CubeTuneId> =
-            cubecl::tune::local_tuner!("silent");
-        static WRONG: cubecl::tune::LocalTuner<$key, cubecl::CubeTuneId> =
-            cubecl::tune::local_tuner!("wrong");
+        $crate::tune::flagged::flagged_tests!(
+            $key,
+            cubecl::CubeTuneId,
+            $race,
+            $writes_nothing,
+            $writes_wrong_values
+        );
+    };
+    ($key:ty, $id:ty, $race:path, $writes_nothing:path, $writes_wrong_values:path) => {
+        static SILENT: cubecl::tune::LocalTuner<$key, $id> = cubecl::tune::local_tuner!("silent");
+        static WRONG: cubecl::tune::LocalTuner<$key, $id> = cubecl::tune::local_tuner!("wrong");
 
         #[test]
         #[should_panic(expected = "should match the reference output")]

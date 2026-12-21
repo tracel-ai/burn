@@ -167,7 +167,7 @@ pub(crate) fn wgrad_tile<const N: usize>(
         &windows,
         dtypes,
     )?;
-    conv_tile_autotune(tensors)?;
+    conv_tile_autotune(tensors, weight_grad.clone().into())?;
     Ok(weight_grad)
 }
 
