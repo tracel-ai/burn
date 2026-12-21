@@ -10,17 +10,7 @@ mod base;
 mod candidate;
 mod floor;
 mod key;
-#[cfg(all(
-    test,
-    feature = "autotune-checks",
-    any(
-        feature = "wgpu",
-        feature = "metal",
-        feature = "cpu",
-        feature = "cuda",
-        feature = "hip"
-    )
-))]
+#[cfg(test)]
 mod race_checks;
 #[cfg(test)]
 mod tests;

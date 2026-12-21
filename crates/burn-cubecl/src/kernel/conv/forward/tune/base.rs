@@ -1,17 +1,11 @@
 use super::{candidate, floor, key::create_key};
-#[cfg(feature = "autotune-checks")]
-use crate::ops::numeric::fill_device_dtype;
 use crate::{
     CubeTuneId,
     kernel::conv::ConvForwardKey,
     tensor::CubeTensor,
     tune::{Autotune, CandidateIdentity, Predictor},
 };
-#[cfg(feature = "autotune-checks")]
-use burn_backend::cubecl::dtype_to_storage_type;
 use burn_backend::ops::ConvOptions;
-#[cfg(feature = "autotune-checks")]
-use cubecl::prelude::InputScalar;
 use cubecl::{
     client::Client,
     tune::{AutotuneOutput, LocalTuner, TunableSet, local_tuner},
@@ -46,7 +40,7 @@ impl<const N: usize> ConvForwardCall<N> {
         let client = self.input.client.clone();
         let out = self.out.clone();
         #[cfg(feature = "autotune-checks")]
-        poison(&out);
+        fill_nan(&out);
         launch(self)?;
         Ok(ConvProduct {
             client,
@@ -55,10 +49,14 @@ impl<const N: usize> ConvForwardCall<N> {
     }
 }
 
-/// Fills `out` with NaN so that a candidate that writes nothing is not handed the values of the
-/// candidate before it, which the checks would read as agreement.
+/// Fills `out` with NaN so a candidate that writes nothing cannot pass the checks with the
+/// previous candidate's values.
 #[cfg(feature = "autotune-checks")]
-fn poison(out: &CubeTensor) {
+fn fill_nan(out: &CubeTensor) {
+    use crate::ops::numeric::fill_device_dtype;
+    use burn_backend::cubecl::dtype_to_storage_type;
+    use cubecl::prelude::InputScalar;
+
     let nan = InputScalar::new(f32::NAN, dtype_to_storage_type(out.dtype));
     fill_device_dtype(out.clone(), nan);
 }
