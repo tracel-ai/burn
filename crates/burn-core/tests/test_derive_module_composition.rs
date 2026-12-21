@@ -147,6 +147,23 @@ fn module_bounds_apply_to_fields_instead_of_all_type_arguments() {
 }
 
 #[test]
+fn module_bounds_follow_projections_through_self() {
+    #[derive(Module, Debug)]
+    struct Projected<T> {
+        inner: <Self as HasLayer>::Layer,
+    }
+
+    impl<T> HasLayer for Projected<T> {
+        type Layer = T;
+    }
+
+    let module = Projected::<Scale> {
+        inner: scale(&Device::flex()),
+    };
+    assert_eq!(module.num_params(), 2);
+}
+
+#[test]
 fn recursive_children_are_visited_and_mapped() {
     let device = Device::flex();
     let leaf = || Tree {

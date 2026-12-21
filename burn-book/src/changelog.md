@@ -1387,10 +1387,10 @@ The new multiplication order can change rounding and overflow in low precision.
 #### Module derivation
 
 `#[derive(Module)]` now supports generic fields, associated types, and recursive modules. Trait
-bounds are inferred from the actual field types, and generics can be shared between module fields
-and skipped configuration or caches. This makes reusable module definitions easier to write.
-Modules can also be recursive through each other, such as an enum of layers holding a struct that
-holds a `Vec` of those layers. ([#6059](https://github.com/tracel-ai/burn/pull/6059),
+bounds are inferred from field types, including projections through `Self` and raw identifiers such
+as `r#T`. Generics can be shared between module fields and skipped configuration or caches.
+Mutual recursion is supported through concrete fields, such as a `Step` enum holding a `Sequence`
+struct that contains a `Vec<Step>`. ([#6059](https://github.com/tracel-ai/burn/pull/6059),
 [#6972](https://github.com/tracel-ai/burn/pull/6972))
 
 Enum variants can also hold named fields, such as `Wide { first: Linear, second: Linear }`. Their
