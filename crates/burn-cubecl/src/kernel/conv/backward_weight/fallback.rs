@@ -119,8 +119,10 @@ fn direct_per_group<const N: usize>(
 }
 
 /// The weight gradient of a depthwise convolution as one grouped direct convolution, written
-/// into `weight_grad`: the batch is folded into the channels so a channel is one group. It sums
-/// in its element type, so it declines a half float gradient.
+/// into `weight_grad`: the batch is folded into the channels so a channel is one group.
+///
+/// Declines a half float gradient: cubek's direct kernel sums in the input dtype. Remove the
+/// decline with the cubek pin that accumulates in f32.
 pub(crate) fn wgrad_depthwise_folded<const N: usize>(
     input: CubeTensor,
     out_grad: CubeTensor,
