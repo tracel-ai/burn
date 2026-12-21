@@ -215,11 +215,11 @@ burn-wgpu = { path = "crates/burn-wgpu", version = "0.23.0-pre.4", default-featu
 pytorch-reader = { path = "crates/pytorch-reader", version = "0.23.0-pre.4" }
 
 ### For the main burn branch. ###
-cubecl = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "7a2b1c1e044c5b3529902ad5c4f4820e33419627" }
-cubecl-common = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "7a2b1c1e044c5b3529902ad5c4f4820e33419627" }
-cubecl-environment = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "7a2b1c1e044c5b3529902ad5c4f4820e33419627" }
-cubecl-zspace = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "7a2b1c1e044c5b3529902ad5c4f4820e33419627" }
-cubek = { git = "https://github.com/tracel-ai/cubek", default-features = false, rev = "1c1e4e4ee4859e3760d2819eed4bed0614edce3a" }
+# cubecl = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "7a2b1c1e044c5b3529902ad5c4f4820e33419627" }
+# cubecl-common = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "7a2b1c1e044c5b3529902ad5c4f4820e33419627" }
+# cubecl-environment = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "7a2b1c1e044c5b3529902ad5c4f4820e33419627" }
+# cubecl-zspace = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "7a2b1c1e044c5b3529902ad5c4f4820e33419627" }
+# cubek = { git = "https://github.com/tracel-ai/cubek", default-features = false, rev = "1c1e4e4ee4859e3760d2819eed4bed0614edce3a" }
 ### For local development. ###
 # cubecl = { path = "../cubecl/crates/cubecl", default-features = false }
 # cubecl-common = { path = "../cubecl/crates/cubecl-common", default-features = false }
@@ -227,11 +227,11 @@ cubek = { git = "https://github.com/tracel-ai/cubek", default-features = false, 
 # cubecl-zspace = { path = "../cubecl/crates/cubecl-zspace", default-features = false }
 # cubek = { path = "../cubek/crates/cubek", default-features = false }
 ### For the release. ###
-# cubecl = { version = "=0.12.0-pre.4", default-features = false }
-# cubecl-common = { version = "=0.12.0-pre.4", default-features = false }
-# cubecl-environment = { version = "=0.12.0-pre.4", default-features = false }
-# cubecl-zspace = { version = "=0.12.0-pre.4", default-features = false }
-# cubek = { version = "=0.4.0-pre.4", default-features = false }
+cubecl = { version = "=0.12.0-pre.4", default-features = false }
+cubecl-common = { version = "=0.12.0-pre.4", default-features = false }
+cubecl-environment = { version = "=0.12.0-pre.4", default-features = false }
+cubecl-zspace = { version = "=0.12.0-pre.4", default-features = false }
+cubek = { version = "=0.4.0-pre.4", default-features = false }
 
 [profile.dev]
 debug = 1 # Speed up compilation time and not necessary.
