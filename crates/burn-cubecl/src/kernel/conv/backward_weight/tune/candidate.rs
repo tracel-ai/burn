@@ -110,9 +110,7 @@ impl ConvKernel for Kernel {
                     && key.dtype == DType::F32
                     && key.groups == key.in_channels
             }
-            Kernel::DepthwiseFolded => {
-                key.dtype == DType::F32 && key.groups > 1 && key.groups == key.in_channels
-            }
+            Kernel::DepthwiseFolded => key.groups > 1 && key.groups == key.in_channels,
             Kernel::Im2col => key.is_ungrouped() && !pointwise,
             Kernel::Im2col1x1 | Kernel::Im2col1x1Split => key.is_ungrouped() && pointwise,
             Kernel::Split(_) => {

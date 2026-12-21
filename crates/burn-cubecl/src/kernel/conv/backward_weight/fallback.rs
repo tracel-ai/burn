@@ -20,8 +20,20 @@ pub(crate) fn wgrad_direct<const N: usize>(
     weight_grad: CubeTensor,
     options: ConvOptions<N>,
 ) -> Result<(), ConvSetupError> {
+    in_f32(input, out_grad, weight_grad, options, direct_f32::<N>)
+}
+
+/// Runs `launch` on f32 operands and an f32 gradient, then casts the gradient into `weight_grad`
+/// when that is not f32.
+fn in_f32<const N: usize>(
+    input: CubeTensor,
+    out_grad: CubeTensor,
+    weight_grad: CubeTensor,
+    options: ConvOptions<N>,
+    launch: fn(CubeTensor, CubeTensor, CubeTensor, ConvOptions<N>) -> Result<(), ConvSetupError>,
+) -> Result<(), ConvSetupError> {
     if weight_grad.dtype == DType::F32 {
-        return direct_f32(input, out_grad, weight_grad, options);
+        return launch(input, out_grad, weight_grad, options);
     }
     let dtype = weight_grad.dtype;
     let wide = empty_device_contiguous_dtype(
@@ -30,7 +42,7 @@ pub(crate) fn wgrad_direct<const N: usize>(
         weight_grad.meta.shape().clone(),
         DType::F32,
     );
-    direct_f32(
+    launch(
         cast(input, DType::F32),
         cast(out_grad, DType::F32),
         wide.clone(),
@@ -54,7 +66,7 @@ fn direct_f32<const N: usize>(
 ) -> Result<(), ConvSetupError> {
     let dim_c = input.meta.num_dims() - 1;
     if options.groups > 1 && options.groups == input.meta.shape()[dim_c] {
-        return wgrad_depthwise_folded(input, out_grad, weight_grad, options);
+        return folded_f32(input, out_grad, weight_grad, options);
     }
     let input = into_contiguous_aligned(swap_dims(input, 0, dim_c));
     let out_grad = into_contiguous_aligned(swap_dims(out_grad, 0, dim_c));
@@ -119,17 +131,22 @@ fn direct_per_group<const N: usize>(
 }
 
 /// The weight gradient of a depthwise convolution as one grouped direct convolution, written
-/// into `weight_grad`: the batch is folded into the channels so a channel is one group. It sums
-/// in its element type, so it declines a half float gradient.
+/// into `weight_grad`: the batch is folded into the channels so a channel is one group.
 pub(crate) fn wgrad_depthwise_folded<const N: usize>(
     input: CubeTensor,
     out_grad: CubeTensor,
     weight_grad: CubeTensor,
     options: ConvOptions<N>,
 ) -> Result<(), ConvSetupError> {
-    if input.dtype != DType::F32 {
-        return Err(ConvSetupError::Unknown);
-    }
+    in_f32(input, out_grad, weight_grad, options, folded_f32::<N>)
+}
+
+fn folded_f32<const N: usize>(
+    input: CubeTensor,
+    out_grad: CubeTensor,
+    weight_grad: CubeTensor,
+    options: ConvOptions<N>,
+) -> Result<(), ConvSetupError> {
     let rank = input.meta.num_dims();
     let dim_c = rank - 1;
     let batch_size = input.meta.shape()[0];
@@ -231,10 +248,16 @@ mod tests {
     }
 
     fn assert_matches_reference((cin, cout): (usize, usize), options: ConvOptions<2>) {
-        assert_matches_reference_in(DType::F32, (cin, cout), options);
+        assert_matches_reference_in(wgrad_direct::<2>, DType::F32, (cin, cout), options);
     }
 
     fn assert_matches_reference_in(
+        launch: fn(
+            CubeTensor,
+            CubeTensor,
+            CubeTensor,
+            ConvOptions<2>,
+        ) -> Result<(), ConvSetupError>,
         dtype: DType,
         (cin, cout): (usize, usize),
         options: ConvOptions<2>,
@@ -256,7 +279,7 @@ mod tests {
         let tensor = |data: Vec<f32>, shape: [usize; 4]| {
             from_data(TensorData::new(data, shape).convert_dtype(dtype), &device)
         };
-        wgrad_direct::<2>(
+        launch(
             tensor(input, [BATCH, SIZE, SIZE, cin]),
             tensor(grad, [BATCH, out_h, out_w, cout]),
             weight_grad.clone(),
@@ -317,6 +340,7 @@ mod tests {
     #[test]
     fn a_half_float_depthwise_gradient_keeps_its_sums() {
         assert_matches_reference_in(
+            wgrad_direct::<2>,
             DType::F16,
             (64, 64),
             ConvOptions::new([1, 1], [1, 1], [1, 1], 64),
@@ -326,6 +350,7 @@ mod tests {
     #[test]
     fn a_half_float_dense_gradient_keeps_its_sums() {
         assert_matches_reference_in(
+            wgrad_direct::<2>,
             DType::F16,
             (16, 16),
             ConvOptions::new([1, 1], [1, 1], [1, 1], 1),
@@ -376,5 +401,15 @@ mod tests {
     #[test]
     fn the_autotuned_entry_keeps_a_half_float_depthwise_gradient() {
         entry_matches_reference(crate::kernel::conv::ConvStrategy::Autotune);
+    }
+
+    #[test]
+    fn the_folded_launch_keeps_a_half_float_depthwise_gradient() {
+        assert_matches_reference_in(
+            wgrad_depthwise_folded::<2>,
+            DType::F16,
+            (64, 64),
+            ConvOptions::new([1, 1], [1, 1], [1, 1], 64),
+        );
     }
 }
