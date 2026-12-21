@@ -166,6 +166,29 @@ pub(super) struct MatmulProduct {
     pub handle: TensorHandle,
 }
 
+impl MatmulProduct {
+    /// The product of the candidate that just launched into `handle`, a buffer of `client`.
+    /// Every candidate writes the one shared destination and the checks compare after all have
+    /// run, so under the checks the product holds a copy read back from the device, which syncs.
+    ///
+    /// # Errors
+    ///
+    /// Under the checks, where the destination does not read back.
+    pub fn snapshot(client: Client, handle: TensorHandle) -> Result<Self, String> {
+        #[cfg(feature = "autotune-checks")]
+        let handle = {
+            let bytes = client
+                .read_one(handle.handle.clone())
+                .map_err(|why| why.to_string())?;
+            TensorHandle {
+                handle: client.create(bytes),
+                ..handle
+            }
+        };
+        Ok(Self { client, handle })
+    }
+}
+
 impl AutotuneOutput for MatmulProduct {
     #[cfg(feature = "autotune-checks")]
     fn check_equivalence(&self, other: Self) -> Result<(), String> {
@@ -190,9 +213,9 @@ pub fn launch_tuned(
     groups: MatmulAutotuneGroups,
 ) -> TensorHandle {
     let (tuner, tunables) = tunables(race, &call.client, &call.tune_id, groups);
-    tuner
-        .execute(&call.tune_id, &call.client, tunables, call.clone())
-        .handle
+    let destination = call.destination.clone();
+    tuner.execute(&call.tune_id, &call.client, tunables, call.clone());
+    destination
 }
 
 /// The routine, at its setting, `race` settled as the fastest for `key` on `client`'s `device`,
