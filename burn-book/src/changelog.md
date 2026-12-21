@@ -854,6 +854,13 @@ whose tensors are split over `devices` (crate `burn-shard`).
 
 ### Tensors
 
+#### Binary element-wise operations
+
+- Element-wise binary tensor operations now reject operands with mismatched dtypes at the
+  `burn-tensor` API boundary instead of silently misinterpreting bytes on CubeCL backends or
+  panicking inside Flex.
+  ([issue #6902](https://github.com/tracel-ai/burn/issues/6902))
+
 #### Boolean indexing
 
 - Support all indexing update operations for boolean `scatter` and `select_assign`, and add boolean

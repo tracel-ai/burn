@@ -894,7 +894,7 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     /// // [[1.0, 8.0, 81.0], [5.0, 81.0, 216.0]]
     /// ```
     pub fn powf(self, other: Self) -> Self {
-        check!(TensorCheck::binary_ops_ew("Powf", &self, &other));
+        check!(TensorCheck::binary_ops_ew_quantized("Powf", &self, &other));
         Tensor::new(powf_impl(self.primitive, other.primitive))
     }
 

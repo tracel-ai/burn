@@ -37,7 +37,7 @@ where
     /// ```
     #[allow(clippy::should_implement_trait)]
     pub fn add(self, other: Self) -> Self {
-        check!(TensorCheck::binary_ops_ew("Add", &self, &other));
+        check!(TensorCheck::binary_ops_ew_quantized("Add", &self, &other));
         Self::new(K::add(self.primitive, other.primitive))
     }
 
@@ -88,7 +88,7 @@ where
     /// ```
     #[allow(clippy::should_implement_trait)]
     pub fn sub(self, other: Self) -> Self {
-        check!(TensorCheck::binary_ops_ew("Sub", &self, &other));
+        check!(TensorCheck::binary_ops_ew_quantized("Sub", &self, &other));
         Self::new(K::sub(self.primitive, other.primitive))
     }
 
@@ -139,7 +139,7 @@ where
     /// ```
     #[allow(clippy::should_implement_trait)]
     pub fn div(self, other: Self) -> Self {
-        check!(TensorCheck::binary_ops_ew("Div", &self, &other));
+        check!(TensorCheck::binary_ops_ew_quantized("Div", &self, &other));
         Self::new(K::div(self.primitive, other.primitive))
     }
 
@@ -239,7 +239,7 @@ where
     /// ```
     #[allow(clippy::should_implement_trait)]
     pub fn mul(self, other: Self) -> Self {
-        check!(TensorCheck::binary_ops_ew("Mul", &self, &other));
+        check!(TensorCheck::binary_ops_ew_quantized("Mul", &self, &other));
         Self::new(K::mul(self.primitive, other.primitive))
     }
 
@@ -737,7 +737,7 @@ where
     /// // [[1, -8, 81], [5, 81, 216]]
     /// ```
     pub fn powi(self, other: Self) -> Self {
-        check!(TensorCheck::binary_ops_ew("Powi", &self, &other));
+        check!(TensorCheck::binary_ops_ew_quantized("Powi", &self, &other));
         Self::new(K::powi(self.primitive, other.primitive))
     }
 
