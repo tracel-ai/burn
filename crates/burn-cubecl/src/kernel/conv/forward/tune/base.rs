@@ -37,13 +37,33 @@ impl<const N: usize> ConvForwardCall<N> {
         self,
         launch: impl FnOnce(Self) -> Result<(), String>,
     ) -> Result<ConvProduct, String> {
-        let product = ConvProduct {
-            client: self.input.client.clone(),
-            out: self.out.clone(),
-        };
+        let client = self.input.client.clone();
+        let out = self.out.clone();
         launch(self)?;
-        Ok(product)
+        Ok(ConvProduct {
+            client,
+            out: settled(out),
+        })
     }
+}
+
+/// `out` as the candidate that just ran left it. Every candidate writes the one shared `out`, and
+/// the checks compare after all have run, so each product holds its own copy.
+#[cfg(feature = "autotune-checks")]
+fn settled(out: CubeTensor) -> CubeTensor {
+    let bytes = out
+        .client
+        .read_one(out.handle.clone())
+        .expect("the output reads back");
+    CubeTensor {
+        handle: out.client.create(bytes),
+        ..out
+    }
+}
+
+#[cfg(not(feature = "autotune-checks"))]
+fn settled(out: CubeTensor) -> CubeTensor {
+    out
 }
 
 /// What a candidate of the race hands back: the output it wrote, and the client it lives on,
