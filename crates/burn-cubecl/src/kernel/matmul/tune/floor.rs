@@ -43,10 +43,7 @@ pub(super) fn decoded(
         )
         .map_err(|why| why.to_string())?;
         candidate.launch(&tensors).map_err(|why| why.to_string())?;
-        Ok::<_, String>(MatmulProduct {
-            client: call.client,
-            handle: call.destination,
-        })
+        MatmulProduct::snapshot(call.client, call.destination)
     })
 }
 

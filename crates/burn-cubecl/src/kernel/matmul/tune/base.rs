@@ -157,13 +157,35 @@ pub(super) type MatmulTunables =
 pub(super) type CandidateList = Autotune<MatmulKey, MatmulTuneCall, MatmulProduct, RoutineIdentity>;
 
 /// What an autotune's candidate hands back: the product, and the client it lives on, which the
-/// autotune checks read two candidates' products through.
+/// autotune checks read two candidates' products through, and only they read its fields.
 #[derive(Clone)]
+#[cfg_attr(not(feature = "autotune-checks"), allow(dead_code))]
 pub(super) struct MatmulProduct {
-    /// Read only by the autotune checks.
-    #[cfg_attr(not(feature = "autotune-checks"), allow(dead_code))]
     pub client: Client,
     pub handle: TensorHandle,
+}
+
+impl MatmulProduct {
+    /// The product of the candidate that just launched into `handle`, a buffer of `client`.
+    /// Every candidate writes the one shared destination and the checks compare after all have
+    /// run, so under the checks the product holds a copy read back from the device, which syncs.
+    ///
+    /// # Errors
+    ///
+    /// Under the checks, where the destination does not read back.
+    pub fn snapshot(client: Client, handle: TensorHandle) -> Result<Self, String> {
+        #[cfg(feature = "autotune-checks")]
+        let handle = {
+            let bytes = client
+                .read_one(handle.handle.clone())
+                .map_err(|why| why.to_string())?;
+            TensorHandle {
+                handle: client.create(bytes),
+                ..handle
+            }
+        };
+        Ok(Self { client, handle })
+    }
 }
 
 impl AutotuneOutput for MatmulProduct {
@@ -190,9 +212,9 @@ pub fn launch_tuned(
     groups: MatmulAutotuneGroups,
 ) -> TensorHandle {
     let (tuner, tunables) = tunables(race, &call.client, &call.tune_id, groups);
-    tuner
-        .execute(&call.tune_id, &call.client, tunables, call.clone())
-        .handle
+    let destination = call.destination.clone();
+    tuner.execute(&call.tune_id, &call.client, tunables, call.clone());
+    destination
 }
 
 /// The routine, at its setting, `race` settled as the fastest for `key` on `client`'s `device`,

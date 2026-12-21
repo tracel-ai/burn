@@ -88,10 +88,7 @@ where
         self.candidate
             .launch(&tensors)
             .map_err(|why| why.to_string())?;
-        Ok(MatmulProduct {
-            client: call.client,
-            handle: call.destination,
-        })
+        MatmulProduct::snapshot(call.client, call.destination)
     }
 
     /// [`launch`](Self::launch) with a packed lhs decoded first
@@ -107,10 +104,7 @@ where
         self.candidate
             .launch_activation_decoded(&tensors, call.dequantizer.as_ref())
             .map_err(|why| why.to_string())?;
-        Ok(MatmulProduct {
-            client: call.client,
-            handle: call.destination,
-        })
+        MatmulProduct::snapshot(call.client, call.destination)
     }
 
     /// What a [`launch_activation_decoded`](Self::launch_activation_decoded) candidate is

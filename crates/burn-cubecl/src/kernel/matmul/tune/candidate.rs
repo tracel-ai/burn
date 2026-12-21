@@ -56,10 +56,7 @@ where
         self.candidate
             .launch(&tensors)
             .map_err(|why| why.to_string())?;
-        Ok(MatmulProduct {
-            client: call.client,
-            handle: call.destination,
-        })
+        MatmulProduct::snapshot(call.client, call.destination)
     }
 }
 
