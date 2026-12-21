@@ -3,7 +3,7 @@ use cubecl::prelude::*;
 use crate::tensor::CubeTensor;
 use burn_backend::ops::{GridSampleMode, GridSampleOptions, GridSamplePaddingMode};
 
-use super::bilinear::grid_sample_bilinear_launch;
+use super::sample::grid_sample_bilinear_launch;
 
 /// Grid sample operation supporting bilinear interpolation
 pub fn grid_sample(input: CubeTensor, grid: CubeTensor, options: GridSampleOptions) -> CubeTensor {

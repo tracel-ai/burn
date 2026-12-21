@@ -1,4 +1,4 @@
 mod base;
-mod bilinear;
+mod sample;
 
 pub use base::*;
