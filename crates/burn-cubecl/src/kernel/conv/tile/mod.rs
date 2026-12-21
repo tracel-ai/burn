@@ -8,4 +8,4 @@ pub(crate) use candidate::TileCandidate;
 use launch::{is_depthwise_channels, windows};
 
 pub(crate) use key::staged_key;
-pub(crate) use launch::{conv_tile, elems, features_support_elements, wgrad_tile};
+pub(crate) use launch::{conv_tile, dgrad_tile, elems, features_support_elements, wgrad_tile};
