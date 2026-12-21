@@ -45,8 +45,14 @@ Modules can also be mutually recursive through concrete fields. For example, a `
 `Sequence` struct containing a `Vec<Step>`.
 These children participate in traversal, checkpoints and state transitions like any other submodule.
 
-If both types pass a generic parameter around the cycle (`Step<M>` and `Sequence<M>`), the inferred
-bounds can still cause a trait solver overflow.
+The derive infers bounds from field types as written. The following patterns can cause a trait
+solver overflow (`E0275`).
+
+- In a generic module, an associated type hides the recursion. For example, if
+  `<Self as HasChildren>::Children` resolves to `Vec<Self>`, write `children: Vec<Self>` directly
+  so the derive can recognize the recursive field.
+- Mutually recursive types pass a generic parameter around the cycle, as in `Step<M>` holding a
+  `Sequence<M>` that contains a `Vec<Step<M>>`.
 
 Enums can also derive `Module`. A variant holds either a single unnamed field or named fields:
 
