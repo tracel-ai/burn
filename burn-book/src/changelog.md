@@ -897,6 +897,8 @@ whose tensors are split over `devices` (crate `burn-shard`).
 
 #### Grid sampling
 
+- Support nearest-neighbor sampling in `grid_sample_2d` on CubeCL backends.
+
 - Fix coordinate gradients at the first and last pixel centers for bilinear `grid_sample_2d` with
   border and reflection padding. Reflection also preserves coordinates just inside the border.
 
