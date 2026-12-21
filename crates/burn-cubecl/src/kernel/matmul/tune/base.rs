@@ -157,11 +157,10 @@ pub(super) type MatmulTunables =
 pub(super) type CandidateList = Autotune<MatmulKey, MatmulTuneCall, MatmulProduct, RoutineIdentity>;
 
 /// What an autotune's candidate hands back: the product, and the client it lives on, which the
-/// autotune checks read two candidates' products through.
+/// autotune checks read two candidates' products through, and only they read its fields.
 #[derive(Clone)]
+#[cfg_attr(not(feature = "autotune-checks"), allow(dead_code))]
 pub(super) struct MatmulProduct {
-    /// Read only by the autotune checks.
-    #[cfg_attr(not(feature = "autotune-checks"), allow(dead_code))]
     pub client: Client,
     pub handle: TensorHandle,
 }
