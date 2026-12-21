@@ -773,7 +773,7 @@ mod device_tests {
         let output = from_data(TensorData::new(vec![-1.0f32; 4], [1, 2, 2]), &device);
         sum_dim_into(input, output.clone(), 0, KernelReduceStrategy::default()).unwrap();
         assert_eq!(
-            into_data_sync(output).to_vec::<f32>().unwrap(),
+            into_data_sync(output).try_to_vec::<f32>().unwrap(),
             vec![12.0, 15.0, 18.0, 21.0]
         );
     }

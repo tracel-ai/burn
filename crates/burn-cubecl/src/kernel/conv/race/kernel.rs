@@ -44,10 +44,6 @@ impl<K: ConvKernel> KernelCandidate<K> {
         format!("{} does not serve this problem: {why}", self.name)
     }
 
-    pub(crate) fn name(&self) -> &'static str {
-        self.name
-    }
-
     pub(crate) fn kernel(&self) -> K {
         self.kernel
     }

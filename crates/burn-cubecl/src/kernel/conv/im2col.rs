@@ -1077,7 +1077,7 @@ mod tests {
         let view = dense_view(&tensor, &[6, 4]);
         assert_eq!(view.meta.shape().to_vec(), vec![6, 4]);
         assert_eq!(view.meta.strides().to_vec(), vec![4, 1]);
-        assert_eq!(into_data_sync(view).to_vec::<f32>().unwrap(), data);
+        assert_eq!(into_data_sync(view).try_to_vec::<f32>().unwrap(), data);
     }
 
     #[test]
@@ -1093,7 +1093,7 @@ mod tests {
         );
         matmul_pieces_into(lhs, rhs, &weight_grad, DType::F32).unwrap();
         assert_eq!(
-            into_data_sync(weight_grad).to_vec::<f32>().unwrap(),
+            into_data_sync(weight_grad).try_to_vec::<f32>().unwrap(),
             vec![4.0; 4]
         );
     }

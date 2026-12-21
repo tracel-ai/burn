@@ -371,7 +371,7 @@ mod tests {
             ConvStrategy::Direct,
         )
         .unwrap();
-        let values = into_data_sync(grad).to_vec::<f32>().unwrap();
+        let values = into_data_sync(grad).try_to_vec::<f32>().unwrap();
         assert_eq!(values.len(), 54);
         assert!(values.iter().all(|&value| value == 0.0));
     }

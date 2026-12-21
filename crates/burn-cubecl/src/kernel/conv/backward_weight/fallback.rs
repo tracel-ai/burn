@@ -80,6 +80,7 @@ fn direct_swapped<const N: usize>(
     conv_direct::<N>(input, out_grad, None, swapped, out)
 }
 
+#[allow(clippy::single_range_in_vec_init)]
 fn direct_per_group<const N: usize>(
     input: CubeTensor,
     out_grad: CubeTensor,
@@ -272,7 +273,7 @@ mod tests {
 
         let actual = into_data_sync(weight_grad)
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .unwrap();
         let peak = expected
             .iter()
@@ -360,7 +361,7 @@ mod tests {
         .unwrap();
         let actual = into_data_sync(permute(out, &[0, 2, 3, 1]))
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .unwrap();
         let peak = expected
             .iter()
@@ -402,7 +403,7 @@ mod tests {
         )
         .unwrap();
 
-        let actual = into_data_sync(weight_grad).to_vec::<f64>().unwrap();
+        let actual = into_data_sync(weight_grad).try_to_vec::<f64>().unwrap();
         assert!(actual.iter().all(|&tap| (tap - 9.0 * input).abs() < 1e-12));
     }
 }
