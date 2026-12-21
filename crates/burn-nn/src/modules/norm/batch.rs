@@ -357,7 +357,7 @@ mod tests_1d {
             .running_var
             .value_sync()
             .to_data()
-            .assert_approx_eq::<FT>(&TensorData::from(expected), Tolerance::rel_abs(0.01, 0.001));
+            .assert_approx_eq::<FT>(&TensorData::from(expected), Tolerance::absolute(1e-4));
     }
 
     /// PyTorch rejects a single value per channel in training. There is no unbiased estimate, so
