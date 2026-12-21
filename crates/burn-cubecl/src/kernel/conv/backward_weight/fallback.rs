@@ -119,13 +119,17 @@ fn direct_per_group<const N: usize>(
 }
 
 /// The weight gradient of a depthwise convolution as one grouped direct convolution, written
-/// into `weight_grad`: the batch is folded into the channels so a channel is one group.
+/// into `weight_grad`: the batch is folded into the channels so a channel is one group. It sums
+/// in its element type, so it declines a half float gradient.
 pub(crate) fn wgrad_depthwise_folded<const N: usize>(
     input: CubeTensor,
     out_grad: CubeTensor,
     weight_grad: CubeTensor,
     options: ConvOptions<N>,
 ) -> Result<(), ConvSetupError> {
+    if input.dtype != DType::F32 {
+        return Err(ConvSetupError::Unknown);
+    }
     let rank = input.meta.num_dims();
     let dim_c = rank - 1;
     let batch_size = input.meta.shape()[0];
@@ -166,7 +170,7 @@ mod tests {
     use burn_backend::{DType, TensorData};
 
     const BATCH: usize = 3;
-    const SIZE: usize = 7;
+    const SIZE: usize = 56;
     const KERNEL: usize = 3;
 
     fn values(len: usize, salt: usize) -> Vec<f32> {
@@ -227,6 +231,14 @@ mod tests {
     }
 
     fn assert_matches_reference((cin, cout): (usize, usize), options: ConvOptions<2>) {
+        assert_matches_reference_in(DType::F32, (cin, cout), options);
+    }
+
+    fn assert_matches_reference_in(
+        dtype: DType,
+        (cin, cout): (usize, usize),
+        options: ConvOptions<2>,
+    ) {
         let device = CubeDevice::default();
         let (out_h, out_w) = (output_size(&options, 0), output_size(&options, 1));
         let in_per_group = cin / options.groups;
@@ -239,19 +251,36 @@ mod tests {
             device.client(),
             device.clone(),
             weight_shape.into(),
-            DType::F32,
+            dtype,
         );
+        let tensor = |data: Vec<f32>, shape: [usize; 4]| {
+            from_data(TensorData::new(data, shape).convert_dtype(dtype), &device)
+        };
         wgrad_direct::<2>(
-            from_data(TensorData::new(input, [BATCH, SIZE, SIZE, cin]), &device),
-            from_data(TensorData::new(grad, [BATCH, out_h, out_w, cout]), &device),
+            tensor(input, [BATCH, SIZE, SIZE, cin]),
+            tensor(grad, [BATCH, out_h, out_w, cout]),
             weight_grad.clone(),
             options,
         )
         .unwrap();
 
-        let actual = into_data_sync(weight_grad).try_to_vec::<f32>().unwrap();
+        let actual = into_data_sync(weight_grad)
+            .convert::<f32>()
+            .to_vec::<f32>()
+            .unwrap();
+        let peak = expected
+            .iter()
+            .fold(0f32, |peak, value| peak.max(value.abs()));
+        let tolerance = if dtype == DType::F32 {
+            1e-3
+        } else {
+            peak * 2e-3
+        };
         for (actual, expected) in actual.iter().zip(&expected) {
-            assert!((actual - expected).abs() < 1e-3, "{actual} != {expected}");
+            assert!(
+                (actual - expected).abs() <= tolerance,
+                "{actual} != {expected}"
+            );
         }
     }
 
@@ -278,5 +307,74 @@ mod tests {
     #[test]
     fn a_depthwise_gradient_with_a_multiplier_is_written_in_one_folded_launch() {
         assert_matches_reference((4, 8), ConvOptions::new([2, 1], [1, 1], [1, 1], 4));
+    }
+
+    #[test]
+    fn a_wide_depthwise_gradient_is_written_in_one_folded_launch() {
+        assert_matches_reference((64, 64), ConvOptions::new([1, 1], [1, 1], [1, 1], 64));
+    }
+
+    #[test]
+    fn a_half_float_depthwise_gradient_keeps_its_sums() {
+        assert_matches_reference_in(
+            DType::F16,
+            (64, 64),
+            ConvOptions::new([1, 1], [1, 1], [1, 1], 64),
+        );
+    }
+
+    #[test]
+    fn a_half_float_dense_gradient_keeps_its_sums() {
+        assert_matches_reference_in(
+            DType::F16,
+            (16, 16),
+            ConvOptions::new([1, 1], [1, 1], [1, 1], 1),
+        );
+    }
+
+    fn entry_matches_reference(strategy: crate::kernel::conv::ConvStrategy) {
+        use crate::ops::permute;
+        let (device, dtype, (cin, cout)) = (CubeDevice::default(), DType::F16, (64, 64));
+        let options = ConvOptions::new([1, 1], [1, 1], [1, 1], 64);
+        let (out_h, out_w) = (output_size(&options, 0), output_size(&options, 1));
+        let input = values(BATCH * SIZE * SIZE * cin, 1);
+        let grad = values(BATCH * out_h * out_w * cout, 5);
+        let expected = reference(&input, &grad, &options, (cin, cout));
+        let nchw = |data: Vec<f32>, shape: [usize; 4]| {
+            let tensor = from_data(TensorData::new(data, shape).convert_dtype(dtype), &device);
+            permute(tensor, &[0, 3, 1, 2])
+        };
+        let out = crate::kernel::conv::conv_weight_backward::<2>(
+            nchw(input, [BATCH, SIZE, SIZE, cin]),
+            nchw(grad, [BATCH, out_h, out_w, cout]),
+            [cout, 1, KERNEL, KERNEL].into(),
+            options,
+            strategy,
+        )
+        .unwrap();
+        let actual = into_data_sync(permute(out, &[0, 2, 3, 1]))
+            .convert::<f32>()
+            .to_vec::<f32>()
+            .unwrap();
+        let peak = expected
+            .iter()
+            .fold(0f32, |peak, value| peak.max(value.abs()));
+        for (actual, expected) in actual.iter().zip(&expected) {
+            assert!(
+                (actual - expected).abs() <= peak * 2e-3,
+                "{actual} != {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_direct_entry_keeps_a_half_float_depthwise_gradient() {
+        entry_matches_reference(crate::kernel::conv::ConvStrategy::Direct);
+    }
+
+    #[cfg(feature = "autotune")]
+    #[test]
+    fn the_autotuned_entry_keeps_a_half_float_depthwise_gradient() {
+        entry_matches_reference(crate::kernel::conv::ConvStrategy::Autotune);
     }
 }
