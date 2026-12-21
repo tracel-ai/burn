@@ -1,13 +1,14 @@
-use super::candidate::{GemmKind, Kernel, KernelCandidate, staged_key};
-use crate::kernel::conv::ConvForwardKey;
+use super::candidate::{GemmKind, Kernel, KernelCandidate};
+use crate::kernel::conv::{ConvKey, staged_key};
 use crate::tune::{CandidatePriority, TuneCandidate};
 use burn_backend::DType;
 use cubecl::features::Tma;
+use cubek::convolution::components::ConvolutionOperation;
 use cubek::convolution::{AcceleratedTileKind, DepthwiseStrategy, UnitStrategy, UnitTiling};
 use cubek::std::devices;
 
-fn key(groups: usize, channels: usize, kernel: usize) -> ConvForwardKey {
-    ConvForwardKey {
+fn key(groups: usize, channels: usize, kernel: usize) -> ConvKey {
+    ConvKey {
         kernel_size: vec![kernel; 2],
         stride: vec![1; 2],
         padding: vec![(1, 1); 2],
@@ -30,7 +31,8 @@ fn key(groups: usize, channels: usize, kernel: usize) -> ConvForwardKey {
 
 #[test]
 fn a_dense_key_states_the_tile_problem_with_its_exact_extents() {
-    let staged = staged_key(&key(1, 64, 3)).expect("a dense convolution is staged");
+    let staged = staged_key(&key(1, 64, 3), ConvolutionOperation::Forward)
+        .expect("a dense convolution is staged");
     assert_eq!(staged.in_channel_count, 64);
     assert_eq!(staged.spatial[0].gathered_cells, 17);
     assert_eq!(staged.spatial[0].out_cells, 17);
@@ -38,7 +40,7 @@ fn a_dense_key_states_the_tile_problem_with_its_exact_extents() {
 
 #[test]
 fn a_depthwise_key_is_not_staged() {
-    assert!(staged_key(&key(64, 64, 3)).is_none());
+    assert!(staged_key(&key(64, 64, 3), ConvolutionOperation::Forward).is_none());
 }
 
 #[test]

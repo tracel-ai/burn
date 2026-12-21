@@ -31,6 +31,9 @@ pub(crate) fn channel_alignment(tensor: &CubeTensor, channels: usize) -> (u8, u8
     (shape_align, stride_align)
 }
 
+/// The most taps of an F32 filter the unit and im2col lowerings take.
+const MOST_LOWERED_TAPS: usize = 49;
+
 #[derive(Hash, Eq, PartialEq, Debug, Clone, Serialize, Deserialize, AutotuneKey)]
 /// Autotune key representative of matmul versions
 pub struct ConvAutotuneKey {
@@ -56,12 +59,13 @@ pub struct ConvAutotuneKey {
 }
 
 #[derive(Hash, Eq, PartialEq, Debug, Clone, Serialize, Deserialize, AutotuneKey)]
-/// Autotune key of the forward convolution race.
+/// Autotune key of the forward and weight gradient convolution races. The lhs is the gathered
+/// input and the rhs the weight, or the output gradient for the weight gradient.
 ///
 /// Every channel count and spatial extent is exact, since the tile candidates prepare their launch
 /// from the key and a bucketed extent would prepare another problem; only the batch is anchored.
 /// The widths are how wide each operand can be read along its channels, as the tile path keys them.
-pub struct ConvForwardKey {
+pub struct ConvKey {
     pub kernel_size: Vec<usize>,
     pub stride: Vec<usize>,
     pub padding: Vec<(usize, usize)>,
@@ -83,7 +87,7 @@ pub struct ConvForwardKey {
     pub rhs_width: usize,
 }
 
-impl ConvForwardKey {
+impl ConvKey {
     /// The input channels of one group.
     pub fn in_channels_per_group(&self) -> usize {
         self.in_channels / self.groups
@@ -97,6 +101,11 @@ impl ConvForwardKey {
     /// The taps of one filter.
     pub fn taps(&self) -> usize {
         self.kernel_size.iter().product()
+    }
+
+    /// Whether the filter is an F32 one the unit and im2col lowerings take.
+    pub fn lowers_f32(&self) -> bool {
+        self.dtype == DType::F32 && self.taps() <= MOST_LOWERED_TAPS
     }
 
     /// Whether every output position reads the one input position under it: a 1x1 filter with no

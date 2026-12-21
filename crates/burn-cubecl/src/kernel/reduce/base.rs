@@ -484,6 +484,40 @@ pub fn reduce_dim(
     launch_reduce(strategy, &device, tensors, scratch).map(|_| output)
 }
 
+/// Sums `input` along `dim` into `output`, a dense tensor of `input`'s shape with `dim` set to 1.
+///
+/// # Assumptions
+///
+/// No axis of `input` is empty.
+pub(crate) fn sum_dim_into(
+    input: CubeTensor,
+    output: CubeTensor,
+    dim: usize,
+    strategy: KernelReduceStrategy,
+) -> Result<(), cubek::reduce::ReduceError> {
+    let input = crate::kernel::untile(input);
+    let config = ReduceOperation::Sum;
+    let elements = ReduceElements::for_operation(config, dtype_to_elem_type(input.dtype), None);
+    let client = input.client.clone();
+    let device = input.device.clone();
+    let scratch = ReduceScratch {
+        shape: input.meta.shape().to_vec(),
+        axis: dim,
+        operation: config,
+        elements,
+        output_mode: ReduceOutputMode::Single,
+    };
+    let tensors = ReduceTensors::new(
+        &client,
+        input.binding(),
+        output.binding(),
+        dim,
+        config,
+        elements,
+    )?;
+    launch_reduce(strategy, &device, tensors, scratch).map(|_| ())
+}
+
 /// Reduce the given `axis` of `input`, returning the values **and** their indices from a
 /// single kernel launch.
 ///

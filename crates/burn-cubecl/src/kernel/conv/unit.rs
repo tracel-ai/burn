@@ -11,10 +11,7 @@ use cubek::{
     std::InputBinding,
 };
 
-use super::{
-    backward_data::fallback::conv_data_backward_fallback,
-    backward_weight::fallback::conv_weight_backward_fallback,
-};
+use super::backward_data::fallback::conv_data_backward_fallback;
 use crate::{ops::numeric::empty_device_dtype, tensor::CubeTensor};
 
 fn check<const N: usize>(
@@ -111,31 +108,22 @@ pub(crate) fn dgrad_unit<const N: usize>(
 pub(crate) fn wgrad_unit<const N: usize>(
     input: CubeTensor,
     out_grad: CubeTensor,
-    shape: Shape,
+    weight_grad: CubeTensor,
     options: ConvOptions<N>,
     strategy: UnitStrategy,
-) -> Result<CubeTensor, ConvSetupError> {
-    check(&input, &shape[1..N + 1], &options)?;
-    let output = empty_device_dtype(
-        input.client.clone(),
-        input.device.clone(),
-        shape.clone(),
-        input.dtype,
-    );
-    let result = launch_ref(
+) -> Result<(), ConvSetupError> {
+    check(&input, &weight_grad.meta.shape()[1..N + 1], &options)?;
+    launch_ref(
         &Strategy::Unit(strategy),
         &input.client,
         ConvolutionInputs::BackwardWeight {
             input: binding(&input),
             out_grad: binding(&out_grad),
-            weight_grad: output.clone().binding(),
+            weight_grad: weight_grad.binding(),
         },
         args(&options),
         MatmulElems::from_single_dtype(dtype_to_storage_type(input.dtype)),
-    );
-    with_shape_fallback(result.map(|()| output), || {
-        conv_weight_backward_fallback(input, out_grad, shape, options)
-    })
+    )
 }
 
 fn with_shape_fallback<T>(

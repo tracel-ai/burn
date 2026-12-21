@@ -17,7 +17,7 @@ use crate::{
     kernel::{
         AddOp, into_contiguous_aligned, launch_binop_inplace,
         matmul::{MatmulStrategy, matmul, matmul_accepts_rhs, matmul_into},
-        reduce::{KernelReduceStrategy, reduce_dim},
+        reduce::{KernelReduceStrategy, sum_dim_into},
         slice_assign, slice_with_steps,
         utils::{address_type, decompose_linear, shape_divmod, split_dim},
     },
@@ -27,7 +27,6 @@ use crate::{
     },
     tensor::CubeTensor,
 };
-use cubek::reduce::ReduceOperation;
 
 #[cfg(not(test))]
 pub(crate) fn batches_per_run(
@@ -110,12 +109,18 @@ pub fn conv_im2col_1x1<const N: usize>(
 fn rows_view(out: &CubeTensor) -> CubeTensor {
     let shape = out.meta.shape();
     let channels = shape[shape.len() - 1];
-    let mut rows = out.clone();
-    *rows.meta = Metadata::new(
-        [out.meta.num_elements() / channels, channels],
-        [channels, 1],
-    );
-    rows
+    dense_view(out, &[out.meta.num_elements() / channels, channels])
+}
+
+/// `tensor`, a dense tensor, seen as `shape` over its own buffer.
+fn dense_view(tensor: &CubeTensor, shape: &[usize]) -> CubeTensor {
+    let mut strides = vec![1; shape.len()];
+    for axis in (0..shape.len() - 1).rev() {
+        strides[axis] = strides[axis + 1] * shape[axis + 1];
+    }
+    let mut view = tensor.clone();
+    *view.meta = Metadata::new(shape.to_vec(), strides);
+    view
 }
 
 fn add_bias_in_place(out: CubeTensor, bias: Option<CubeTensor>) {
@@ -222,7 +227,7 @@ fn reshape_input(input: CubeTensor) -> CubeTensor {
     input
 }
 
-fn is_spatial_contiguous(shape: &[usize], strides: &[usize]) -> bool {
+pub(super) fn is_spatial_contiguous(shape: &[usize], strides: &[usize]) -> bool {
     let rank = shape.len();
     let dim_c = rank - 1;
 
@@ -423,12 +428,12 @@ pub fn dgrad_im2col_1x1<const N: usize>(
 pub fn wgrad_im2col_1x1<const N: usize>(
     input: CubeTensor,
     out_grad: CubeTensor,
-    weight_shape: Shape,
+    weight_grad: CubeTensor,
     options: ConvOptions<N>,
-) -> Result<CubeTensor, ConvSetupError> {
+) -> Result<(), ConvSetupError> {
     let dim_c = input.meta.num_dims() - 1;
 
-    check_pointwise(&weight_shape[1..dim_c], &options)?;
+    check_pointwise(&weight_grad.meta.shape()[1..dim_c], &options)?;
 
     let input = reshape_input(input); // [(NHW), C_in] : [M, N]
     let out_grad = reshape_input(out_grad); // [(NHW), C_out] : [M, K]
@@ -438,10 +443,14 @@ pub fn wgrad_im2col_1x1<const N: usize>(
     // transposed copy of it being made.
     let out_grad = swap_dims(out_grad, 0, 1); // [C_out, M]
 
-    let grad = matmul(out_grad, input, None, MatmulStrategy::default(), dtype)?; // [C_out, C_in]
-
-    // Only unit kernel dimensions are being reinserted, so nothing moves.
-    Ok(reshape(grad, weight_shape)) // [C_out, 1, .., 1, C_in]
+    matmul_into(
+        out_grad,
+        input,
+        rows_view(&weight_grad), // [C_out, C_in]
+        dtype,
+        MatmulStrategy::default(),
+    )?;
+    Ok(())
 }
 
 /// How few rows of the contraction a single piece may be left with.
@@ -507,34 +516,17 @@ fn split_count(k: usize) -> Option<usize> {
 pub fn wgrad_im2col_1x1_split<const N: usize>(
     input: CubeTensor,
     out_grad: CubeTensor,
-    weight_shape: Shape,
+    weight_grad: CubeTensor,
     options: ConvOptions<N>,
-) -> Result<CubeTensor, ConvSetupError> {
+) -> Result<(), ConvSetupError> {
     let dim_c = input.meta.num_dims() - 1;
 
-    check_pointwise(&weight_shape[1..dim_c], &options)?;
+    check_pointwise(&weight_grad.meta.shape()[1..dim_c], &options)?;
 
-    // Every way of bowing out below ends in the uncut form rather than in an
-    // `Err`, so that this candidate declines exactly what [`wgrad_im2col_1x1`]
-    // declines and nothing more. What it would otherwise decline on turns on
-    // `k`, and the autotune key holds the spatial dimensions only anchored: a
-    // shape that declines can share a key with one that did not, and the tuner
-    // unwraps whatever it already picked, so declining on a cached hit aborts
-    // the process.
-    let uncut = {
-        let args = (
-            input.clone(),
-            out_grad.clone(),
-            weight_shape.clone(),
-            options.clone(),
-        );
-        move || wgrad_im2col_1x1::<N>(args.0, args.1, args.2, args.3)
-    };
-
+    // The key holds the batch only anchored, so whether the contraction can be cut turns on the
+    // real shape and is refused here.
     let rows: usize = input.meta.shape()[..dim_c].iter().product();
-    let Some(split) = split_count(rows) else {
-        return uncut();
-    };
+    let split = split_count(rows).ok_or(ConvSetupError::Unknown)?;
     let per = rows / split;
 
     let input = reshape_input(input); // [M, C_in]
@@ -552,26 +544,35 @@ pub fn wgrad_im2col_1x1_split<const N: usize>(
     // `[split, C_out, M / split] @ [split, M / split, C_in]`, a stride swap on
     // the gradient as in the uncut form.
     let out_grad = swap_dims(out_grad, 1, 2);
-    let Ok(partials) = matmul(out_grad, input, None, MatmulStrategy::default(), dtype) else {
-        return uncut();
-    };
+    matmul_pieces_into(out_grad, input, &weight_grad, dtype)
+}
 
-    // `[split, C_out, C_in]` -> `[1, C_out, C_in]`. Small next to the matmul:
-    // the pieces are the only thing being added, not the contraction.
-    let grad = reduce_dim(
+/// The products of the pieces of a contraction cut in `split`, `[split, rows, per] @
+/// [split, per, cols]`, summed into `weight_grad`, a dense tensor of `rows * cols` elements.
+///
+/// The partial products are a workspace of this call alone.
+fn matmul_pieces_into(
+    lhs: CubeTensor,
+    rhs: CubeTensor,
+    weight_grad: &CubeTensor,
+    dtype: DType,
+) -> Result<(), ConvSetupError> {
+    let (split, rows) = (lhs.meta.shape()[0], lhs.meta.shape()[1]);
+    let cols = rhs.meta.shape()[2];
+    let partials = empty_device_contiguous_dtype(
+        weight_grad.client.clone(),
+        weight_grad.device.clone(),
+        Shape::new([split, rows, cols]),
+        dtype,
+    );
+    matmul_into(lhs, rhs, partials.clone(), dtype, MatmulStrategy::default())?;
+    sum_dim_into(
         partials,
-        None,
+        dense_view(weight_grad, &[1, rows, cols]),
         0,
         KernelReduceStrategy::default(),
-        ReduceOperation::Sum,
-    );
-    // The axis is in range, so only the strategy or the dtype can refuse here —
-    // and the uncut form adds the same products inside its own matmul.
-    let Ok(grad) = grad else {
-        return uncut();
-    };
-
-    Ok(reshape(grad, weight_shape))
+    )
+    .map_err(|_| ConvSetupError::Unknown)
 }
 
 /// One kernel tap's gather slices: the image window and the column window it
@@ -952,28 +953,24 @@ fn col2im_kernel<E: Numeric, A: Numeric>(
 pub fn wgrad_im2col<const N: usize>(
     input: CubeTensor,
     out_grad: CubeTensor,
-    weight_shape: Shape,
+    weight_grad: CubeTensor,
     options: ConvOptions<N>,
-) -> Result<CubeTensor, ConvSetupError> {
+) -> Result<(), ConvSetupError> {
     let rank = input.meta.num_dims();
     let dim_c = rank - 1;
 
-    // Both declines read fields the autotune key holds exactly. A decline that
-    // turned on the spatial dimensions or the batch would be unsound: the key
-    // anchors those, so a shape that declines can share a key with one that did
-    // not, and the tuner unwraps whatever it already picked.
     if options.groups != 1 {
         return Err(ConvSetupError::Groups(options.groups));
     }
     // A pointwise convolution's columns are a copy of the input feeding the
     // matmul `wgrad_im2col_1x1` already runs without one, so this can only lose.
-    if check_pointwise(&weight_shape[1..dim_c], &options).is_ok() {
+    if check_pointwise(&weight_grad.meta.shape()[1..dim_c], &options).is_ok() {
         return Err(ConvSetupError::Unknown);
     }
 
-    let out_channels = weight_shape[0];
+    let out_channels = weight_grad.meta.shape()[0];
     let in_channels = input.meta.shape()[dim_c];
-    let kernel_shape = weight_shape[1..dim_c].to_vec();
+    let kernel_shape = weight_grad.meta.shape()[1..dim_c].to_vec();
     let out_shape = out_grad.meta.shape()[1..dim_c].to_vec();
 
     let cols = kernel_shape.iter().product::<usize>() * in_channels;
@@ -990,49 +987,26 @@ pub fn wgrad_im2col<const N: usize>(
     let out_grad = reshape_input(out_grad); // [m, c_out]
     let dtype = out_grad.dtype;
 
-    // The uncut form, which every way of bowing out of the cut below ends in
-    // rather than in an `Err`. What the cut turns on is `rows`, and the key
-    // holds the spatial dimensions and the batch only anchored: a shape that
-    // declines can share a key with one that did not, and the tuner unwraps
-    // whatever it already picked, so declining on a cached hit aborts.
-    let uncut = |columns: CubeTensor, out_grad: CubeTensor| {
-        let out_grad = swap_dims(out_grad, 0, 1); // [c_out, m]
-        matmul(out_grad, columns, None, MatmulStrategy::default(), dtype)
-    };
-
-    let grad = match split_count(rows) {
+    match split_count(rows) {
         // `[split, c_out, m / split] @ [split, m / split, cols]`, the partials
         // summed. Every reshape is free, as in `wgrad_im2col_1x1_split`.
         Some(split) => {
             let per = rows / split;
-            let cut = reshape(columns.clone(), Shape::new([split, per, cols]));
-            let grad = reshape(out_grad.clone(), Shape::new([split, per, out_channels]));
-            let grad = swap_dims(grad, 1, 2);
-
-            let partials = matmul(grad, cut, None, MatmulStrategy::default(), dtype)
-                .ok()
-                .and_then(|partials| {
-                    reduce_dim(
-                        partials,
-                        None,
-                        0,
-                        KernelReduceStrategy::default(),
-                        ReduceOperation::Sum,
-                    )
-                    .ok()
-                });
-
-            match partials {
-                Some(grad) => grad,
-                None => uncut(columns, out_grad)?,
-            }
+            let cut = reshape(columns, Shape::new([split, per, cols]));
+            let grad = reshape(out_grad, Shape::new([split, per, out_channels]));
+            matmul_pieces_into(swap_dims(grad, 1, 2), cut, &weight_grad, dtype)
         }
-        None => uncut(columns, out_grad)?,
-    };
-
-    // `[c_out, ..kernel * c_in]` -> `[c_out, ..kernel, c_in]`, which is the
-    // order the columns were laid out in.
-    Ok(reshape(grad, weight_shape))
+        None => {
+            matmul_into(
+                swap_dims(out_grad, 0, 1), // [c_out, m]
+                columns,
+                dense_view(&weight_grad, &[out_channels, cols]), // the columns' order
+                dtype,
+                MatmulStrategy::default(),
+            )?;
+            Ok(())
+        }
+    }
 }
 
 #[cfg(all(test, any(feature = "cuda", feature = "vulkan", feature = "metal")))]

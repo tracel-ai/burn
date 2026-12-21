@@ -4,28 +4,21 @@
 use super::base::{ConvCandidates, ConvForwardCall, ConvIdentity, ConvProduct};
 use crate::{
     kernel::conv::{
-        ConvForwardKey, conv_im2col, conv_im2col_1x1,
+        ConvKey, conv_im2col, conv_im2col_1x1,
         forward::depthwise::{conv_depthwise, skips_filter},
         forward::implicit_gemm::*,
-        tile::{conv_tile, elems, is_depthwise_channels, windows},
+        tile::{TileCandidate, conv_tile},
         unit::conv_unit,
     },
-    tune::{Arithmetic, CandidatePriority, GroupPriority, Predictor, TuneCandidate},
+    tune::{CandidatePriority, GroupPriority, Predictor, TuneCandidate},
 };
-use burn_backend::{DType, cubecl::dtype_to_storage_type, ops::conv::calculate_conv_output_sizes};
+use burn_backend::cubecl::dtype_to_storage_type;
 use cubecl::features::Tma;
 use cubek::convolution::{
     AcceleratedTileKind, DepthwiseStrategy, DepthwiseTiling, UnitStrategy, UnitTiling,
     components::{ConvSetupError, ConvolutionOperation},
-    kernels::tiled::{
-        ConvBias, CubeStagedConvCandidate, CubeStagedConvPrepared, CubeStagedConvSettings,
-        CubeStagedConvTuneKey, SpatialDim,
-    },
 };
 use cubek::std::Hardware;
-
-/// The most taps of an F32 filter the unit and im2col lowerings take.
-const MOST_LOWERED_TAPS: usize = 49;
 
 // The tilings the depthwise routine is offered under, beside the one it picks for itself.
 const DEPTHWISE_8X4_LINED: DepthwiseStrategy = DepthwiseStrategy::Fixed(DepthwiseTiling {
@@ -53,101 +46,20 @@ const DEPTHWISE_4X2_SCALAR: DepthwiseStrategy = DepthwiseStrategy::Fixed(Depthwi
     lines: 1,
 });
 
-/// One setting of the tile routine, placed by its estimate for the key.
-#[derive(Clone)]
-struct TileCandidate {
-    candidate: CubeStagedConvCandidate,
-    predictor: Predictor,
-}
-
-impl TileCandidate {
-    fn launch<const N: usize>(&self, call: ConvForwardCall<N>) -> Result<ConvProduct, String> {
-        call.produce(|call| {
-            conv_tile::<N>(
-                &self.candidate,
-                &call.input,
-                &call.weight,
-                call.bias.as_ref(),
-                &call.options,
-                &call.out,
-            )
-            .map_err(|why| format!("{} does not serve this problem: {why:?}", self.strategy()))
-        })
-    }
-}
-
-impl TuneCandidate for TileCandidate {
-    type Strategy = CubeStagedConvSettings;
-    type Key = ConvForwardKey;
-    type Blueprint = CubeStagedConvPrepared;
-
-    fn strategy(&self) -> &CubeStagedConvSettings {
-        self.candidate.settings()
-    }
-
-    /// Its estimate timed at the device's peaks; last where the key is one the tile path does not
-    /// state or its routine declines.
-    fn priority(&self, key: &ConvForwardKey) -> CandidatePriority {
-        let Some(staged) = staged_key(key) else {
-            return CandidatePriority::LAST;
-        };
-        let hw = self.predictor.hardware();
-        let arithmetic = Arithmetic::contraction(hw, staged.lhs, staged.rhs, staged.sum);
-        self.predictor
-            .priority_of(self.candidate.estimate(&staged), arithmetic)
-    }
-
-    fn blueprint(&self, key: &ConvForwardKey) -> Option<CubeStagedConvPrepared> {
-        self.candidate.prepared(&staged_key(key)?)
-    }
-}
-
-/// The convolution `key` states as the tile path keys it, or `None` where the tile path does not
-/// serve it: a depthwise convolution, or an end padding neither the beginning's nor none.
-pub(super) fn staged_key(key: &ConvForwardKey) -> Option<CubeStagedConvTuneKey> {
-    let channels = key.in_channels_per_group();
-    if is_depthwise_channels(
-        key.groups,
-        key.in_channels,
-        key.out_channels,
-        key.out_channels,
-        channels,
-    ) {
-        return None;
-    }
-    let edges = windows(&key.stride, &key.padding, &key.dilation)?;
-    let out = calculate_conv_output_sizes(
-        &key.kernel_size,
-        &key.stride,
-        &key.padding,
-        &key.dilation,
-        &key.shape,
-    );
-    let dtypes = elems(key.dtype, key.dtype, key.dtype);
-    Some(CubeStagedConvTuneKey {
-        operation: ConvolutionOperation::Forward,
-        lhs: dtypes.lhs_global,
-        rhs: dtypes.rhs_global,
-        out: dtypes.acc_global,
-        sum: dtypes.acc_register,
-        batch_count: key.batch_size,
-        group_count: key.groups,
-        in_channel_count: channels,
-        out_channel_count: key.out_channels / key.groups,
-        spatial: (0..edges.len())
-            .map(|dim| SpatialDim {
-                gathered_cells: key.shape[dim],
-                tap_count: key.kernel_size[dim],
-                out_cells: out[dim],
-                window: edges[dim],
-            })
-            .collect(),
-        bias: match key.has_bias {
-            true => ConvBias::PerChannel,
-            false => ConvBias::Absent,
-        },
-        lhs_width_elems: key.lhs_width,
-        rhs_width_elems: key.rhs_width,
+fn launch_tile<const N: usize>(
+    tile: &TileCandidate,
+    call: ConvForwardCall<N>,
+) -> Result<ConvProduct, String> {
+    call.produce(|call| {
+        conv_tile::<N>(
+            tile.routine(),
+            &call.input,
+            &call.weight,
+            call.bias.as_ref(),
+            &call.options,
+            &call.out,
+        )
+        .map_err(|why| format!("the tile setting does not serve this problem: {why:?}"))
     })
 }
 
@@ -162,7 +74,7 @@ pub(super) enum Kernel {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum GemmKind {
+pub(crate) enum GemmKind {
     Sync,
     Async,
     Tma,
@@ -182,21 +94,10 @@ pub(super) fn register<const N: usize>(
     predictor: &Predictor,
 ) -> ConvCandidates<N> {
     let hw = predictor.hardware().clone();
-    let tiles = CubeStagedConvCandidate::list(&hw)
-        .into_iter()
-        .map(|candidate| TileCandidate {
-            candidate,
-            predictor: predictor.clone(),
-        })
-        .collect();
+    let tiles = TileCandidate::list(predictor, ConvolutionOperation::Forward);
     let group = autotune.group("conv", GroupPriority::DEFAULT);
     autotune
-        .identified(
-            &group,
-            tiles,
-            ConvIdentity::new,
-            |tile: &TileCandidate, call: ConvForwardCall<N>| tile.launch(call),
-        )
+        .identified(&group, tiles, ConvIdentity::new, launch_tile::<N>)
         .prioritized(
             &group,
             kernels(&hw),
@@ -289,10 +190,10 @@ fn kernels(hw: &Hardware) -> Vec<KernelCandidate> {
 impl Kernel {
     /// Whether the kernel can serve the convolution `key` states on `hw`; the real shapes can
     /// still refuse it at launch.
-    pub(super) fn serves(&self, key: &ConvForwardKey, hw: &Hardware) -> bool {
+    pub(super) fn serves(&self, key: &ConvKey, hw: &Hardware) -> bool {
         let rank = key.kernel_size.len();
         let ungrouped = key.groups == 1;
-        let f32_filter = key.dtype == DType::F32 && key.taps() <= MOST_LOWERED_TAPS;
+        let f32_filter = key.lowers_f32();
         match self {
             Kernel::Depthwise(_) => {
                 rank == 2
@@ -320,7 +221,7 @@ impl Kernel {
     }
 }
 
-fn offers_tile(hw: &Hardware, tile: AcceleratedTileKind) -> bool {
+pub(crate) fn offers_tile(hw: &Hardware, tile: AcceleratedTileKind) -> bool {
     let matmul = &hw.properties.features.matmul;
     match tile {
         AcceleratedTileKind::Cmma => matmul.cmma.iter().next().is_some(),
@@ -366,7 +267,7 @@ impl KernelCandidate {
 
 impl TuneCandidate for KernelCandidate {
     type Strategy = &'static str;
-    type Key = ConvForwardKey;
+    type Key = ConvKey;
     type Blueprint = ();
 
     fn strategy(&self) -> &&'static str {
@@ -375,7 +276,7 @@ impl TuneCandidate for KernelCandidate {
 
     /// Below every tile setting whose time is predicted, so that with nothing measured the tile
     /// routine goes first and a kernel is the fallback; last where the key refuses it.
-    fn priority(&self, key: &ConvForwardKey) -> CandidatePriority {
+    fn priority(&self, key: &ConvKey) -> CandidatePriority {
         match self.kernel.serves(key, &self.hardware) {
             true => CandidatePriority::UNPREDICTED,
             false => CandidatePriority::LAST,

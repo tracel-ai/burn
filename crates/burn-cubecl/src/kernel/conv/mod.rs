@@ -28,6 +28,6 @@ pub use base::*;
 pub use conv_transpose2d::{ConvTranspose2dStrategy, conv_transpose2d};
 pub use conv_transpose3d::{ConvTranspose3dStrategy, conv_transpose3d};
 #[cfg(feature = "autotune")]
-pub use tile::*;
+pub(crate) use tile::*;
 
 pub(crate) use tune_key::*;

@@ -1,7 +1,7 @@
 use super::{candidate, floor, key::create_key};
 use crate::{
     CubeTuneId,
-    kernel::conv::ConvForwardKey,
+    kernel::conv::ConvKey,
     tensor::CubeTensor,
     tune::{Autotune, CandidateIdentity, Predictor},
 };
@@ -88,12 +88,12 @@ impl AutotuneOutput for ConvProduct {
 pub(super) type ConvIdentity = CandidateIdentity<CubeStagedConvSettings>;
 
 type ConvTunables<const N: usize> =
-    TunableSet<ConvForwardKey, ConvForwardCall<N>, ConvProduct, ConvIdentity>;
+    TunableSet<ConvKey, ConvForwardCall<N>, ConvProduct, ConvIdentity>;
 
 pub(super) type ConvCandidates<const N: usize> =
-    Autotune<ConvForwardKey, ConvForwardCall<N>, ConvProduct, ConvIdentity>;
+    Autotune<ConvKey, ConvForwardCall<N>, ConvProduct, ConvIdentity>;
 
-static TUNER: LocalTuner<ConvForwardKey, CubeTuneId> = local_tuner!("conv-forward");
+static TUNER: LocalTuner<ConvKey, CubeTuneId> = local_tuner!("conv-forward");
 
 /// Writes the convolution `call` states into `call.out` through its fastest candidate, measuring
 /// first where no winner is settled for its key.
