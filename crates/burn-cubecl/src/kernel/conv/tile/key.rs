@@ -9,12 +9,21 @@ use cubek::convolution::{
 };
 
 /// The convolution `key` states as the tile path keys `operation`, or `None` where the tile path
-/// does not serve it: a depthwise convolution, or an end padding neither the beginning's nor
-/// none.
+/// does not serve it: a depthwise convolution, an end padding neither the beginning's nor none, or
+/// a data gradient over a window that both strides and dilates.
+///
+/// A data gradient gathers the output gradient and writes the input, so the key's `shape` is the
+/// extent it writes.
 pub(crate) fn staged_key(
     key: &ConvRaceKey,
     operation: ConvolutionOperation,
 ) -> Option<CubeStagedConvTuneKey> {
+    let data_gradient = matches!(operation, ConvolutionOperation::BackwardData);
+    let strided_and_dilated = key.stride.iter().any(|&stride| stride > 1)
+        && key.dilation.iter().any(|&dilation| dilation > 1);
+    if data_gradient && strided_and_dilated {
+        return None;
+    }
     let channels = key.in_channels_per_group();
     if is_depthwise_channels(key.groups, key.in_channels, key.out_channels, channels) {
         return None;
@@ -27,6 +36,10 @@ pub(crate) fn staged_key(
         &key.dilation,
         &key.shape,
     );
+    let (gathered, written) = match data_gradient {
+        true => (&out, &key.shape),
+        false => (&key.shape, &out),
+    };
     let dtypes = elems(key.dtype, key.dtype, key.dtype);
     Some(CubeStagedConvTuneKey {
         operation,
@@ -40,9 +53,9 @@ pub(crate) fn staged_key(
         out_channel_count: key.out_channels / key.groups,
         spatial: (0..windows.len())
             .map(|dim| SpatialDim {
-                gathered_cells: key.shape[dim],
+                gathered_cells: gathered[dim],
                 tap_count: key.kernel_size[dim],
-                out_cells: out[dim],
+                out_cells: written[dim],
                 window: windows[dim],
             })
             .collect(),
