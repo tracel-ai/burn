@@ -301,10 +301,13 @@ mod tests {
         let weight_grad = from_data(TensorData::new(vec![1.0_f32; 18], [2, 3, 3, 1]), &device);
         let grad = from_data(TensorData::new(vec![1.0_f32; 18], [1, 3, 3, 2]), &device);
         let options = ConvOptions::new([1; 2], [0; 2], [1; 2], 1);
-        let candidate = CubeStagedConvCandidate::list(&Hardware::from_client(&input.client))
+        let Some(candidate) = CubeStagedConvCandidate::list(&Hardware::from_client(&input.client))
             .into_iter()
             .next()
-            .expect("the device lists a tile setting");
+        else {
+            // A device without matrix instructions lists no setting to decline.
+            return;
+        };
 
         assert!(matches!(
             wgrad_tile(&candidate, &input, &grad, &weight_grad, &options),
