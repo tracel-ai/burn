@@ -396,7 +396,6 @@ fn update_kth_column<const D: usize>(tensor: Tensor<D>, k: usize) -> Tensor<D> {
 fn update_trailing_submatrix<const D: usize>(tensor: Tensor<D>, k: usize) -> Tensor<D> {
     let a_rho_k = tensor.clone().slice_dim(D - 2, k + 1..).slice_dim(D - 1, k);
     let a_k_rho = tensor.clone().slice_dim(D - 2, k).slice_dim(D - 1, k + 1..);
-    // Keep the pivot row in full precision so subtracting a duplicate row gives zero.
     let outer_product = a_rho_k * a_k_rho;
 
     let a_rho_rho = tensor

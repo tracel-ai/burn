@@ -74,9 +74,8 @@ fn test_det_3x3_singular_linearly_dependent() {
 #[test]
 fn test_det_20x20_singular_linearly_dependent() {
     let device = Default::default();
-    // Duplicating row 5 should cancel the last nonzero entry in row 17 exactly.
-    // A TF32 outer product rounds the pivot row's 1 + 2^-12 to 1, leaving a false pivot.
     let mut tensor = TestTensor::eye(20, &device).unsqueeze_dim::<3>(0);
+    // The small offset must cancel exactly when eliminating the duplicate row.
     tensor = tensor.slice_fill(s![.., 5, 17], 1.0 + 1.0 / 4096.0);
     let lin_dep_row = tensor.clone().slice(s![.., 5, ..]);
     tensor = tensor.slice_assign(s![.., 17, ..], lin_dep_row);
