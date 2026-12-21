@@ -451,7 +451,8 @@ where
     ///
     /// # Panics
     ///
-    /// If the two tensors don't have the same shape.
+    /// Panics if the devices differ, the shapes cannot broadcast, or the dtypes differ
+    /// after dequantizing any quantized operands to the device's default float dtype.
     ///
     /// # Example
     ///
@@ -474,7 +475,8 @@ where
     ///
     /// # Panics
     ///
-    /// If the two tensors don't have the same shape.
+    /// Panics if the devices differ, the shapes cannot broadcast, or the dtypes differ
+    /// after dequantizing any quantized operands to the device's default float dtype.
     ///
     /// # Example
     ///
@@ -497,7 +499,8 @@ where
     ///
     /// # Panics
     ///
-    /// If the two tensors don't have the same shape.
+    /// Panics if the devices differ, the shapes cannot broadcast, or the dtypes differ
+    /// after dequantizing any quantized operands to the device's default float dtype.
     ///
     /// # Example
     ///
@@ -520,7 +523,8 @@ where
     ///
     /// # Panics
     ///
-    /// If the two tensors don't have the same shape.
+    /// Panics if the devices differ, the shapes cannot broadcast, or the dtypes differ
+    /// after dequantizing any quantized operands to the device's default float dtype.
     ///
     /// # Example
     ///
