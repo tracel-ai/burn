@@ -170,7 +170,10 @@ pub fn grid_sample(input: CubeTensor, grid: CubeTensor, options: GridSampleOptio
 
     let dtype = input.dtype;
 
-    let nearest = options.mode == GridSampleMode::Nearest;
+    let nearest = match options.mode {
+        GridSampleMode::Nearest => true,
+        GridSampleMode::Bilinear => false,
+    };
     // Half precision can round a position onto a tie and select the wrong pixel.
     let coord_dtype = match dtype {
         DType::F16 | DType::BF16 if nearest => DType::F32,

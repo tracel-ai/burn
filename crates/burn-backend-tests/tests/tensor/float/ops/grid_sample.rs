@@ -205,18 +205,20 @@ fn should_grid_sample_2d_nearest_pad_permuted_grid() {
     let device = Default::default();
     let input = TestTensor::<4>::from_data([[[[1., 2., 3., 4.], [5., 6., 7., 8.]]]], &device);
     // Permute a flow field so that x and y are not adjacent in memory.
-    let grid =
-        TestTensor::<4>::from_data([[[[-1., 1., 2., -4.5]], [[-0.5, 0.5, -0.5, 0.5]]]], &device)
-            .permute([0, 2, 3, 1]);
+    let grid = TestTensor::<4>::from_data(
+        [[[[-1., 1., 2., -4.5, 0.625]], [[-0.5, 0.5, -0.5, 0.5, -0.5]]]],
+        &device,
+    )
+    .permute([0, 2, 3, 1]);
 
     // With align_corners=false, the right edge maps to 3.5 and rounds out of bounds.
     for (padding, align, expected) in [
-        (Zeros, false, [1., 0., 0., 0.]),
-        (Zeros, true, [1., 8., 0., 0.]),
-        (Border, false, [1., 8., 4., 5.]),
-        (Border, true, [1., 8., 4., 5.]),
-        (Reflection, false, [1., 8., 3., 5.]),
-        (Reflection, true, [1., 8., 3., 6.]),
+        (Zeros, false, [1., 0., 0., 0., 4.]),
+        (Zeros, true, [1., 8., 0., 0., 3.]),
+        (Border, false, [1., 8., 4., 5., 4.]),
+        (Border, true, [1., 8., 4., 5., 3.]),
+        (Reflection, false, [1., 8., 3., 5., 4.]),
+        (Reflection, true, [1., 8., 3., 6., 3.]),
     ] {
         let options = GridSampleOptions::new(GridSampleMode::Nearest)
             .with_padding_mode(padding)
