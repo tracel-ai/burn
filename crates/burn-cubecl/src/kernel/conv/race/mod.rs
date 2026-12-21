@@ -19,7 +19,7 @@ pub(crate) use fixture::dense_key;
 #[cfg(feature = "autotune")]
 pub(crate) use kernel::{ConvKernel, GemmKind, KernelCandidate};
 #[cfg(feature = "autotune")]
-pub(crate) use key::{ConvRaceKey, conv_key};
+pub(crate) use key::{ConvRaceKey, conv_key, read_width};
 #[cfg(feature = "autotune")]
 pub(crate) use product::{ConvIdentity, ConvProduct};
 pub(crate) use refusal::cause;
