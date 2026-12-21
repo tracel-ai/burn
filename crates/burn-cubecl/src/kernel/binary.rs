@@ -302,7 +302,7 @@ pub(crate) fn launch_binop_inplace<O: BinaryOpFamily>(lhs: CubeTensor, rhs: Cube
 
 fn launch_into_lhs<O: BinaryOpFamily>(lhs: CubeTensor, rhs: CubeTensor, vector_size: VectorSize) {
     let client = lhs.client.clone();
-    let working_units = lhs.meta.num_elements() / vector_size as usize;
+    let working_units = lhs.meta.num_elements() / vector_size;
     let cube_dim = CubeDim::new(&client, working_units);
     let cube_count = calculate_cube_count_elemwise(&client, working_units, cube_dim);
 
