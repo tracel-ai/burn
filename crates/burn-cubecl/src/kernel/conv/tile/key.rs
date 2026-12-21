@@ -133,3 +133,32 @@ fn read_width(tensor: &CubeTensor, groups: usize) -> usize {
         .last()
         .unwrap_or(1)
 }
+
+#[cfg(all(test, any(feature = "cuda", feature = "vulkan", feature = "metal")))]
+mod tests {
+    use super::*;
+    use crate::{CubeDevice, ops::from_data};
+    use burn_backend::TensorData;
+
+    fn key_at_batch(batch: usize) -> ConvRaceKey {
+        let device = CubeDevice::default();
+        let tensor = |shape: [usize; 4]| {
+            let len = shape.iter().product();
+            from_data(TensorData::new(vec![0.0_f32; len], shape), &device)
+        };
+        conv_key::<2>(
+            &tensor([batch, 4, 4, 8]),
+            &tensor([8, 3, 3, 8]),
+            &tensor([8, 3, 3, 8]),
+            8,
+            1,
+            &ConvOptions::new([1; 2], [1; 2], [1; 2], 1),
+        )
+    }
+
+    #[test]
+    fn two_batch_sizes_in_one_bucket_share_a_key() {
+        assert_eq!(key_at_batch(33), key_at_batch(40));
+        assert_ne!(key_at_batch(33), key_at_batch(100));
+    }
+}

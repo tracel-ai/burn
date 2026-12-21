@@ -379,4 +379,26 @@ mod tests {
     fn the_autotuned_entry_keeps_a_half_float_depthwise_gradient() {
         entry_matches_reference(crate::kernel::conv::ConvStrategy::Autotune);
     }
+
+    #[test]
+    fn an_f64_gradient_keeps_its_precision() {
+        let device = CubeDevice::default();
+        let (input, grad) = (1.0 + 1e-9, 1.0);
+        let weight_grad = empty_device_contiguous_dtype(
+            device.client(),
+            device.clone(),
+            [1, 3, 3, 1].into(),
+            DType::F64,
+        );
+        wgrad_direct::<2>(
+            from_data(TensorData::new(vec![input; 25], [1, 5, 5, 1]), &device),
+            from_data(TensorData::new(vec![grad; 9], [1, 3, 3, 1]), &device),
+            weight_grad.clone(),
+            ConvOptions::new([1; 2], [0; 2], [1; 2], 1),
+        )
+        .unwrap();
+
+        let actual = into_data_sync(weight_grad).to_vec::<f64>().unwrap();
+        assert!(actual.iter().all(|&tap| (tap - 9.0 * input).abs() < 1e-12));
+    }
 }
