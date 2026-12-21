@@ -854,6 +854,14 @@ whose tensors are split over `devices` (crate `burn-shard`).
 
 ### Tensors
 
+#### Binary element-wise operations
+
+- Element-wise arithmetic and comparisons now panic at the tensor API boundary when operand
+  dtypes are incompatible. Use `cast` to match dtypes before the operation. For example, use
+  `mask.cast(FloatDType::F16)` when multiplying a boolean mask by an F16 tensor.
+  Mixed float and quantized arithmetic such as `BF16 + QFloat` remains supported.
+  ([issue #6902](https://github.com/tracel-ai/burn/issues/6902))
+
 #### Boolean indexing
 
 - Support all indexing update operations for boolean `scatter` and `select_assign`, and add boolean

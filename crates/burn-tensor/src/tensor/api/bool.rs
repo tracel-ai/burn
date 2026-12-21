@@ -63,7 +63,10 @@ impl<const D: usize> Tensor<D, Bool> {
         Tensor::new(bool_to_int_impl(self.primitive, device))
     }
 
-    /// Convert the bool tensor into a float tensor.
+    /// Convert the bool tensor into a float tensor using the device's default float dtype.
+    ///
+    /// To match a specific float dtype (such as [`FloatDType::F16`](crate::FloatDType::F16) or
+    /// [`FloatDType::BF16`](crate::FloatDType::BF16)), use [`cast`](Tensor::cast) instead.
     ///
     /// # Returns
     ///
