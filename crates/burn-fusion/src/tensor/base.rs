@@ -29,6 +29,8 @@ pub struct FusionTensor<R: FusionRuntime> {
     /// The clones sharing the tensor, counting this one until [`into_ir`](Self::into_ir) hands its
     /// reference over.
     pub(crate) count: Option<Arc<AtomicU32>>,
+    /// Whether the underlying storage cannot be mutated in place (e.g. imported host memory).
+    read_only: bool,
 }
 
 impl<R: FusionRuntime> Clone for FusionTensor<R> {
@@ -48,6 +50,7 @@ impl<R: FusionRuntime> Clone for FusionTensor<R> {
             dtype: self.dtype,
             stream: self.stream,
             count: Some(count.clone()),
+            read_only: self.read_only,
         }
     }
 }
@@ -93,46 +96,6 @@ impl<R: FusionRuntime> TensorMetadata for FusionTensor<R> {
 }
 
 impl<R: FusionRuntime> FusionTensor<R> {
-    pub(crate) fn new(
-        id: TensorId,
-        shape: Shape,
-        dtype: DType,
-        client: Client<R>,
-        stream: StreamId,
-    ) -> Self {
-        Self {
-            id,
-            shape,
-            client,
-            dtype,
-            stream,
-            count: Some(Arc::new(AtomicU32::new(1))),
-        }
-    }
-
-    fn count(&self) -> &Arc<AtomicU32> {
-        self.count
-            .as_ref()
-            .expect("a tensor holds its reference until it is consumed")
-    }
-
-    fn status(&self, count: u32) -> TensorStatus {
-        if count <= 1 {
-            TensorStatus::ReadWrite
-        } else {
-            TensorStatus::ReadOnly
-        }
-    }
-
-    /// The clones holding the tensor, less those this thread holds for the operation it is
-    /// building: an operation reading a tensor twice decides as if its first read had let go.
-    fn holders(&self) -> u32 {
-        match self.count().load(Ordering::Acquire) {
-            count @ (0 | 1) => count,
-            count => count - held::count(self.id),
-        }
-    }
-
     /// Intermediate representation to be used when using an uninitialized tensor as output.
     pub fn to_ir_out(&self) -> TensorIr {
         TensorIr {
@@ -175,6 +138,68 @@ impl<R: FusionRuntime> FusionTensor<R> {
             dtype: self.dtype,
         }
     }
+}
+
+impl<R: FusionRuntime> FusionTensor<R> {
+    pub(crate) fn new(
+        id: TensorId,
+        shape: Shape,
+        dtype: DType,
+        client: Client<R>,
+        stream: StreamId,
+    ) -> Self {
+        Self::with_read_only(id, shape, dtype, client, stream, false)
+    }
+
+    pub(crate) fn with_read_only(
+        id: TensorId,
+        shape: Shape,
+        dtype: DType,
+        client: Client<R>,
+        stream: StreamId,
+        read_only: bool,
+    ) -> Self {
+        Self {
+            id,
+            shape,
+            client,
+            dtype,
+            stream,
+            count: Some(Arc::new(AtomicU32::new(1))),
+            read_only,
+        }
+    }
+
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    pub(crate) fn with_read_only_flag(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
+    }
+
+    fn count(&self) -> &Arc<AtomicU32> {
+        self.count
+            .as_ref()
+            .expect("a tensor holds its reference until it is consumed")
+    }
+
+    fn status(&self, count: u32) -> TensorStatus {
+        match (self.read_only, count) {
+            (false, 0 | 1) => TensorStatus::ReadWrite,
+            _ => TensorStatus::ReadOnly,
+        }
+    }
+
+    /// The clones holding the tensor, less those this thread holds for the operation it is
+    /// building: an operation reading a tensor twice decides as if its first read had let go.
+    fn holders(&self) -> u32 {
+        match self.count().load(Ordering::Acquire) {
+            count @ (0 | 1) => count,
+            count => count - held::count(self.id),
+        }
+    }
 
     /// Create a fresh `FusionTensor` on `current` that aliases the same backing
     /// handle as `self`. Used by [`Clone`] and [`Self::into_ir`] when the tensor is
@@ -192,12 +217,13 @@ impl<R: FusionRuntime> FusionTensor<R> {
 
         self.client.tag_shared_view(self.stream, self.id, new_id);
 
-        Self::new(
+        Self::with_read_only(
             new_id,
             self.shape.clone(),
             self.dtype,
             self.client.clone(),
             current,
+            self.read_only,
         )
     }
 
@@ -267,9 +293,9 @@ impl<R: FusionRuntime> Drop for FusionTensor<R> {
         };
         let count = count.fetch_sub(1, Ordering::Acquire);
 
-        let TensorStatus::ReadWrite = self.status(count) else {
+        if count > 1 {
             return;
-        };
+        }
 
         let mut shape = Shape::from(Vec::<usize>::new());
         core::mem::swap(&mut shape, &mut self.shape);
@@ -280,15 +306,18 @@ impl<R: FusionRuntime> Drop for FusionTensor<R> {
             status: TensorStatus::ReadWrite,
             dtype: self.dtype,
         };
-        let (client, stream, id) = (self.client.clone(), self.stream, self.id);
+        let (client, stream, id, read_only) =
+            (self.client.clone(), self.stream, self.id, self.read_only);
 
         // A foreign drop interleaves at a nondeterministic point in the home
-        // stream's pending fused segment; route it through a path that never
-        // touches the queue. Deciding inside the closure keeps the choice the
-        // same whether it runs now or is replayed: replaying happens on the
-        // thread that deferred it, so `current()` answers the same either way.
+        // stream's pending fused segment, and a read-only drop would promote a
+        // queued `ReadOnly` input to `ReadWrite` if enqueued as an
+        // `OperationIr::Drop`. Route both through a path that never touches
+        // the queue. Deciding inside the closure keeps the choice the same
+        // whether it runs now or is replayed: replaying happens on the thread
+        // that deferred it, so `current()` answers the same either way.
         let register = move || {
-            if StreamId::current() == stream {
+            if !read_only && StreamId::current() == stream {
                 client.register(stream, OperationIr::Drop(ir), DropOp { id });
             } else {
                 client.foreign_drop(stream, ir);
