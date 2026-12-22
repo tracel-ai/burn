@@ -158,7 +158,8 @@ fn channels_contiguous(tensor: CubeTensor) -> CubeTensor {
 }
 
 /// `tensor` with its channels, its positions and its batch contiguous, so the pointwise lowerings
-/// read it as a `[positions, channels]` matrix without a copy of their own.
+/// read it as a `[positions, channels]` matrix without a copy of their own. A dimension of size one
+/// may keep any stride.
 fn positions_contiguous(tensor: CubeTensor) -> CubeTensor {
     match are_rows_contiguous(tensor.meta.shape(), tensor.meta.strides()) {
         true => tensor,
