@@ -135,24 +135,28 @@ fn should_not_corrupt_after_slice() {
 
 #[test]
 fn should_read_a_column_range_through_unit_dims() {
-    let range = TestTensorInt::<1>::arange(0..24, &Default::default())
+    // From the first column, so every backend slices without copying.
+    let range = TestTensorInt::<1>::arange(0..96, &Default::default())
         .float()
-        .reshape([3, 1, 8])
-        .slice([0..3, 0..1, 2..5]);
-    let expected = [2.0, 3.0, 4.0, 10.0, 11.0, 12.0, 18.0, 19.0, 20.0];
+        .reshape([3, 1, 32])
+        .slice([0..3, 0..1, 0..16]);
+    let columns = |scale: f32| -> alloc::vec::Vec<f32> {
+        let row = |row: usize| (0..16).map(move |column| (row * 32 + column) as f32 * scale);
+        (0..3).flat_map(row).collect()
+    };
 
     let squeezed = range.clone().squeeze_dim::<2>(1);
     let unsqueezed = range.clone().unsqueeze_dim::<4>(2);
 
-    (squeezed.clone().into_data()).assert_eq(&TensorData::new(expected.to_vec(), [3, 3]), false);
-    (unsqueezed.into_data()).assert_eq(&TensorData::new(expected.to_vec(), [3, 1, 1, 3]), false);
-    // Both read the range's own buffer: writing one in place must not reach the other.
-    let doubled = squeezed * 2.0;
-    (doubled.into_data()).assert_eq(
-        &TensorData::new(expected.map(|value| value * 2.0).to_vec(), [3, 3]),
-        false,
-    );
-    (range.into_data()).assert_eq(&TensorData::new(expected.to_vec(), [3, 1, 3]), false);
+    (squeezed.clone().into_data()).assert_eq(&TensorData::new(columns(1.0), [3, 16]), false);
+    (unsqueezed.into_data()).assert_eq(&TensorData::new(columns(1.0), [3, 1, 1, 16]), false);
+    // Both read the range's own buffer: scaling one must not reach the range.
+    let scaled = (squeezed * 2.0).into_data();
+    scaled.assert_eq(&TensorData::new(columns(2.0), [3, 16]), false);
+    (range.clone().into_data()).assert_eq(&TensorData::new(columns(1.0), [3, 1, 16]), false);
+    // The last reader may write in place, over rows with gaps between them.
+    let scaled = (range.squeeze_dim::<2>(1) * 2.0).into_data();
+    scaled.assert_eq(&TensorData::new(columns(2.0), [3, 16]), false);
 }
 
 #[test]

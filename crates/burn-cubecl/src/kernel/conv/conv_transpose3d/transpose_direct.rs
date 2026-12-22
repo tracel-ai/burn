@@ -7,7 +7,10 @@ use cubecl::{
 };
 
 use crate::{
-    kernel::utils::{address_type, decompose_linear, shape_divmod},
+    kernel::{
+        into_contiguous_aligned,
+        utils::{address_type, decompose_linear, shape_divmod},
+    },
     ops::numeric::empty_device_dtype,
     tensor::CubeTensor,
 };
@@ -165,6 +168,9 @@ pub fn conv_transpose3d_direct(
     bias: Option<CubeTensor>,
     options: ConvTransposeOptions<3>,
 ) -> Result<CubeTensor, ConvSetupError> {
+    // The kernel indexes the bias as a plain buffer, which a strided one is not.
+    let bias = bias.map(into_contiguous_aligned);
+
     let [batch_size, _, in_depth, in_height, in_width] = input.meta.shape().dims();
     let [_, out_channels, kernel_0, kernel_1, kernel_2] = weight.meta.shape().dims();
 
@@ -230,4 +236,46 @@ pub fn conv_transpose3d_direct(
     );
 
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use burn_std::{Metadata, TensorData};
+
+    use crate::{
+        CubeDevice,
+        ops::{from_data, into_data_sync},
+    };
+
+    use super::*;
+
+    #[test]
+    fn a_strided_bias_is_read_by_its_stride() {
+        let device = CubeDevice::default();
+        let (channels, columns) = (8, 3);
+        let tensor = |shape: &[usize], values: Vec<f32>| {
+            from_data(TensorData::new(values, shape.to_vec()), &device)
+        };
+        let table: Vec<f32> = (0..channels * columns).map(|value| value as f32).collect();
+        let dense = tensor(
+            &[channels],
+            table.iter().step_by(columns).copied().collect(),
+        );
+        // The table's first column.
+        let mut strided = tensor(&[channels, columns], table);
+        let stride = strided.meta.strides()[0];
+        *strided.meta = Metadata::new([channels], [stride]);
+
+        let [expected, actual] = [dense, strided].map(|bias| {
+            let output = conv_transpose3d_direct(
+                tensor(&[1, 1, 2, 2, 2], vec![1.0; 8]),
+                tensor(&[1, channels, 1, 1, 1], vec![1.0; channels]),
+                Some(bias),
+                ConvTransposeOptions::new([1; 3], [0; 3], [0; 3], [1; 3], 1),
+            );
+            into_data_sync(output.expect("the kernel accepts these shapes"))
+        });
+
+        assert_eq!(actual, expected);
+    }
 }

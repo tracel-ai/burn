@@ -381,7 +381,7 @@ mod tests {
     fn test_reshape_action_only_unit_dims_keeps_strides() {
         // A column range of a wider matrix, a permuted matrix and a broadcast row.
         type Case = (Vec<usize>, Vec<usize>, Vec<usize>, Vec<usize>);
-        let cases: [Case; 5] = [
+        let cases: [Case; 9] = [
             (
                 vec![4, 1, 6],
                 vec![8, 8, 1],
@@ -397,6 +397,11 @@ mod tests {
             ),
             (vec![4, 1, 6], vec![1, 1, 4], vec![4, 6], vec![1, 4]),
             (vec![4, 1, 6], vec![0, 6, 1], vec![4, 6], vec![0, 1]),
+            // A trailing unit, a unit that moves, equal extents and an empty matrix.
+            (vec![4, 6, 1], vec![8, 1, 1], vec![4, 6], vec![8, 1]),
+            (vec![4, 1, 6], vec![8, 8, 1], vec![1, 4, 6], vec![8, 8, 1]),
+            (vec![6, 1, 6], vec![8, 8, 1], vec![6, 6], vec![8, 1]),
+            (vec![0, 1, 6], vec![8, 8, 1], vec![0, 6], vec![8, 1]),
         ];
         for (shape, strides, shape_new, expected) in cases {
             let action = reshape_action(
