@@ -175,7 +175,7 @@ pub(super) type MatmulTunables =
 /// An autotune being built.
 pub(super) type CandidateList = Autotune<MatmulKey, MatmulTuneCall, CheckedOutput, RoutineIdentity>;
 
-// A stored winner is read back under its table's name and its candidates' names (`autotunes.txt`).
+// A stored winner is keyed by the table name and the checksum of its candidate names.
 // Table names carry a version suffix (`few-rows-v2`, `block-scaled-v2`) to separate cached entries
 // across incompatible measurement or candidate layouts.
 static FEW_ROWS_TUNER: LocalTuner<MatmulKey, CubeTuneId> = local_tuner!("few-rows-v2");
