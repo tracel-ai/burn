@@ -1016,19 +1016,39 @@ mod tests {
                 depth: 8,
             };
 
-            let expected = Flex::attention(
-                query.clone(),
-                key.clone(),
-                value.clone(),
-                None,
-                None,
-                None,
-                options,
+            // Additive bias over [batch, heads, query_len, key_len].
+            let bias = FlexTensor::from_data(
+                TensorData::new(values(2 * 4 * 4 * 8, 4), vec![2, 4, 4, 8]).convert_dtype(dtype),
             );
-            let actual = Flex::attention(query, key, value, None, None, Some(cache), options);
 
-            assert_eq!(actual.dtype(), dtype);
-            assert_eq!(actual.into_data(), expected.into_data(), "dtype {dtype:?}");
+            for attn_bias in [None, Some(bias)] {
+                let has_bias = attn_bias.is_some();
+                let expected = Flex::attention(
+                    query.clone(),
+                    key.clone(),
+                    value.clone(),
+                    None,
+                    attn_bias.clone(),
+                    None,
+                    options,
+                );
+                let actual = Flex::attention(
+                    query.clone(),
+                    key.clone(),
+                    value.clone(),
+                    None,
+                    attn_bias,
+                    Some(cache.clone()),
+                    options,
+                );
+
+                assert_eq!(actual.dtype(), dtype);
+                assert_eq!(
+                    actual.into_data(),
+                    expected.into_data(),
+                    "dtype {dtype:?}, bias {has_bias}"
+                );
+            }
         }
     }
 }
