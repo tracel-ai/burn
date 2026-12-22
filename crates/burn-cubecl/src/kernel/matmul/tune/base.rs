@@ -1,5 +1,7 @@
 use super::{block_scaled, few_rows, few_rows_block_scaled, many_rows};
-use crate::tune::{Autotune, CandidateIdentity, GroupPriority, Predictor};
+use crate::tune::{
+    Autotune, CandidateIdentity, CheckedOutput, GroupPriority, HasDestination, Predictor,
+};
 use cubecl::CubeTuneId;
 #[cfg(any(feature = "fusion", test))]
 use cubecl::Device;
@@ -8,7 +10,7 @@ use cubecl::ir::ElemType;
 use cubecl::std::tensor::TensorHandle;
 use cubecl::tile::launch::Decline;
 use cubecl::tile::layout::ElemAlignment;
-use cubecl::tune::{AutotuneOutput, LocalTuner, TunableSet, local_tuner};
+use cubecl::tune::{LocalTuner, TunableSet, local_tuner};
 use cubek::matmul::Matmul;
 use cubek::matmul::kernels::tensor::{PlainTensor, StoredTensor};
 use cubek::matmul::kernels::{
@@ -42,6 +44,23 @@ pub struct MatmulTuneCall {
     pub dequantizer: Arc<dyn TensorDequantizer + Send + Sync>,
     /// Optional caller-owned scratch workspace for last-arrival launches.
     pub workspace: Option<MatmulWorkspace>,
+}
+
+impl HasDestination for MatmulTuneCall {
+    fn client(&self) -> Client {
+        self.client.clone()
+    }
+
+    fn destination(&self) -> TensorHandle {
+        self.destination.clone()
+    }
+
+    fn with_destination(self, destination: TensorHandle) -> Self {
+        Self {
+            destination,
+            ..self
+        }
+    }
 }
 
 impl MatmulTuneCall {
@@ -151,49 +170,10 @@ pub(super) type RoutineIdentity = CandidateIdentity<MatmulRoutineSettings>;
 
 /// Any autotune's candidates.
 pub(super) type MatmulTunables =
-    TunableSet<MatmulKey, MatmulTuneCall, MatmulProduct, RoutineIdentity>;
+    TunableSet<MatmulKey, MatmulTuneCall, CheckedOutput, RoutineIdentity>;
 
 /// An autotune being built.
-pub(super) type CandidateList = Autotune<MatmulKey, MatmulTuneCall, MatmulProduct, RoutineIdentity>;
-
-/// What an autotune's candidate hands back: the product, and the client it lives on, which the
-/// autotune checks read two candidates' products through, and only they read its fields.
-#[derive(Clone)]
-#[cfg_attr(not(feature = "autotune-checks"), allow(dead_code))]
-pub(super) struct MatmulProduct {
-    pub client: Client,
-    pub handle: TensorHandle,
-}
-
-impl MatmulProduct {
-    /// The product of the candidate that just launched into `handle`, a buffer of `client`.
-    /// Every candidate writes the one shared destination and the checks compare after all have
-    /// run, so under the checks the product holds a copy read back from the device, which syncs.
-    ///
-    /// # Errors
-    ///
-    /// Under the checks, where the destination does not read back.
-    pub fn snapshot(client: Client, handle: TensorHandle) -> Result<Self, String> {
-        #[cfg(feature = "autotune-checks")]
-        let handle = {
-            let bytes = client
-                .read_one(handle.handle.clone())
-                .map_err(|why| why.to_string())?;
-            TensorHandle {
-                handle: client.create(bytes),
-                ..handle
-            }
-        };
-        Ok(Self { client, handle })
-    }
-}
-
-impl AutotuneOutput for MatmulProduct {
-    #[cfg(feature = "autotune-checks")]
-    fn check_equivalence(&self, other: Self) -> Result<(), String> {
-        crate::tune::check_equivalent(&self.client, self.handle.clone(), other.handle)
-    }
-}
+pub(super) type CandidateList = Autotune<MatmulKey, MatmulTuneCall, CheckedOutput, RoutineIdentity>;
 
 // A stored winner is keyed by the table name and the checksum of its candidate names.
 // Table names carry a version suffix (`few-rows-v2`, `block-scaled-v2`) to separate cached entries
@@ -213,7 +193,8 @@ pub fn launch_tuned(
 ) -> TensorHandle {
     let (tuner, tunables) = tunables(race, &call.client, &call.tune_id, groups);
     let destination = call.destination.clone();
-    tuner.execute(&call.tune_id, &call.client, tunables, call.clone());
+    let product = tuner.execute(&call.tune_id, &call.client, tunables, call.clone());
+    product.deliver(&destination);
     destination
 }
 

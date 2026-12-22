@@ -4,14 +4,14 @@
 //! meets it warm, and a round read cold would time a kernel nobody runs.
 
 use crate::tune::{
-    Arithmetic, Autotune, CandidateIdentity, CandidatePriority, GroupPriority, Identity, Predictor,
-    TuneCandidate,
+    Arithmetic, Autotune, CandidateIdentity, CandidatePriority, CheckedOutput, GroupPriority,
+    HasDestination, Identity, Predictor, TuneCandidate,
 };
 use cubecl::client::Client;
 use cubecl::ir::{ElemType, FloatKind};
 use cubecl::std::tensor::TensorHandle;
 use cubecl::tile::launch::Decline;
-use cubecl::tune::{AutotuneOutput, LocalTuner, TunableSet, local_tuner};
+use cubecl::tune::{LocalTuner, TunableSet, local_tuner};
 use cubecl::{CubeTuneId, Device};
 use cubek::matmul::kernels::tensor::StoredTensor;
 use cubek::std::Hardware;
@@ -30,20 +30,17 @@ struct SwigluRace {
     pub out: TensorHandle,
 }
 
-/// What an autotune's candidate hands back: the gate, and the client it lives on, which the
-/// autotune checks read two candidates' outputs through.
-#[derive(Clone)]
-struct SwigluOutput {
-    /// Read only by the autotune checks.
-    #[cfg_attr(not(feature = "autotune-checks"), allow(dead_code))]
-    pub client: Client,
-    pub handle: TensorHandle,
-}
+impl HasDestination for SwigluRace {
+    fn client(&self) -> Client {
+        self.call.client.clone()
+    }
 
-impl AutotuneOutput for SwigluOutput {
-    #[cfg(feature = "autotune-checks")]
-    fn check_equivalence(&self, other: Self) -> Result<(), String> {
-        crate::tune::check_equivalent(&self.client, self.handle.clone(), other.handle)
+    fn destination(&self) -> TensorHandle {
+        self.out.clone()
+    }
+
+    fn with_destination(self, out: TensorHandle) -> Self {
+        Self { out, ..self }
     }
 }
 
@@ -52,7 +49,7 @@ impl AutotuneOutput for SwigluOutput {
 type SwigluIdentity = CandidateIdentity<SwigluRoutineCandidate<CubeSwigluRoutine>>;
 
 /// The autotune's candidates, as the tuner holds them.
-type SwigluTunables = Arc<TunableSet<SwigluKey, SwigluRace, SwigluOutput, SwigluIdentity>>;
+type SwigluTunables = Arc<TunableSet<SwigluKey, SwigluRace, CheckedOutput, SwigluIdentity>>;
 
 static TUNER: LocalTuner<SwigluKey, CubeTuneId> = local_tuner!("activation");
 
@@ -79,9 +76,21 @@ pub fn launch_tuned(call: SwigluCall, device: &Device, tile: GroupPriority) -> T
     // Keyed by the device: the set is built from what this device supports.
     let id = CubeTuneId::new(&client, device);
     let tunables = tunables(&id, &client, tile);
+    race_into(&id, &client, tunables, SwigluRace { call, out })
+}
+
+/// `race`'s call through the autotune, its output left in `race.out`.
+fn race_into(
+    id: &CubeTuneId,
+    client: &Client,
+    tunables: SwigluTunables,
+    race: SwigluRace,
+) -> TensorHandle {
+    let destination = race.out.clone();
     TUNER
-        .execute(&id, &client, tunables, SwigluRace { call, out })
-        .handle
+        .execute(id, client, tunables, race)
+        .deliver(&destination);
+    destination
 }
 
 /// The gate of `call`'s rows written into `out`, a matrix of its rows as a product reads its lhs
@@ -140,8 +149,8 @@ fn tunables(id: &CubeTuneId, client: &Client, tile: GroupPriority) -> SwigluTuna
 fn candidates(
     predictor: Predictor,
     priority: GroupPriority,
-) -> TunableSet<SwigluKey, SwigluRace, SwigluOutput, SwigluIdentity> {
-    let mut autotune = Autotune::<SwigluKey, SwigluRace, SwigluOutput, SwigluIdentity>::new(
+) -> TunableSet<SwigluKey, SwigluRace, CheckedOutput, SwigluIdentity> {
+    let mut autotune = Autotune::<SwigluKey, SwigluRace, CheckedOutput, SwigluIdentity>::new(
         |race: &SwigluRace| SwigluKey::from(&race.call.both),
     );
     let tile = autotune.group("tile", priority);
@@ -200,15 +209,12 @@ where
     R: SwigluRoutine<M> + Routine<Microkernel = M, Blueprint = SwigluBlueprint<M>>,
 {
     /// The gate of `race`'s call at this candidate's setting, written into the race's output.
-    fn run(&self, race: SwigluRace) -> Result<SwigluOutput, String> {
-        let SwigluRace { call, out } = race;
+    fn run(&self, race: SwigluRace) -> Result<CheckedOutput, String> {
+        let (SwigluRace { call, out }, output) = CheckedOutput::swapped(race);
         self.candidate
             .launch_contiguous(&call, out)
-            .map(|handle| SwigluOutput {
-                client: call.client.clone(),
-                handle,
-            })
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(output)
     }
 }
 
@@ -239,6 +245,8 @@ where
         self.candidate.prepared(key)
     }
 }
+
+crate::tune::checks_tests_mod!(race_checks);
 
 #[cfg(all(test, any(feature = "cuda", feature = "wgpu", feature = "metal")))]
 mod tests {
@@ -282,8 +290,8 @@ mod tests {
         assert_eq!(output_memory(&raced.out), output_memory(&race.out));
     }
 
-    /// **A race allocates no output.** Every candidate that runs writes the gate into the race's
-    /// one output.
+    /// **A race writes the call's output only without the checks.** Every candidate that runs
+    /// writes the gate into the race's one output, and under the checks into a buffer of its own.
     #[test]
     fn every_candidate_writes_the_races_output() {
         let race = race_of_three_rows();
@@ -291,11 +299,13 @@ mod tests {
         let outputs = SwigluTuneCandidate::list(CubeSwigluRoutine, &predictor)
             .iter()
             .filter_map(|candidate| candidate.run(race.clone()).ok())
-            .map(|output| output_memory(&output.handle))
             .collect::<Vec<_>>();
         assert!(!outputs.is_empty(), "the floor runs everywhere");
         for output in outputs {
-            assert_eq!(output, output_memory(&race.out));
+            assert_eq!(
+                output.is_buffer_of(&race.out),
+                cfg!(not(feature = "autotune-checks"))
+            );
         }
     }
 }

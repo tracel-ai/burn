@@ -1,4 +1,5 @@
-//! What the autotune checks compare two candidates' outputs by: the floats they hold, close enough.
+//! What the autotune checks compare two candidates' outputs by: the floats they hold, close enough,
+//! and the integers, exactly.
 
 use cubecl::client::Client;
 use cubecl::ir::{ElemType, FloatKind};
@@ -9,12 +10,16 @@ use cubecl::std::tensor::TensorHandle;
 ///
 /// # Errors
 ///
-/// Where they hold different counts of elements, or differ past the tolerance at one.
+/// Where they hold different counts of elements, or differ past the tolerance at one, or, for an
+/// integer output, differ at all.
 pub(crate) fn check_equivalent(
     client: &Client,
     expected: TensorHandle,
     actual: TensorHandle,
 ) -> Result<(), String> {
+    if !matches!(expected.dtype, ElemType::Float(_)) {
+        return check_identical(client, expected, actual);
+    }
     let (expected, actual) = (read_f32(client, expected), read_f32(client, actual));
     if expected.len() != actual.len() {
         return Err(format!(
@@ -35,6 +40,36 @@ pub(crate) fn check_equivalent(
         Some(index) => Err(format!(
             "candidates disagree at element {index}: {} vs {}",
             expected[index], actual[index]
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Two outputs of an integer element hold the same bytes.
+fn check_identical(
+    client: &Client,
+    expected: TensorHandle,
+    actual: TensorHandle,
+) -> Result<(), String> {
+    let read = |tensor: TensorHandle| {
+        client
+            .read_one(tensor.handle)
+            .expect("the output reads back")
+    };
+    let (expected, actual) = (read(expected), read(actual));
+    match expected
+        .iter()
+        .zip(actual.iter())
+        .position(|(want, got)| want != got)
+    {
+        Some(index) => Err(format!(
+            "candidates disagree at byte {index}: {} vs {}",
+            expected[index], actual[index]
+        )),
+        None if expected.len() != actual.len() => Err(format!(
+            "two candidates for one problem returned different byte counts: {} vs {}",
+            expected.len(),
+            actual.len()
         )),
         None => Ok(()),
     }
