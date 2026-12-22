@@ -240,11 +240,12 @@ pub fn conv_transpose3d_direct(
 
 #[cfg(test)]
 mod tests {
-    use burn_std::{Metadata, TensorData};
+    use burn_std::{Shape, TensorData};
 
     use crate::{
         CubeDevice,
-        ops::{from_data, into_data_sync},
+        kernel::{into_contiguous, slice},
+        ops::{from_data, into_data_sync, reshape},
     };
 
     use super::*;
@@ -252,19 +253,19 @@ mod tests {
     #[test]
     fn a_strided_bias_is_read_by_its_stride() {
         let device = CubeDevice::default();
-        let (channels, columns) = (8, 3);
+        // Nine columns, so the slice ends on an alignment that lets it be a view.
+        let (channels, columns) = (8, 9);
         let tensor = |shape: &[usize], values: Vec<f32>| {
             from_data(TensorData::new(values, shape.to_vec()), &device)
         };
-        let table: Vec<f32> = (0..channels * columns).map(|value| value as f32).collect();
-        let dense = tensor(
-            &[channels],
-            table.iter().step_by(columns).copied().collect(),
+        let table = tensor(
+            &[channels, columns],
+            (0..channels * columns).map(|value| value as f32).collect(),
         );
-        // The table's first column.
-        let mut strided = tensor(&[channels, columns], table);
-        let stride = strided.meta.strides()[0];
-        *strided.meta = Metadata::new([channels], [stride]);
+        let first_column = slice(table, &[0..channels, 0..1]);
+        let strided = reshape(first_column, Shape::new([channels]));
+        assert_ne!(strided.meta.strides()[0], 1, "the column is a view");
+        let dense = into_contiguous(strided.clone());
 
         let [expected, actual] = [dense, strided].map(|bias| {
             let output = conv_transpose3d_direct(
