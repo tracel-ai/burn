@@ -55,7 +55,7 @@ fn operand(
     shape: [usize; 2],
     dtype: ElemType,
     scale: f32,
-) -> (StoredTensor, TensorHandle) {
+) -> StoredTensor {
     let values = ramp(shape[0] * shape[1], scale);
     let bytes: Vec<u8> = match dtype {
         ElemType::Int(_) => {
@@ -64,13 +64,8 @@ fn operand(
         }
         _ => bytemuck::cast_slice(&values).to_vec(),
     };
-    let handle = TensorHandle::new(
-        client.create_from_slice(&bytes),
-        shape,
-        [shape[1], 1],
-        dtype,
-    );
-    (StoredTensor::plain(PlainTensor::from_handle(handle.clone())), handle)
+    let handle = TensorHandle::new_contiguous(shape, client.create_from_slice(&bytes), dtype);
+    StoredTensor::plain(PlainTensor::from_handle(handle))
 }
 
 /// A product of `[ROWS, DEPTH]` by `[DEPTH, COLUMNS]` of `dtype` into an unwritten destination.
@@ -82,8 +77,8 @@ fn product(dtype: ElemType) -> MatmulTuneCall {
         hw: Hardware::from_client(&client),
         client: client.clone(),
         tune_id: CubeTuneId::new(&client, &device),
-        lhs: operand(&client, [ROWS, DEPTH], dtype, 1.0).0,
-        rhs: operand(&client, [DEPTH, COLUMNS], dtype, 1.0).0,
+        lhs: operand(&client, [ROWS, DEPTH], dtype, 1.0),
+        rhs: operand(&client, [DEPTH, COLUMNS], dtype, 1.0),
         out: dtype,
         destination: unwritten_like(&client, &destination),
         dequantizer: Arc::new(NoDequantizer),
@@ -115,7 +110,7 @@ fn writes_nothing(call: MatmulTuneCall) -> Result<CheckedOutput, String> {
 
 fn writes_wrong_values(call: MatmulTuneCall) -> Result<CheckedOutput, String> {
     let (call, product) = CheckedOutput::swapped(call);
-    let (zeros, _) = operand(&call.client, [ROWS, DEPTH], call.out, 0.0);
+    let zeros = operand(&call.client, [ROWS, DEPTH], call.out, 0.0);
     launched_from(&call, zeros);
     Ok(product)
 }

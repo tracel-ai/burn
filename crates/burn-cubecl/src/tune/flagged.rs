@@ -1,6 +1,7 @@
 //! What the device tests of the autotune checks share: a candidate that writes nothing, or writes
 //! values another candidate does not, must be flagged against a correct one.
 
+use super::checked::strategy;
 use cubecl::{
     client::Client,
     ir::{ElemType, FloatKind},
@@ -16,38 +17,17 @@ pub(crate) fn ramp(count: usize, scale: f32) -> Vec<f32> {
 
 /// `values` as an `f32` buffer of `client`, contiguous in `shape`.
 pub(crate) fn f32_tensor(client: &Client, shape: &[usize], values: &[f32]) -> TensorHandle {
-    let strides = contiguous_strides(shape);
-    let handle = client.create_from_slice(bytemuck::cast_slice(values));
-    TensorHandle::new(
-        handle,
+    TensorHandle::new_contiguous(
         shape.to_vec(),
-        strides,
+        client.create_from_slice(bytemuck::cast_slice(values)),
         ElemType::Float(FloatKind::F32),
     )
 }
 
-/// A buffer of `template`'s shape that no routine has written: NaN, or all ones for an integer, so
-/// a destination that nothing wrote cannot hold the result by chance.
+/// A buffer laid out as `template` that no routine has written, so a destination nothing wrote
+/// cannot hold the result by chance.
 pub(crate) fn unwritten_like(client: &Client, template: &TensorHandle) -> TensorHandle {
-    let count: usize = template.shape().iter().product();
-    let bytes = match template.dtype {
-        ElemType::Float(_) => bytemuck::cast_slice(&vec![f32::NAN; count]).to_vec(),
-        dtype => vec![u8::MAX; count * dtype.size()],
-    };
-    TensorHandle::new(
-        client.create_from_slice(&bytes),
-        template.shape().clone(),
-        template.strides().clone(),
-        template.dtype,
-    )
-}
-
-fn contiguous_strides(shape: &[usize]) -> Vec<usize> {
-    let mut strides = vec![1; shape.len()];
-    for dim in (0..shape.len().saturating_sub(1)).rev() {
-        strides[dim] = strides[dim + 1] * shape[dim + 1];
-    }
-    strides
+    strategy::candidate_buffer(client, template)
 }
 
 /// The two tests every autotune owes: its race of a correct candidate then `$writes_nothing`, and

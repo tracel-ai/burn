@@ -11,6 +11,7 @@ use cubecl::{client::Client, std::tensor::TensorHandle, tune::AutotuneOutput};
 /// # Assumptions
 ///
 /// - The destination is a float or an integer buffer.
+/// - Nothing reads the gaps a strided destination leaves: delivery overwrites them.
 ///
 /// # Guarantees
 ///
@@ -62,11 +63,11 @@ impl CheckedOutput {
 crate::tune::checks_tests_mod!(delivery);
 
 #[cfg(feature = "autotune-checks")]
-mod strategy {
+pub(super) mod strategy {
     use super::*;
     use cubecl::ir::{ElemType, FloatKind};
 
-    pub(super) fn candidate_buffer(client: &Client, destination: &TensorHandle) -> TensorHandle {
+    pub fn candidate_buffer(client: &Client, destination: &TensorHandle) -> TensorHandle {
         let count = destination.handle.size_in_used() as usize / destination.dtype.size();
         let handle = client.create_from_slice(&unwritten_bytes(destination.dtype, count));
         TensorHandle::from_metadata(handle, *destination.metadata.clone(), destination.dtype)
@@ -74,7 +75,7 @@ mod strategy {
 
     /// A byte copy of the whole buffer, which holds for any layout and tiling: both buffers have
     /// the destination's size and metadata.
-    pub(super) fn deliver(client: &Client, from: &TensorHandle, to: &TensorHandle) {
+    pub fn deliver(client: &Client, from: &TensorHandle, to: &TensorHandle) {
         let flat = |buffer: &TensorHandle| {
             let count = buffer.handle.size_in_used() as usize / buffer.dtype.size();
             TensorHandle::new(buffer.handle.clone(), [count], [1], buffer.dtype)
@@ -113,11 +114,11 @@ mod strategy {
 mod strategy {
     use super::*;
 
-    pub(super) fn candidate_buffer(_client: &Client, destination: &TensorHandle) -> TensorHandle {
+    pub fn candidate_buffer(_client: &Client, destination: &TensorHandle) -> TensorHandle {
         destination.clone()
     }
 
-    pub(super) fn deliver(_client: &Client, _from: &TensorHandle, _to: &TensorHandle) {}
+    pub fn deliver(_client: &Client, _from: &TensorHandle, _to: &TensorHandle) {}
 
     impl AutotuneOutput for CheckedOutput {}
 }

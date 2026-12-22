@@ -33,12 +33,7 @@ fn delivery_copies_every_byte_of_a_tiled_buffer() {
         client: client.clone(),
         handle: tiled(&client, &values),
     };
-    let destination = unwritten_like(&client, &tiled(&client, &values));
-    let destination = TensorHandle::from_metadata(
-        destination.handle,
-        *product.handle.metadata.clone(),
-        product.handle.dtype,
-    );
+    let destination = unwritten_like(&client, &product.handle);
 
     product.deliver(&destination);
 
