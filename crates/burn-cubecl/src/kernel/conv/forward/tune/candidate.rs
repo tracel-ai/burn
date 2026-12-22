@@ -5,7 +5,7 @@ use super::base::ConvForwardCall;
 use crate::{
     kernel::conv::{
         ConvCandidates, ConvKernel, ConvRaceKey, GEMM_KERNELS, GemmKind, KernelCandidate,
-        TileCandidate, cause, conv_im2col, conv_im2col_1x1, conv_tile,
+        TileCandidate, cause, conv_group, conv_im2col, conv_im2col_1x1, conv_tile,
         forward::depthwise::{conv_depthwise, skips_filter},
         forward::implicit_gemm::*,
         register,
@@ -76,11 +76,13 @@ pub enum Kernel {
 
 /// Adds the tile settings and the other kernels to `autotune` as one group.
 pub fn register_candidates<const N: usize>(
-    autotune: ConvCandidates<ConvForwardCall<N>>,
+    mut autotune: ConvCandidates<ConvForwardCall<N>>,
     predictor: &Predictor,
 ) -> ConvCandidates<ConvForwardCall<N>> {
+    let group = conv_group(&mut autotune);
     register(
         autotune,
+        &group,
         predictor,
         ConvolutionOperation::Forward,
         kernels(&Arc::new(predictor.hardware().clone())),

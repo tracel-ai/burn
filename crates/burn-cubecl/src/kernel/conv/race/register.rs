@@ -4,7 +4,7 @@ use crate::{
     kernel::conv::TileCandidate,
     tune::{Autotune, CandidateIdentity, CheckedOutput, GroupPriority, HasDestination, Predictor},
 };
-use cubecl::tune::{LocalTuner, TunableSet};
+use cubecl::tune::{LocalTuner, TunableSet, TuneGroup};
 use cubek::convolution::{
     components::ConvolutionOperation, kernels::tiled::CubeStagedConvSettings,
 };
@@ -16,9 +16,18 @@ pub(crate) type ConvCandidates<I> = Autotune<ConvRaceKey, I, CheckedOutput, Conv
 
 pub(crate) type ConvTunables<I> = TunableSet<ConvRaceKey, I, CheckedOutput, ConvIdentity>;
 
-/// Adds the tile settings of `operation` and `kernels` to `autotune` as one group.
+/// The one group a race's candidates are tried in.
+pub(crate) fn conv_group<I>(autotune: &mut ConvCandidates<I>) -> TuneGroup<ConvRaceKey>
+where
+    I: Clone + Send + Sync + 'static,
+{
+    autotune.group("conv", GroupPriority::DEFAULT)
+}
+
+/// Adds the tile settings of `operation` and `kernels` to `group` of `autotune`.
 pub(crate) fn register<I, K>(
-    mut autotune: ConvCandidates<I>,
+    autotune: ConvCandidates<I>,
+    group: &TuneGroup<ConvRaceKey>,
     predictor: &Predictor,
     operation: ConvolutionOperation,
     kernels: Vec<KernelCandidate<K>>,
@@ -30,10 +39,9 @@ where
     K: ConvKernel,
 {
     let tiles = TileCandidate::list(predictor, operation);
-    let group = autotune.group("conv", GroupPriority::DEFAULT);
     autotune
-        .identified(&group, tiles, ConvIdentity::new, launch_tile)
-        .prioritized(&group, kernels, launch_kernel)
+        .identified(group, tiles, ConvIdentity::new, launch_tile)
+        .prioritized(group, kernels, launch_kernel)
 }
 
 /// Runs `call` through `tuner`'s fastest candidate for its key, measuring first where no winner is

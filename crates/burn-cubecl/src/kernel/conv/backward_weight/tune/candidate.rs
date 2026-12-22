@@ -12,7 +12,7 @@ use crate::{
             split_implicit::{split_supports, wgrad_split_implicit},
             wgrad_depthwise_folded,
         },
-        cause,
+        cause, conv_group,
         im2col::{wgrad_im2col, wgrad_im2col_1x1, wgrad_im2col_1x1_split},
         register,
         unit::wgrad_unit,
@@ -46,11 +46,13 @@ type WeightKernel = KernelCandidate<Kernel>;
 
 /// Adds the tile settings and the other kernels to `autotune` as one group.
 pub fn register_candidates<const N: usize>(
-    autotune: ConvCandidates<ConvWeightCall<N>>,
+    mut autotune: ConvCandidates<ConvWeightCall<N>>,
     predictor: &Predictor,
 ) -> ConvCandidates<ConvWeightCall<N>> {
+    let group = conv_group(&mut autotune);
     register(
         autotune,
+        &group,
         predictor,
         ConvolutionOperation::BackwardWeight,
         kernels(&Arc::new(predictor.hardware().clone())),

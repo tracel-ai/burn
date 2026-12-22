@@ -5,14 +5,20 @@ use super::base::ConvDataCall;
 use crate::{
     kernel::conv::{
         ConvCandidates, ConvKernel, ConvRaceKey, GemmKind, KernelCandidate, TileCandidate,
-        backward_data::{dgrad_direct, implicit_gemm::*, stride_phases::dgrad_stride_phases},
-        cause, dgrad_tile,
+        backward_data::{
+            dgrad_direct,
+            implicit_gemm::*,
+            stride_phases::{PhasedTileCandidate, dgrad_stride_phases, dgrad_tile_phases},
+        },
+        cause, conv_group, dgrad_tile,
         im2col::{dgrad_im2col, dgrad_im2col_1x1},
         register,
         unit::dgrad_unit,
+        windows,
     },
     tune::{CheckedOutput, HasDestination, Predictor},
 };
+use burn_backend::ops::ConvOptions;
 use cubek::convolution::{
     AcceleratedTileKind, UnitStrategy, UnitTiling, components::ConvolutionOperation,
 };
@@ -33,18 +39,26 @@ pub(super) enum Kernel {
 
 type DataKernel = KernelCandidate<Kernel>;
 
-/// Adds the tile settings and the other kernels to `autotune` as one group.
+/// Adds the tile settings, whole and split by stride, and the other kernels to `autotune` as one
+/// group.
 pub(super) fn register_candidates<const N: usize>(
-    autotune: ConvCandidates<ConvDataCall<N>>,
+    mut autotune: ConvCandidates<ConvDataCall<N>>,
     predictor: &Predictor,
 ) -> ConvCandidates<ConvDataCall<N>> {
+    let group = conv_group(&mut autotune);
     register(
         autotune,
+        &group,
         predictor,
         ConvolutionOperation::BackwardData,
         kernels(&Arc::new(predictor.hardware().clone())),
         launch_tile::<N>,
         launch_kernel::<N>,
+    )
+    .prioritized(
+        &group,
+        PhasedTileCandidate::list(predictor),
+        launch_phases::<N>,
     )
 }
 
@@ -109,14 +123,37 @@ fn launch_tile<const N: usize>(
     call: ConvDataCall<N>,
 ) -> Result<CheckedOutput, String> {
     call.produce(|call| {
-        dgrad_tile::<N>(
+        let ConvOptions {
+            stride,
+            padding,
+            dilation,
+            groups,
+        } = &call.options;
+        dgrad_tile(
             tile.routine(),
+            &call.out_grad,
+            &call.weights,
+            &call.in_grad,
+            &windows(stride, padding, dilation),
+            *groups,
+        )
+        .map_err(|why| tile.refusal(why))
+    })
+}
+
+fn launch_phases<const N: usize>(
+    phased: &PhasedTileCandidate,
+    call: ConvDataCall<N>,
+) -> Result<CheckedOutput, String> {
+    call.produce(|call| {
+        dgrad_tile_phases::<N>(
+            phased.tile().routine(),
             &call.out_grad,
             &call.weights,
             &call.in_grad,
             &call.options,
         )
-        .map_err(|why| tile.refusal(why))
+        .map_err(|why| phased.tile().refusal(why))
     })
 }
 

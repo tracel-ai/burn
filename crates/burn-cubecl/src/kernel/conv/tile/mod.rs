@@ -5,7 +5,10 @@ mod key;
 mod launch;
 
 pub(crate) use candidate::TileCandidate;
-use key::staged_key;
-use launch::{is_depthwise_channels, windows};
+use launch::is_depthwise_channels;
 
-pub(crate) use launch::{conv_tile, dgrad_tile, elems, features_support_elements, wgrad_tile};
+pub(crate) use key::{spatial_dims, staged_key};
+
+pub(crate) use launch::{
+    conv_tile, dgrad_tile, elems, features_support_elements, wgrad_tile, windows,
+};

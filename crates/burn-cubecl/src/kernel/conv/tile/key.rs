@@ -4,13 +4,14 @@ use super::{elems, is_depthwise_channels, windows};
 use crate::kernel::conv::ConvRaceKey;
 use burn_backend::ops::conv::calculate_conv_output_sizes;
 use cubek::convolution::{
+    SpatialWindow,
     components::ConvolutionOperation,
     kernels::tiled::{ConvBias, CubeStagedConvTuneKey, SpatialDim},
 };
 
 /// The convolution `key` states as the tile path keys `operation`, or `None` where the tile path
-/// does not serve it: a depthwise convolution, an end padding neither the beginning's nor none, or
-/// a data gradient over a dimension that both strides and dilates.
+/// does not serve it: a depthwise convolution, or a data gradient over a dimension that both strides
+/// and dilates.
 ///
 /// A data gradient gathers the output gradient and writes the input, so the key's `shape` is the
 /// extent it writes.
@@ -31,7 +32,7 @@ pub(crate) fn staged_key(
     if is_depthwise_channels(key.groups, key.in_channels, key.out_channels, channels) {
         return None;
     }
-    let windows = windows(&key.stride, &key.padding, &key.dilation)?;
+    let windows = windows(&key.stride, &key.padding, &key.dilation);
     let out = calculate_conv_output_sizes(
         &key.kernel_size,
         &key.stride,
@@ -54,14 +55,7 @@ pub(crate) fn staged_key(
         group_count: key.groups,
         in_channel_count: channels,
         out_channel_count: key.out_channels / key.groups,
-        spatial: (0..windows.len())
-            .map(|dim| SpatialDim {
-                gathered_cells: gathered[dim],
-                tap_count: key.kernel_size[dim],
-                out_cells: written[dim],
-                window: windows[dim],
-            })
-            .collect(),
+        spatial: spatial_dims(gathered, &key.kernel_size, written, &windows),
         bias: match key.has_bias {
             true => ConvBias::PerChannel,
             false => ConvBias::Absent,
@@ -69,6 +63,24 @@ pub(crate) fn staged_key(
         lhs_width_elems: key.lhs_width,
         rhs_width_elems: key.rhs_width,
     })
+}
+
+/// Each spatial dim of a convolution that gathers `gathered` cells through `taps` over `windows` and
+/// writes `written`.
+pub(crate) fn spatial_dims(
+    gathered: &[usize],
+    taps: &[usize],
+    written: &[usize],
+    windows: &[SpatialWindow],
+) -> Vec<SpatialDim> {
+    (0..windows.len())
+        .map(|dim| SpatialDim {
+            gathered_cells: gathered[dim],
+            tap_count: taps[dim],
+            out_cells: written[dim],
+            window: windows[dim],
+        })
+        .collect()
 }
 
 #[cfg(test)]
