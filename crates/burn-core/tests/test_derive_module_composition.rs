@@ -271,3 +271,19 @@ fn boxes_preserve_custom_module_display() {
         Custom.to_string()
     );
 }
+
+#[test]
+fn renamed_fields_use_their_new_name_in_saved_weights() {
+    #[derive(Module, Debug)]
+    struct Renamed {
+        #[module(rename = "weight")]
+        factor: Param<Tensor<1>>,
+    }
+
+    let device = Device::flex();
+    let zeros = || Param::from_tensor(Tensor::zeros([2], &device));
+    let original = scale(&device);
+    let renamed = Renamed { factor: zeros() }.load_record(original.clone().into_record());
+    let restored = Scale { weight: zeros() }.load_record(renamed.into_record());
+    assert_eq!(restored.weight.to_data(), original.weight.to_data());
+}

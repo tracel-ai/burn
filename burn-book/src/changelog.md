@@ -1395,6 +1395,9 @@ Enum variants can also hold named fields, such as `Wide { first: Linear, second:
 tensors are saved under `Wide.first` and `Wide.second`, the same paths as a tuple variant wrapping
 a struct with those fields. ([#6388](https://github.com/tracel-ai/burn/pull/6388))
 
+- Add `#[module(rename = "...")]` to save and load a field under another name, for example to match
+  an existing checkpoint. [@fedemagnani](https://github.com/fedemagnani)
+
 #### Module input validation
 
 - Reject incompatible devices and dtypes in convolution, linear, normalization, and attention
