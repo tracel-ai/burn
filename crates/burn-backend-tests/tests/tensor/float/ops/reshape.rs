@@ -134,6 +134,28 @@ fn should_not_corrupt_after_slice() {
 }
 
 #[test]
+fn should_read_a_column_range_through_unit_dims() {
+    let range = TestTensorInt::<1>::arange(0..24, &Default::default())
+        .float()
+        .reshape([3, 1, 8])
+        .slice([0..3, 0..1, 2..5]);
+    let expected = [2.0, 3.0, 4.0, 10.0, 11.0, 12.0, 18.0, 19.0, 20.0];
+
+    let squeezed = range.clone().squeeze_dim::<2>(1);
+    let unsqueezed = range.clone().unsqueeze_dim::<4>(2);
+
+    (squeezed.clone().into_data()).assert_eq(&TensorData::new(expected.to_vec(), [3, 3]), false);
+    (unsqueezed.into_data()).assert_eq(&TensorData::new(expected.to_vec(), [3, 1, 1, 3]), false);
+    // Both read the range's own buffer: writing one in place must not reach the other.
+    let doubled = squeezed * 2.0;
+    (doubled.into_data()).assert_eq(
+        &TensorData::new(expected.map(|value| value * 2.0).to_vec(), [3, 3]),
+        false,
+    );
+    (range.into_data()).assert_eq(&TensorData::new(expected.to_vec(), [3, 1, 3]), false);
+}
+
+#[test]
 #[should_panic(expected = "Repeated -1 in reshape")]
 fn multiple_neg_ones() {
     let tensor = TestTensor::<1>::zeros([3], &Default::default());

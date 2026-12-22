@@ -171,7 +171,22 @@ impl ReshapeAnalysis {
 
 /// Returns the proper action to take when reshaping a tensor.
 pub fn reshape_action(shape: &Shape, strides: &Strides, shape_new: &Shape) -> ReshapeAction {
-    reshape_analysis(shape, Some(strides), shape_new).action(shape, strides, shape_new)
+    match reshape_analysis(shape, Some(strides), shape_new).action(shape, strides, shape_new) {
+        // Dimensions of size one are never stepped along, so adding or removing them moves no
+        // element, however the others are strided.
+        ReshapeAction::Recompute if same_wide_dims(shape, shape_new) => {
+            ReshapeAction::UpdateStrides {
+                strides: split_strides(shape, strides, shape_new),
+            }
+        }
+        action => action,
+    }
+}
+
+/// Whether two shapes differ only by dimensions of size one.
+fn same_wide_dims(shape: &[usize], shape_new: &[usize]) -> bool {
+    let wide = |dim: &&usize| **dim != 1;
+    shape.iter().filter(wide).eq(shape_new.iter().filter(wide))
 }
 
 /// Calculate the new strides given added batch dimensions.
@@ -360,6 +375,47 @@ mod tests {
             reshape_analysis(&[32, 32].into(), Some(&[1, 32].into()), &[4, 8, 32].into());
 
         assert_eq!(analysis, ReshapeAnalysis::Split)
+    }
+
+    #[test]
+    fn test_reshape_action_only_unit_dims_keeps_strides() {
+        // A column range of a wider matrix, a permuted matrix and a broadcast row.
+        type Case = (Vec<usize>, Vec<usize>, Vec<usize>, Vec<usize>);
+        let cases: [Case; 5] = [
+            (
+                vec![4, 1, 6],
+                vec![8, 8, 1],
+                vec![4, 1, 1, 6],
+                vec![8, 8, 8, 1],
+            ),
+            (vec![4, 1, 6], vec![8, 8, 1], vec![4, 6], vec![8, 1]),
+            (
+                vec![2, 3, 1, 5],
+                vec![30, 10, 10, 1],
+                vec![2, 3, 5],
+                vec![30, 10, 1],
+            ),
+            (vec![4, 1, 6], vec![1, 1, 4], vec![4, 6], vec![1, 4]),
+            (vec![4, 1, 6], vec![0, 6, 1], vec![4, 6], vec![0, 1]),
+        ];
+        for (shape, strides, shape_new, expected) in cases {
+            let action = reshape_action(
+                &shape.clone().into(),
+                &strides.into(),
+                &shape_new.clone().into(),
+            );
+            let ReshapeAction::UpdateStrides { strides } = action else {
+                panic!("{shape:?} to {shape_new:?} should be a view, got {action:?}");
+            };
+            assert_eq!(strides.as_ref(), expected.as_slice());
+        }
+    }
+
+    #[test]
+    fn test_reshape_action_merging_strided_dims_recomputes() {
+        let action = reshape_action(&[4, 1, 6].into(), &[8, 8, 1].into(), &[24].into());
+
+        assert!(matches!(action, ReshapeAction::Recompute));
     }
 
     #[test]
