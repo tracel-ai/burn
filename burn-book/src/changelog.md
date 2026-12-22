@@ -1669,6 +1669,11 @@ See [optimizer-step metrics](./building-blocks/metric.md#optimizer-step-metrics)
 
 ### Checkpoints
 
+#### Best-checkpoint selection
+
+- Keep the latest checkpoint while the metric tracked by `MetricCheckpointingStrategy` is NaN.
+  Previously, no checkpoint was saved until the metric had a comparable value.
+
 #### Burnpack file loading
 
 - Lazy tensor reads stay tied to the opened checkpoint after its path is removed or atomically

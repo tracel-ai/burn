@@ -104,25 +104,27 @@ impl NumericMetricsAggregate {
             Direction::Lowest => f64::MAX,
             Direction::Highest => f64::MIN,
         };
+        // Stays `None` when no value is comparable, such as when they are all NaN.
+        let mut best_epoch = None;
 
         for (i, value) in data.into_iter().enumerate() {
             match &direction {
                 Direction::Lowest => {
                     if value < current_value {
                         current_value = value;
-                        current_epoch = i + 1;
+                        best_epoch = Some(i + 1);
                     }
                 }
                 Direction::Highest => {
                     if value > current_value {
                         current_value = value;
-                        current_epoch = i + 1;
+                        best_epoch = Some(i + 1);
                     }
                 }
             }
         }
 
-        Some(current_epoch)
+        best_epoch
     }
 }
 
