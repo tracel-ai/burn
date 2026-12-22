@@ -1,17 +1,16 @@
 //! F32 implicit convolution candidates for devices without a suitable matrix accelerator.
 
 use burn_backend::{DType, cubecl::dtype_to_storage_type, ops::ConvOptions};
-use burn_std::Shape;
 use cubek::{
     convolution::{
         ConvolutionArgs, ConvolutionInputs, Strategy, UnitStrategy, components::ConvSetupError,
         launch_ref,
     },
-    matmul::definition::{MatmulAvailabilityError, MatmulElems, MatmulSetupError},
+    matmul::definition::MatmulElems,
 };
 
-use super::{MOST_LOWERED_TAPS, backward_data::fallback::conv_data_backward_fallback};
-use crate::{ops::numeric::empty_device_dtype, tensor::CubeTensor};
+use super::MOST_LOWERED_TAPS;
+use crate::tensor::CubeTensor;
 
 fn check<const N: usize>(
     input: &CubeTensor,
@@ -21,8 +20,6 @@ fn check<const N: usize>(
     if options.groups != 1 {
         return Err(ConvSetupError::Groups(options.groups));
     }
-    // Only the data gradient's key buckets spatial dimensions and channel counts, so
-    // nothing here declines on them.
     if input.dtype != DType::F32
         || !(1..=3).contains(&N)
         || kernel.iter().product::<usize>() > MOST_LOWERED_TAPS
@@ -70,34 +67,30 @@ pub(crate) fn conv_unit<const N: usize>(
     )
 }
 
+/// The unit routine at `strategy`, writing the data gradient into `in_grad`.
+///
+/// # Assumptions
+///
+/// What `ConvDataCall` states of its operands and `in_grad`.
 pub(crate) fn dgrad_unit<const N: usize>(
     out_grad: CubeTensor,
     weight: CubeTensor,
-    shape: Shape,
+    in_grad: CubeTensor,
     options: ConvOptions<N>,
     strategy: UnitStrategy,
-) -> Result<CubeTensor, ConvSetupError> {
+) -> Result<(), ConvSetupError> {
     check(&out_grad, &weight.meta.shape()[1..N + 1], &options)?;
-    let output = empty_device_dtype(
-        out_grad.client.clone(),
-        out_grad.device.clone(),
-        shape.clone(),
-        out_grad.dtype,
-    );
-    let result = launch_ref(
+    launch_ref(
         &Strategy::Unit(strategy),
         &out_grad.client,
         ConvolutionInputs::BackwardData {
             out_grad: out_grad.clone().input_binding(),
-            weights: weight.clone().input_binding(),
-            in_grad: output.clone().binding(),
+            weights: weight.input_binding(),
+            in_grad: in_grad.binding(),
         },
         args(&options),
         MatmulElems::from_single_dtype(dtype_to_storage_type(out_grad.dtype)),
-    );
-    with_shape_fallback(result.map(|()| output), || {
-        conv_data_backward_fallback(out_grad, weight, shape, options)
-    })
+    )
 }
 
 /// The weight gradient on the unit lowering, written into `weight_grad`; it declines where its
@@ -121,86 +114,4 @@ pub(crate) fn wgrad_unit<const N: usize>(
         args(&options),
         MatmulElems::from_single_dtype(dtype_to_storage_type(input.dtype)),
     )
-}
-
-fn with_shape_fallback<T>(
-    result: Result<T, ConvSetupError>,
-    fallback: impl FnOnce() -> Result<T, ConvSetupError>,
-) -> Result<T, ConvSetupError> {
-    match result {
-        // After Burn's shape validation and `check`, CubeK's unit launcher uses
-        // Unknown for empty/oversized or tiled tensors, u32 matrix dimensions,
-        // and the split-K workspace limit. These can vary within an anchored key.
-        // Narrow this arm when CubeK exposes distinct errors for those limits.
-        Err(ConvSetupError::Unknown)
-        | Err(ConvSetupError::Matmul(MatmulSetupError::Unavailable(
-            MatmulAvailabilityError::CubeCountTooBig(_),
-        ))) => fallback(),
-        // Hardware/configuration and launch errors must reject the candidate,
-        // rather than benchmark the existing fallback under a unit label.
-        result => result,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use cubecl::{CubeCount, server::LaunchError};
-
-    #[test]
-    fn unknown_shape_limit_uses_fallback() {
-        assert_eq!(
-            with_shape_fallback(Err(ConvSetupError::Unknown), || Ok(7)).unwrap(),
-            7
-        );
-    }
-
-    #[test]
-    fn excessive_cube_count_uses_fallback() {
-        let error = MatmulAvailabilityError::CubeCountTooBig(CubeCount::Static(65536, 1, 1));
-        assert_eq!(with_shape_fallback(Err(error.into()), || Ok(7)).unwrap(), 7);
-    }
-
-    #[test]
-    fn hardware_error_rejects_candidate() {
-        let error = MatmulAvailabilityError::PlaneOpsUnavailable.into();
-        assert!(matches!(
-            with_shape_fallback::<()>(Err(error), || panic!("hardware error must propagate")),
-            Err(ConvSetupError::Matmul(MatmulSetupError::Unavailable(
-                MatmulAvailabilityError::PlaneOpsUnavailable
-            )))
-        ));
-    }
-
-    #[test]
-    fn configuration_error_rejects_candidate() {
-        let error =
-            ConvSetupError::Matmul(MatmulSetupError::InvalidConfig(Box::new("invalid tiling")));
-        assert!(matches!(
-            with_shape_fallback::<()>(Err(error), || panic!("configuration error must propagate")),
-            Err(ConvSetupError::Matmul(MatmulSetupError::InvalidConfig(_)))
-        ));
-    }
-
-    #[test]
-    fn launch_error_rejects_candidate() {
-        let error = LaunchError::Unknown {
-            reason: "launch failed".into(),
-            backtrace: Default::default(),
-        };
-        assert!(matches!(
-            with_shape_fallback::<()>(Err(ConvSetupError::Launch(error)), || panic!(
-                "launch error must propagate"
-            )),
-            Err(ConvSetupError::Launch(_))
-        ));
-    }
-
-    #[test]
-    fn successful_launch_skips_fallback() {
-        assert_eq!(
-            with_shape_fallback(Ok(3), || panic!("already launched")).unwrap(),
-            3
-        );
-    }
 }

@@ -26,7 +26,7 @@ pub(crate) enum GemmKind {
     Tma,
 }
 
-/// The implicit gemm kernels every race offers, by name and in the order they are listed.
+/// The implicit gemm kernels the forward and weight gradient races offer, by name and in the order they are listed.
 pub(crate) const GEMM_KERNELS: [(&str, GemmKind, AcceleratedTileKind); 6] = [
     (
         "simple_sync_cmma",

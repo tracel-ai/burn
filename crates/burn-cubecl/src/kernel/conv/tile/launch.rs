@@ -164,6 +164,39 @@ fn launch_staged<const N: usize>(
     Ok(())
 }
 
+/// The channels-last data gradient on the tile path at `candidate`'s setting, written into
+/// `in_grad`.
+///
+/// # Errors
+///
+/// Whatever the tile path declines, in which case nothing was launched.
+pub(crate) fn dgrad_tile<const N: usize>(
+    candidate: &CubeStagedConvCandidate,
+    out_grad: &CubeTensor,
+    weights: &CubeTensor,
+    in_grad: &CubeTensor,
+    options: &ConvOptions<N>,
+) -> Result<(), ConvSetupError> {
+    let weight_shape = weights.meta.shape();
+    launch_staged(
+        candidate,
+        in_grad,
+        options,
+        (weight_shape[0], weight_shape[N + 1]),
+        elems(out_grad.dtype, weights.dtype, out_grad.dtype),
+        |client, windows, dtypes| {
+            ConvTensors::backward_data(
+                client,
+                out_grad.clone().input_binding(),
+                weights.clone().input_binding(),
+                in_grad.clone().binding(),
+                windows,
+                dtypes,
+            )
+        },
+    )
+}
+
 /// Whether `features` advertise a plane matrix instruction multiplying `dtypes`'s global inputs
 /// into its register accumulator, which every staged convolution setting requires.
 pub(crate) fn features_support_elements(features: &Features, dtypes: &MatmulElems) -> bool {

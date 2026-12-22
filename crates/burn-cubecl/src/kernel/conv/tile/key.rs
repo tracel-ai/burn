@@ -9,12 +9,24 @@ use cubek::convolution::{
 };
 
 /// The convolution `key` states as the tile path keys `operation`, or `None` where the tile path
-/// does not serve it: a depthwise convolution, or an end padding neither the beginning's nor
-/// none.
+/// does not serve it: a depthwise convolution, an end padding neither the beginning's nor none, or
+/// a data gradient over a dimension that both strides and dilates.
+///
+/// A data gradient gathers the output gradient and writes the input, so the key's `shape` is the
+/// extent it writes.
 pub(crate) fn staged_key(
     key: &ConvRaceKey,
     operation: ConvolutionOperation,
 ) -> Option<CubeStagedConvTuneKey> {
+    let data_gradient = matches!(operation, ConvolutionOperation::BackwardData);
+    let strided_and_dilated = key
+        .stride
+        .iter()
+        .zip(&key.dilation)
+        .any(|(&stride, &dilation)| stride > 1 && dilation > 1);
+    if data_gradient && strided_and_dilated {
+        return None;
+    }
     let channels = key.in_channels_per_group();
     if is_depthwise_channels(key.groups, key.in_channels, key.out_channels, channels) {
         return None;
@@ -27,6 +39,10 @@ pub(crate) fn staged_key(
         &key.dilation,
         &key.shape,
     );
+    let (gathered, written) = match data_gradient {
+        true => (&out, &key.shape),
+        false => (&key.shape, &out),
+    };
     let dtypes = elems(key.dtype, key.dtype, key.dtype);
     Some(CubeStagedConvTuneKey {
         operation,
@@ -40,9 +56,9 @@ pub(crate) fn staged_key(
         out_channel_count: key.out_channels / key.groups,
         spatial: (0..windows.len())
             .map(|dim| SpatialDim {
-                gathered_cells: key.shape[dim],
+                gathered_cells: gathered[dim],
                 tap_count: key.kernel_size[dim],
-                out_cells: out[dim],
+                out_cells: written[dim],
                 window: windows[dim],
             })
             .collect(),
@@ -83,5 +99,32 @@ mod unit_tests {
         ] {
             assert!(staged_key(&dense_key(64, 64, 3), operation).is_none());
         }
+    }
+
+    #[test]
+    fn a_data_gradient_key_states_the_tile_problem_gathering_the_output_gradient() {
+        let mut strided = dense_key(1, 64, 3);
+        strided.stride = vec![2; 2];
+        let staged = staged_key(&strided, ConvolutionOperation::BackwardData)
+            .expect("a dense convolution is staged");
+        assert_eq!(staged.operation, ConvolutionOperation::BackwardData);
+        assert_eq!(staged.in_channel_count, 64);
+        assert_eq!(staged.spatial[0].gathered_cells, 9);
+        assert_eq!(staged.spatial[0].out_cells, 17);
+    }
+
+    #[test]
+    fn the_tile_path_declines_a_depthwise_or_a_strided_and_dilated_data_gradient_from_the_key() {
+        let operation = ConvolutionOperation::BackwardData;
+        assert!(staged_key(&dense_key(64, 64, 3), operation).is_none());
+        let mut both = dense_key(1, 64, 3);
+        both.stride = vec![2; 2];
+        both.dilation = vec![2; 2];
+        assert!(staged_key(&both, operation).is_none());
+        assert!(staged_key(&both, ConvolutionOperation::Forward).is_some());
+        let mut apart = dense_key(1, 64, 3);
+        apart.stride = vec![2, 1];
+        apart.dilation = vec![1, 2];
+        assert!(staged_key(&apart, operation).is_some());
     }
 }

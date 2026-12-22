@@ -17,7 +17,6 @@ mod tune_key;
 #[cfg(any(feature = "autotune", test))]
 mod unit;
 
-pub(crate) use backward_data::*;
 pub(crate) use conv_transpose2d::*;
 pub(crate) use conv_transpose3d::*;
 pub(crate) use deform_conv_transpose2d::*;
@@ -33,9 +32,11 @@ pub(crate) use race::dense_key;
 #[cfg(feature = "autotune")]
 pub(crate) use race::{
     ConvCandidates, ConvIdentity, ConvKernel, ConvRaceKey, ConvTunables, GEMM_KERNELS, GemmKind,
-    KernelCandidate, conv_key, race, register,
+    KernelCandidate, conv_key, race, read_width, register,
 };
 #[cfg(feature = "autotune")]
-pub(crate) use tile::{TileCandidate, conv_tile, elems, features_support_elements, wgrad_tile};
+pub(crate) use tile::{
+    TileCandidate, conv_tile, dgrad_tile, elems, features_support_elements, wgrad_tile,
+};
 
 pub(crate) use tune_key::*;

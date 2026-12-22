@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 const MOST_WIDTH_POWER: u32 = 5;
 
 #[derive(Hash, Eq, PartialEq, Debug, Clone, Serialize, Deserialize, AutotuneKey)]
-/// The key of the forward and weight gradient races. The lhs is the gathered input and the rhs the
-/// weight, or the output gradient for the weight gradient.
+/// The key of the convolution races. The lhs is the gathered operand: the input, or the output
+/// gradient for the data gradient. The rhs is the weight, or the output gradient for the weight
+/// gradient. `shape` is the convolution's input extents, which the data gradient writes.
 ///
 /// Channel counts and spatial extents are exact, since the tile candidates prepare their launch
 /// from the key; only the batch is anchored. The widths are how wide each operand can be read
@@ -150,7 +151,7 @@ pub(crate) fn conv_key<const N: usize>(
 
 /// How wide the tile path can read `tensor` along its channels, which it splits into `groups`,
 /// from the strides and start it has.
-fn read_width(tensor: &CubeTensor, groups: usize) -> usize {
+pub(crate) fn read_width(tensor: &CubeTensor, groups: usize) -> usize {
     let shape = tensor.meta.shape();
     let strides = tensor.meta.strides();
     let dim_c = shape.num_dims() - 1;

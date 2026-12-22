@@ -16,7 +16,7 @@ use crate::{
     CubeDevice,
     kernel::{
         AddOp, into_contiguous_aligned, launch_binop_inplace,
-        matmul::{MatmulStrategy, matmul, matmul_accepts_rhs, matmul_into},
+        matmul::{MatmulStrategy, matmul_accepts_rhs, matmul_into},
         reduce::{KernelReduceStrategy, sum_dim_into},
         slice_assign, slice_with_steps,
         utils::{address_type, decompose_linear, shape_divmod, split_dim},
@@ -344,20 +344,24 @@ fn reshape_weight(weight: CubeTensor) -> CubeTensor {
     }
 }
 
-/// Data gradient of a dense convolution: `[M, C_out] @ [C_out, taps * C_in]`,
+/// Data gradient of a dense convolution into `in_grad`: `[M, C_out] @ [C_out, taps * C_in]`,
 /// then [`col2im`].
 ///
 /// The matmul yields the gradient of the im2col columns `[M, taps * C_in]`;
 /// [`col2im`] scatter-adds them onto the input gradient — each input pixel
-/// receives the sum over every tap whose window read it. Declines `groups != 1`
-/// and pointwise unit stride (kept for [`dgrad_im2col_1x1`]'s unmaterialised
-/// matmul); anchored key fields are never declined explicitly.
+/// receives the sum over every tap whose window read it. Declines `groups != 1`,
+/// pointwise unit stride (kept for [`dgrad_im2col_1x1`]'s unmaterialised matmul) and columns over
+/// the workspace budget, before allocating them.
+///
+/// # Assumptions
+///
+/// What `ConvDataCall` states of its operands and `in_grad`.
 pub fn dgrad_im2col<const N: usize>(
     out_grad: CubeTensor,
     weight: CubeTensor,
-    input_shape: Shape,
+    in_grad: CubeTensor,
     options: ConvOptions<N>,
-) -> Result<CubeTensor, ConvSetupError> {
+) -> Result<(), ConvSetupError> {
     let dim_c = out_grad.meta.num_dims() - 1;
     if options.groups != 1 {
         return Err(ConvSetupError::Groups(options.groups));
@@ -369,40 +373,56 @@ pub fn dgrad_im2col<const N: usize>(
     let kernel_shape = weight.meta.shape()[1..dim_c].to_vec();
     let out_channels = weight.meta.shape()[0];
     let in_channels = weight.meta.shape()[dim_c];
-    let taps = kernel_shape.iter().product::<usize>();
+    let cols = kernel_shape.iter().product::<usize>() * in_channels;
     let out_shape = out_grad.meta.shape()[1..dim_c].to_vec();
+    let rows = out_grad.meta.shape()[..dim_c].iter().product::<usize>();
 
+    if !fits_workspace(&out_grad, rows, cols) {
+        return Err(ConvSetupError::Unknown);
+    }
     let dtype = out_grad.dtype;
     let out_grad = reshape_input(out_grad);
-    let weight = reshape(weight, Shape::new([out_channels, taps * in_channels]));
-    let columns = matmul(out_grad, weight, None, MatmulStrategy::default(), dtype)?;
-    Ok(col2im::<N>(
-        columns,
-        &out_shape,
-        &input_shape,
-        &kernel_shape,
-        &options,
-    ))
+    let weight = reshape(weight, Shape::new([out_channels, cols]));
+    matmul_accepts_rhs(&weight)?;
+    // Padded rows, unlike the other workspaces: the matmul writes these columns, and a dense row of
+    // an odd width leaves it one element a write.
+    let columns = empty_device_dtype(
+        out_grad.client.clone(),
+        out_grad.device.clone(),
+        Shape::new([rows, cols]),
+        dtype,
+    );
+    matmul_into(
+        out_grad,
+        weight,
+        columns.clone(),
+        dtype,
+        MatmulStrategy::default(),
+    )?;
+    col2im::<N>(columns, &out_shape, in_grad, &kernel_shape, &options);
+    Ok(())
 }
 
 /// The gradient of a pointwise convolution with respect to its input, as one
-/// matmul.
+/// matmul into `in_grad`.
 ///
 /// `grad_in[(n, h, w), c_in] = sum over c_out of grad_out[(n, h, w), c_out] *
 /// weight[c_out, c_in]`. The data gradient's general path computes the same thing
 /// as a transposed convolution, which has no NHWC path and runs a naive kernel on
 /// a device with no accelerated matmul for the dtype.
+///
+/// # Assumptions
+///
+/// What `ConvDataCall` states of its operands and `in_grad`.
 pub fn dgrad_im2col_1x1<const N: usize>(
     out_grad: CubeTensor,
     weight: CubeTensor,
-    input_shape: Shape,
+    in_grad: CubeTensor,
     options: ConvOptions<N>,
-) -> Result<CubeTensor, ConvSetupError> {
+) -> Result<(), ConvSetupError> {
     let dim_c = out_grad.meta.num_dims() - 1;
 
     check_pointwise(&weight.meta.shape()[1..dim_c], &options)?;
-
-    let split_m = input_shape[..dim_c].to_vec();
 
     let out_grad = reshape_input(out_grad); // [(NHW), C_out] : [M, K]
     let dtype = out_grad.dtype;
@@ -411,11 +431,16 @@ pub fn dgrad_im2col_1x1<const N: usize>(
     // own order *is* `[C_out, C_in]`, because this reduces over `C_out` where
     // the forward reduces over `C_in`.
     let weight = reshape_weight(weight); // [K, N]
+    matmul_accepts_rhs(&weight)?;
 
-    let out = matmul(out_grad, weight, None, MatmulStrategy::default(), dtype)?; // [M, N]
-
-    // Skip reshape to avoid potential `into_contiguous`. We're only splitting dims so it's safe.
-    Ok(split_dim(out, 0, &split_m)) // [N, H, W, C_in]
+    matmul_into(
+        out_grad,
+        weight,
+        rows_view(&in_grad), // [M, N]
+        dtype,
+        MatmulStrategy::default(),
+    )?;
+    Ok(())
 }
 
 /// The gradient of a pointwise convolution with respect to its weight, as one
@@ -799,16 +824,17 @@ fn im2col<const N: usize>(
     columns
 }
 
-/// Scatter-add [`im2col`]'s adjoint in one kernel. One thread owns one input
-/// element and sums every tap that read it, so overlapping taps do not race.
+/// Scatter-add [`im2col`]'s adjoint in one kernel into `grad_in`, a dense channels-last tensor.
+/// One thread owns one input element and sums every tap that read it, so overlapping taps do not
+/// race, and every element of `grad_in` is written.
 fn col2im<const N: usize>(
     columns: CubeTensor,
     out_shape: &[usize],
-    input_shape: &Shape,
+    grad_in: CubeTensor,
     kernel_shape: &[usize],
     options: &ConvOptions<N>,
-) -> CubeTensor {
-    let channels = input_shape[N + 1]; // NHWC: [batch, ..spatial, C]
+) {
+    let channels = grad_in.meta.shape()[N + 1]; // NHWC: [batch, ..spatial, C]
     let taps = kernel_shape.iter().product::<usize>();
     let dtype = columns.dtype;
     let accumulation_dtype = match dtype {
@@ -816,14 +842,6 @@ fn col2im<const N: usize>(
         _ => dtype,
     };
     let client = columns.client.clone();
-
-    let columns = into_contiguous_aligned(columns);
-    let grad_in = empty_device_dtype(
-        client.clone(),
-        columns.device.clone(),
-        input_shape.clone(),
-        dtype,
-    );
 
     let num_elems = grad_in.meta.num_elements();
     let cube_dim = CubeDim::new(&client, num_elems);
@@ -865,8 +883,6 @@ fn col2im<const N: usize>(
             ],
         );
     }
-
-    grad_in
 }
 
 #[cube(launch_unchecked, address_type = "dynamic")]
