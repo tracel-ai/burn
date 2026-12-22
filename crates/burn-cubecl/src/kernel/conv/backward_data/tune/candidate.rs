@@ -104,7 +104,10 @@ impl ConvKernel for Kernel {
     }
 }
 
-fn launch_tile<const N: usize>(tile: &TileCandidate, call: ConvDataCall<N>) -> Result<String> {
+fn launch_tile<const N: usize>(
+    tile: &TileCandidate,
+    call: ConvDataCall<N>,
+) -> Result<CheckedOutput, String> {
     call.produce(|call| {
         dgrad_tile::<N>(
             tile.routine(),
@@ -117,7 +120,10 @@ fn launch_tile<const N: usize>(tile: &TileCandidate, call: ConvDataCall<N>) -> R
     })
 }
 
-fn launch_kernel<const N: usize>(candidate: &DataKernel, call: ConvDataCall<N>) -> Result<String> {
+fn launch_kernel<const N: usize>(
+    candidate: &DataKernel,
+    call: ConvDataCall<N>,
+) -> Result<CheckedOutput, String> {
     call.produce(|call| {
         let ConvDataCall {
             out_grad,
