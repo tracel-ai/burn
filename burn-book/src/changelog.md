@@ -910,9 +910,11 @@ whose tensors are split over `devices` (crate `burn-shard`).
   forms), `sum`, `sum_dim`, `prod`, `prod_dim` and `mean_dim`; `i64` `mean`, since Flex's `mean`
   accepts only signed integer types; and `cumsum` and `cumprod` for every integer type.
   ([#6455](https://github.com/tracel-ai/burn/pull/6455), [#6481](https://github.com/tracel-ai/burn/pull/6481))
-- `neg` on unsigned integer tensors now wraps on CubeCL backends, as it already did on Flex, so
-  `-1u32` is `u32::MAX`. It used to panic because the default negation multiplied by a `-1` scalar,
-  which an unsigned dtype cannot hold. ([issue #6855](https://github.com/tracel-ai/burn/issues/6855))
+
+- Negating an unsigned integer tensor now wraps on CubeCL backends, matching Flex. For example,
+  negating a `U32` tensor containing `1` yields `u32::MAX`. It used to panic because the default
+  negation multiplied by a `-1` scalar, which an unsigned dtype cannot hold.
+  ([#6900](https://github.com/tracel-ai/burn/pull/6900))
 
 #### Integer ranges
 
