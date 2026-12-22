@@ -23,7 +23,7 @@ use super::{
     backward_weight::{ConvWeightCall, conv_weight_race},
     forward::{ConvForwardCall, conv_forward_race},
 };
-use super::{conv_direct, im2col::is_spatial_contiguous};
+use super::{conv_direct, im2col::are_rows_contiguous};
 
 /// The strategy to be used when launching a convolution kernel.
 pub enum ConvStrategy {
@@ -160,12 +160,7 @@ fn channels_contiguous(tensor: CubeTensor) -> CubeTensor {
 /// `tensor` with its channels, its positions and its batch contiguous, so the pointwise lowerings
 /// read it as a `[positions, channels]` matrix without a copy of their own.
 fn positions_contiguous(tensor: CubeTensor) -> CubeTensor {
-    let dim_c = tensor.meta.num_dims() - 1;
-    let (shape, strides) = (tensor.meta.shape(), tensor.meta.strides());
-    let laid = strides[dim_c] == 1
-        && strides[0] == strides[1] * shape[1]
-        && is_spatial_contiguous(shape, strides);
-    match laid {
+    match are_rows_contiguous(tensor.meta.shape(), tensor.meta.strides()) {
         true => tensor,
         false => into_contiguous(tensor),
     }
@@ -375,7 +370,7 @@ mod tests {
         let laid = positions_contiguous(repeated);
         let (shape, strides) = (laid.meta.shape(), laid.meta.strides());
         assert_eq!(strides[0], strides[1] * shape[1]);
-        assert!(is_spatial_contiguous(shape, strides));
+        assert!(are_rows_contiguous(shape, strides));
 
         let dense = tensor([2, 2, 2, 4], 1.0);
         let kept = positions_contiguous(dense.clone());
