@@ -32,7 +32,7 @@ pub(crate) fn channel_alignment(tensor: &CubeTensor, channels: usize) -> (u8, u8
 }
 
 #[derive(Hash, Eq, PartialEq, Debug, Clone, Serialize, Deserialize, AutotuneKey)]
-/// Autotune key representative of matmul versions
+/// The key of the data gradient's autotune.
 pub struct ConvAutotuneKey {
     pub kernel_size: Vec<usize>,
     pub stride: Vec<usize>,

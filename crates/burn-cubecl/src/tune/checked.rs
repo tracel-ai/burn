@@ -32,6 +32,17 @@ pub(crate) trait HasDestination: Sized {
 
     /// This call writing `destination` instead.
     fn with_destination(self, destination: TensorHandle) -> Self;
+
+    /// Runs `launch` on this call writing the candidate's own buffer, handing back that buffer.
+    #[cfg(feature = "autotune")]
+    fn produce(
+        self,
+        launch: impl FnOnce(Self) -> Result<(), String>,
+    ) -> Result<CheckedOutput, String> {
+        let (call, product) = CheckedOutput::swapped(self);
+        launch(call)?;
+        Ok(product)
+    }
 }
 
 impl CheckedOutput {

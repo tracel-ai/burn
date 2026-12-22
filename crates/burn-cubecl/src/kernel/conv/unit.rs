@@ -8,10 +8,9 @@ use cubek::{
         launch_ref,
     },
     matmul::definition::{MatmulAvailabilityError, MatmulElems, MatmulSetupError},
-    std::InputBinding,
 };
 
-use super::backward_data::fallback::conv_data_backward_fallback;
+use super::{MOST_LOWERED_TAPS, backward_data::fallback::conv_data_backward_fallback};
 use crate::{ops::numeric::empty_device_dtype, tensor::CubeTensor};
 
 fn check<const N: usize>(
@@ -22,20 +21,16 @@ fn check<const N: usize>(
     if options.groups != 1 {
         return Err(ConvSetupError::Groups(options.groups));
     }
-    // Eligibility depends on exact key fields and on the device. Spatial
-    // dimensions and channel counts are bucketed and must not cause a decline.
+    // Only the data gradient's key buckets spatial dimensions and channel counts, so
+    // nothing here declines on them.
     if input.dtype != DType::F32
         || !(1..=3).contains(&N)
-        || kernel.iter().product::<usize>() > 49
+        || kernel.iter().product::<usize>() > MOST_LOWERED_TAPS
         || input.client.properties().hardware.num_cpu_cores.is_some()
     {
         return Err(ConvSetupError::Unknown);
     }
     Ok(())
-}
-
-fn binding(input: &CubeTensor) -> InputBinding {
-    InputBinding::new(input.clone().binding(), dtype_to_storage_type(input.dtype))
 }
 
 fn args<const N: usize>(options: &ConvOptions<N>) -> ConvolutionArgs<N> {
@@ -65,9 +60,9 @@ pub(crate) fn conv_unit<const N: usize>(
         &Strategy::Unit(strategy),
         &input.client,
         ConvolutionInputs::Forward {
-            input: binding(&input),
-            weight: binding(&weight),
-            bias: bias.as_ref().map(binding),
+            input: input.clone().input_binding(),
+            weight: weight.input_binding(),
+            bias: bias.map(CubeTensor::input_binding),
             out: out.binding(),
         },
         args(&options),
@@ -93,8 +88,8 @@ pub(crate) fn dgrad_unit<const N: usize>(
         &Strategy::Unit(strategy),
         &out_grad.client,
         ConvolutionInputs::BackwardData {
-            out_grad: binding(&out_grad),
-            weights: binding(&weight),
+            out_grad: out_grad.clone().input_binding(),
+            weights: weight.clone().input_binding(),
             in_grad: output.clone().binding(),
         },
         args(&options),
@@ -105,8 +100,8 @@ pub(crate) fn dgrad_unit<const N: usize>(
     })
 }
 
-/// The weight gradient on the unit lowering; it declines where its tiling cannot serve the
-/// problem, instead of falling back.
+/// The weight gradient on the unit lowering, written into `weight_grad`; it declines where its
+/// tiling cannot serve the problem.
 pub(crate) fn wgrad_unit<const N: usize>(
     input: CubeTensor,
     out_grad: CubeTensor,
@@ -119,8 +114,8 @@ pub(crate) fn wgrad_unit<const N: usize>(
         &Strategy::Unit(strategy),
         &input.client,
         ConvolutionInputs::BackwardWeight {
-            input: binding(&input),
-            out_grad: binding(&out_grad),
+            input: input.clone().input_binding(),
+            out_grad: out_grad.input_binding(),
             weight_grad: weight_grad.binding(),
         },
         args(&options),

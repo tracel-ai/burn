@@ -12,6 +12,7 @@ use cubecl::{
     prelude::{TensorBinding, *},
     std::tensor::layout::linear::LinearViewLayout,
 };
+use cubek::std::InputBinding;
 
 use super::QParams;
 
@@ -223,6 +224,12 @@ impl CubeTensor {
     /// tiled tensor reaches it through a copy rather than have its tiles read as rows.
     pub fn binding(self) -> TensorBinding {
         crate::kernel::untile(self).stored_binding()
+    }
+
+    /// This tensor bound as an unquantized operand of a cubek routine.
+    pub(crate) fn input_binding(self) -> InputBinding {
+        let dtype = dtype_to_storage_type(self.dtype);
+        InputBinding::new(self.binding(), dtype)
     }
 
     /// This tensor ready for a rewrite of its dims (swap, permute, expand): a float one as it is,

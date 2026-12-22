@@ -16,13 +16,7 @@ pub(crate) fn staged_key(
     operation: ConvolutionOperation,
 ) -> Option<CubeStagedConvTuneKey> {
     let channels = key.in_channels_per_group();
-    if is_depthwise_channels(
-        key.groups,
-        key.in_channels,
-        key.out_channels,
-        key.out_channels,
-        channels,
-    ) {
+    if is_depthwise_channels(key.groups, key.in_channels, key.out_channels, channels) {
         return None;
     }
     let windows = windows(&key.stride, &key.padding, &key.dilation)?;

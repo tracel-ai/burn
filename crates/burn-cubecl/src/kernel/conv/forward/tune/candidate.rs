@@ -4,14 +4,14 @@
 use super::base::ConvForwardCall;
 use crate::{
     kernel::conv::{
-        ConvCandidates, ConvKernel, ConvRaceKey, GemmKind, KernelCandidate, TileCandidate, cause,
-        conv_im2col, conv_im2col_1x1, conv_tile,
+        ConvCandidates, ConvKernel, ConvRaceKey, GEMM_KERNELS, GemmKind, KernelCandidate,
+        TileCandidate, cause, conv_im2col, conv_im2col_1x1, conv_tile,
         forward::depthwise::{conv_depthwise, skips_filter},
         forward::implicit_gemm::*,
-        register, tile_refusal,
+        register,
         unit::conv_unit,
     },
-    tune::{CheckedOutput, Predictor},
+    tune::{CheckedOutput, HasDestination, Predictor},
 };
 use burn_backend::cubecl::dtype_to_storage_type;
 use cubek::convolution::{
@@ -60,7 +60,7 @@ fn launch_tile<const N: usize>(
             &call.options,
             &call.out,
         )
-        .map_err(tile_refusal)
+        .map_err(|why| tile.refusal(why))
     })
 }
 
@@ -91,7 +91,7 @@ pub fn register_candidates<const N: usize>(
 
 fn kernels(hw: &Arc<Hardware>) -> Vec<ForwardKernel> {
     let named = |name, kernel| KernelCandidate::new(name, kernel, hw);
-    vec![
+    let mut kernels = vec![
         // Several depthwise tilings, because which one wins swings with the window's depth and
         // the block's width in a way the shape does not predict.
         named(
@@ -140,31 +140,9 @@ fn kernels(hw: &Arc<Hardware>) -> Vec<ForwardKernel> {
             "conv_unit_tall",
             Kernel::Unit(UnitStrategy::Fixed(UnitTiling::TALL)),
         ),
-        named(
-            "simple_sync_cmma",
-            Kernel::Gemm(GemmKind::Sync, AcceleratedTileKind::Cmma),
-        ),
-        named(
-            "simple_sync_mma",
-            Kernel::Gemm(GemmKind::Sync, AcceleratedTileKind::Mma),
-        ),
-        named(
-            "simple_async_cmma",
-            Kernel::Gemm(GemmKind::Async, AcceleratedTileKind::Cmma),
-        ),
-        named(
-            "simple_async_mma",
-            Kernel::Gemm(GemmKind::Async, AcceleratedTileKind::Mma),
-        ),
-        named(
-            "simple_tma_cmma",
-            Kernel::Gemm(GemmKind::Tma, AcceleratedTileKind::Cmma),
-        ),
-        named(
-            "simple_tma_mma",
-            Kernel::Gemm(GemmKind::Tma, AcceleratedTileKind::Mma),
-        ),
-    ]
+    ];
+    kernels.extend(GEMM_KERNELS.map(|(name, kind, tile)| named(name, Kernel::Gemm(kind, tile))));
+    kernels
 }
 
 impl ConvKernel for Kernel {

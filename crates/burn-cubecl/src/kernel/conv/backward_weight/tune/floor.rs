@@ -3,7 +3,7 @@
 use super::base::ConvWeightCall;
 use crate::{
     kernel::conv::{ConvCandidates, ConvIdentity, backward_weight::wgrad_direct, cause},
-    tune::Identity,
+    tune::{HasDestination, Identity},
 };
 
 pub fn register<const N: usize>(

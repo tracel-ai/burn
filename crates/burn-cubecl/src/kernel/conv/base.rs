@@ -128,7 +128,6 @@ fn conv_forward_into<const N: usize>(
     out: CubeTensor,
 ) -> Result<(), ConvSetupError> {
     match strategy {
-        ConvStrategy::Direct => conv_direct::<N>(input, weight, bias, options, out),
         #[cfg(feature = "autotune")]
         ConvStrategy::Autotune => {
             conv_forward_race::<N>(ConvForwardCall {
@@ -140,19 +139,11 @@ fn conv_forward_into<const N: usize>(
             });
             Ok(())
         }
-        ConvStrategy::ImplicitGemm => {
-            if options.groups != 1 {
-                conv_direct::<N>(input, weight, bias, options, out)
-            } else {
-                conv_gemm_simple_sync::<N>(
-                    input,
-                    weight,
-                    bias,
-                    options,
-                    out,
-                    AcceleratedTileKind::Cmma,
-                )
-            }
+        ConvStrategy::ImplicitGemm if options.groups == 1 => {
+            conv_gemm_simple_sync::<N>(input, weight, bias, options, out, AcceleratedTileKind::Cmma)
+        }
+        ConvStrategy::Direct | ConvStrategy::ImplicitGemm => {
+            conv_direct::<N>(input, weight, bias, options, out)
         }
     }
 }
@@ -166,8 +157,8 @@ fn channels_contiguous(tensor: CubeTensor) -> CubeTensor {
     }
 }
 
-/// `tensor` with its channels and its positions contiguous, so the pointwise lowerings read it as
-/// a `[positions, channels]` matrix without a copy of their own.
+/// `tensor` with its channels, its positions and its batch contiguous, so the pointwise lowerings
+/// read it as a `[positions, channels]` matrix without a copy of their own.
 fn positions_contiguous(tensor: CubeTensor) -> CubeTensor {
     let dim_c = tensor.meta.num_dims() - 1;
     let (shape, strides) = (tensor.meta.shape(), tensor.meta.strides());
@@ -256,24 +247,25 @@ fn conv_weight_backward_into<const N: usize>(
     strategy: ConvStrategy,
 ) -> Result<(), ConvSetupError> {
     match strategy {
-        ConvStrategy::Direct => wgrad_direct::<N>(input, out_grad, weight_grad, options),
         #[cfg(feature = "autotune")]
         ConvStrategy::Autotune => {
-            conv_weight_race::<N>(ConvWeightCall::new(input, out_grad, weight_grad, options));
+            conv_weight_race::<N>(ConvWeightCall {
+                input,
+                out_grad,
+                weight_grad,
+                options,
+            });
             Ok(())
         }
-        ConvStrategy::ImplicitGemm => {
-            if options.groups != 1 {
-                wgrad_direct::<N>(input, out_grad, weight_grad, options)
-            } else {
-                wgrad_gemm_simple_sync::<N>(
-                    input,
-                    out_grad,
-                    weight_grad,
-                    options,
-                    AcceleratedTileKind::Cmma,
-                )
-            }
+        ConvStrategy::ImplicitGemm if options.groups == 1 => wgrad_gemm_simple_sync::<N>(
+            input,
+            out_grad,
+            weight_grad,
+            options,
+            AcceleratedTileKind::Cmma,
+        ),
+        ConvStrategy::Direct | ConvStrategy::ImplicitGemm => {
+            wgrad_direct::<N>(input, out_grad, weight_grad, options)
         }
     }
 }
@@ -333,11 +325,9 @@ mod tests {
     use super::*;
     use crate::{
         CubeDevice,
-        kernel::slice_with_steps,
-        ops::{from_data, into_data_sync},
+        ops::{expand, from_data, into_data_sync},
     };
     use burn_backend::TensorData;
-    use burn_std::Slice;
 
     fn tensor(shape: [usize; 4], value: f32) -> CubeTensor {
         let len = shape.iter().product();
@@ -379,17 +369,10 @@ mod tests {
 
     #[test]
     fn a_batch_stride_that_is_not_the_positions_stride_is_laid_out_again() {
-        let whole = tensor([4, 2, 2, 4], 1.0);
-        let every_other = slice_with_steps(
-            whole,
-            &[
-                Slice::new(0, None, 2),
-                Slice::new(0, None, 1),
-                Slice::new(0, None, 1),
-                Slice::new(0, None, 1),
-            ],
-        );
-        let laid = positions_contiguous(every_other.clone());
+        // Expanding changes only the metadata: the batch stride is zero, the positions dense.
+        let repeated = expand(tensor([1, 2, 2, 4], 1.0), Shape::new([4, 2, 2, 4]));
+        assert_eq!(repeated.meta.strides()[0], 0);
+        let laid = positions_contiguous(repeated);
         let (shape, strides) = (laid.meta.shape(), laid.meta.strides());
         assert_eq!(strides[0], strides[1] * shape[1]);
         assert!(is_spatial_contiguous(shape, strides));

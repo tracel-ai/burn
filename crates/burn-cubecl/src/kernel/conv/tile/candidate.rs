@@ -7,6 +7,7 @@ use cubek::convolution::{
     components::ConvolutionOperation,
     kernels::tiled::{CubeStagedConvCandidate, CubeStagedConvPrepared, CubeStagedConvSettings},
 };
+use std::fmt::Debug;
 
 /// One setting of the tile routine for `operation`, placed in a race by its estimate for the key.
 #[derive(Clone)]
@@ -31,6 +32,11 @@ impl TileCandidate {
 
     pub(crate) fn routine(&self) -> &CubeStagedConvCandidate {
         &self.candidate
+    }
+
+    /// The error of this setting declining a launch for `why`.
+    pub(crate) fn refusal(&self, why: impl Debug) -> String {
+        format!("the tile setting does not serve this problem: {why:?}")
     }
 }
 

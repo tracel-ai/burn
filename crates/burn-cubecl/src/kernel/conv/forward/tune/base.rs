@@ -3,7 +3,7 @@ use crate::{
     CubeTuneId,
     kernel::conv::{ConvRaceKey, ConvTunables, race},
     tensor::CubeTensor,
-    tune::{Autotune, CheckedOutput, HasDestination, Predictor},
+    tune::{Autotune, HasDestination, Predictor},
 };
 use burn_backend::ops::ConvOptions;
 use cubecl::{
@@ -31,18 +31,6 @@ pub(crate) struct ConvForwardCall<const N: usize> {
     pub out: CubeTensor,
 }
 
-impl<const N: usize> ConvForwardCall<N> {
-    /// Runs `launch` on the call writing a buffer of its own, handing back that buffer.
-    pub fn produce(
-        self,
-        launch: impl FnOnce(Self) -> Result<(), String>,
-    ) -> Result<CheckedOutput, String> {
-        let (call, product) = CheckedOutput::swapped(self);
-        launch(call)?;
-        Ok(product)
-    }
-}
-
 impl<const N: usize> HasDestination for ConvForwardCall<N> {
     fn client(&self) -> Client {
         self.input.client.clone()
@@ -66,8 +54,8 @@ static TUNER: LocalTuner<ConvRaceKey, CubeTuneId> = local_tuner!("conv-forward")
 /// Writes the convolution `call` states into `call.out` through its fastest candidate, measuring
 /// first where no winner is settled for its key.
 pub(crate) fn conv_forward_race<const N: usize>(call: ConvForwardCall<N>) {
-    let input = call.input.clone();
-    race(&TUNER, &input, call, candidates::<N>);
+    let device = call.input.device.clone();
+    race(&TUNER, &device, call, candidates::<N>);
 }
 
 fn candidates<const N: usize>(predictor: Predictor) -> ConvTunables<ConvForwardCall<N>> {

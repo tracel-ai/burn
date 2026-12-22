@@ -15,13 +15,7 @@ use cubek::{
         kernels::tiled::{ConvTensors, CubeStagedConvCandidate},
     },
     matmul::definition::{MatmulElems, MatmulGlobalElems},
-    std::InputBinding,
 };
-
-fn binding(tensor: CubeTensor) -> InputBinding {
-    let dtype = dtype_to_storage_type(tensor.dtype);
-    InputBinding::new(tensor.binding(), dtype)
-}
 
 /// The window of each spatial dim, or `None` where the end padding is neither the beginning's nor
 /// none, which the tile path does not express.
@@ -62,14 +56,9 @@ pub(crate) fn is_depthwise_channels(
     groups: usize,
     input_channels: usize,
     output_channels: usize,
-    filter_count: usize,
     per_group_channels: usize,
 ) -> bool {
-    groups > 1
-        && per_group_channels == 1
-        && filter_count == groups
-        && output_channels == groups
-        && input_channels == groups
+    groups > 1 && per_group_channels == 1 && output_channels == groups && input_channels == groups
 }
 
 /// The channels-last forward convolution on the tile path at `candidate`'s setting, written into
@@ -91,14 +80,14 @@ pub(crate) fn conv_tile<const N: usize>(
         candidate,
         input,
         options,
-        (weight_shape[0], weight_shape[0], weight_shape[N + 1]),
+        (weight_shape[0], weight_shape[N + 1]),
         elems(input.dtype, weight.dtype, input.dtype),
         |client, windows, dtypes| {
             ConvTensors::forward(
                 client,
-                binding(input.clone()),
-                binding(weight.clone()),
-                bias.cloned().map(binding),
+                input.clone().input_binding(),
+                weight.clone().input_binding(),
+                bias.cloned().map(CubeTensor::input_binding),
                 out.clone().binding(),
                 windows,
                 dtypes,
@@ -125,17 +114,13 @@ pub(crate) fn wgrad_tile<const N: usize>(
         candidate,
         input,
         options,
-        (
-            out_grad.meta.shape()[N + 1],
-            weight_grad_shape[0],
-            weight_grad_shape[N + 1],
-        ),
+        (weight_grad_shape[0], weight_grad_shape[N + 1]),
         elems(input.dtype, out_grad.dtype, out_grad.dtype),
         |client, windows, dtypes| {
             ConvTensors::backward_weight(
                 client,
-                binding(input.clone()),
-                binding(out_grad.clone()),
+                input.clone().input_binding(),
+                out_grad.clone().input_binding(),
                 weight_grad.clone().binding(),
                 windows,
                 dtypes,
@@ -145,13 +130,13 @@ pub(crate) fn wgrad_tile<const N: usize>(
 }
 
 /// Launches `candidate` on the tensors `tensors` builds, after the declines every staged
-/// convolution shares. `channels` is the output channel count, the filter count and the channels
-/// per group, which tell a depthwise convolution.
+/// convolution shares. `output_channels` and `per_group_channels` tell a depthwise
+/// convolution.
 fn launch_staged<const N: usize>(
     candidate: &CubeStagedConvCandidate,
     input: &CubeTensor,
     options: &ConvOptions<N>,
-    (output_channels, filter_count, per_group_channels): (usize, usize, usize),
+    (output_channels, per_group_channels): (usize, usize),
     dtypes: MatmulElems,
     tensors: impl FnOnce(&Client, &[SpatialWindow], MatmulElems) -> Result<ConvTensors, Decline>,
 ) -> Result<(), ConvSetupError> {
@@ -161,7 +146,6 @@ fn launch_staged<const N: usize>(
         options.groups,
         input.meta.shape()[N + 1],
         output_channels,
-        filter_count,
         per_group_channels,
     ) {
         return Err(Decline::Unserved {
@@ -204,11 +188,11 @@ mod unit_tests {
 
     #[test]
     fn depthwise_channels_matches_only_one_channel_per_group_across_multiple_groups() {
-        assert!(!is_depthwise_channels(1, 32, 64, 64, 32));
-        assert!(!is_depthwise_channels(1, 1, 1, 1, 1));
-        assert!(!is_depthwise_channels(4, 32, 64, 64, 8));
-        assert!(!is_depthwise_channels(4, 4, 8, 8, 1));
-        assert!(is_depthwise_channels(32, 32, 32, 32, 1));
+        assert!(!is_depthwise_channels(1, 32, 64, 32));
+        assert!(!is_depthwise_channels(1, 1, 1, 1));
+        assert!(!is_depthwise_channels(4, 32, 64, 8));
+        assert!(!is_depthwise_channels(4, 4, 8, 1));
+        assert!(is_depthwise_channels(32, 32, 32, 1));
     }
 
     /// An NVIDIA GPU offering cmma `16x16x16` over `f16`, accumulating in `f32`.

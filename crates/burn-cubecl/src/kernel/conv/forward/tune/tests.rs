@@ -1,10 +1,7 @@
 use super::candidate::Kernel;
-use crate::kernel::conv::{ConvKernel, GemmKind, KernelCandidate, dense_key};
-use crate::tune::{CandidatePriority, TuneCandidate};
-use cubecl::features::Tma;
-use cubek::convolution::{AcceleratedTileKind, DepthwiseStrategy, UnitStrategy, UnitTiling};
+use crate::kernel::conv::{ConvKernel, dense_key};
+use cubek::convolution::DepthwiseStrategy;
 use cubek::std::devices;
-use std::sync::Arc;
 
 #[test]
 fn only_a_pointwise_ungrouped_key_is_served_by_the_pointwise_matmul() {
@@ -26,34 +23,4 @@ fn a_biased_key_is_refused_by_the_depthwise_kernels() {
     assert!(kernel.serves(&depthwise, &hw));
     depthwise.has_bias = true;
     assert!(!kernel.serves(&depthwise, &hw));
-}
-
-#[test]
-fn a_device_without_tma_refuses_the_tma_kernels_from_the_key() {
-    let mut hw = devices::h100();
-    let dense = dense_key(1, 64, 3);
-    let sync = Kernel::Gemm(GemmKind::Sync, AcceleratedTileKind::Cmma);
-    let tma = Kernel::Gemm(GemmKind::Tma, AcceleratedTileKind::Cmma);
-    devices::features(&mut hw).tma.insert(Tma::Base);
-    assert_eq!(tma.serves(&dense, &hw), sync.serves(&dense, &hw));
-    devices::features(&mut hw).tma.clear();
-    assert!(!tma.serves(&dense, &hw));
-}
-
-#[test]
-fn a_serving_kernel_is_placed_below_every_predicted_tile_and_above_a_refusal() {
-    let hw = devices::h100();
-    let kernel = KernelCandidate::new(
-        "conv_unit_narrow",
-        Kernel::Unit(UnitStrategy::Fixed(UnitTiling::NARROW)),
-        &Arc::new(hw),
-    );
-    assert_eq!(
-        kernel.priority(&dense_key(1, 64, 3)),
-        CandidatePriority::UNPREDICTED
-    );
-    assert_eq!(
-        kernel.priority(&dense_key(64, 64, 3)),
-        CandidatePriority::LAST
-    );
 }

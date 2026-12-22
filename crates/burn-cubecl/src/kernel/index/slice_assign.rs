@@ -116,8 +116,11 @@ pub(crate) fn slice_assign(
     tensor
 }
 
-/// Writes `value` over the unit-step slice of `tensor`'s own buffer, whoever else holds a handle
-/// to it.
+/// Writes `value` over the slice of `tensor`'s own buffer, whoever else holds a handle to it.
+///
+/// # Assumptions
+///
+/// `indices` take unit steps, `tensor` is laid out in rows and `value` has the region's shape.
 pub(crate) fn slice_assign_into(
     tensor: CubeTensor,
     indices: &[burn_backend::Slice],

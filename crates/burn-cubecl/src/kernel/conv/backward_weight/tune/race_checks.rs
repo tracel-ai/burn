@@ -13,7 +13,7 @@ use crate::{
     },
     tensor::CubeTensor,
     tune::{
-        CheckedOutput, GroupPriority, Identity, check_equivalent,
+        CheckedOutput, GroupPriority, HasDestination, Identity, check_equivalent,
         flagged::{flagged_tests, ramp, unwritten_like},
     },
 };
@@ -47,15 +47,15 @@ fn weight_gradient() -> ConvWeightCall<2> {
         DType::F32,
     );
     let unwritten = unwritten_like(&input.client, &weight_grad.clone().into());
-    ConvWeightCall::new(
+    ConvWeightCall {
         input,
         out_grad,
-        CubeTensor {
+        weight_grad: CubeTensor {
             handle: unwritten.handle,
             ..weight_grad
         },
-        ConvOptions::new([1; 2], [1; 2], [1; 2], 1),
-    )
+        options: ConvOptions::new([1; 2], [1; 2], [1; 2], 1),
+    }
 }
 
 /// `wgrad_direct`, then the candidate `second`.

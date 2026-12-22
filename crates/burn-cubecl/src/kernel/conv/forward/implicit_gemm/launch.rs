@@ -7,7 +7,6 @@ use cubek::{
         components::ConvSetupError, launch_ref,
     },
     matmul::definition::{MatmulElems, MatmulGlobalElems},
-    std::InputBinding,
 };
 
 /// Perform a 2D convolution using the implicit GEMM (im2col) algorithm, using cubecl tiling matmul
@@ -119,10 +118,7 @@ pub fn launch_convolution_forward<const N: usize>(
 
     let out_dtype = out.dtype;
 
-    let bias = bias.map(|bias| {
-        let dtype = bias.dtype;
-        InputBinding::Normal(bias.binding(), dtype_to_storage_type(dtype))
-    });
+    let bias = bias.map(CubeTensor::input_binding);
 
     let client = input.client.clone();
     let dtypes = MatmulElems::from_globals(&MatmulGlobalElems {
@@ -130,10 +126,8 @@ pub fn launch_convolution_forward<const N: usize>(
         rhs: dtype_to_storage_type(weight.dtype),
         out: dtype_to_storage_type(out_dtype),
     });
-    let input_dtype = input.dtype;
-    let weight_dtype = weight.dtype;
-    let input = InputBinding::new(input.binding(), dtype_to_storage_type(input_dtype));
-    let weight = InputBinding::new(weight.binding(), dtype_to_storage_type(weight_dtype));
+    let input = input.input_binding();
+    let weight = weight.input_binding();
 
     launch_ref::<N>(
         strategy,

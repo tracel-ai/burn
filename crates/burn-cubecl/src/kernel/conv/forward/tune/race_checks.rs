@@ -13,7 +13,7 @@ use crate::{
     },
     tensor::CubeTensor,
     tune::{
-        CheckedOutput, GroupPriority, Identity, check_equivalent,
+        CheckedOutput, GroupPriority, HasDestination, Identity, check_equivalent,
         flagged::{flagged_tests, ramp, unwritten_like},
     },
 };

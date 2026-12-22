@@ -443,7 +443,6 @@ pub fn reduce_dim(
         dtype_to_elem_type(input.dtype),
         output_dtype.map(dtype_to_elem_type),
     );
-    let client = input.client.clone();
     let output = init_reduce_output(&input, dim, &elements, accumulator_len).ok_or(
         cubek::reduce::ReduceError::InvalidAxis {
             axis: dim,
@@ -462,26 +461,10 @@ pub fn reduce_dim(
         return Ok(output);
     }
 
-    let device = input.device.clone();
     if config.carrier().carries_indices() {
         check_indexed_axis_len(axis_length);
     }
-    let scratch = ReduceScratch {
-        shape: input.meta.shape().to_vec(),
-        axis: dim,
-        operation: config,
-        elements,
-        output_mode: ReduceOutputMode::Single,
-    };
-    let tensors = ReduceTensors::new(
-        &client,
-        input.binding(),
-        output.clone().binding(),
-        dim,
-        config,
-        elements,
-    )?;
-    launch_reduce(strategy, &device, tensors, scratch).map(|_| output)
+    launch_reduce_into(input, output.clone(), dim, config, elements, strategy).map(|()| output)
 }
 
 /// Sums `input` along `dim` into `output`, a dense tensor of `input`'s shape with `dim` set to 1.
@@ -498,6 +481,18 @@ pub(crate) fn sum_dim_into(
     let input = crate::kernel::untile(input);
     let config = ReduceOperation::Sum;
     let elements = ReduceElements::for_operation(config, dtype_to_elem_type(input.dtype), None);
+    launch_reduce_into(input, output, dim, config, elements, strategy)
+}
+
+/// Reduces `input` along `dim` into `output`, its single-value output, by `strategy`.
+fn launch_reduce_into(
+    input: CubeTensor,
+    output: CubeTensor,
+    dim: usize,
+    config: ReduceOperation,
+    elements: ReduceElements,
+    strategy: KernelReduceStrategy,
+) -> Result<(), ReduceError> {
     let client = input.client.clone();
     let device = input.device.clone();
     let scratch = ReduceScratch {
@@ -515,7 +510,7 @@ pub(crate) fn sum_dim_into(
         config,
         elements,
     )?;
-    launch_reduce(strategy, &device, tensors, scratch).map(|_| ())
+    launch_reduce(strategy, &device, tensors, scratch)
 }
 
 /// Reduce the given `axis` of `input`, returning the values **and** their indices from a

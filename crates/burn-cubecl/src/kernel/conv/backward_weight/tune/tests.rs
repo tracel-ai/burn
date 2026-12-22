@@ -1,12 +1,10 @@
 use super::candidate::Kernel;
-use crate::kernel::conv::{ConvKernel, GemmKind, KernelCandidate, dense_key};
-use crate::tune::{CandidatePriority, TuneCandidate};
+use crate::kernel::conv::{ConvKernel, GemmKind, dense_key};
 use burn_backend::DType;
 use cubek::convolution::{
     AcceleratedTileKind, UnitStrategy, UnitTiling, backward_weight::split::PartialColumnOrder,
 };
 use cubek::std::devices;
-use std::sync::Arc;
 
 #[test]
 fn a_pointwise_key_is_served_by_the_pointwise_matmuls_and_not_the_gather() {
@@ -71,26 +69,4 @@ fn a_device_without_matrix_instructions_refuses_the_matrix_kernels_from_the_key(
     assert!(!Kernel::Split(PartialColumnOrder::ChannelsLast).serves(&dense, &hw));
     assert!(!Kernel::Gemm(GemmKind::Sync, AcceleratedTileKind::Mma).serves(&dense, &hw));
     assert!(Kernel::Im2col.serves(&dense, &hw));
-}
-
-#[test]
-fn a_filter_of_many_taps_is_refused_by_the_unit_lowerings() {
-    let hw = devices::h100();
-    let unit = Kernel::Unit(UnitStrategy::Fixed(UnitTiling::NARROW));
-    assert!(unit.serves(&dense_key(1, 64, 3), &hw));
-    assert!(!unit.serves(&dense_key(1, 64, 8), &hw));
-}
-
-#[test]
-fn a_serving_kernel_is_placed_below_every_predicted_tile_and_above_a_refusal() {
-    let hw = Arc::new(devices::h100());
-    let kernel = KernelCandidate::new("wgrad_im2col_gather", Kernel::Im2col, &hw);
-    assert_eq!(
-        kernel.priority(&dense_key(1, 64, 3)),
-        CandidatePriority::UNPREDICTED
-    );
-    assert_eq!(
-        kernel.priority(&dense_key(64, 64, 3)),
-        CandidatePriority::LAST
-    );
 }

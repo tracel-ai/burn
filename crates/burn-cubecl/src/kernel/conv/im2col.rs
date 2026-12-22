@@ -1,7 +1,7 @@
 use burn_backend::cubecl::dtype_to_storage_type;
 use burn_backend::{DType, ops::ConvOptions};
 use burn_std::{Metadata, Shape, Slice};
-use core::iter;
+use core::{fmt::Debug, iter};
 use cubecl::{
     calculate_cube_count_elemwise,
     prelude::*,
@@ -15,9 +15,7 @@ use cubek::convolution::components::ConvSetupError;
 use crate::{
     CubeDevice,
     kernel::{
-        AddOp,
-        conv::cause,
-        into_contiguous_aligned, launch_binop_inplace,
+        AddOp, into_contiguous_aligned, launch_binop_inplace,
         matmul::{MatmulStrategy, matmul, matmul_accepts_rhs, matmul_into},
         reduce::{KernelReduceStrategy, sum_dim_into},
         slice_assign, slice_with_steps,
@@ -29,6 +27,14 @@ use crate::{
     },
     tensor::CubeTensor,
 };
+
+/// The most taps of an F32 filter the unit and im2col lowerings take.
+pub(crate) const MOST_LOWERED_TAPS: usize = 49;
+
+/// The cause a launch failed with, as the message of the candidate's error.
+pub(crate) fn cause(why: impl Debug) -> String {
+    format!("{why:?}")
+}
 
 #[cfg(not(test))]
 pub(crate) fn batches_per_run(
@@ -135,9 +141,8 @@ fn add_bias_in_place(out: CubeTensor, bias: Option<CubeTensor>) {
 }
 
 /// Explicit lowering for small dense F32 filters, including devices without
-/// a compatible accelerated convolution tile. Keep the temporary bounded:
-/// the convolution used by weight-gradient fallback can have a huge filter. A workspace over the
-/// bound is declined.
+/// a compatible accelerated convolution tile. A column matrix over the workspace bound is
+/// declined.
 ///
 /// # Assumptions
 ///
@@ -156,7 +161,7 @@ pub fn conv_im2col<const N: usize>(
     let dim_c = rank - 1;
     let kernel_shape = weight.meta.shape()[1..dim_c].to_vec();
     let taps = kernel_shape.iter().product::<usize>();
-    if input.dtype != DType::F32 || taps <= 1 || taps > 49 {
+    if input.dtype != DType::F32 || taps <= 1 || taps > MOST_LOWERED_TAPS {
         return Err(ConvSetupError::Unknown);
     }
     let out_shape = out.meta.shape()[1..dim_c].to_vec();
@@ -391,9 +396,9 @@ pub fn dgrad_im2col<const N: usize>(
 /// matmul.
 ///
 /// `grad_in[(n, h, w), c_in] = sum over c_out of grad_out[(n, h, w), c_out] *
-/// weight[c_out, c_in]`. The fallback computes the same thing as a transposed
-/// convolution, which has no NHWC path and falls back to a naive kernel on a
-/// device with no accelerated matmul for the dtype.
+/// weight[c_out, c_in]`. The data gradient's general path computes the same thing
+/// as a transposed convolution, which has no NHWC path and runs a naive kernel on
+/// a device with no accelerated matmul for the dtype.
 pub fn dgrad_im2col_1x1<const N: usize>(
     out_grad: CubeTensor,
     weight: CubeTensor,
@@ -425,8 +430,8 @@ pub fn dgrad_im2col_1x1<const N: usize>(
 ///
 /// `grad_w[c_out, c_in] = sum over (n, h, w) of grad_out[(n, h, w), c_out] *
 /// input[(n, h, w), c_in]` — a tall reduction into a small output, which the
-/// fallback's "convolve the input by the gradient" framing hides from the
-/// matmul tuner.
+/// direct form, convolving the input by the gradient, hides from the matmul
+/// tuner.
 pub(crate) fn wgrad_im2col_1x1<const N: usize>(
     input: CubeTensor,
     out_grad: CubeTensor,
@@ -439,20 +444,7 @@ pub(crate) fn wgrad_im2col_1x1<const N: usize>(
 
     let input = reshape_input(input); // [(NHW), C_in] : [M, N]
     let out_grad = reshape_input(out_grad); // [(NHW), C_out] : [M, K]
-    let dtype = out_grad.dtype;
-
-    // A metadata swap, so the matmul reads the gradient K-major rather than a
-    // transposed copy of it being made.
-    let out_grad = swap_dims(out_grad, 0, 1); // [C_out, M]
-
-    matmul_into(
-        out_grad,
-        input,
-        rows_view(&weight_grad), // [C_out, C_in]
-        dtype,
-        MatmulStrategy::default(),
-    )
-    .map_err(cause)
+    contract_rows_into(out_grad, input, &weight_grad, None)
 }
 
 /// How few rows of the contraction a single piece may be left with.
@@ -530,48 +522,58 @@ pub(crate) fn wgrad_im2col_1x1_split<const N: usize>(
     let rows: usize = input.meta.shape()[..dim_c].iter().product();
     let split = split_count(rows)
         .ok_or_else(|| format!("the contraction of {rows} rows has no equal cut"))?;
-    let per = rows / split;
 
     let input = reshape_input(input); // [M, C_in]
     let out_grad = reshape_input(out_grad); // [M, C_out]
-    let dtype = out_grad.dtype;
-
-    let in_channels = input.meta.shape()[1];
-    let out_channels = out_grad.meta.shape()[1];
-
-    // `[M, C]` -> `[split, M / split, C]`. Free: the contraction is the leading
-    // axis of both operands, so cutting it only inserts a dimension.
-    let input = reshape(input, Shape::new([split, per, in_channels]));
-    let out_grad = reshape(out_grad, Shape::new([split, per, out_channels]));
-
-    // `[split, C_out, M / split] @ [split, M / split, C_in]`, a stride swap on
-    // the gradient as in the uncut form.
-    let out_grad = swap_dims(out_grad, 1, 2);
-    matmul_pieces_into(out_grad, input, &weight_grad, dtype)
+    contract_rows_into(out_grad, input, &weight_grad, Some(split))
 }
 
-/// The products of the pieces of a contraction cut in `split`, `[split, rows, per] @
-/// [split, per, cols]`, summed into `weight_grad`, a dense tensor of `rows * cols` elements.
-///
-/// The partial products are a workspace of this call alone.
-fn matmul_pieces_into(
-    lhs: CubeTensor,
-    rhs: CubeTensor,
+/// `grad`, `[rows, c_out]`, and `columns`, `[rows, cols]`, contracted over their rows into
+/// `weight_grad`, a dense tensor of `c_out * cols` elements. `pieces`, which divides `rows`, cuts
+/// the contraction into that many partial products in a workspace of this call, then sums them.
+fn contract_rows_into(
+    grad: CubeTensor,
+    columns: CubeTensor,
     weight_grad: &CubeTensor,
-    dtype: DType,
+    pieces: Option<usize>,
 ) -> Result<(), String> {
-    let (split, rows) = (lhs.meta.shape()[0], lhs.meta.shape()[1]);
-    let cols = rhs.meta.shape()[2];
+    let (rows, out_channels) = (grad.meta.shape()[0], grad.meta.shape()[1]);
+    let cols = columns.meta.shape()[1];
+    let dtype = grad.dtype;
+
+    // Metadata swaps, so the matmul reads the gradient K-major rather than a transposed copy of
+    // it being made, and reshapes of the leading axis, which are free too.
+    let Some(split) = pieces else {
+        return matmul_into(
+            swap_dims(grad, 0, 1), // [c_out, rows]
+            columns,
+            dense_view(weight_grad, &[out_channels, cols]),
+            dtype,
+            MatmulStrategy::default(),
+        )
+        .map_err(cause);
+    };
+    let per = rows / split;
+    let grad = swap_dims(reshape(grad, Shape::new([split, per, out_channels])), 1, 2);
+    let columns = reshape(columns, Shape::new([split, per, cols]));
+
     let partials = empty_device_contiguous_dtype(
         weight_grad.client.clone(),
         weight_grad.device.clone(),
-        Shape::new([split, rows, cols]),
+        Shape::new([split, out_channels, cols]),
         dtype,
     );
-    matmul_into(lhs, rhs, partials.clone(), dtype, MatmulStrategy::default()).map_err(cause)?;
+    matmul_into(
+        grad,
+        columns,
+        partials.clone(),
+        dtype,
+        MatmulStrategy::default(),
+    )
+    .map_err(cause)?;
     sum_dim_into(
         partials,
-        dense_view(weight_grad, &[1, rows, cols]),
+        dense_view(weight_grad, &[1, out_channels, cols]),
         0,
         KernelReduceStrategy::default(),
     )
@@ -938,14 +940,10 @@ fn col2im_kernel<E: Numeric, A: Numeric>(
 /// The gradient with respect to a dense convolution's weight, as one matmul
 /// over the input's columns.
 ///
-/// `conv_weight_grad_no_groups` computes the same thing by convolving the input
-/// *by the output gradient*, which makes the gradient the kernel — so the
-/// convolution it submits has a kernel the size of the whole feature map and
-/// channels numbering only the batch. That is the worst shape a direct
-/// convolution kernel can be handed, and on a device whose dtype has no
-/// accelerated matmul it is the only candidate that does not decline. A 3x3
-/// over a 128x128 map at batch 4 takes about 20 ms that way, against 1.5 ms for
-/// the *data* gradient of the same convolution.
+/// Convolving the input *by the output gradient* gives the same numbers, but
+/// makes the gradient the kernel: one as large as the whole feature map, over
+/// channels numbering only the batch, which is the worst shape a direct
+/// convolution can be handed.
 ///
 /// Laid out as columns it is `[c_out, m] @ [m, ..kernel * c_in]`, a matmul —
 /// and one whose contraction is enormous against a small output, so
@@ -966,7 +964,6 @@ pub(crate) fn wgrad_im2col<const N: usize>(
         return Err(cause(ConvSetupError::Groups(options.groups)));
     }
 
-    let out_channels = weight_grad.meta.shape()[0];
     let in_channels = input.meta.shape()[dim_c];
     let kernel_shape = weight_grad.meta.shape()[1..dim_c].to_vec();
     let out_shape = out_grad.meta.shape()[1..dim_c].to_vec();
@@ -983,28 +980,7 @@ pub(crate) fn wgrad_im2col<const N: usize>(
     let columns = im2col_matrix::<N>(input, columns, &out_shape, &kernel_shape, &options);
 
     let out_grad = reshape_input(out_grad); // [m, c_out]
-    let dtype = out_grad.dtype;
-
-    match split_count(rows) {
-        // `[split, c_out, m / split] @ [split, m / split, cols]`, the partials
-        // summed. Every reshape is free, as in `wgrad_im2col_1x1_split`.
-        Some(split) => {
-            let per = rows / split;
-            let cut = reshape(columns, Shape::new([split, per, cols]));
-            let grad = reshape(out_grad, Shape::new([split, per, out_channels]));
-            matmul_pieces_into(swap_dims(grad, 1, 2), cut, &weight_grad, dtype)
-        }
-        None => {
-            matmul_into(
-                swap_dims(out_grad, 0, 1), // [c_out, m]
-                columns,
-                dense_view(&weight_grad, &[out_channels, cols]), // the columns' order
-                dtype,
-                MatmulStrategy::default(),
-            )
-            .map_err(cause)
-        }
-    }
+    contract_rows_into(out_grad, columns, &weight_grad, split_count(rows))
 }
 
 #[cfg(all(
@@ -1083,15 +1059,15 @@ mod tests {
     #[test]
     fn matmul_pieces_are_summed_into_the_gradient() {
         let device = CubeDevice::default();
-        let lhs = from_data(TensorData::new(vec![1.0f32; 8], [2, 2, 2]), &device);
-        let rhs = from_data(TensorData::new(vec![1.0f32; 8], [2, 2, 2]), &device);
+        let grad = from_data(TensorData::new(vec![1.0f32; 8], [4, 2]), &device);
+        let columns = from_data(TensorData::new(vec![1.0f32; 8], [4, 2]), &device);
         let weight_grad = empty_device_contiguous_dtype(
             device.client(),
             device.clone(),
             Shape::new([2, 2]),
             DType::F32,
         );
-        matmul_pieces_into(lhs, rhs, &weight_grad, DType::F32).unwrap();
+        contract_rows_into(grad, columns, &weight_grad, Some(2)).unwrap();
         assert_eq!(
             into_data_sync(weight_grad).try_to_vec::<f32>().unwrap(),
             vec![4.0; 4]

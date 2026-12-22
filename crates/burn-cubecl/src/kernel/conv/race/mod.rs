@@ -5,25 +5,17 @@
 #[cfg(all(feature = "autotune", test))]
 mod fixture;
 #[cfg(feature = "autotune")]
-mod identity;
-#[cfg(feature = "autotune")]
 mod kernel;
 #[cfg(feature = "autotune")]
 mod key;
-mod refusal;
 #[cfg(feature = "autotune")]
 mod register;
 
 #[cfg(all(feature = "autotune", test))]
 pub(crate) use fixture::dense_key;
 #[cfg(feature = "autotune")]
-pub(crate) use identity::ConvIdentity;
-#[cfg(feature = "autotune")]
-pub(crate) use kernel::{ConvKernel, GemmKind, KernelCandidate};
+pub(crate) use kernel::{ConvKernel, GEMM_KERNELS, GemmKind, KernelCandidate};
 #[cfg(feature = "autotune")]
 pub(crate) use key::{ConvRaceKey, conv_key};
-pub(crate) use refusal::cause;
 #[cfg(feature = "autotune")]
-pub(crate) use refusal::tile_refusal;
-#[cfg(feature = "autotune")]
-pub(crate) use register::{ConvCandidates, ConvTunables, race, register};
+pub(crate) use register::{ConvCandidates, ConvIdentity, ConvTunables, race, register};

@@ -28,13 +28,12 @@ pub(crate) use im2col::*;
 pub use base::*;
 pub use conv_transpose2d::{ConvTranspose2dStrategy, conv_transpose2d};
 pub use conv_transpose3d::{ConvTranspose3dStrategy, conv_transpose3d};
-pub(crate) use race::cause;
 #[cfg(all(feature = "autotune", test))]
 pub(crate) use race::dense_key;
 #[cfg(feature = "autotune")]
 pub(crate) use race::{
-    ConvCandidates, ConvIdentity, ConvKernel, ConvRaceKey, ConvTunables, GemmKind, KernelCandidate,
-    conv_key, race, register, tile_refusal,
+    ConvCandidates, ConvIdentity, ConvKernel, ConvRaceKey, ConvTunables, GEMM_KERNELS, GemmKind,
+    KernelCandidate, conv_key, race, register,
 };
 #[cfg(feature = "autotune")]
 pub(crate) use tile::{TileCandidate, conv_tile, elems, features_support_elements, wgrad_tile};
