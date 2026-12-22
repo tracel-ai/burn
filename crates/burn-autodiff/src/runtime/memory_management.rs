@@ -87,6 +87,8 @@ impl GraphMemoryManagement {
         // node drops its step and saved tensors, so free in node creation order: the same graph
         // then frees its tensors in the same order every step.
         deletables.sort_unstable();
+        // Several leaves and the unused-root sweep can discover the same node.
+        deletables.dedup();
 
         self.statuses.clear();
         for node_to_delete in deletables {
@@ -327,8 +329,6 @@ mod tests {
         let mut order = Vec::new();
         memory.free_unavailable_nodes(|id| order.push(*id));
 
-        // Both branches and the unused-root sweep can discover the same parent.
-        order.dedup();
         assert_eq!(order, [parent, left, right]);
     }
 
