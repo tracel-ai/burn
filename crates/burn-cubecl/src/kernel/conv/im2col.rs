@@ -218,7 +218,7 @@ fn reshape_input(input: CubeTensor) -> CubeTensor {
     let in_c: usize = input.meta.shape()[dim_c];
     let in_shape: Shape = input.meta.shape()[1..dim_c].into();
 
-    let mut input = if !is_spatial_contiguous(input.meta.shape(), input.meta.strides()) {
+    let mut input = if !are_rows_contiguous(input.meta.shape(), input.meta.strides()) {
         let (client, device) = (input.client.clone(), input.device.clone());
         let contiguous =
             into_contiguous_pitched(&client, input.binding(), dtype_to_storage_type(dtype));
@@ -234,21 +234,14 @@ fn reshape_input(input: CubeTensor) -> CubeTensor {
     input
 }
 
-pub(super) fn is_spatial_contiguous(shape: &[usize], strides: &[usize]) -> bool {
-    let rank = shape.len();
-    let dim_c = rank - 1;
+/// Whether the batch and the positions lie one row of channels after the other, as a view of them
+/// as one dimension reads them. A batch of one has no stride to check.
+pub(super) fn are_rows_contiguous(shape: &[usize], strides: &[usize]) -> bool {
+    let dim_c = shape.len() - 1;
+    let outermost = usize::from(shape[0] == 1);
 
-    // Channel must be contiguous for the [(N, H, W), C] reshape to be valid
-    if strides[dim_c] != 1 {
-        return false;
-    }
-
-    for i in (1..dim_c).rev() {
-        if strides[i + 1] * shape[i + 1] != strides[i] {
-            return false;
-        }
-    }
-    true
+    strides[dim_c] == 1
+        && (outermost..dim_c).all(|dim| strides[dim] == strides[dim + 1] * shape[dim + 1])
 }
 
 fn from_handle(
@@ -1009,7 +1002,7 @@ mod tests {
     use super::*;
     use crate::{
         kernel::into_contiguous,
-        ops::{from_data, into_data_sync, numeric::empty_device_dtype},
+        ops::{expand, from_data, into_data_sync, numeric::empty_device_dtype},
     };
     use burn_backend::TensorData;
 
@@ -1026,6 +1019,42 @@ mod tests {
         assert_eq!(&columns.meta.strides()[..], &[2, 1]);
         assert_eq!(columns.handle.size(), 128 * 1024 * 1024);
         assert!(!fits_workspace(&input, rows + 1, 2));
+    }
+
+    /// Expanding leaves the batch a stride of 0, though each image's rows lie together.
+    #[test]
+    fn a_pointwise_convolution_reads_an_expanded_batch_as_copies_of_its_image() {
+        let device = CubeDevice::default();
+        // Without the row padding an upload may have, which would be copied away.
+        let image = into_contiguous(from_data(
+            TensorData::new((1..=12).map(|v| v as f32).collect(), [1, 2, 2, 3]),
+            &device,
+        ));
+        assert_eq!(image.meta.strides()[1..], [6, 3, 1]);
+        let weight = from_data(
+            TensorData::new(vec![1.0f32, 0.0, 2.0, 0.0, 1.0, -1.0], [2, 1, 1, 3]),
+            &device,
+        );
+        let out = empty_device_contiguous_dtype(
+            device.client(),
+            device.clone(),
+            Shape::new([3, 2, 2, 2]),
+            DType::F32,
+        );
+        conv_im2col_1x1::<2>(
+            expand(image, Shape::new([3, 2, 2, 3])),
+            weight,
+            None,
+            ConvOptions::new([1; 2], [0; 2], [1; 2], 1),
+            out.clone(),
+        )
+        .unwrap();
+
+        let of_one_image = [7.0f32, -1.0, 16.0, -1.0, 25.0, -1.0, 34.0, -1.0];
+        assert_eq!(
+            into_data_sync(out).try_to_vec::<f32>().unwrap(),
+            of_one_image.repeat(3)
+        );
     }
 
     #[test]

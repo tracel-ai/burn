@@ -1,12 +1,16 @@
 use super::{candidate, floor, key::create_key};
 use crate::{
     CubeTuneId,
-    kernel::conv::{ConvProduct, ConvRaceKey, ConvTunables, race},
+    kernel::conv::{ConvRaceKey, ConvTunables, race},
     tensor::CubeTensor,
-    tune::{Autotune, Predictor},
+    tune::{Autotune, HasDestination, Predictor},
 };
 use burn_backend::ops::ConvOptions;
-use cubecl::tune::{LocalTuner, local_tuner};
+use cubecl::{
+    client::Client,
+    std::tensor::TensorHandle,
+    tune::{LocalTuner, local_tuner},
+};
 
 /// What one data gradient race call hands every candidate: the operands and the dense gradient
 /// they all write.
@@ -21,34 +25,27 @@ use cubecl::tune::{LocalTuner, local_tuner};
 ///   writes the same values.
 #[derive(Clone)]
 pub(crate) struct ConvDataCall<const N: usize> {
-    pub(super) out_grad: CubeTensor,
-    pub(super) weights: CubeTensor,
-    pub(super) in_grad: CubeTensor,
-    pub(super) options: ConvOptions<N>,
+    pub out_grad: CubeTensor,
+    pub weights: CubeTensor,
+    pub in_grad: CubeTensor,
+    pub options: ConvOptions<N>,
 }
 
-impl<const N: usize> ConvDataCall<N> {
-    pub(crate) fn new(
-        out_grad: CubeTensor,
-        weights: CubeTensor,
-        in_grad: CubeTensor,
-        options: ConvOptions<N>,
-    ) -> Self {
-        Self {
-            out_grad,
-            weights,
-            in_grad,
-            options,
-        }
+impl<const N: usize> HasDestination for ConvDataCall<N> {
+    fn client(&self) -> Client {
+        self.out_grad.client.clone()
     }
 
-    /// Runs `launch` on the call, handing back the gradient it wrote.
-    pub(super) fn produce(
-        self,
-        launch: impl FnOnce(Self) -> Result<(), String>,
-    ) -> Result<ConvProduct, String> {
-        let in_grad = self.in_grad.clone();
-        ConvProduct::produce(in_grad, || launch(self))
+    fn destination(&self) -> TensorHandle {
+        self.in_grad.clone().into()
+    }
+
+    fn with_destination(self, destination: TensorHandle) -> Self {
+        let in_grad = CubeTensor {
+            handle: destination.handle,
+            ..self.in_grad
+        };
+        Self { in_grad, ..self }
     }
 }
 
@@ -57,8 +54,8 @@ static TUNER: LocalTuner<ConvRaceKey, CubeTuneId> = local_tuner!("conv-data");
 /// Writes the data gradient `call` states into `call.in_grad` through its fastest candidate,
 /// measuring first where no winner is settled for its key.
 pub(crate) fn conv_data_race<const N: usize>(call: ConvDataCall<N>) {
-    let out_grad = call.out_grad.clone();
-    race(&TUNER, &out_grad, call, candidates::<N>);
+    let device = call.out_grad.device.clone();
+    race(&TUNER, &device, call, candidates::<N>);
 }
 
 fn candidates<const N: usize>(predictor: Predictor) -> ConvTunables<ConvDataCall<N>> {

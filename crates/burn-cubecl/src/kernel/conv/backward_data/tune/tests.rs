@@ -1,7 +1,6 @@
 use super::candidate::Kernel;
-use crate::kernel::conv::{ConvKernel, ConvRaceKey, GemmKind, dense_key, tile::staged_key};
+use crate::kernel::conv::{ConvKernel, ConvRaceKey, GemmKind, dense_key};
 use burn_backend::DType;
-use cubek::convolution::components::ConvolutionOperation;
 use cubek::convolution::{AcceleratedTileKind, UnitStrategy, UnitTiling};
 use cubek::std::devices;
 
@@ -59,14 +58,14 @@ fn a_grouped_key_is_served_by_no_dense_kernel() {
         assert!(!unit.serves(&grouped, &hw));
         assert!(!Kernel::Im2col.serves(&grouped, &hw));
         assert!(!Kernel::StridePhases.serves(&grouped, &hw));
-        assert!(!Kernel::Gemm(GemmKind::Sync, AcceleratedTileKind::Cmma).serves(&grouped, &hw));
+        assert!(!Kernel::GemmSync(AcceleratedTileKind::Cmma).serves(&grouped, &hw));
     }
 }
 
 #[test]
 fn a_strided_key_is_served_by_no_implicit_gemm() {
     let hw = devices::h100();
-    let gemm = Kernel::Gemm(GemmKind::Sync, AcceleratedTileKind::Mma);
+    let gemm = Kernel::GemmSync(AcceleratedTileKind::Mma);
     assert_eq!(
         gemm.serves(&key(1, 64, 3), &hw),
         GemmKind::offers_tile(&hw, AcceleratedTileKind::Mma)
@@ -79,7 +78,7 @@ fn an_integer_key_is_served_by_no_matrix_kernel() {
     let hw = devices::h100();
     let mut integer = key(1, 64, 3);
     integer.dtype = DType::I32;
-    assert!(!Kernel::Gemm(GemmKind::Sync, AcceleratedTileKind::Cmma).serves(&integer, &hw));
+    assert!(!Kernel::GemmSync(AcceleratedTileKind::Cmma).serves(&integer, &hw));
 }
 
 #[test]
@@ -88,42 +87,11 @@ fn a_device_without_matrix_instructions_refuses_the_matrix_kernels_from_the_key(
     devices::features(&mut hw).matmul.mma.clear();
     devices::features(&mut hw).matmul.cmma.clear();
     let dense = key(1, 64, 3);
-    assert!(!Kernel::Gemm(GemmKind::Sync, AcceleratedTileKind::Mma).serves(&dense, &hw));
+    assert!(!Kernel::GemmSync(AcceleratedTileKind::Mma).serves(&dense, &hw));
     assert!(Kernel::Im2col.serves(&dense, &hw));
 }
 
-#[test]
-fn a_filter_of_many_taps_is_refused_by_the_unit_lowerings() {
-    let hw = devices::h100();
-    let unit = Kernel::Unit(UnitStrategy::Fixed(UnitTiling::NARROW));
-    assert!(unit.serves(&key(1, 64, 3), &hw));
-    assert!(!unit.serves(&key(1, 64, 8), &hw));
-}
-
-#[test]
-fn a_data_gradient_key_states_the_tile_problem_gathering_the_output_gradient() {
-    let staged = staged_key(
-        &strided(key(1, 64, 3), 2),
-        ConvolutionOperation::BackwardData,
-    )
-    .expect("a dense convolution is staged");
-    assert_eq!(staged.operation, ConvolutionOperation::BackwardData);
-    assert_eq!(staged.in_channel_count, 64);
-    assert_eq!(staged.spatial[0].gathered_cells, 9);
-    assert_eq!(staged.spatial[0].out_cells, 17);
-}
-
-#[test]
-fn the_tile_path_declines_a_depthwise_or_a_strided_and_dilated_data_gradient_from_the_key() {
-    let operation = ConvolutionOperation::BackwardData;
-    assert!(staged_key(&key(64, 64, 3), operation).is_none());
-    let mut both = strided(key(1, 64, 3), 2);
-    both.dilation = vec![2; 2];
-    assert!(staged_key(&both, operation).is_none());
-    assert!(staged_key(&both, ConvolutionOperation::Forward).is_some());
-}
-
-#[cfg(all(test, any(feature = "cuda", feature = "hip")))]
+#[cfg(any(feature = "cuda", feature = "hip"))]
 mod device {
     use super::super::{base::ConvDataCall, key::create_key};
     use crate::{CubeDevice, ops::from_data};
@@ -139,12 +107,12 @@ mod device {
     }
 
     fn call_at_batch(batch: usize) -> ConvDataCall<2> {
-        ConvDataCall::new(
-            tensor([batch, 4, 4, 8]),
-            tensor([8, 3, 3, 8]),
-            tensor([batch, 4, 4, 8]),
-            ConvOptions::new([1; 2], [1; 2], [1; 2], 1),
-        )
+        ConvDataCall {
+            out_grad: tensor([batch, 4, 4, 8]),
+            weights: tensor([8, 3, 3, 8]),
+            in_grad: tensor([batch, 4, 4, 8]),
+            options: ConvOptions::new([1; 2], [1; 2], [1; 2], 1),
+        }
     }
 
     #[test]

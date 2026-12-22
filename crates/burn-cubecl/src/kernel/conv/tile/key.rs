@@ -97,4 +97,27 @@ mod unit_tests {
             assert!(staged_key(&dense_key(64, 64, 3), operation).is_none());
         }
     }
+
+    #[test]
+    fn a_data_gradient_key_states_the_tile_problem_gathering_the_output_gradient() {
+        let mut strided = dense_key(1, 64, 3);
+        strided.stride = vec![2; 2];
+        let staged = staged_key(&strided, ConvolutionOperation::BackwardData)
+            .expect("a dense convolution is staged");
+        assert_eq!(staged.operation, ConvolutionOperation::BackwardData);
+        assert_eq!(staged.in_channel_count, 64);
+        assert_eq!(staged.spatial[0].gathered_cells, 9);
+        assert_eq!(staged.spatial[0].out_cells, 17);
+    }
+
+    #[test]
+    fn the_tile_path_declines_a_depthwise_or_a_strided_and_dilated_data_gradient_from_the_key() {
+        let operation = ConvolutionOperation::BackwardData;
+        assert!(staged_key(&dense_key(64, 64, 3), operation).is_none());
+        let mut both = dense_key(1, 64, 3);
+        both.stride = vec![2; 2];
+        both.dilation = vec![2; 2];
+        assert!(staged_key(&both, operation).is_none());
+        assert!(staged_key(&both, ConvolutionOperation::Forward).is_some());
+    }
 }

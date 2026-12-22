@@ -6,7 +6,6 @@ use cubek::{
         components::ConvSetupError, launch_ref,
     },
     matmul::definition::{MatmulElems, MatmulGlobalElems},
-    std::InputBinding,
 };
 
 use crate::tensor::CubeTensor;
@@ -57,25 +56,6 @@ pub fn dgrad_gemm_simple_async<const N: usize>(
     )
 }
 
-pub fn dgrad_gemm_simple_tma<const N: usize>(
-    out_grad: CubeTensor,
-    weights: CubeTensor,
-    in_grad: CubeTensor,
-    options: ConvOptions<N>,
-    tile_kind: AcceleratedTileKind,
-) -> Result<(), ConvSetupError> {
-    launch_backwards_data::<N>(
-        &Strategy::Inferred {
-            algorithm: ConvAlgorithm::SimpleAsyncTma,
-            tile_kind,
-        },
-        out_grad,
-        weights,
-        in_grad,
-        options,
-    )
-}
-
 /// Perform a convolution backwards data pass using the implicit GEMM (im2col) algorithm, using
 /// cubecl tiling matmul components, writing into `in_grad`.
 ///
@@ -102,17 +82,13 @@ pub fn launch_backwards_data<const N: usize>(
         rhs: dtype_to_storage_type(weights.dtype),
         out: dtype_to_storage_type(out_dtype),
     });
-    let out_grad_dtype = out_grad.dtype;
-    let weights_dtype = weights.dtype;
-    let out_grad = InputBinding::new(out_grad.binding(), dtype_to_storage_type(out_grad_dtype));
-    let weights = InputBinding::new(weights.binding(), dtype_to_storage_type(weights_dtype));
 
     launch_ref::<N>(
         strategy,
         &client,
         ConvolutionInputs::BackwardData {
-            out_grad,
-            weights,
+            out_grad: out_grad.input_binding(),
+            weights: weights.input_binding(),
             in_grad: in_grad.binding(),
         },
         ConvolutionArgs {

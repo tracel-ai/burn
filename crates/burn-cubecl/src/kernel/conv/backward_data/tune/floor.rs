@@ -3,7 +3,7 @@
 use super::base::ConvDataCall;
 use crate::{
     kernel::conv::{ConvCandidates, ConvIdentity, backward_data::dgrad_direct, cause},
-    tune::Identity,
+    tune::{HasDestination, Identity},
 };
 
 pub(super) fn register<const N: usize>(

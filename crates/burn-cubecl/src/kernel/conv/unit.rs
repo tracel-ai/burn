@@ -20,8 +20,6 @@ fn check<const N: usize>(
     if options.groups != 1 {
         return Err(ConvSetupError::Groups(options.groups));
     }
-    // Only the data gradient's key buckets spatial dimensions and channel counts, so
-    // nothing here declines on them.
     if input.dtype != DType::F32
         || !(1..=3).contains(&N)
         || kernel.iter().product::<usize>() > MOST_LOWERED_TAPS

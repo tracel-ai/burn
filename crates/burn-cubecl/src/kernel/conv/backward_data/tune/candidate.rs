@@ -4,15 +4,14 @@
 use super::base::ConvDataCall;
 use crate::{
     kernel::conv::{
-        ConvCandidates, ConvKernel, ConvProduct, ConvRaceKey, GemmKind, KernelCandidate,
-        TileCandidate,
+        ConvCandidates, ConvKernel, ConvRaceKey, GemmKind, KernelCandidate, TileCandidate,
         backward_data::{dgrad_direct, implicit_gemm::*, stride_phases::dgrad_stride_phases},
         cause, dgrad_tile,
         im2col::{dgrad_im2col, dgrad_im2col_1x1},
-        register, tile_refusal,
+        register,
         unit::dgrad_unit,
     },
-    tune::Predictor,
+    tune::{CheckedOutput, HasDestination, Predictor},
 };
 use cubek::convolution::{
     AcceleratedTileKind, UnitStrategy, UnitTiling, components::ConvolutionOperation,
@@ -28,7 +27,8 @@ pub(super) enum Kernel {
     StridePhases,
     Direct,
     Unit(UnitStrategy),
-    Gemm(GemmKind, AcceleratedTileKind),
+    GemmSync(AcceleratedTileKind),
+    GemmAsync(AcceleratedTileKind),
 }
 
 type DataKernel = KernelCandidate<Kernel>;
@@ -51,7 +51,6 @@ pub(super) fn register_candidates<const N: usize>(
 fn kernels(hw: &Arc<Hardware>) -> Vec<DataKernel> {
     let named = |name, kernel| KernelCandidate::new(name, kernel, hw);
     let unit = |name, tiling| named(name, Kernel::Unit(UnitStrategy::Fixed(tiling)));
-    let gemm = |name, kind, tile| named(name, Kernel::Gemm(kind, tile));
     vec![
         named("dgrad_stride_phases", Kernel::StridePhases),
         named("dgrad_direct", Kernel::Direct),
@@ -62,25 +61,22 @@ fn kernels(hw: &Arc<Hardware>) -> Vec<DataKernel> {
         unit("dgrad_unit_wide", UnitTiling::WIDE),
         unit("dgrad_unit_deep", UnitTiling::DEEP),
         unit("dgrad_unit_tall", UnitTiling::TALL),
-        gemm(
+        named(
             "simple_sync_cmma",
-            GemmKind::Sync,
-            AcceleratedTileKind::Cmma,
+            Kernel::GemmSync(AcceleratedTileKind::Cmma),
         ),
-        gemm("simple_sync_mma", GemmKind::Sync, AcceleratedTileKind::Mma),
-        gemm(
+        named(
+            "simple_sync_mma",
+            Kernel::GemmSync(AcceleratedTileKind::Mma),
+        ),
+        named(
             "simple_async_cmma",
-            GemmKind::Async,
-            AcceleratedTileKind::Cmma,
+            Kernel::GemmAsync(AcceleratedTileKind::Cmma),
         ),
-        gemm(
+        named(
             "simple_async_mma",
-            GemmKind::Async,
-            AcceleratedTileKind::Mma,
+            Kernel::GemmAsync(AcceleratedTileKind::Mma),
         ),
-        // The kernel declines until cubek's data gradient reads through TMA; it is listed so it
-        // is raced once it does.
-        gemm("simple_tma_mma", GemmKind::Tma, AcceleratedTileKind::Mma),
     ]
 }
 
@@ -100,15 +96,15 @@ impl ConvKernel for Kernel {
             Kernel::Im2col1x1 => key.is_pointwise() && unit_stride && key.is_ungrouped(),
             Kernel::Im2col => key.is_ungrouped() && !(key.is_pointwise() && unit_stride),
             Kernel::Unit(_) => key.served_by_unit(hw),
-            Kernel::Gemm(kind, tile) => unit_stride && key.served_by_gemm(hw, *kind, *tile),
+            Kernel::GemmSync(tile) => unit_stride && key.served_by_gemm(hw, GemmKind::Sync, *tile),
+            Kernel::GemmAsync(tile) => {
+                unit_stride && key.served_by_gemm(hw, GemmKind::Async, *tile)
+            }
         }
     }
 }
 
-fn launch_tile<const N: usize>(
-    tile: &TileCandidate,
-    call: ConvDataCall<N>,
-) -> Result<ConvProduct, String> {
+fn launch_tile<const N: usize>(tile: &TileCandidate, call: ConvDataCall<N>) -> Result<String> {
     call.produce(|call| {
         dgrad_tile::<N>(
             tile.routine(),
@@ -117,14 +113,11 @@ fn launch_tile<const N: usize>(
             &call.in_grad,
             &call.options,
         )
-        .map_err(tile_refusal)
+        .map_err(|why| tile.refusal(why))
     })
 }
 
-fn launch_kernel<const N: usize>(
-    candidate: &DataKernel,
-    call: ConvDataCall<N>,
-) -> Result<ConvProduct, String> {
+fn launch_kernel<const N: usize>(candidate: &DataKernel, call: ConvDataCall<N>) -> Result<String> {
     call.produce(|call| {
         let ConvDataCall {
             out_grad,
@@ -140,14 +133,11 @@ fn launch_kernel<const N: usize>(
             Kernel::Unit(strategy) => {
                 dgrad_unit::<N>(out_grad, weights, in_grad, options, strategy)
             }
-            Kernel::Gemm(GemmKind::Sync, tile) => {
+            Kernel::GemmSync(tile) => {
                 dgrad_gemm_simple_sync::<N>(out_grad, weights, in_grad, options, tile)
             }
-            Kernel::Gemm(GemmKind::Async, tile) => {
+            Kernel::GemmAsync(tile) => {
                 dgrad_gemm_simple_async::<N>(out_grad, weights, in_grad, options, tile)
-            }
-            Kernel::Gemm(GemmKind::Tma, tile) => {
-                dgrad_gemm_simple_tma::<N>(out_grad, weights, in_grad, options, tile)
             }
         }
         .map_err(|why| candidate.refusal(cause(why)))

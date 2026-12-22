@@ -6,7 +6,6 @@ use cubek::{
         components::ConvSetupError, launch_ref,
     },
     matmul::definition::{MatmulElems, MatmulGlobalElems},
-    std::InputBinding,
 };
 
 use crate::{CubeDevice, tensor::CubeTensor};
@@ -154,11 +153,8 @@ fn launch_phases<const N: usize>(
             &strategy,
             &out_grad.client,
             ConvolutionInputs::BackwardData {
-                out_grad: InputBinding::new(
-                    (*out_grad).clone().binding(),
-                    dtype_to_storage_type(out_grad.dtype),
-                ),
-                weights: InputBinding::new(filter.binding(), dtype_to_storage_type(weights.dtype)),
+                out_grad: out_grad.clone().input_binding(),
+                weights: filter.input_binding(),
                 in_grad: output.binding(),
             },
             ConvolutionArgs {

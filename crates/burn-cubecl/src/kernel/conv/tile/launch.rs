@@ -177,38 +177,24 @@ pub(crate) fn dgrad_tile<const N: usize>(
     in_grad: &CubeTensor,
     options: &ConvOptions<N>,
 ) -> Result<(), ConvSetupError> {
-    let windows = windows(&options.stride, &options.padding, &options.dilation)
-        .ok_or(ConvSetupError::Unknown)?;
-    if is_depthwise_channels(
-        options.groups,
-        in_grad.meta.shape()[N + 1],
-        out_grad.meta.shape()[N + 1],
-        weights.meta.shape()[0],
-        weights.meta.shape()[N + 1],
-    ) {
-        return Err(Decline::Unserved {
-            why: "depthwise convolution is unserved by staged convolution",
-        }
-        .into());
-    }
-    let dtypes = elems(out_grad.dtype, weights.dtype, out_grad.dtype);
-    if !features_support_elements(&out_grad.client.properties().features, &dtypes) {
-        return Err(Decline::Unserved {
-            why: "the device offers no matrix instruction for these convolution elements",
-        }
-        .into());
-    }
-    let client = out_grad.client.clone();
-    let tensors = ConvTensors::backward_data(
-        &client,
-        binding(out_grad.clone()),
-        binding(weights.clone()),
-        in_grad.clone().binding(),
-        &windows,
-        dtypes,
-    )?;
-    candidate.launch(tensors)?;
-    Ok(())
+    let weight_shape = weights.meta.shape();
+    launch_staged(
+        candidate,
+        in_grad,
+        options,
+        (weight_shape[0], weight_shape[N + 1]),
+        elems(out_grad.dtype, weights.dtype, out_grad.dtype),
+        |client, windows, dtypes| {
+            ConvTensors::backward_data(
+                client,
+                out_grad.clone().input_binding(),
+                weights.clone().input_binding(),
+                in_grad.clone().binding(),
+                windows,
+                dtypes,
+            )
+        },
+    )
 }
 
 /// Whether `features` advertise a plane matrix instruction multiplying `dtypes`'s global inputs

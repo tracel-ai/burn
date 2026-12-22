@@ -32,7 +32,7 @@ pub(crate) fn channel_alignment(tensor: &CubeTensor, channels: usize) -> (u8, u8
 }
 
 #[derive(Hash, Eq, PartialEq, Debug, Clone, Serialize, Deserialize, AutotuneKey)]
-/// The key of the data gradient's autotune.
+/// The key [`CubeAutotuneKey::Conv`](crate::CubeAutotuneKey::Conv) holds.
 pub struct ConvAutotuneKey {
     pub kernel_size: Vec<usize>,
     pub stride: Vec<usize>,
