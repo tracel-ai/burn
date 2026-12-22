@@ -53,7 +53,6 @@ fn kernels(hw: &Arc<Hardware>) -> Vec<DataKernel> {
     let unit = |name, tiling| named(name, Kernel::Unit(UnitStrategy::Fixed(tiling)));
     vec![
         named("dgrad_stride_phases", Kernel::StridePhases),
-        named("dgrad_direct", Kernel::Direct),
         named("dgrad_im2col_1x1", Kernel::Im2col1x1),
         named("dgrad_im2col", Kernel::Im2col),
         unit("dgrad_unit_narrow", UnitTiling::NARROW),
@@ -61,6 +60,7 @@ fn kernels(hw: &Arc<Hardware>) -> Vec<DataKernel> {
         unit("dgrad_unit_wide", UnitTiling::WIDE),
         unit("dgrad_unit_deep", UnitTiling::DEEP),
         unit("dgrad_unit_tall", UnitTiling::TALL),
+        named("dgrad_direct", Kernel::Direct),
         named(
             "simple_sync_cmma",
             Kernel::GemmSync(AcceleratedTileKind::Cmma),

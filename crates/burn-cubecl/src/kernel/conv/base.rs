@@ -405,6 +405,41 @@ mod tests {
     }
 
     #[test]
+    fn empty_operands_give_a_zero_data_gradient_and_an_empty_input_an_empty_one() {
+        let gradient = |batch: usize| {
+            conv_data_backward::<2>(
+                tensor([batch, 3, 3, 3], 1.0),
+                tensor([3, 2, 0, 3], 1.0),
+                Shape::new([batch, 2, 5, 5]),
+                ConvOptions::new([1; 2], [0; 2], [1; 2], 1),
+                ConvStrategy::Direct,
+            )
+            .unwrap()
+        };
+        let values = into_data_sync(gradient(1)).try_to_vec::<f32>().unwrap();
+        assert_eq!(values, vec![0.0; 50]);
+        assert_eq!(gradient(0).meta.shape().to_vec(), vec![0, 2, 5, 5]);
+    }
+
+    #[test]
+    fn a_strided_data_gradient_takes_the_direct_kernel_under_implicit_gemm() {
+        let gradient = |strategy| {
+            let grad = conv_data_backward::<2>(
+                tensor([1, 3, 2, 2], 1.0),
+                tensor([3, 2, 3, 3], 0.5),
+                Shape::new([1, 2, 5, 5]),
+                ConvOptions::new([2; 2], [0; 2], [1; 2], 1),
+                strategy,
+            )
+            .unwrap();
+            into_data_sync(grad).try_to_vec::<f32>().unwrap()
+        };
+        let direct = gradient(ConvStrategy::Direct);
+        assert_eq!(direct[0], 1.5);
+        assert_eq!(direct, gradient(ConvStrategy::ImplicitGemm));
+    }
+
+    #[test]
     fn a_batch_stride_that_is_not_the_positions_stride_is_laid_out_again() {
         // Expanding changes only the metadata: the batch stride is zero, the positions dense.
         let repeated = expand(tensor([1, 2, 2, 4], 1.0), Shape::new([4, 2, 2, 4]));

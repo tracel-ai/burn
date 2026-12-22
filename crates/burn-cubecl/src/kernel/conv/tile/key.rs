@@ -10,7 +10,7 @@ use cubek::convolution::{
 
 /// The convolution `key` states as the tile path keys `operation`, or `None` where the tile path
 /// does not serve it: a depthwise convolution, an end padding neither the beginning's nor none, or
-/// a data gradient over a window that both strides and dilates.
+/// a data gradient over a dimension that both strides and dilates.
 ///
 /// A data gradient gathers the output gradient and writes the input, so the key's `shape` is the
 /// extent it writes.
@@ -19,8 +19,11 @@ pub(crate) fn staged_key(
     operation: ConvolutionOperation,
 ) -> Option<CubeStagedConvTuneKey> {
     let data_gradient = matches!(operation, ConvolutionOperation::BackwardData);
-    let strided_and_dilated = key.stride.iter().any(|&stride| stride > 1)
-        && key.dilation.iter().any(|&dilation| dilation > 1);
+    let strided_and_dilated = key
+        .stride
+        .iter()
+        .zip(&key.dilation)
+        .any(|(&stride, &dilation)| stride > 1 && dilation > 1);
     if data_gradient && strided_and_dilated {
         return None;
     }
@@ -119,5 +122,9 @@ mod unit_tests {
         both.dilation = vec![2; 2];
         assert!(staged_key(&both, operation).is_none());
         assert!(staged_key(&both, ConvolutionOperation::Forward).is_some());
+        let mut apart = dense_key(1, 64, 3);
+        apart.stride = vec![2, 1];
+        apart.dilation = vec![1, 2];
+        assert!(staged_key(&apart, operation).is_some());
     }
 }

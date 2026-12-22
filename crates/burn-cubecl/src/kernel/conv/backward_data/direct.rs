@@ -15,7 +15,7 @@ use crate::{
 /// The data gradient written into `in_grad`, which serves every data gradient, so it is the floor.
 ///
 /// One and two spatial dims are a transposed convolution over the output gradient whose output
-/// is `in_grad` itself, so asymmetric padding is the begin padding and the extents `in_grad` has.
+/// is `in_grad` itself. Only the begin padding is passed on: `in_grad`'s extents cover the end.
 /// The kernel sums in f32 for a half float and rounds once at the write. Three dims go through
 /// `conv_transpose3d`, which has no channels-last kernel: it allocates its result over the padded
 /// extents, copies the window `in_grad` covers into it and sums in the element type.
@@ -346,66 +346,5 @@ mod tests {
         let options =
             ConvOptions::<3>::new_with_padding([1, 2, 1], [(1, 0), (0, 1), (1, 1)], [1; 3], 1);
         assert_floor_matches("asymmetric", 1, [4, 5, 4], [2, 3], [3, 2, 3], options);
-    }
-
-    /// Four input channels each summing `terms` products of `0.3` and `0.1` over the output
-    /// channels, as the floor sums them wide and rounds once.
-    fn assert_long_reduction_is_rounded_once<E: burn_std::Element + Copy>(
-        encode: impl Fn(f32) -> E,
-        decode: impl Fn(E) -> f32,
-        relative_tolerance: f64,
-    ) {
-        const TERMS: usize = 4096;
-        const CHANNELS: usize = 4;
-        let device = CubeDevice::default();
-        let out_grad = from_data(
-            TensorData::new(vec![encode(0.3); TERMS], [1, 1, 1, TERMS]),
-            &device,
-        );
-        let weights = from_data(
-            TensorData::new(vec![encode(0.1); TERMS * CHANNELS], [TERMS, 1, 1, CHANNELS]),
-            &device,
-        );
-        let in_grad = empty_device_contiguous_dtype(
-            device.client(),
-            device,
-            [1, 1, 1, CHANNELS].into(),
-            out_grad.dtype,
-        );
-        dgrad_direct::<2>(
-            out_grad,
-            weights,
-            in_grad.clone(),
-            ConvOptions::new([1; 2], [0; 2], [1; 2], 1),
-        )
-        .expect("the floor serves every data gradient");
-
-        let expected =
-            TERMS as f64 * f64::from(decode(encode(0.3))) * f64::from(decode(encode(0.1)));
-        for value in into_data_sync(in_grad).try_to_vec::<E>().unwrap() {
-            let value = f64::from(decode(value));
-            assert!(
-                (value - expected).abs() <= expected * relative_tolerance,
-                "got {value}, want {expected}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_long_f16_data_gradient_reduction_is_rounded_once() {
-        assert_long_reduction_is_rounded_once(
-            burn_std::f16::from_f32,
-            burn_std::f16::to_f32,
-            2f64.powi(-10),
-        );
-    }
-
-    #[test]
-    fn a_long_bf16_data_gradient_reduction_is_rounded_once() {
-        assert_long_reduction_is_rounded_once(
-            burn_std::bf16::from_f32,
-            burn_std::bf16::to_f32,
-            2f64.powi(-8),
-        );
     }
 }

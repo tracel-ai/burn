@@ -234,9 +234,12 @@ pub fn conv_transpose2d_direct_nhwc(
 ///
 /// # Assumptions
 ///
-/// `output` is dense, channels last, of `out_channels` channels, and its spatial extents are
-/// reachable by the input's: every position of it is written, the ones no input position
-/// contributes to with zero.
+/// `output` is dense, channels last, of `out_channels` channels.
+///
+/// # Guarantees
+///
+/// Every position of `output` is written, one no input position contributes to with the bias, or
+/// zero without one.
 pub fn conv_transpose2d_direct_nhwc_into(
     mut input: CubeTensor,
     mut weight: CubeTensor,
@@ -245,13 +248,13 @@ pub fn conv_transpose2d_direct_nhwc_into(
     output: CubeTensor,
 ) -> Result<(), ConvSetupError> {
     // Both tensors arrive permuted from NCHW, so the channel axis is the one that is *not*
-    // contiguous — exactly the axis this kernel wants dense.
+    // contiguous, exactly the axis this kernel wants dense.
     //
     // The weight is a correctness requirement, not tuning. The kernel indexes it without
     // applying `stride(3)` and divides the whole element offset by the vector width, so it
     // needs unit stride on that axis *and* every outer stride to be a multiple of the width.
-    // `into_contiguous_aligned` tests precisely that pair — it returns early only for a
-    // row-major (optionally pitched) layout — so it is called unconditionally rather than
+    // `into_contiguous_aligned` tests precisely that pair, returning early only for a
+    // row-major (optionally pitched) layout, so it is called unconditionally rather than
     // behind a `strides[3] != 1` guard, which would be the weaker of the two conditions.
     weight = into_contiguous_aligned(weight);
     // The kernel indexes the bias as a plain buffer, which a strided one is not.

@@ -43,8 +43,8 @@ fn spatial_phase<const N: usize>(
 /// Splits input pixels by their spatial coordinates modulo the convolution stride.
 /// Each phase uses a unit-stride convolution with only the matching filter taps.
 ///
-/// Declines, before launching anything, what its views cannot read: the operands are read as they
-/// are, never copied.
+/// Declines, before launching anything, what its views cannot read. Only a tiled `out_grad` is
+/// copied, to lay it back in rows.
 ///
 /// # Assumptions
 ///
@@ -271,10 +271,14 @@ mod tests {
     /// A card with no f32 matrix instruction has no tile for these f32 problems: the kernel is
     /// not meant to run there, so the test skips.
     fn lacks_f32_tile(result: &Result<(), ConvSetupError>) -> bool {
-        matches!(
+        let lacks = matches!(
             result,
             Err(ConvSetupError::Matmul(MatmulSetupError::Unavailable(_)))
-        )
+        );
+        if lacks {
+            println!("skipped: the device has no f32 matrix instruction");
+        }
+        lacks
     }
 
     /// Checks rank-four NHWC values in batch, row, column, channel order.
