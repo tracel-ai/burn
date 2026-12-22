@@ -104,6 +104,23 @@ fn test_log_softmax_ties_masked_and_axes() {
     .unwrap();
     assert!(all_masked.iter().all(|v| v.is_nan()));
 
+    // +inf anywhere in a row -> NaN (matches +inf - +inf = NaN).
+    for row in [
+        [f32::INFINITY, 1.0],
+        [1.0, f32::INFINITY],
+        [f32::INFINITY, f32::INFINITY],
+    ] {
+        let out = activation::log_softmax(TestTensor::<2>::from([row]), 1)
+            .into_data()
+            .convert::<f32>()
+            .try_to_vec::<f32>()
+            .unwrap();
+        assert!(
+            out.iter().all(|v| v.is_nan()),
+            "log_softmax({row:?}) = {out:?}"
+        );
+    }
+
     // Single-element axis.
     let single = activation::log_softmax(TestTensor::<2>::from([[5.0], [-3.0]]), 1);
     single

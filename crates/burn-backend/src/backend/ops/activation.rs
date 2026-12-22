@@ -367,11 +367,13 @@ pub trait ActivationOps<B: Backend> {
     }
 }
 
-/// Computes `shifted = where(is_max, 0, tensor - gather(tensor, argmax))` and the
-/// single-element argmax mask `is_max` along `dim`.
+/// Computes `shifted = where(is_finite_max, 0, tensor - gather(tensor, argmax))` and the
+/// single-element finite-argmax mask `is_finite_max` along `dim`.
 ///
 /// The maximum value is gathered from `tensor` without detaching so gradients flow
 /// through the margin `z_j - z_max` without `1 + s` rounding away small residuals.
+/// Masking is gated on `max_vals` being finite so non-finite maxima (`+inf`, `-inf`,
+/// `NaN`) retain `max_vals - max_vals = NaN` and propagate `NaN` across the row.
 fn softmax_shifted_and_mask<B: Backend>(
     tensor: FloatTensor<B>,
     dim: usize,
@@ -392,9 +394,23 @@ fn softmax_shifted_and_mask<B: Backend>(
         Shape::from(range_shape),
     );
     let is_max = B::int_equal(axis_indices, max_indices, bool_dtype);
+    let detached_max = B::float_detach(max_vals.clone());
+    let finite_max = B::bool_expand(
+        B::float_equal_elem(
+            B::float_sub(detached_max.clone(), detached_max),
+            0.0.into(),
+            bool_dtype,
+        ),
+        shape,
+    );
+    let is_finite_max = B::bool_and(is_max, finite_max);
 
-    let shifted = B::float_mask_fill(B::float_sub(tensor, max_vals), is_max.clone(), 0.0.into());
-    (shifted, is_max)
+    let shifted = B::float_mask_fill(
+        B::float_sub(tensor, max_vals),
+        is_finite_max.clone(),
+        0.0.into(),
+    );
+    (shifted, is_finite_max)
 }
 
 fn softmax_impl<B: Backend>(tensor: FloatTensor<B>, dim: usize) -> FloatTensor<B> {

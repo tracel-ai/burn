@@ -172,6 +172,20 @@ fn test_softmax_ties_masked_and_single_element() {
     .unwrap();
     assert!(all_masked.iter().all(|v| v.is_nan()));
 
+    // +inf anywhere in a row -> NaN (matches +inf - +inf = NaN).
+    for row in [
+        [f32::INFINITY, 1.0],
+        [1.0, f32::INFINITY],
+        [f32::INFINITY, f32::INFINITY],
+    ] {
+        let out = activation::softmax(TestTensor::<2>::from([row]), 1)
+            .into_data()
+            .convert::<f32>()
+            .try_to_vec::<f32>()
+            .unwrap();
+        assert!(out.iter().all(|v| v.is_nan()), "softmax({row:?}) = {out:?}");
+    }
+
     // Single-element axis -> 1.0.
     let single = activation::softmax(TestTensor::<2>::from([[7.0], [-2.0]]), 1);
     single

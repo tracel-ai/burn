@@ -1313,4 +1313,63 @@ mod tests {
             .unwrap();
         assert!(!grad.iter().any(|v| v.is_nan()));
     }
+
+    #[test]
+    fn cross_entropy_pos_inf_logit_returns_nan() {
+        use burn::tensor::activation::{log_softmax, softmax};
+
+        // Test both the fused backend path (`Device::default()`) and the default
+        // `burn-backend` decomposition (`Device::default().autodiff()`).
+        for device in [Device::default(), Device::default().autodiff()] {
+            for row in [
+                [f32::INFINITY, 1.0],
+                [1.0, f32::INFINITY],
+                [f32::INFINITY, f32::INFINITY],
+                [f32::NEG_INFINITY, f32::NEG_INFINITY],
+            ] {
+                let logits = Tensor::<2>::from_data(TensorData::from([row]), &device);
+
+                let sm = softmax(logits.clone(), 1)
+                    .into_data()
+                    .convert::<f32>()
+                    .try_to_vec::<f32>()
+                    .unwrap();
+                assert!(sm.iter().all(|v| v.is_nan()), "softmax({row:?}) = {sm:?}");
+
+                let lsm = log_softmax(logits.clone(), 1)
+                    .into_data()
+                    .convert::<f32>()
+                    .try_to_vec::<f32>()
+                    .unwrap();
+                assert!(
+                    lsm.iter().all(|v| v.is_nan()),
+                    "log_softmax({row:?}) = {lsm:?}"
+                );
+
+                let targets = Tensor::<1, Int>::from_data(TensorData::from([0i64]), &device);
+                let loss = CrossEntropyLossConfig::new()
+                    .init(&device)
+                    .forward(logits, targets)
+                    .into_scalar::<FT>();
+                assert!(loss.is_nan(), "cross_entropy({row:?}) = {loss}");
+            }
+
+            // Large finite logits must remain finite and well-normalized.
+            let big = Tensor::<2>::from_data(TensorData::from([[1e38f32, 1e38]]), &device);
+            let sm_big = softmax(big.clone(), 1)
+                .into_data()
+                .convert::<f32>()
+                .try_to_vec::<f32>()
+                .unwrap();
+            assert!((sm_big[0] - 0.5).abs() < 1e-6 && (sm_big[1] - 0.5).abs() < 1e-6);
+
+            let lsm_big = log_softmax(big, 1)
+                .into_data()
+                .convert::<f32>()
+                .try_to_vec::<f32>()
+                .unwrap();
+            let neg_ln2 = -(2.0f32.ln());
+            assert!((lsm_big[0] - neg_ln2).abs() < 1e-6 && (lsm_big[1] - neg_ln2).abs() < 1e-6);
+        }
+    }
 }

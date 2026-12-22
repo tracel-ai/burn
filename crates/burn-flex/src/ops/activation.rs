@@ -487,6 +487,10 @@ fn softmax_row_f32_scalar(input: &[f32], output: &mut [f32]) {
             argmax = i;
         }
     }
+    if !max_val.is_finite() {
+        output.fill(f32::NAN);
+        return;
+    }
     let mut sum_others = 0.0f32;
     for (i, &x) in input.iter().enumerate() {
         if i == argmax {
@@ -519,6 +523,10 @@ fn log_softmax_row_f32_scalar(input: &[f32], output: &mut [f32]) {
             max_val = x;
             argmax = i;
         }
+    }
+    if !max_val.is_finite() {
+        output.fill(f32::NAN);
+        return;
     }
     let mut sum_others = 0.0f32;
     for (i, &x) in input.iter().enumerate() {
@@ -564,7 +572,7 @@ fn find_max_and_argmax_f32_simd<S: macerator::Simd>(input: &[f32]) -> (f32, usiz
         }
     }
 
-    if max_val.is_nan() {
+    if !max_val.is_finite() {
         return (max_val, 0);
     }
 
@@ -607,6 +615,10 @@ fn softmax_row_f32_simd<S: macerator::Simd>(input: &[f32], output: &mut [f32]) {
 
     // Pass 1: row max and single argmax position.
     let (max_val, argmax) = find_max_and_argmax_f32_simd::<S>(input);
+    if !max_val.is_finite() {
+        output.fill(f32::NAN);
+        return;
+    }
 
     // Pass 2: compute exp(x - max), store in output, accumulate sum_others
     // excluding the single argmax entry so small probabilities are not absorbed
@@ -705,6 +717,10 @@ fn log_softmax_row_f32_simd<S: macerator::Simd>(input: &[f32], output: &mut [f32
 
     // Pass 1: row max and single argmax position.
     let (max_val, argmax) = find_max_and_argmax_f32_simd::<S>(input);
+    if !max_val.is_finite() {
+        output.fill(f32::NAN);
+        return;
+    }
 
     // Pass 2: store shifted = x - max (exact 0 at argmax) and accumulate
     // sum_{j != argmax} exp(shifted_j). Split around `argmax_chunk` so both
@@ -885,6 +901,10 @@ macro_rules! softmax_row_half {
                     argmax = i;
                 }
             }
+            if !max_val.is_finite() {
+                output.fill(<$T>::from_f32(f32::NAN));
+                return;
+            }
             let mut sum_others = 0.0f32;
             for (i, &x) in input.iter().enumerate() {
                 if i == argmax {
@@ -923,6 +943,10 @@ macro_rules! log_softmax_row_half {
                     argmax = i;
                 }
             }
+            if !max_val.is_finite() {
+                output.fill(<$T>::from_f32(f32::NAN));
+                return;
+            }
             let mut sum_others = 0.0f32;
             for (i, &x) in input.iter().enumerate() {
                 if i == argmax {
@@ -955,6 +979,10 @@ fn softmax_row_f64(input: &[f64], output: &mut [f64]) {
             argmax = i;
         }
     }
+    if !max_val.is_finite() {
+        output.fill(f64::NAN);
+        return;
+    }
     let mut sum_others = 0.0f64;
     for (i, &x) in input.iter().enumerate() {
         if i == argmax {
@@ -984,6 +1012,10 @@ fn log_softmax_row_f64(input: &[f64], output: &mut [f64]) {
             max_val = x;
             argmax = i;
         }
+    }
+    if !max_val.is_finite() {
+        output.fill(f64::NAN);
+        return;
     }
     let mut sum_others = 0.0f64;
     for (i, &x) in input.iter().enumerate() {
@@ -2263,5 +2295,104 @@ mod tests {
                 "log_softmax failed to propagate NaN at idx {nan_idx}: {lsm:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_softmax_and_log_softmax_pos_inf_returns_nan() {
+        // +inf in any position makes (+inf - +inf) = NaN, so the whole row must be NaN
+        // across short rows, SIMD-width rows, and all supported dtypes.
+        for row in [
+            vec![f32::INFINITY],
+            vec![f32::INFINITY, 1.0],
+            vec![1.0, f32::INFINITY],
+            vec![f32::INFINITY, f32::INFINITY],
+            vec![f32::NEG_INFINITY, f32::NEG_INFINITY],
+        ] {
+            let cols = row.len();
+            let sm = crate::ops::activation::softmax(flex_f32(row.clone(), &[1, cols]), 1)
+                .into_data()
+                .try_to_vec::<f32>()
+                .unwrap();
+            assert!(
+                sm.iter().all(|v| v.is_nan()),
+                "f32 softmax {row:?} -> {sm:?}"
+            );
+
+            let lsm = crate::ops::activation::log_softmax(flex_f32(row.clone(), &[1, cols]), 1)
+                .into_data()
+                .try_to_vec::<f32>()
+                .unwrap();
+            assert!(
+                lsm.iter().all(|v| v.is_nan()),
+                "f32 log_softmax {row:?} -> {lsm:?}"
+            );
+        }
+
+        // SIMD-width (17) +inf in first lane, mid body, and tail.
+        for inf_idx in [0usize, 5, 16] {
+            let mut data: Vec<f32> = (0..17).map(|i| i as f32 * 0.25).collect();
+            data[inf_idx] = f32::INFINITY;
+            let sm = crate::ops::activation::softmax(flex_f32(data.clone(), &[1, 17]), 1)
+                .into_data()
+                .try_to_vec::<f32>()
+                .unwrap();
+            assert!(
+                sm.iter().all(|v| v.is_nan()),
+                "simd softmax idx {inf_idx}: {sm:?}"
+            );
+            let lsm = crate::ops::activation::log_softmax(flex_f32(data, &[1, 17]), 1)
+                .into_data()
+                .try_to_vec::<f32>()
+                .unwrap();
+            assert!(
+                lsm.iter().all(|v| v.is_nan()),
+                "simd log_softmax idx {inf_idx}: {lsm:?}"
+            );
+        }
+
+        // f64, f16, bf16 with [+inf, 1.0]
+        let sm_f64 =
+            crate::ops::activation::softmax(flex_f64(vec![f64::INFINITY, 1.0], &[1, 2]), 1)
+                .into_data()
+                .try_to_vec::<f64>()
+                .unwrap();
+        assert!(sm_f64.iter().all(|v| v.is_nan()));
+        let lsm_f64 =
+            crate::ops::activation::log_softmax(flex_f64(vec![f64::INFINITY, 1.0], &[1, 2]), 1)
+                .into_data()
+                .try_to_vec::<f64>()
+                .unwrap();
+        assert!(lsm_f64.iter().all(|v| v.is_nan()));
+
+        let f16_row = vec![f16::from_f32(f32::INFINITY), f16::from_f32(1.0)];
+        let sm_f16 = crate::ops::activation::softmax(flex_half(f16_row.clone(), &[1, 2]), 1)
+            .into_data()
+            .try_to_vec::<f16>()
+            .unwrap();
+        assert!(sm_f16.iter().all(|v| v.is_nan()));
+        let lsm_f16 = crate::ops::activation::log_softmax(flex_half(f16_row, &[1, 2]), 1)
+            .into_data()
+            .try_to_vec::<f16>()
+            .unwrap();
+        assert!(lsm_f16.iter().all(|v| v.is_nan()));
+
+        let bf16_row = vec![bf16::from_f32(f32::INFINITY), bf16::from_f32(1.0)];
+        let sm_bf16 = crate::ops::activation::softmax(flex_half(bf16_row.clone(), &[1, 2]), 1)
+            .into_data()
+            .try_to_vec::<bf16>()
+            .unwrap();
+        assert!(sm_bf16.iter().all(|v| v.is_nan()));
+        let lsm_bf16 = crate::ops::activation::log_softmax(flex_half(bf16_row, &[1, 2]), 1)
+            .into_data()
+            .try_to_vec::<bf16>()
+            .unwrap();
+        assert!(lsm_bf16.iter().all(|v| v.is_nan()));
+
+        // Large finite values must still succeed without collapsing to NaN.
+        let big_sm = crate::ops::activation::softmax(flex_f32(vec![1e38, 1e38], &[1, 2]), 1)
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap();
+        assert!((big_sm[0] - 0.5).abs() < 1e-6 && (big_sm[1] - 0.5).abs() < 1e-6);
     }
 }
