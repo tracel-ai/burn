@@ -24,7 +24,7 @@ impl PhaseDim {
     /// `whole` is undilated and has a position at `input_start` and a tap for every phase.
     fn of(whole: &SpatialDim, input_start: usize) -> Self {
         let stride = whole.window.stride;
-        let shifted = input_start + whole.window.padding;
+        let shifted = input_start + whole.window.padding_start;
         let (weight_start, padding) = (shifted % stride, shifted / stride);
         let tap_count = (whole.tap_count - weight_start).div_ceil(stride);
         let out_cells = (whole.out_cells - input_start).div_ceil(stride);
@@ -38,7 +38,7 @@ impl PhaseDim {
                 out_cells,
                 window: SpatialWindow {
                     stride: 1,
-                    padding,
+                    padding_start: padding,
                     dilation: 1,
                     padding_end: padded as isize - (out_cells + padding) as isize,
                 },
@@ -117,7 +117,7 @@ mod tests {
             out_cells: input,
             window: SpatialWindow {
                 stride,
-                padding,
+                padding_start: padding,
                 dilation: 1,
                 padding_end: padding as isize,
             },

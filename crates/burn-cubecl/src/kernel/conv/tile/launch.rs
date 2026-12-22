@@ -26,7 +26,7 @@ pub(crate) fn windows(
     (0..stride.len())
         .map(|dim| SpatialWindow {
             stride: stride[dim],
-            padding: padding[dim].0,
+            padding_start: padding[dim].0,
             dilation: dilation[dim],
             padding_end: padding[dim].1 as isize,
         })

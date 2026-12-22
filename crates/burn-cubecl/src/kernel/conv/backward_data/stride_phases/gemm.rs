@@ -131,7 +131,7 @@ fn launch_phases<const N: usize>(
             },
             ConvolutionArgs {
                 stride: [1; N],
-                padding: std::array::from_fn(|axis| phase[axis].spatial.window.padding),
+                padding: std::array::from_fn(|axis| phase[axis].spatial.window.padding_start),
                 dilation: [1; N],
             },
             dtypes.clone(),
