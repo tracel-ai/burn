@@ -2,8 +2,8 @@ use crate::execution::OPEN_MODES;
 use crate::{CubeDevice, tensor::CubeTensor};
 use burn_backend::RandomKey;
 use burn_backend::cubecl::{
-    LinkKey, LinkRoute, ThroughputKey, dtype_to_storage_type, measure_link_throughput,
-    measure_peak_throughput, transfer_route,
+    LinkKey, LinkRoute, dtype_to_storage_type, measure_link_throughput, measure_peak_throughput,
+    transfer_route,
 };
 use burn_backend::{
     Backend, BackendGraph, BackendTypes, DTypeUsage, DTypeUsageSet, DeviceDescription,
@@ -32,7 +32,7 @@ use cubecl::{
 #[cfg(not(feature = "fusion"))]
 use burn_backend::tensor::{BoolTensor, FloatTensor, IntTensor, QuantizedTensor};
 #[cfg(not(feature = "fusion"))]
-use burn_ir::{BackendIr, TensorHandle};
+use burn_ir::{IrBackend, TensorHandle};
 
 /// Whether the runtime can hold a quantized dtype's scales, which `dtype_to_storage_type` misses
 /// because it doesn't see the scheme's scale levels. Non-quantized dtypes always pass.
@@ -384,6 +384,12 @@ impl Backend for CubeBackend {
         let _ = client.memory_cleanup();
     }
 
+    fn release_device(device: &Self::Device) -> Result<(), ExecutionError> {
+        device.release().map_err(|err| {
+            ExecutionError::with_context(format!("releasing {device:?} failed: {err:?}"))
+        })
+    }
+
     /// Asks the driver alone and opens no client, so describing every device
     /// a machine has costs no context on any of them. A wgpu default device
     /// describes nothing: its adapter is chosen only when its client is
@@ -446,9 +452,10 @@ impl Backend for CubeBackend {
     /// moves and every other in the operations or launches it retires.
     fn measure_peaks(device: &Self::Device, keys: &[PeakKey]) -> Vec<Result<Peak, PeakError>> {
         let client = device.client();
+        let features = &client.properties().features;
         keys.iter()
             .map(|key| {
-                let probe = ThroughputKey::from(*key);
+                let probe = key.to_throughput(features)?;
                 let value = measure_peak_throughput(&client, probe)?;
                 let per_second = match key {
                     PeakKey::Memory(_) => value.bytes_per_s(&probe),
@@ -588,7 +595,7 @@ impl Default for CubeBackend {
 }
 
 #[cfg(not(feature = "fusion"))]
-impl BackendIr for CubeBackend {
+impl IrBackend for CubeBackend {
     type Handle = CubeTensor;
 
     fn float_tensor(handle: TensorHandle<Self::Handle>) -> FloatTensor<Self> {

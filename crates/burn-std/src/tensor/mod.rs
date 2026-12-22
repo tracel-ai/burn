@@ -2,6 +2,8 @@
 pub mod container;
 /// Tensor data type definitions.
 pub mod dtype;
+mod int_range;
+pub use int_range::{IntRange, IntRangeArg, IntRangeError};
 /// The order a tensor's dimensions occupy memory in.
 pub mod layout;
 /// Batched matmul transformation utilities.

@@ -20,7 +20,7 @@ use std::time::Duration;
 use super::cursor::{Attribution, Fusion, Placement};
 use super::members::Member;
 use super::timing::TimingQuality;
-use crate::breakdown::{Breakdown, Component, Kernel, PerMember, Variant};
+use crate::breakdown::{Breakdown, CollectiveOrigin, Component, Kernel, PerMember, Variant};
 use crate::component_path::ComponentPath;
 use crate::{Bounds, Declaration};
 
@@ -73,8 +73,9 @@ impl ComponentTree {
         let (Some(component), Some(bounds)) = (self.innermost(), bounds) else {
             return;
         };
-        let lead = &mut self.component_mut(component).lead_bounds;
-        *lead = Some(lead.unwrap_or_default() + bounds);
+        let component = self.component_mut(component);
+        component.lead_bounds = Some(component.lead_bounds.unwrap_or_default() + bounds);
+        component.lead_entries += 1;
     }
 
     /// Leave the innermost open component, and say where launches land now.
@@ -219,6 +220,18 @@ impl ComponentTree {
         })
     }
 
+    /// Where a collective issued under `attribution` was issued, by the path of its component
+    /// from the root.
+    pub fn origin_of(&self, attribution: Attribution) -> CollectiveOrigin {
+        match attribution {
+            Attribution::Untagged => CollectiveOrigin::Untagged,
+            Attribution::EndOfRun => CollectiveOrigin::EndOfRun,
+            Attribution::Component(component) => {
+                CollectiveOrigin::Component(self.path_under(component, Attribution::Untagged))
+            }
+        }
+    }
+
     /// `component` named the way a reader of the component a kernel sits on would say it:
     /// the components between the two, then `component` itself.
     ///
@@ -263,6 +276,7 @@ impl ComponentTree {
                 .collect(),
             bounds: component.bounds,
             lead_bounds: component.lead_bounds,
+            lead_entries: component.lead_entries,
             entries: component.entries,
             children: component
                 .children
@@ -286,6 +300,7 @@ struct ComponentRecord {
     sites: Vec<&'static str>,
     bounds: Option<Bounds>,
     lead_bounds: Option<Bounds>,
+    lead_entries: usize,
     entries: usize,
     children: Vec<ComponentId>,
     kernels: KernelCounter,
@@ -304,6 +319,7 @@ impl ComponentRecord {
             // `unwrap_or_default`, so seeding a zero here says nothing.
             bounds: None,
             lead_bounds: None,
+            lead_entries: 0,
             entries: 0,
             children: Vec::new(),
             kernels: KernelCounter::default(),
@@ -596,6 +612,7 @@ mod tests {
                     read: 7,
                     write: 3,
                     flops: 3,
+                    fp4_flops: 0,
                 }),
                 ..declared("attention")
             });
@@ -606,7 +623,8 @@ mod tests {
             Some(Bounds {
                 read: 28,
                 write: 12,
-                flops: 12
+                flops: 12,
+                fp4_flops: 0,
             })
         );
     }
@@ -620,6 +638,7 @@ mod tests {
                 read,
                 write: 1,
                 flops: 2,
+                fp4_flops: 0,
             }));
             components.exit();
         }
@@ -630,8 +649,22 @@ mod tests {
                 read: 9,
                 write: 2,
                 flops: 4,
+                fp4_flops: 0,
             })
         );
+    }
+
+    #[test]
+    fn an_entry_the_lead_declines_is_not_a_lead_entry() {
+        let mut components = ComponentTree::default();
+        for lead in [Some(Bounds::default()), None] {
+            components.enter(declared("block"));
+            components.credit_lead_bounds(lead);
+            components.exit();
+        }
+
+        let block = &finished(&components).tree[0];
+        assert_eq!((block.lead_entries, block.entries), (1, 2));
     }
 
     /// A component that declares no floor has none, rather than a zero no kernel can meet.

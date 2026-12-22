@@ -10,10 +10,12 @@ mod base;
 #[cfg(feature = "autotune-checks")]
 mod checks;
 mod group;
+mod instruction;
 mod kernel;
 mod prediction;
 mod predictor;
 mod priority;
+mod priority_resolver;
 mod roofline;
 #[cfg(all(test, any(feature = "cuda", feature = "wgpu", feature = "metal")))]
 mod tests;
@@ -23,6 +25,7 @@ pub use base::*;
 #[cfg(feature = "autotune-checks")]
 pub(crate) use checks::check_equivalent;
 pub use group::*;
+pub(crate) use instruction::{MatrixLists, PRODUCT_ACCUMULATOR};
 pub use prediction::{Arithmetic, Peaks, Prediction};
 pub use predictor::Predictor;
 pub use priority::*;

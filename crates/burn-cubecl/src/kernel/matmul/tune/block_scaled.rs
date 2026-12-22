@@ -1,117 +1,76 @@
 use super::base::{
-    MatmulAutotuneGroups, MatmulProduct, MatmulTunables, RoutineIdentity, candidate_list,
+    CandidateList, MatmulAutotuneGroups, MatmulTunables, RoutineIdentity, candidate_list,
 };
-use super::floor;
-use crate::tune::Predictor;
-use crate::tune::{CandidateIdentity, GroupPriority};
-use cubecl::tile::StageStorage;
-use cubecl::tune::Tunable;
-use cubek::matmul::kernels::plan::MatmulCall;
-use cubek::matmul::kernels::tensor::PlainTensor;
+use super::packed_candidate::MatmulPackedTuneCandidate;
+use super::{floor, roofline};
+use crate::tune::{GroupPriority, Predictor};
+use cubecl::tune::TuneGroup;
 use cubek::matmul::kernels::{
-    CubeStagedMatmulRoutine, CubeStagedMatmulRoutineBlueprint, CubeStagedMatmulRoutineSettings,
-    CubeStagedTmaStoredMatmulRoutine, MatmulRoutine, MatmulRoutineProblem, MatmulRoutineSettings,
-    MatmulTensors, MatmulTuneKey,
+    CubeStagedMatmulRoutine, CubeStagedMatmulRoutineSettings, CubeStagedTmaStoredMatmulRoutine,
+    HypercubeLastArrivalMatmulRoutine, MatmulKey,
 };
-use cubek::microkernel::matmul::cube::CubeStagedMicrokernel;
-use cubek::std::Hardware;
-use cubek::std::routine::Routine;
 
-/// The block-scaled autotune's candidates on `hw`: the staged routines reading both inputs as
-/// stored on the block-scaled tensor cores, at each of their block-scaled settings (the staged
-/// routine's, its stages filled by the engine the launch picks, then the TMA engine's store's),
-/// and the staged routine's default, then the floor every autotune ends on, the packed inputs
-/// decoded first ([`floor::decoded`]): autotune sends a product here by its formats and its `k`,
-/// which no candidate's own binding is asked about first, so a product none of them binds —
-/// batched, say — is still answered.
+/// The block-scaled autotune's candidates on the predictor's device: the staged, TMA-stored, and
+/// last-arrival hypercube routines reading both inputs as stored on the block-scaled tensor cores,
+/// prioritized by the predictor against the matching block-scaled instruction, plus the staged
+/// routine's default, and the decoded floor ([`floor::decoded`]) for any product none of them
+/// binds.
 ///
-/// Every candidate sums each output in the same order, so the race moves the time and no number.
-/// Not bounded: a roofline is a 16-bit product's peak, which a block-scaled instruction runs past,
-/// so a bound would end every round at its first candidate. Its one group is its own: the autotune
-/// races one kernel's settings.
+/// Bounded by [`roofline::block_scaled`] so rounds stop early against the block-scaled tensor-core
+/// or read-bandwidth ceiling and evict the last-level cache before measuring operands that fit in
+/// it. Its one group is its own: the autotune races only block-scaled candidates, which sum each
+/// output in the same order.
 pub(super) fn candidates(predictor: Predictor, _groups: MatmulAutotuneGroups) -> MatmulTunables {
     let hw = predictor.hardware().clone();
     let mut autotune = candidate_list();
     let group = autotune.group("block-scaled", GroupPriority::DEFAULT);
-    let staged = CubeStagedMatmulRoutine.block_scaled_settings(&hw);
-    let tma_stored = CubeStagedTmaStoredMatmulRoutine.block_scaled_settings(&hw);
-    let autotune = staged.into_iter().fold(autotune, |autotune, settings| {
-        autotune.candidate(
-            &group,
-            candidate(hw.clone(), CubeStagedMatmulRoutine, settings),
-        )
-    });
-    let autotune = tma_stored.into_iter().fold(autotune, |autotune, settings| {
-        autotune.candidate(
-            &group,
-            candidate(hw.clone(), CubeStagedTmaStoredMatmulRoutine, settings),
-        )
-    });
-    autotune
-        .candidate(
-            &group,
-            candidate(
-                hw.clone(),
-                CubeStagedMatmulRoutine,
-                CubeStagedMatmulRoutineSettings::DEFAULT,
-            ),
-        )
+    listed(autotune.bounded(roofline::block_scaled), &group, &predictor)
         .floor(floor::decoded(&hw))
         .finish()
 }
 
-/// `routine` at `settings` as a candidate of the block-scaled autotune: both inputs contracted as
-/// they are stored. Identified by its routine and setting, so a caller storing the product through
-/// a sink of its own launches the winner again
-/// ([`fastest_routine`](super::fastest_routine)).
-fn candidate<R>(
-    hw: Hardware,
-    routine: R,
-    settings: R::Settings,
-) -> Tunable<MatmulTuneKey, MatmulCall, MatmulProduct, RoutineIdentity>
-where
-    R: MatmulRoutine<CubeStagedMicrokernel, StageStorage>
-        + Routine<
-            Problem = MatmulRoutineProblem,
-            Microkernel = CubeStagedMicrokernel,
-            Blueprint = CubeStagedMatmulRoutineBlueprint,
-        > + Copy
-        + Send
-        + Sync
-        + 'static,
-    R::Settings: Copy + Send + Sync + Into<MatmulRoutineSettings> + 'static,
-{
-    Tunable::identified(
-        CandidateIdentity::Routine(settings.into()),
-        move |call: MatmulCall| {
-            let declined = |why| format!("{settings} does not serve this product: {why:?}");
-            let (lhs, rhs) = (call.lhs.tensor, call.rhs.tensor);
-            let tensors = match &call.destination {
-                Some(destination) => MatmulTensors::writing_into(
-                    &call.client,
-                    lhs,
-                    rhs,
-                    PlainTensor::of_handle(destination.clone()),
-                    R::ROWS_KIND,
-                ),
-                None => MatmulTensors::written_in(&call.client, lhs, rhs, call.out),
-            }
-            .map_err(declined)?;
-            let (blueprint, grid) =
-                R::prepare(&hw, &tensors.problem(), &settings).map_err(declined)?;
-            routine
-                .dispatch_into_buffer(&tensors, blueprint, grid)
-                .map_err(declined)?;
-            let handle = match call.destination {
-                Some(destination) => destination,
-                None => tensors
-                    .into_out()
-                    .expect("a launch allocating its output hands it back"),
-            };
-            Ok::<_, String>(MatmulProduct {
-                client: call.client,
-                handle,
-            })
-        },
-    )
+/// `autotune` with the block-scaled candidates on the predictor's device added to `group`,
+/// prioritized by predicted time against the device's matching block-scaled instruction: the
+/// staged routine's block-scaled settings and its default, the TMA-stored staged routine's
+/// block-scaled settings, and the last-arrival hypercube routine's split-K TMA block-scaled
+/// settings.
+pub(super) fn listed(
+    autotune: CandidateList,
+    group: &TuneGroup<MatmulKey>,
+    predictor: &Predictor,
+) -> CandidateList {
+    let hw = predictor.hardware();
+    autotune
+        .identified(
+            group,
+            MatmulPackedTuneCandidate::of_block_scaled(
+                CubeStagedMatmulRoutine,
+                CubeStagedMatmulRoutine::block_scaled_settings(hw)
+                    .into_iter()
+                    .chain(core::iter::once(CubeStagedMatmulRoutineSettings::DEFAULT)),
+                predictor,
+            ),
+            RoutineIdentity::new,
+            MatmulPackedTuneCandidate::launch,
+        )
+        .identified(
+            group,
+            MatmulPackedTuneCandidate::of_block_scaled(
+                CubeStagedTmaStoredMatmulRoutine,
+                CubeStagedTmaStoredMatmulRoutine::block_scaled_settings(hw),
+                predictor,
+            ),
+            RoutineIdentity::new,
+            MatmulPackedTuneCandidate::launch,
+        )
+        .identified(
+            group,
+            MatmulPackedTuneCandidate::of_block_scaled(
+                HypercubeLastArrivalMatmulRoutine,
+                HypercubeLastArrivalMatmulRoutine::block_scaled_settings(hw),
+                predictor,
+            ),
+            RoutineIdentity::new,
+            MatmulPackedTuneCandidate::launch,
+        )
 }

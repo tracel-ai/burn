@@ -1,10 +1,11 @@
 use std::{sync::mpsc::Sender, thread::spawn};
 
-use crate::Backend;
 use crate::tensor::Device;
+use crate::{Backend, DeviceId, DeviceOps};
+use std::sync::Arc;
 
 use crate::distributed::{
-    DistributedConfig, DistributedParams, TensorRef, server::DistributedSyncServer,
+    DistributedConfig, DistributedParams, GradientCallback, server::DistributedSyncServer,
 };
 
 pub(crate) enum ActionMessage<B: Backend> {
@@ -14,20 +15,28 @@ pub(crate) enum ActionMessage<B: Backend> {
 
 pub(crate) enum DistributedSyncMessage<B: Backend> {
     RegisterSyncParameters((Device<B>, Vec<DistributedParams>)),
-    TensorSync((TensorRef<B>, DistributedParams)),
+    TensorSync(
+        (
+            crate::tensor::FloatTensor<B>,
+            DistributedParams,
+            GradientCallback<B>,
+        ),
+    ),
     CollectiveSync((Device<B>, oneshot::Sender<()>)),
 }
 
 #[derive(Clone)]
 pub struct DistributedSyncClient<B: Backend> {
     sender: Sender<ActionMessage<B>>,
+    devices: Arc<[DeviceId]>,
 }
 
 impl<B: Backend> DistributedSyncClient<B> {
     pub(crate) fn new(devices: &[Device<B>], config: DistributedConfig) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
 
-        let mut server = DistributedSyncServer::new(devices, config);
+        let devices: Arc<[DeviceId]> = devices.iter().map(DeviceOps::id).collect();
+        let mut server = DistributedSyncServer::new(devices.clone(), config);
         spawn(move || {
             while let ActionMessage::Message(msg) =
                 rx.recv().expect("Gradient sync server disconnected.")
@@ -35,7 +44,14 @@ impl<B: Backend> DistributedSyncClient<B> {
                 server.process_message(msg)
             }
         });
-        Self { sender: tx }
+        Self {
+            sender: tx,
+            devices,
+        }
+    }
+
+    pub(crate) fn devices(&self) -> &[DeviceId] {
+        &self.devices
     }
 
     pub fn register_sync_parameters(
@@ -50,10 +66,15 @@ impl<B: Backend> DistributedSyncClient<B> {
             .unwrap();
     }
 
-    pub fn submit_gradient_sync(&self, tensor: TensorRef<B>, params: DistributedParams) {
+    pub fn submit_gradient_sync(
+        &self,
+        tensor: crate::tensor::FloatTensor<B>,
+        params: DistributedParams,
+        complete: GradientCallback<B>,
+    ) {
         self.sender
             .send(ActionMessage::Message(DistributedSyncMessage::TensorSync(
-                (tensor, params),
+                (tensor, params, complete),
             )))
             .unwrap();
     }

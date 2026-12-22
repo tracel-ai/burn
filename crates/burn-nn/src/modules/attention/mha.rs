@@ -576,6 +576,7 @@ mod tests {
                 read: 3 * heads * 4,
                 write: (heads + 2 * 2 * 3 * 3) * 4,
                 flops: 2 * (2 * 2 * 3) * 3 * (4 + 4),
+                fp4_flops: 0,
             })
         );
     }
@@ -587,6 +588,10 @@ mod tests {
     #[case(DType::F64)]
     fn masked_attention_weights(#[case] dtype: DType) {
         let device = crate::test_device();
+        if !device.supports_dtype(dtype) {
+            return;
+        }
+
         let mha = MultiHeadAttentionConfig::new(2, 2)
             .with_dropout(0.0)
             // The legacy masking value must not let masked keys contribute.
@@ -619,6 +624,10 @@ mod tests {
     #[case(DType::F64)]
     fn combined_attention_masks(#[case] dtype: DType) {
         let device = crate::test_device();
+        if !device.supports_dtype(dtype) {
+            return;
+        }
+
         let mha = MultiHeadAttentionConfig::new(2, 2)
             .with_dropout(0.0)
             .init(&device);
@@ -670,6 +679,10 @@ mod tests {
         #[values(DType::F16, DType::BF16, DType::F32, DType::F64)] dtype: DType,
     ) {
         let device = crate::test_device().autodiff();
+        if !device.supports_dtype(dtype) {
+            return;
+        }
+
         let mha = MultiHeadAttentionConfig::new(1, 1)
             .with_dropout(0.0)
             .with_quiet_softmax(quiet)
@@ -971,7 +984,8 @@ mod tests {
     #[test]
     fn test_autoregressive_mask_should_have_same_output_as_autoregressive_decoding() {
         let [batch_size, seq_length, d_model, n_heads] = [3, 4, 12, 2];
-        let device = Default::default();
+        let device = Device::default();
+        device.seed(0);
         let mha = MultiHeadAttentionConfig::new(d_model, n_heads).init(&device);
 
         let tensor = Tensor::<3>::random(
@@ -999,10 +1013,12 @@ mod tests {
 
         let output_2 = Tensor::cat(output_2, 1);
 
+        // Full-sequence and single-token projections can round differently with TF32,
+        // including where the output is close to zero.
         output_1
             .context
             .into_data()
-            .assert_approx_eq::<f32>(&output_2.into_data(), Tolerance::default());
+            .assert_approx_eq::<f32>(&output_2.into_data(), Tolerance::rel_abs(5e-3, 1e-3));
     }
 
     #[test]

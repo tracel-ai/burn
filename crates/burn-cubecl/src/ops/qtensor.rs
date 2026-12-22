@@ -1,11 +1,10 @@
 use burn_backend::ops::ReadFuture;
 use burn_backend::{
     Bytes, DType, Shape, SplitPolicy, TensorData, TensorMetadata, TensorPrimitive,
-    get_or_init_device_settings,
-    ops::QTensorOps,
+    ops::{FloatTensorOps, QTensorOps},
     quantization::{
-        QParamTensor, QuantPropagation, QuantScheme, QuantValue, QuantizationParametersPrimitive,
-        ScaleDtype, coarser_shape, params_shape,
+        QParamTensor, QuantScheme, QuantValue, QuantizationParametersPrimitive, ScaleDtype,
+        coarser_shape, params_shape,
     },
     tensor::{Device, FloatTensor, QuantizedTensor},
 };
@@ -369,43 +368,31 @@ impl QTensorOps<Self> for CubeBackend {
         unimplemented!()
     }
 
-    fn q_matmul(lhs: TensorPrimitive<Self>, rhs: TensorPrimitive<Self>) -> TensorPrimitive<Self> {
-        let (settings, scheme) = match (&lhs, &rhs) {
-            (TensorPrimitive::QFloat(lhs), _) => (
-                get_or_init_device_settings::<Self>(&lhs.device),
-                lhs.scheme(),
-            ),
-            (_, TensorPrimitive::QFloat(rhs)) => (
-                get_or_init_device_settings::<Self>(&rhs.device),
-                rhs.scheme(),
-            ),
-            _ => unreachable!(),
-        };
-
-        // Inherit precision for mixed inputs, default to `FloatElem` for fully quantized.
-        let out_dtype = match (&lhs, &rhs) {
-            (TensorPrimitive::Float(lhs), _) => lhs.dtype,
-            (_, TensorPrimitive::Float(rhs)) => rhs.dtype,
-            _ => settings.float_dtype.into(),
-        };
-
-        let (_lhs_dtype, lhs) = match lhs {
-            TensorPrimitive::Float(lhs) => (lhs.dtype, lhs),
-            TensorPrimitive::QFloat(lhs) => (out_dtype, lhs),
-        };
-        let (_rhs_dtype, rhs) = match rhs {
-            TensorPrimitive::Float(rhs) => (rhs.dtype, rhs),
-            TensorPrimitive::QFloat(rhs) => (out_dtype, rhs),
-        };
-
-        let out =
-            kernel::matmul::matmul(lhs, rhs, None, MatmulStrategy::default(), out_dtype).unwrap();
-
-        match settings.quantization.propagation {
-            QuantPropagation::Propagate => {
-                TensorPrimitive::QFloat(Self::quantize_dynamic(out, &scheme))
+    fn q_matmul(
+        lhs: TensorPrimitive<Self>,
+        rhs: TensorPrimitive<Self>,
+        out_dtype: DType,
+    ) -> TensorPrimitive<Self> {
+        let dtype = lhs.matmul_float_dtype(&rhs, out_dtype);
+        let operand = |tensor: TensorPrimitive<Self>| match tensor {
+            TensorPrimitive::Float(t) if t.dtype != DType::from(dtype) => {
+                Self::float_cast(t, dtype)
             }
-            QuantPropagation::Inhibit => TensorPrimitive::Float(out),
+            TensorPrimitive::Float(t) | TensorPrimitive::QFloat(t) => t,
+        };
+        let product = kernel::matmul::matmul(
+            operand(lhs),
+            operand(rhs),
+            None,
+            MatmulStrategy::default(),
+            dtype.into(),
+        )
+        .unwrap();
+        match out_dtype {
+            DType::QFloat(scheme) => {
+                TensorPrimitive::QFloat(Self::quantize_dynamic(product, &scheme))
+            }
+            _ => TensorPrimitive::Float(product),
         }
     }
 }

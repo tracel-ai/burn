@@ -12,7 +12,7 @@ use burn_backend::{
     PruneOptions, Pruned, SaveOptions, Shape, TensorMetadata, profile_with_tokens,
     tensor::{BoolTensor, Device, FloatTensor, IntTensor, QuantizedTensor},
 };
-use burn_ir::{BackendIr, HandleContainer, OperationIr, TensorHandle, TensorIr};
+use burn_ir::{HandleContainer, IrBackend, OperationIr, TensorHandle, TensorIr};
 use burn_std::device_handle::CallError;
 use serde::{Serialize, de::DeserializeOwned};
 use std::marker::PhantomData;
@@ -358,7 +358,20 @@ impl<B: FusionBackend> Backend for Fusion<B> {
     }
 
     fn memory_cleanup(device: &Self::Device) {
-        B::memory_cleanup(device)
+        let client = GlobalFusionClient::<B::FusionRuntime>::load(device);
+        let device = device.clone();
+
+        // Drain streams first. Tensors still held in a queued operation keep their memory
+        // otherwise.
+        client.drain_streams_then(move || B::memory_cleanup(&device))
+    }
+
+    fn release_device(device: &Self::Device) -> Result<(), ExecutionError> {
+        // Release the fusion server first, which holds the inner backend's tensors.
+        GlobalFusionClient::<B::FusionRuntime>::release(device).map_err(|err| {
+            ExecutionError::with_context(format!("releasing the fusion server failed: {err:?}"))
+        })?;
+        B::release_device(device)
     }
 
     fn device_description(device: &Self::Device) -> Option<DeviceDescription> {
@@ -645,7 +658,7 @@ pub enum OperationRan {
 /// Trait that allows an existing [backend](Backend) to specify graph optimizations using
 /// [operation fuser](crate::OperationFuser).
 pub trait FusionBackend:
-    BackendIr<Handle = FusionHandle<Self::FusionRuntime>, Device = FusionDevice<Self::FusionRuntime>>
+    IrBackend<Handle = FusionHandle<Self::FusionRuntime>, Device = FusionDevice<Self::FusionRuntime>>
 {
     /// The runtime used for this backend.
     type FusionRuntime: FusionRuntime;
@@ -680,8 +693,8 @@ pub trait FusionBackend:
     ) -> Option<Vec<Box<dyn CollectivePart<Self>>>>;
 }
 
-// Fusion implements `BackendIr` to enable router backend usage.
-impl<B: FusionBackend> BackendIr for Fusion<B> {
+// Fusion implements `IrBackend` to enable router backend usage.
+impl<B: FusionBackend> IrBackend for Fusion<B> {
     type Handle = FusionTensor<B::FusionRuntime>;
 
     fn float_tensor(handle: TensorHandle<Self::Handle>) -> FloatTensor<Self> {

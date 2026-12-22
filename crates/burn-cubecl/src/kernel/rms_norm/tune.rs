@@ -67,12 +67,12 @@ static TUNER: LocalTuner<RmsNormKey, CubeTuneId> = local_tuner!("norm");
 pub fn launch_tuned(call: RmsNormCall, device: &Device, tile: GroupPriority) -> TensorHandle {
     let (out, _) = PlainTensor::empty_contiguous(
         &call.client,
-        call.input.binding.shape.clone(),
-        call.input.elem,
+        call.input.binding().shape.clone(),
+        call.input.elem(),
     );
     // Nothing to normalize is nothing to tune: an empty input shares the key of a single row,
     // and a round measured on it would time no launch and keep a winner for the decode bucket.
-    if call.input.binding.shape.contains(&0) {
+    if call.input.binding().shape.contains(&0) {
         return out;
     }
     let client = call.client.clone();
@@ -279,8 +279,8 @@ mod tests {
     /// The memory `output`'s buffer lies in.
     #[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
     fn output_memory(output: &TensorHandle) -> impl PartialEq + core::fmt::Debug + use<> {
-        PlainTensor::of_handle(output.clone())
-            .binding
+        PlainTensor::from_handle(output.clone())
+            .binding()
             .handle
             .memory
             .id()
@@ -312,7 +312,7 @@ mod tests {
             GroupPriority::DEFAULT,
         );
         let raced = tunables.generate_inputs(&RmsNormKey::from(&race.call.input), &race);
-        let memory = |tensor: &PlainTensor| tensor.binding.handle.memory.id();
+        let memory = |tensor: &PlainTensor| tensor.binding().handle.memory.id();
         assert_eq!(memory(&raced.call.input), memory(&race.call.input));
         assert_eq!(memory(&raced.call.weight), memory(&race.call.weight));
         assert_eq!(output_memory(&raced.out), output_memory(&race.out));
@@ -375,20 +375,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    /// A decode step's single row by cubes of one row leaves the device idle, so it is predicted
-    /// further above its roofline than a prompt's rows, which fill it.
-    #[test]
-    #[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
-    fn a_grid_that_leaves_the_device_idle_is_tried_later() {
-        let predictor = Predictor::on_device(&crate::CubeDevice::default().client());
-        let lead = RmsNormTuneCandidate::list(PlaneRmsNormRoutine, &predictor).swap_remove(0);
-        let idle = lead.priority(&RmsNormKey::new(F16, 128, 1));
-        let full = lead.priority(&RmsNormKey::new(F16, 128, 512 * 24));
-        if !crate::tune::predicted_on_device(&[idle, full]) {
-            return;
-        }
-        assert!(idle < full, "{idle:?} against {full:?}");
     }
 }

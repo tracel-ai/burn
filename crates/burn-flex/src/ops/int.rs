@@ -7,7 +7,7 @@ use burn_backend::{
     ops::IntTensorOps,
     tensor::{BoolTensor, Device, FloatTensor, IntTensor},
 };
-use burn_std::{Bytes, Element, IntDType, Shape, Slice, bf16, f16};
+use burn_std::{Bytes, Element, IntDType, IntRange, Shape, Slice, bf16, f16};
 use num_traits::{AsPrimitive, ToPrimitive, WrappingShl, WrappingShr};
 
 use crate::Layout;
@@ -1451,25 +1451,17 @@ impl IntTensorOps<Flex> for Flex {
         crate::ops::reduce::max_dim(abs, dim)
     }
 
-    fn int_arange(
-        range: core::ops::Range<i64>,
-        _device: &Device<Flex>,
-        dtype: IntDType,
-    ) -> IntTensor<Flex> {
-        Self::int_arange_step(range, 1, &Default::default(), dtype)
-    }
-
     fn int_arange_step(
-        range: core::ops::Range<i64>,
-        step: usize,
+        range: IntRange,
         _device: &Device<Flex>,
         dtype: IntDType,
     ) -> IntTensor<Flex> {
+        range.validate_dtype(dtype);
         let dt: DType = dtype.into();
 
         macro_rules! arange_typed {
             ($ty:ty) => {{
-                let data: Vec<$ty> = range.step_by(step).map(|v| v as $ty).collect();
+                let data: Vec<$ty> = range.iter().map(|v| v as $ty).collect();
                 let shape = Shape::from(alloc::vec![data.len()]);
                 FlexTensor::new(Bytes::from_elems(data), Layout::contiguous(shape), dt)
             }};

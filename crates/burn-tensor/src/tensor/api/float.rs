@@ -56,6 +56,11 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     ///
     #[cfg_attr(doc, doc = r#"$y_i = \sqrt{x_i^2 + y_i^2}$"#)]
     #[cfg_attr(not(doc), doc = "`y_i = sqrt(x_i^2 + y_i^2)`")]
+    ///
+    /// # Panics
+    ///
+    /// Panics if the devices differ, the shapes cannot broadcast, or the dtypes differ
+    /// after dequantizing any quantized operands to the device's default float dtype.
     pub fn hypot(self, other: Self) -> Self {
         check!(TensorCheck::binary_ops_ew("Hypot", &self, &other));
         Self::new(hypot_impl(self.primitive, other.primitive))
@@ -242,6 +247,10 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     /// in the reduced dimension. In this case, the lower of the two medians is returned,
     /// following PyTorch's behavior.
     ///
+    /// # NaN behavior
+    ///
+    /// The median of a reduced slice containing NaN is NaN, also following PyTorch.
+    ///
     /// # Note
     ///
     /// The current implementation performs a full sort along the specified dimension,
@@ -303,6 +312,11 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     /// in the reduced dimension. In this case, the lower of the two medians is returned,
     /// following PyTorch's behavior.
     ///
+    /// # NaN behavior
+    ///
+    /// The median of a reduced slice containing NaN is NaN, also following PyTorch. The returned
+    /// index is the lowest coordinate containing NaN.
+    ///
     /// # Note
     ///
     /// The current implementation performs a full sort along the specified dimension,
@@ -348,6 +362,8 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     /// (e.g., `IntDType::I64` to produce an int tensor).
     ///
     /// This is a no-op when casting to the current dtype within the same kind.
+    ///
+    /// Quantized inputs cast to a floating dtype are dequantized directly into that dtype.
     ///
     /// # Example
     ///
@@ -510,7 +526,7 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     ///
     /// The dequantized tensor.
     pub fn dequantize(self) -> Tensor<D> {
-        Tensor::new(dequantize_impl(self.primitive))
+        Tensor::new(self.primitive.dequantize())
     }
 
     /// Checks element wise if the tensor is close to another tensor.
@@ -870,6 +886,12 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     ///
     /// * `other` - The tensor to apply the power operation with.
     ///
+    /// # Panics
+    ///
+    /// Panics if the devices differ, the shapes cannot broadcast, or two non-quantized
+    /// operands have different dtypes. A quantized operand paired with a float tensor
+    /// is dequantized to that tensor's dtype.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -883,7 +905,7 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     /// // [[1.0, 8.0, 81.0], [5.0, 81.0, 216.0]]
     /// ```
     pub fn powf(self, other: Self) -> Self {
-        check!(TensorCheck::binary_ops_ew("Powf", &self, &other));
+        check!(TensorCheck::binary_ops_ew_quantized("Powf", &self, &other));
         Tensor::new(powf_impl(self.primitive, other.primitive))
     }
 
@@ -1008,7 +1030,9 @@ impl<const D: usize> Tensor<D> {
 
     /// Mark the tensor as distributed.
     ///
-    /// This function does nothing when autodiff or distributed is not enabled.
+    /// # Panics
+    ///
+    /// Requires a first-order autodiff tensor on a backend that supports distributed gradients.
     pub fn set_distributed(self, param_id: DistributedParamId) -> Self {
         Self::new(set_distributed_impl(self.primitive, param_id))
     }
@@ -1032,6 +1056,14 @@ where
     #[cfg_attr(not(doc), doc = "`y = e^x`")]
     pub fn exp(self) -> Self {
         Self::new(K::exp(self.primitive))
+    }
+
+    /// Computes the element-wise exponential minus one.
+    ///
+    #[cfg_attr(doc, doc = r#"$y_i = e^{x_i} - 1$"#)]
+    #[cfg_attr(not(doc), doc = "`y_i = exp(x_i) - 1`")]
+    pub fn expm1(self) -> Self {
+        Self::new(K::expm1(self.primitive))
     }
 
     /// Applies element wise natural logarithm of one plus the input tensor.
@@ -1255,6 +1287,11 @@ where
     #[cfg_attr(doc, doc = r#"$z_i = \atan2\(y_i, x_i\)$"#)]
     #[cfg_attr(not(doc), doc = "`z_i = atan2(y_i, x_i)`")]
     ///
+    /// # Panics
+    ///
+    /// Panics if the devices differ, the shapes cannot broadcast, or the dtypes differ
+    /// after dequantizing any quantized operands to the device's default float dtype.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -1375,10 +1412,6 @@ fn quantize_dynamic_impl(p: BridgeTensor, scheme: &QuantScheme) -> BridgeTensor 
         }
         _ => BridgeTensor::qfloat(Dispatch::quantize_dynamic(p.into_float(), scheme)),
     }
-}
-
-fn dequantize_impl(p: BridgeTensor) -> BridgeTensor {
-    BridgeTensor::float(p.into_float())
 }
 
 fn is_nan_impl(p: BridgeTensor) -> BridgeTensor {

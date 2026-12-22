@@ -6,6 +6,7 @@ use burn_backend::DType;
 use burn_backend::cubecl::dtype_to_storage_type;
 use cubecl::tile::{Dimension, launch::Decline};
 use cubek::matmul::kernels::tensor::{PlainTensor, StoredTensor};
+use cubek::std::Hardware;
 
 impl CubeTensor {
     /// This tensor bound as its values, at the element they are stored in.
@@ -32,6 +33,7 @@ impl CubeTensor {
         let client = self.client.clone();
         StoredTensor::of_quantized(
             &client,
+            &Hardware::from_client(&client),
             self.stored_binding(),
             scheme,
             block_scales,
@@ -46,11 +48,13 @@ impl CubeTensor {
 mod tests {
     use burn_backend::{
         DType, TensorData,
+        cubecl::dtype_to_storage_type,
         ops::QTensorOps,
         quantization::{BlockScale, QuantScheme, QuantValue, ScaleDtype},
     };
+    use burn_std::FloatDType;
     use cubecl::quant::scheme::QuantStore;
-    use cubek::matmul::kernels::tensor::StoredRead;
+    use cubek::matmul::kernels::tensor::{PlainTensor, StoredRead};
     use cubek::std::matmul_dimensions::{K, N};
 
     use crate::{
@@ -87,14 +91,20 @@ mod tests {
         );
     }
 
+    // A runtime may offer bf16 matrix instructions without bf16 arithmetic and storage.
+    fn activation_dtype(device: &CubeDevice) -> FloatDType {
+        let client = device.client();
+        [FloatDType::BF16, FloatDType::F16]
+            .into_iter()
+            .find(|&dtype| PlainTensor::elem_runs_on(&client, dtype_to_storage_type(dtype.into())))
+            .unwrap_or(FloatDType::F32)
+    }
+
     /// An NVFP4 projection laid in tile order is read packed as it is stored, and multiplies as
-    /// the same weight in rows does. Runs where the device stores a tile for the weight against
-    /// a bf16 activation.
+    /// the same weight in rows does. Runs where the device stores a tile for the weight.
     #[test]
     fn a_packed_matrix_in_tile_order_is_read_as_stored() {
         use burn_backend::{TensorPrimitive, ops::FloatTensorOps};
-        use burn_std::FloatDType;
-        use cubecl::ir::{ElemType, FloatKind};
         use cubek::matmul::tiled::storage::{StoredValues, stored_tile};
         use cubek::microkernel::matmul::MatmulOperand;
         use cubek::std::Hardware;
@@ -117,7 +127,8 @@ mod tests {
         let DType::QFloat(served) = rows.dtype else {
             unreachable!("a quantized weight")
         };
-        let activation = ElemType::Float(FloatKind::BF16);
+        let dtype = activation_dtype(&device);
+        let activation = dtype_to_storage_type(dtype.into());
         let Some(tile) = stored_tile(
             &hw,
             MatmulOperand::Rhs,
@@ -141,14 +152,13 @@ mod tests {
         );
 
         let input: Vec<f32> = (0..m * k).map(|i| (i % 13) as f32 / 13. - 0.5).collect();
-        let input = CubeBackend::float_cast(
-            from_data(TensorData::new(input, [m, k]), &device),
-            FloatDType::BF16,
-        );
+        let input =
+            CubeBackend::float_cast(from_data(TensorData::new(input, [m, k]), &device), dtype);
         let product = |weight: CubeTensor| {
             let out = CubeBackend::q_matmul(
                 TensorPrimitive::Float(input.clone()),
                 TensorPrimitive::QFloat(weight),
+                dtype.into(),
             );
             let TensorPrimitive::Float(out) = out else {
                 unreachable!("a product against a float input is float")
@@ -165,15 +175,15 @@ mod tests {
 
     /// A packed key describes the problem its tensors state, so a packed candidate is placed by
     /// the launch it would run: the same NVFP4 weight in rows and in tile order, its strips
-    /// staggered, against a bf16 activation, each keyed as a product keys it.
+    /// staggered, against a supported float activation.
     #[test]
     fn a_packed_key_states_the_problem_its_tensors_do() {
         use burn_backend::ops::FloatTensorOps;
-        use burn_std::FloatDType;
-        use cubecl::ir::{ElemType, FloatKind};
-        use cubek::matmul::kernels::{MatmulTensors, create_key};
+        use cubek::matmul::kernels::{
+            MatmulKey, MatmulReading, MatmulTensors, OperandLayout, OperandMetadata,
+        };
         use cubek::matmul::tiled::storage::{StoredValues, stored_tile};
-        use cubek::microkernel::matmul::MatmulOperand;
+        use cubek::microkernel::matmul::{MatmulDestination, MatmulOperand};
         use cubek::std::Hardware;
         use cubek::std::matmul_dimensions::M;
 
@@ -194,12 +204,11 @@ mod tests {
         let DType::QFloat(served) = rows.dtype else {
             unreachable!("a quantized weight")
         };
-        let activation = ElemType::Float(FloatKind::BF16);
+        let dtype = activation_dtype(&device);
+        let activation = dtype_to_storage_type(dtype.into());
         let input: Vec<f32> = (0..m * k).map(|i| (i % 13) as f32 / 13. - 0.5).collect();
-        let input = CubeBackend::float_cast(
-            from_data(TensorData::new(input, [m, k]), &device),
-            FloatDType::BF16,
-        );
+        let input =
+            CubeBackend::float_cast(from_data(TensorData::new(input, [m, k]), &device), dtype);
         let mut weights = vec![rows.clone()];
         let tile = stored_tile(
             &hw,
@@ -223,15 +232,32 @@ mod tests {
                 .clone()
                 .stored([K, N])
                 .expect("the weight is read packed");
-            let key = create_key(
+            let key = MatmulKey::from_metadata(
                 activation,
-                (&input.meta, lhs.kind()),
-                (&weight.meta, rhs.kind()),
+                OperandMetadata {
+                    meta: &input.meta,
+                    kind: lhs.kind(),
+                    elem: lhs.logical_elem(),
+                    start_bytes: lhs.values().start_bytes(),
+                },
+                OperandMetadata {
+                    meta: &weight.meta,
+                    kind: rhs.kind(),
+                    elem: rhs.logical_elem(),
+                    start_bytes: rhs.values().start_bytes(),
+                },
+                OperandLayout::Along(N),
+                None,
+                0,
+                MatmulDestination::Buffer,
+                MatmulReading::AsStored,
+                false,
+                None,
             );
             let stated = MatmulTensors::written_in(&input.client, lhs, rhs, activation)
                 .expect("a product of a float and a packed input")
                 .problem();
-            assert_eq!(key.packed_problem(&hw), Some(stated), "{key:?}");
+            assert_eq!(key.to_problem(&hw), Some(stated), "{key:?}");
         }
     }
 

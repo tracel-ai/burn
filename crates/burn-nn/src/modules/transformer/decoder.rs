@@ -307,6 +307,7 @@ impl TransformerDecoderLayer {
             read: input.bytes() + bounds::parameters(self),
             write: instrument::tensor_bytes(&input.target),
             flops: self.flops(input),
+            fp4_flops: 0,
         }
     }
 
@@ -495,6 +496,7 @@ impl TransformerDecoder {
             read: input.bytes() + bounds::parameters(self),
             write: instrument::tensor_bytes(&input.target),
             flops: self.layers.iter().map(|layer| layer.flops(input)).sum(),
+            fp4_flops: 0,
         }
     }
 
@@ -654,12 +656,12 @@ mod tests {
         let [batch_size, seq_length, d_model] = [3, 4, config.d_model];
         let transformer = config.init(&device);
 
-        let memory = Tensor::arange(0..(batch_size * seq_length * d_model) as i64, &device)
+        // Keep attention logits in range and give the cache distinct keys and queries.
+        let positions = Tensor::arange(0..(batch_size * seq_length * d_model) as i64, &device)
             .float()
             .reshape([batch_size, seq_length, d_model]);
-        let target = Tensor::arange(0..(batch_size * seq_length * d_model) as i64, &device)
-            .float()
-            .reshape([batch_size, seq_length, d_model]);
+        let memory = positions.clone().cos();
+        let target = positions.sin();
         let mask_attn = generate_autoregressive_mask(batch_size, seq_length, &target.device());
         let input = TransformerDecoderInput::new(target.clone(), memory.clone())
             .target_mask_attn(mask_attn);
@@ -685,8 +687,8 @@ mod tests {
 
         let output_2 = Tensor::cat(output_2, 1);
 
-        // Should produce the same tokens.
-        let tolerance = Tolerance::rel_abs(5e-3, 1e-4);
+        // Allow for TF32 rounding across the three layers, including values near zero.
+        let tolerance = Tolerance::rel_abs(5e-3, 5e-3);
         output_1
             .into_data()
             .assert_approx_eq::<FT>(&output_2.into_data(), tolerance);

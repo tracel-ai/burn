@@ -595,31 +595,31 @@ fn should_round_trip_packed_along_the_first_axis_through_bytes() {
     direct.assert_approx_eq(&input.into_data(), Tolerance::<f32>::rel_abs(1e-1, 1e-1));
 }
 
-fn per_block_32_scheme(device: &Device) -> QuantScheme {
-    device
-        .settings()
-        .quantization
-        .scheme
-        .with_value(QuantValue::Q8S)
-        .with_levels([BlockScale::per_block([32], ScaleDtype::F32)])
-}
-
 #[test]
-fn should_reshape_per_block_along_block_boundaries() {
-    let device = Default::default();
-    let tensor = TestTensorInt::arange(0..64, &device)
-        .float()
-        .div_scalar(64.);
-    let expected = tensor.clone().reshape([2, 32]).into_data();
+fn should_preserve_codes_and_scales_when_reshaping_whole_blocks() {
+    let device = Device::default();
+    let scheme = QuantScheme::new(QuantValue::Q4S, QuantStore::PackedU32(0))
+        .with_levels([BlockScale::per_block([8], ScaleDtype::F32)]);
+    if !device.supports_dtype(DType::QFloat(scheme)) {
+        return;
+    }
 
-    let output = tensor
-        .quantize_dynamic(&per_block_32_scheme(&device))
-        .reshape([2, 32]);
+    // Use scales that recalibration would change.
+    let data = TensorData::quantized(
+        vec![2i8, 3, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0],
+        [2, 8],
+        scheme,
+        &[1., 4.],
+        None,
+    );
+    let tensor = TestTensor::<2>::from_data(data.clone(), &device);
 
-    output
-        .dequantize()
-        .into_data()
-        .assert_approx_eq::<FloatElem>(&expected, Tolerance::rel_abs(2e-2, 1e-2));
+    let expanded = tensor.unsqueeze::<2>().unsqueeze::<3>();
+    assert_eq!(expanded.dims(), [1, 2, 8]);
+    let flat = expanded.reshape([16]).into_data();
+    assert_eq!(flat.shape().as_slice(), &[16]);
+    assert_eq!(flat.dtype(), DType::QFloat(scheme));
+    assert_eq!(flat.as_bytes(), data.as_bytes());
 }
 
 // A single [32] block cannot tile [2, 16]: it would have to span both rows.
@@ -630,10 +630,16 @@ fn should_panic_when_reshape_splits_a_block_across_rows() {
     let tensor = TestTensorInt::arange(0..32, &device)
         .float()
         .div_scalar(32.);
+    let scheme = device
+        .settings()
+        .quantization
+        .scheme
+        .with_value(QuantValue::Q8S)
+        .with_levels([BlockScale::per_block([32], ScaleDtype::F32)]);
 
     // Read back so a lazy backend executes the reshape.
     let _ = tensor
-        .quantize_dynamic(&per_block_32_scheme(&device))
+        .quantize_dynamic(&scheme)
         .reshape([2, 16])
         .dequantize()
         .into_data();
@@ -681,9 +687,15 @@ fn should_quantize_each_block_of_a_grid_under_its_own_scale() {
         ),
         coarser: None,
     };
+    // Native quantization needs byte conversions. WGSL stores four codes per word.
+    let store = if device.supports_dtype(DType::I8) {
+        QuantStore::Native
+    } else {
+        QuantStore::PackedU32(0)
+    };
     let scheme = QuantScheme::default()
         .with_value(QuantValue::E4M3)
-        .with_store(QuantStore::Native)
+        .with_store(store)
         .with_levels([BlockScale::per_block([2, 4], ScaleDtype::F32)]);
 
     let actual = tensor.clone().quantize(&scheme, qparams).dequantize();
@@ -767,6 +779,31 @@ fn should_reshape_the_rows_of_a_tensor_under_a_coarser_scale_for_each_row() {
 }
 
 #[test]
+fn should_reshape_rows_with_multiple_coarser_scales_per_row() {
+    let device = Device::default();
+    // Only the two f32 coarser scales per row need padding on CUDA.
+    let scheme = device
+        .settings()
+        .quantization
+        .scheme
+        .with_value(QuantValue::Q8S)
+        .with_levels([
+            BlockScale::per_block([4], ScaleDtype::F32),
+            BlockScale::per_block([8], ScaleDtype::F32),
+        ]);
+    let magnitudes = [1.0f32, 8.0, 0.5, 4.0, 16.0, 0.25, 2.0, 0.125];
+    let values: Vec<f32> = (0..64)
+        .map(|i| magnitudes[i / 8] * (i % 8 + 1) as f32)
+        .collect();
+    let input = TestTensor::<2>::from_data(TensorData::new(values, [4, 16]), &device);
+    let stacked: TestTensor<3> = input.clone().reshape([2, 2, 16]);
+
+    let output = stacked.quantize_dynamic(&scheme).reshape([4, 16]);
+
+    assert_round_trips(output.dequantize(), input);
+}
+
+#[test]
 fn should_read_back_the_data_of_a_tensor_under_a_coarser_scale_for_each_row() {
     let device = Default::default();
     let input = rows_of_magnitudes(&device);
@@ -785,9 +822,15 @@ fn should_read_back_the_data_of_a_tensor_under_a_coarser_scale_for_each_row() {
 /// three below the first: every value is exact under the factored scales.
 #[test]
 fn should_round_trip_mxfp4_factored_by_row() {
-    let device = Default::default();
+    let device = Device::default();
+    let scheme = QuantScheme::mxfp4_row_factored();
+    // MXFP4 needs scalar UE8M0 scale storage.
+    if !device.supports_dtype(DType::QFloat(scheme)) {
+        return;
+    }
     let codes = [0.0f32, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
-    let rows = [0.37f32, 5.0, 0.002, 1.0];
+    // Keep each product of a row scale and an FP4 code exact in the f16 suite too.
+    let rows = [0.375f32, 5.0, 9.0 / 4096.0, 1.0];
     let values: Vec<f32> = (0..rows.len() * 64)
         .map(|i| {
             let (row, col) = (i / 64, i % 64);
@@ -798,12 +841,25 @@ fn should_round_trip_mxfp4_factored_by_row() {
         .collect();
     let input = TestTensor::<2>::from_data(TensorData::new(values, [4, 64]), &device);
 
-    let output = input
-        .clone()
-        .quantize_dynamic(&QuantScheme::mxfp4_row_factored());
+    let output = input.clone().quantize_dynamic(&scheme);
 
     output
         .dequantize()
         .into_data()
         .assert_approx_eq::<FloatElem>(&input.into_data(), Tolerance::relative(1e-5));
+}
+
+#[test]
+fn mask_scatter_dequantizes_before_flattening_a_transposed_tensor() {
+    let input = qtensor::QTensor::<2>::int8([[1., 0., 0., 1.], [0., 0., 0., 1.]]).transpose();
+    let mask =
+        TestTensorBool::<2>::from([[false, true], [false, false], [true, false], [false, false]]);
+    let source = TestTensor::<1>::from([3., 5.]);
+
+    let output = input.mask_scatter(mask, source);
+
+    output.into_data().assert_eq(
+        &TensorData::from([[1., 3.], [0., 0.], [5., 0.], [1., 1.]]),
+        false,
+    );
 }

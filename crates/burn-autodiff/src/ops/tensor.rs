@@ -456,9 +456,11 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
                     |grad| {
                         let rhs = rhs_4rhs.unwrap();
                         let lhs = lhs.unwrap();
-                        let value =
-                            B::float_div(B::float_neg(lhs), B::float_powi_scalar(rhs, 2.into()));
-                        let grad = B::float_mul(grad, value);
+                        // -(grad * (lhs / rhs)) / rhs: squaring `rhs` overflows half
+                        // precision long before the gradient does, and dividing `grad`
+                        // by a small `rhs` first can overflow on its own.
+                        let output = B::float_div(lhs, rhs.clone());
+                        let grad = B::float_neg(B::float_div(B::float_mul(grad, output), rhs));
 
                         broadcast.backward_rhs::<B>(grad)
                     },
@@ -860,12 +862,12 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
                 grads: &mut Gradients,
                 checkpointer: &mut Checkpointer,
             ) {
-                let tensor = checkpointer.retrieve_node_output(ops.state);
+                let tensor: B::FloatTensorPrimitive = checkpointer.retrieve_node_output(ops.state);
                 unary::<B, _>(ops.parents, ops.node, grads, |grad| {
-                    let tmp = B::float_powi_scalar(tensor, (-2).into());
-                    let value = B::float_neg(tmp);
-
-                    B::float_mul(grad, value)
+                    // Squaring x can overflow in f16. Divide by x last because a fused
+                    // shader can regroup (grad * y) * y and underflow y² for y = 1/x.
+                    let output = B::float_recip(tensor.clone());
+                    B::float_neg(B::float_div(B::float_mul(grad, output), tensor))
                 });
             }
         }
@@ -3300,6 +3302,44 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
                 prep.finish(state, B::float_log1p(tensor.primitive))
             }
             OpsKind::UnTracked(prep) => prep.finish(B::float_log1p(tensor.primitive)),
+        }
+    }
+
+    fn float_expm1(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
+        #[derive(Debug)]
+        struct Expm1;
+
+        retro_unary!(RetroExpm1, B::float_expm1);
+
+        impl<B: Backend> Backward<B, 1> for Expm1 {
+            type State = NodeId;
+
+            fn backward(
+                self,
+                ops: Ops<Self::State, 1>,
+                grads: &mut Gradients,
+                checkpointer: &mut Checkpointer,
+            ) {
+                let input = checkpointer.retrieve_node_output(ops.state);
+                let output = B::float_exp(input);
+                unary::<B, _>(ops.parents, ops.node, grads, |grad| {
+                    B::float_mul(grad, output)
+                });
+            }
+        }
+
+        match Expm1
+            .prepare::<C>([tensor.node()])
+            .memory_bound()
+            .retro_forward(RetroExpm1::<B>::new(tensor.node.id))
+            .parents([&tensor])
+            .stateful()
+        {
+            OpsKind::Tracked(mut prep) => {
+                let state = prep.checkpoint(&tensor);
+                prep.finish(state, B::float_expm1(tensor.primitive))
+            }
+            OpsKind::UnTracked(prep) => prep.finish(B::float_expm1(tensor.primitive)),
         }
     }
 

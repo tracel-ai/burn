@@ -11,8 +11,9 @@ use crate::{ExecutionError, FusionBackend, FusionRuntime, FusionTensor};
 #[cfg(debug_assertions)]
 use burn_backend::Device;
 use burn_backend::TensorMetadata;
+pub use burn_ir::BackendIr;
 pub use burn_ir::{
-    BackendIr, CustomOpIr, HandleContainer, OperationIr, OperationOutput, ScalarIr, TensorError,
+    CustomOpIr, HandleContainer, IrBackend, OperationIr, OperationOutput, ScalarIr, TensorError,
     TensorHandle, TensorId, TensorIr,
 };
 use burn_std::{DType, Shape};
@@ -226,7 +227,7 @@ where
     message = "`{Self}` cannot travel as a custom operation's IR",
     note = "add `remote` to the type's `#[extension_type(fusion, remote)]` attribute"
 )]
-pub trait RemoteValueAdapter<B: BackendIr> {
+pub trait RemoteValueAdapter<B: IrBackend> {
     /// The same metadata as [`FusionValueAdapter::Metadata`].
     type Metadata: Clone;
     /// The value holding tensor primitives of `B`.
@@ -379,7 +380,7 @@ pub fn check_output_variant(
 
 macro_rules! remote_tensor_adapter {
     ($name:ident, $primitive:ident, $to_handle:ident, $from_handle:ident, $register:ident, $get:ident, $check:expr) => {
-        impl<B: BackendIr> RemoteValueAdapter<B> for $name {
+        impl<B: IrBackend> RemoteValueAdapter<B> for $name {
             type Metadata = TensorSpec;
             type Value = B::$primitive;
             fn to_metadata(value: &Self::Value) -> TensorSpec {

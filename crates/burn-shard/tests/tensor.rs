@@ -1,7 +1,7 @@
 use burn_tensor::{
     Bool, Device, Distribution, Int, Sharding,
     Sharding::{PartialSum, Replicated, ReplicatedSplit, Split},
-    Shards, ShardsError, Tensor, TensorData, Tolerance, activation,
+    Shards, ShardsError, Tensor, TensorData, Tolerance, Transaction, activation,
     kind::Autodiff,
     module,
     quantization::{
@@ -16,6 +16,48 @@ use std::sync::{Mutex, PoisonError};
 
 // All random tests share the backend RNG, including those that do not seed it.
 static RNG: Mutex<()> = Mutex::new(());
+
+#[test]
+fn transaction_reads_mixed_sharded_tensors_in_registration_order() {
+    let device = sharded_compute(2);
+    let members = device.shard_members().unwrap();
+    let split_data = values([4, 6], 1);
+    let split_float = sharded::<2>(split_data.clone(), &device, Split { dim: 1 });
+    let int_data = TensorData::from([[3i32, 7]]);
+    let replicated_int = Tensor::<2, Int>::from_data(int_data, &device);
+    let bool_data = TensorData::from([true, false, true]);
+    let replicated_bool = Tensor::<1, Bool>::from_data(bool_data, &device);
+    let partial = Tensor::<1>::from_shards(
+        Shards {
+            shards: vec![
+                Tensor::from_data([-3.0f32, 4.0], &members[0]),
+                Tensor::from_data([1.0f32, 2.5], &members[1]),
+            ],
+            sharding: PartialSum,
+        },
+        &device,
+    )
+    .unwrap();
+
+    let results = burn_std::future::block_on(
+        Transaction::default()
+            .register(split_float)
+            .register(replicated_int)
+            .register(replicated_bool)
+            .register(partial)
+            .execute_async(),
+    )
+    .unwrap();
+
+    assert_eq!(results.len(), 4);
+    results[0].assert_approx_eq::<f32>(&split_data, tolerance());
+    assert_eq!(results[1].iter::<i32>().collect::<Vec<_>>(), [3, 7]);
+    assert_eq!(
+        results[2].iter::<bool>().collect::<Vec<_>>(),
+        [true, false, true]
+    );
+    results[3].assert_approx_eq::<f32>(&TensorData::from([-2.0f32, 6.5]), tolerance());
+}
 
 #[test]
 fn megatron_mlp_on_a_sharded_compute_device_matches_one_device() {

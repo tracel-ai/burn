@@ -12,7 +12,6 @@ use cubecl::{
     std::tensor::layout::linear::{LinearView, LinearViewMut},
 };
 
-#[cube]
 pub(crate) trait ComparisonOpFamily: 'static + Send + Sync {
     type Operation<T: Numeric, N: Size>: ComparisonOp<T, N>;
 }

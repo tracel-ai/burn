@@ -1,7 +1,7 @@
 use std::{collections::HashMap, sync::Mutex, thread};
 
 use burn_backend::{BackendGraph, ExecutionError};
-use burn_ir::{BackendIr, CapturedGraphId};
+use burn_ir::{CapturedGraphId, IrBackend};
 use burn_router::TensorInterpreter;
 use burn_std::id::{IdGenerator, StreamId};
 
@@ -11,11 +11,11 @@ use burn_std::id::{IdGenerator, StreamId};
 /// collective recorded on one member is recorded on all of them, in the order the interpreter
 /// issued it. A replay replays every member's graph, since a member left out would leave its
 /// peers waiting inside that collective.
-pub struct MemberGraphs<B: BackendIr> {
+pub struct MemberGraphs<B: IrBackend> {
     graphs: HashMap<CapturedGraphId, Vec<BackendGraph<B>>>,
 }
 
-impl<B: BackendIr> Default for MemberGraphs<B> {
+impl<B: IrBackend> Default for MemberGraphs<B> {
     fn default() -> Self {
         Self {
             graphs: HashMap::new(),
@@ -23,7 +23,7 @@ impl<B: BackendIr> Default for MemberGraphs<B> {
     }
 }
 
-impl<B: BackendIr> MemberGraphs<B> {
+impl<B: IrBackend> MemberGraphs<B> {
     /// Prepares every member for a capture and starts planning, and returns the first
     /// member's error.
     ///
@@ -147,7 +147,7 @@ impl<B: BackendIr> MemberGraphs<B> {
 
 /// End the capture of every one of `members`, recording or prepared, whatever it holds: a member
 /// left prepared discards its launches.
-fn stop_every<B: BackendIr>(members: &[TensorInterpreter<B>]) {
+fn stop_every<B: IrBackend>(members: &[TensorInterpreter<B>]) {
     for member in members {
         let _ = member.graph_stop_capture();
     }

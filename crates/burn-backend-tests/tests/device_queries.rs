@@ -14,6 +14,7 @@ mod backend;
 
 use backend::*;
 use burn_tensor::{Device, MatmulTile, MemoryAccess, PeakKey};
+use serial_test::serial;
 
 /// A device on a runtime with a driver describes itself without being opened.
 #[test]
@@ -61,8 +62,10 @@ fn a_telemetry_reading_answers() {
     }
 }
 
-/// What the allocator holds grows by a tensor kept alive, and the report holds its pools.
+/// The allocator reports the bytes of a live tensor. Serialize with the cleanup test so its
+/// temporary allocations cannot disappear between the two readings.
 #[test]
+#[serial(memory)]
 fn the_memory_report_holds_a_live_tensor() {
     let device = Device::default();
     device.sync().unwrap();
@@ -83,6 +86,36 @@ fn the_memory_report_holds_a_live_tensor() {
         "{before:?} then {after:?}"
     );
     core::mem::drop(kept);
+}
+
+/// A cleanup gives back what a tensor held once it is dropped, even while its drop waits behind
+/// work still queued on its stream: no sync comes first.
+#[test]
+#[serial(memory)]
+fn a_cleanup_gives_back_a_tensor_dropped_behind_queued_work() {
+    let device = Device::default();
+    device.sync().unwrap();
+    device.memory_cleanup();
+    let before = device
+        .measure_memory()
+        .expect("the allocator reports")
+        .usage;
+
+    let dropped = TestTensor::<2>::ones([2048, 2048], &device) * 2.0;
+    device.sync().unwrap();
+    let queued = TestTensor::<1>::ones([16], &device) * 3.0;
+    core::mem::drop(dropped);
+    device.memory_cleanup();
+    let after = device
+        .measure_memory()
+        .expect("the allocator reports")
+        .usage;
+
+    assert!(
+        after.bytes_reserved < before.bytes_reserved + 2048 * 2048 * 4,
+        "{before:?} then {after:?}"
+    );
+    core::mem::drop(queued);
 }
 
 /// A cubecl device states what it can do: who it is, and what its kernels compile for. A
@@ -117,6 +150,15 @@ fn a_cubecl_device_names_its_hardware() {
     if let burn_dispatch::DispatchDevice::Cube(local) = device.as_dispatch() {
         assert_eq!(hardware[0], local.client().hardware_identity().to_string());
     }
+}
+
+/// Populate the shared throughput cache before running the correctness suites.
+/// Run after process startup so CUDA can use LLVM's initialized runtime.
+#[cfg(all(feature = "cube", feature = "shared-environment"))]
+#[test]
+#[ignore = "run separately by xtask before GPU correctness tests"]
+fn measure_device_peaks() {
+    Device::default().measure_device_peaks();
 }
 
 /// Every key is answered, in order: a peak, or why there is none — a matrix tile no hardware

@@ -163,6 +163,28 @@ pub trait Backend:
     #[allow(unused_variables)]
     fn memory_cleanup(device: &Self::Device) {}
 
+    /// Release what the process holds on `device`, its memory, compiled kernels and driver
+    /// context included. A backend that holds nothing between calls keeps the default, which
+    /// does nothing.
+    ///
+    /// # Assumptions
+    ///
+    /// No tensor of the device is alive, and no thread holds back the drop of one it dropped
+    /// while panicking.
+    ///
+    /// # Guarantees
+    ///
+    /// On success, the next use of the device starts it again. Every other device keeps
+    /// serving, another backend's device of the same index included.
+    ///
+    /// # Errors
+    ///
+    /// When the device does not reach the release in time. It may still hold what it held.
+    #[allow(unused_variables)]
+    fn release_device(device: &Self::Device) -> Result<(), ExecutionError> {
+        Ok(())
+    }
+
     /// What `device` is, as its driver states it, without opening it: cheap
     /// enough to describe every device a machine has. `None` from a backend
     /// whose driver states nothing.
@@ -186,10 +208,9 @@ pub trait Backend:
         None
     }
 
-    /// The peak throughput of `device` for each of `keys`, in order, by
-    /// launching a probe for each: the peak, or why the device has none. Every
-    /// key is [unsupported](PeakError::Unsupported) by a backend that runs no
-    /// probe.
+    /// The peak throughput of `device` for each of `keys`, in order, or an error.
+    /// Backends may reuse cached measurements or probe supported keys when probing is enabled.
+    /// The default implementation returns [`PeakError::Unsupported`] for every key.
     #[allow(unused_variables)]
     fn measure_peaks(device: &Self::Device, keys: &[PeakKey]) -> Vec<Result<Peak, PeakError>> {
         keys.iter().map(|_| Err(PeakError::Unsupported)).collect()

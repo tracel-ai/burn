@@ -1026,6 +1026,17 @@ pub trait FloatTensorOps<B: Backend> {
     /// A tensor with the same shape as `tensor` with exponential values.
     fn float_exp(tensor: FloatTensor<B>) -> FloatTensor<B>;
 
+    /// Returns a new tensor with `exp(x) - 1` values.
+    ///
+    /// # Arguments
+    ///
+    /// * `tensor` - The tensor to exponentiate.
+    ///
+    /// # Returns
+    ///
+    /// A tensor with the same shape as `tensor` with `exp(x) - 1` values.
+    fn float_expm1(tensor: FloatTensor<B>) -> FloatTensor<B>;
+
     /// Returns a new tensor with natural logarithm values.
     ///
     /// # Arguments

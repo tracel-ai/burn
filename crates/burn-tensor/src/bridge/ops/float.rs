@@ -1,15 +1,18 @@
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use burn_backend::Backend;
 use burn_backend::{
     AutodiffBackend, Distribution, Scalar, TensorData, TensorMetadata, TensorPrimitive,
     distributed::ReduceOperation,
     ops::{
-        BoolTensorOps, CollectiveOps, FloatTensorOps, IntTensorOps, QTensorOps,
+        BoolTensorOps, CollectiveOps, FloatTensorOps, IntTensorOps, QTensorOps, ReadFuture,
         TransactionPrimitive,
     },
+    quantization::QuantPropagation,
 };
 use burn_dispatch::Dispatch;
-use burn_std::{DType, ExecutionError, IndexingUpdateOp, IntDType, PadMode, Shape, Slice};
+use burn_std::{DType, IndexingUpdateOp, IntDType, PadMode, Shape, Slice};
+use core::pin::Pin;
 
 use crate::{
     Device, Float,
@@ -22,6 +25,20 @@ fn from_q_primitive(prim: TensorPrimitive<Dispatch>) -> BridgeTensor {
         TensorPrimitive::Float(out) => BridgeTensor::float(out),
         TensorPrimitive::QFloat(out) => BridgeTensor::qfloat(out),
     }
+}
+
+fn quantized_matmul(
+    lhs: TensorPrimitive<Dispatch>,
+    rhs: TensorPrimitive<Dispatch>,
+) -> BridgeTensor {
+    let settings = burn_backend::get_or_init_device_settings::<Dispatch>(&lhs.device());
+    let out_dtype = match (settings.quantization.propagation, &lhs, &rhs) {
+        (QuantPropagation::Propagate, _, TensorPrimitive::QFloat(t))
+        | (QuantPropagation::Propagate, TensorPrimitive::QFloat(t), _) => t.dtype(),
+        (_, TensorPrimitive::Float(t), _) | (_, _, TensorPrimitive::Float(t)) => t.dtype(),
+        _ => settings.float_dtype.into(),
+    };
+    from_q_primitive(Dispatch::q_matmul(lhs, rhs, out_dtype))
 }
 
 macro_rules! q_bin_ops {
@@ -269,11 +286,11 @@ impl BasicOps for Float {
         }
     }
 
-    async fn into_data_async(tensor: BridgeTensor) -> Result<TensorData, ExecutionError> {
+    fn into_data_async(tensor: BridgeTensor) -> Pin<Box<dyn ReadFuture<TensorData>>> {
         let (kind, tensor) = tensor.into_parts();
         match kind {
-            BridgeKind::Float => Dispatch::float_into_data(tensor).await,
-            BridgeKind::QFloat => Dispatch::q_into_data(tensor).await,
+            BridgeKind::Float => Dispatch::float_into_data(tensor),
+            BridgeKind::QFloat => Dispatch::q_into_data(tensor),
             _ => panic!("Should be Float primitive kind"),
         }
     }
@@ -685,18 +702,15 @@ impl Numeric for Float {
             (BridgeKind::Float, BridgeKind::Float) => {
                 BridgeTensor::float(Dispatch::float_matmul(lhs, rhs))
             }
-            (BridgeKind::Float, BridgeKind::QFloat) => from_q_primitive(Dispatch::q_matmul(
-                TensorPrimitive::Float(lhs),
-                TensorPrimitive::QFloat(rhs),
-            )),
-            (BridgeKind::QFloat, BridgeKind::Float) => from_q_primitive(Dispatch::q_matmul(
-                TensorPrimitive::QFloat(lhs),
-                TensorPrimitive::Float(rhs),
-            )),
-            (BridgeKind::QFloat, BridgeKind::QFloat) => from_q_primitive(Dispatch::q_matmul(
-                TensorPrimitive::QFloat(lhs),
-                TensorPrimitive::QFloat(rhs),
-            )),
+            (BridgeKind::Float, BridgeKind::QFloat) => {
+                quantized_matmul(TensorPrimitive::Float(lhs), TensorPrimitive::QFloat(rhs))
+            }
+            (BridgeKind::QFloat, BridgeKind::Float) => {
+                quantized_matmul(TensorPrimitive::QFloat(lhs), TensorPrimitive::Float(rhs))
+            }
+            (BridgeKind::QFloat, BridgeKind::QFloat) => {
+                quantized_matmul(TensorPrimitive::QFloat(lhs), TensorPrimitive::QFloat(rhs))
+            }
             _ => panic!("Should be Float primitive kind"),
         }
     }
@@ -1132,6 +1146,10 @@ impl FloatMathOps for Float {
 
     fn log1p(tensor: BridgeTensor) -> BridgeTensor {
         BridgeTensor::float(Dispatch::float_log1p(tensor.into_float()))
+    }
+
+    fn expm1(tensor: BridgeTensor) -> BridgeTensor {
+        BridgeTensor::float(Dispatch::float_expm1(tensor.into_float()))
     }
 }
 

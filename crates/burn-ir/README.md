@@ -18,8 +18,9 @@ runs. It is the basis of:
 - remote execution, in [burn-remote](https://github.com/tracel-ai/burn/tree/main/crates/burn-remote) through [burn-router](https://github.com/tracel-ai/burn/tree/main/crates/burn-router);
 - graph capture, in [burn-capture](https://github.com/tracel-ai/burn/tree/main/crates/burn-capture).
 
-A backend that implements `BackendIr` can execute operations received in this form. Applications
-do not use this crate directly.
+A backend that implements `IrBackend` can execute operations received in this form. Backend
+authors can use `#[derive(burn_ir::IrBackend)]` when their native primitives carry the full tensor
+shape and can be stored directly. The derive uses `HandleKind<Self>` for the four tensor kinds.
 
 ## Feature Flags
 

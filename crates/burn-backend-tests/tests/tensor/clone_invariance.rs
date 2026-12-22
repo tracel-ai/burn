@@ -287,6 +287,10 @@ mod float {
         ops_float: |tensor: TestTensor<2>| tensor.log1p()
     );
     clone_invariance_test!(
+        unary: Expm1,
+        ops_float: |tensor: TestTensor<2>| tensor.expm1()
+    );
+    clone_invariance_test!(
         unary: SwapDims,
         ops_float: |tensor: TestTensor<2>| tensor.swap_dims(0, 1)
     );

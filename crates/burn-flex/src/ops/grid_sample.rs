@@ -230,7 +230,7 @@ fn reflect_coordinate(coord: f64, size: usize, align_corners: bool) -> f64 {
     let period = 2.0 * span;
     let x = (coord - min_val).abs();
     let x_mod = x - (x / period).floor() * period;
-    span - (x_mod - span).abs() + min_val
+    x_mod.min(period - x_mod) + min_val
 }
 
 // Correctness of grid_sample_2d (nearest/bilinear, zeros/border/reflection

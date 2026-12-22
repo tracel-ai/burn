@@ -10,13 +10,13 @@
 use std::future::Future;
 
 use burn_backend::TensorData;
-use burn_ir::BackendIr;
+use burn_ir::IrBackend;
 
 use crate::shared::TransferCapability;
 use crate::{PeerAddr, PeerId};
 
 /// Server-to-server tensor movement, independent from the compute-session transport.
-pub(crate) trait TensorTransfer<B: BackendIr>: Send + Sync + 'static {
+pub(crate) trait TensorTransfer<B: IrBackend>: Send + Sync + 'static {
     fn expose_data(
         &self,
         data: TensorData,

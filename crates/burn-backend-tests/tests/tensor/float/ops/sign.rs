@@ -25,6 +25,21 @@ fn should_support_sign_ops_float() {
 }
 
 #[test]
+fn should_preserve_sign_of_f32_subnormals() {
+    let device = burn_tensor::Device::default();
+    let input = TestTensor::<1>::from_data(
+        [1.0e-38_f32, -1.0e-38, f32::from_bits(1), -f32::from_bits(1)],
+        (&device, burn_tensor::DType::F32),
+    );
+
+    // A following operation also exercises sign inside an elementwise fusion.
+    let output = input.sign().mul_scalar(2.0);
+    output
+        .into_data()
+        .assert_eq(&TensorData::from([2.0_f32, -2.0, 2.0, -2.0]), true);
+}
+
+#[test]
 fn should_support_sign_ops_float_negative_zero() {
     // Both signed zeros must map to zero. This guards against implementations
     // that use `copysign(1.0, x)` without handling zero, returning -1.0 for -0.0.

@@ -149,11 +149,11 @@ fn reflect_float_impl<F: Float>(coord: F, min_val: F, max_val: F) -> F {
     let is_valid = span > F::new(0.0);
     let safe_span = select(is_valid, span, F::new(1.0));
 
-    // Triangle wave formula: span - |((x mod 2*span) - span)| + min_val
     let period = safe_span * F::new(2.0);
     let x = (coord - min_val).abs();
     let x_mod = x - (x / period).floor() * period;
-    let reflected = safe_span - (x_mod - safe_span).abs() + min_val;
+    // Avoid rounding points just inside the border onto the first pixel center.
+    let reflected = select(x_mod > safe_span, period - x_mod, x_mod) + min_val;
 
     select(is_valid, reflected, min_val)
 }

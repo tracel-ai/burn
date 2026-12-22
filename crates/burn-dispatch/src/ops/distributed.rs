@@ -1,10 +1,14 @@
+#[cfg(any(cube_backend, feature = "remote"))]
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use burn_backend::{
-    distributed::{DistributedConfig, DistributedOps, DistributedParams, TensorRef},
+    distributed::{DistributedConfig, DistributedOps, DistributedParams, GradientCallback},
     tensor::FloatTensor,
 };
 
+#[cfg(any(cube_backend, feature = "remote"))]
+use crate::DispatchTensor;
 use crate::{Dispatch, DispatchDevice};
 
 macro_rules! dispatch_distributed_devices_arms {
@@ -97,6 +101,43 @@ macro_rules! dispatch_distributed_devices_arms {
     };
 }
 
+/// Submits a gradient for synchronization on the backend that owns it.
+macro_rules! submit_gradient_sync_arms {
+    ($tensor:expr, $params:expr, $complete:expr; $([$Backend:ident, $cfg:meta]),*) => {
+        match $tensor.kind {
+            #[cfg(feature = "autodiff")]
+            $crate::DispatchTensorKind::Autodiff(_) => panic!("Distributed backward does not support nested autodiff"),
+            $(
+                #[cfg($cfg)]
+                $crate::DispatchTensorKind::$Backend($crate::BackendTensor::Float(tensor)) => {
+                    $crate::backends::$Backend::submit_gradient_sync(tensor, $params, Box::new(move |reduced| {
+                        $complete(DispatchTensor {
+                            kind: $crate::DispatchTensorKind::$Backend($crate::BackendTensor::Float(reduced)), autodiff: $tensor.autodiff
+                        })
+                    }))
+                }
+            )*
+            #[allow(unreachable_patterns)]
+            other => panic!("Distributed gradient sync is not supported for tensor kind {other:?}"),
+        }
+    };
+}
+
+macro_rules! sync_backend_arms {
+    ($tensor:expr; $([$backend:ident, $cfg:meta]),*) => {
+        match &$tensor.kind {
+            #[cfg(feature = "autodiff")]
+            crate::DispatchTensorKind::Autodiff(_) => panic!("Distributed backward does not support nested autodiff"),
+            $(
+                #[cfg($cfg)]
+                crate::DispatchTensorKind::$backend(_) => core::any::TypeId::of::<crate::backends::$backend>(),
+            )*
+            #[allow(unreachable_patterns)]
+            other => panic!("Cannot identify gradient backend for {other:?}"),
+        }
+    };
+}
+
 /// Dispatches an operation body based on the provided devices.
 macro_rules! dispatch_distributed_devices {
     ($device:expr, $devices:expr, |$inner_devices:ident| $body:expr) => {
@@ -128,6 +169,16 @@ impl DistributedOps<Self> for Dispatch {
         })
     }
 
+    fn gradient_sync_devices(device: &DispatchDevice) -> Vec<burn_backend::DeviceId> {
+        dispatch_device!(@distributed device, |inner| {
+            let mut members = B::gradient_sync_devices(inner);
+            for member in &mut members {
+                member.type_id = device.encode_type_id(member.type_id);
+            }
+            members
+        })
+    }
+
     fn register_sync_parameters(
         device: &DispatchDevice,
         sharded_param_ids: Vec<DistributedParams>,
@@ -142,15 +193,15 @@ impl DistributedOps<Self> for Dispatch {
         dispatch_device!(@distributed device, |device| B::submit_sync_collective(device))
     }
 
-    fn submit_gradient_sync(_tensor: TensorRef<Self>, _distributed_params: DistributedParams) {
-        unimplemented!()
+    fn gradient_sync_backend(tensor: &FloatTensor<Self>) -> core::any::TypeId {
+        backend_list!(sync_backend_arms, tensor)
     }
 
-    unsafe fn comm_device(_tensor: &TensorRef<Self>) -> DispatchDevice {
-        unimplemented!()
-    }
-
-    unsafe fn float_from_ref(_tensor: &TensorRef<Self>) -> FloatTensor<Self> {
-        unimplemented!()
+    fn submit_gradient_sync(
+        tensor: FloatTensor<Self>,
+        params: DistributedParams,
+        complete: GradientCallback<Self>,
+    ) {
+        distributed_backend_list!(submit_gradient_sync_arms, tensor, params, complete)
     }
 }

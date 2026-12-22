@@ -73,17 +73,16 @@ fn test_gather_nd_grad() {
         &device,
     )
     .require_grad();
-    let indices = TestTensorInt::<2>::from_data(TensorData::from([[0], [2]]), &device);
+    let indices = TestTensorInt::<2>::from_data(TensorData::from([[0], [2], [0]]), &device);
 
-    // gather_nd: extract rows 0 and 2
+    // Row 0 contributes twice to the loss.
     let result: TestTensor<2> = data.clone().gather_nd(indices);
     let grads = result.sum().backward();
 
     let grad_data = data.grad(&grads).unwrap();
 
-    // grad_data: scatter_nd(zeros, indices, ones, Add) -> row 0 and 2 get 1s, row 1 stays 0
     grad_data.to_data().assert_eq(
-        &TensorData::from([[1.0, 1.0, 1.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]]),
+        &TensorData::from([[2.0, 2.0, 2.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]]),
         false,
     );
 }

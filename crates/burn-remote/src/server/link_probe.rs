@@ -2,7 +2,7 @@
 //! the target times its downloads of each.
 
 use burn_backend::{Peak, PeakError, TensorData};
-use burn_ir::BackendIr;
+use burn_ir::IrBackend;
 use burn_std::profile::Instant;
 
 use crate::server::transfer::TensorTransfer;
@@ -22,7 +22,7 @@ impl<'a, T> LinkPuller<'a, T> {
 
     /// Exposes a buffer of the pull's size for `target` to download as many times as the pull
     /// names, and whether it did: not for a pull outside the bounds a client sends.
-    pub(crate) async fn expose<B: BackendIr>(&self, target: PeerId, pull: &LinkPull) -> bool
+    pub(crate) async fn expose<B: IrBackend>(&self, target: PeerId, pull: &LinkPull) -> bool
     where
         T: TensorTransfer<B>,
     {
@@ -45,7 +45,7 @@ impl<'a, T> LinkPuller<'a, T> {
     ///
     /// [`Unsupported`](PeakError::Unsupported) for a pull outside the bounds a client sends, and
     /// [`Transfer`](PeakError::Transfer) when a download fails before one is timed.
-    pub(crate) async fn time<B: BackendIr>(
+    pub(crate) async fn time<B: IrBackend>(
         &self,
         source: &PeerAddr,
         pull: &LinkPull,

@@ -4,7 +4,7 @@ use std::{
 };
 
 use burn_backend::{DType, DeviceId, DeviceOps, DeviceSettings, RouterDeviceType};
-use burn_ir::{BackendIr, HandleKind};
+use burn_ir::{HandleKind, IrBackend};
 use burn_router::{RouterTensor, get_client, register_scoped_client};
 use burn_std::{QuantConfig, device::Device, distributed::ReshardingTally};
 
@@ -91,7 +91,7 @@ impl ShardedComputeDevice {
     /// # Panics
     ///
     /// As [`with_member_settings`](Self::with_member_settings).
-    pub fn new<B: BackendIr>(devices: &[B::Device]) -> Result<Self, ShardError> {
+    pub fn new<B: IrBackend>(devices: &[B::Device]) -> Result<Self, ShardError> {
         let members: Vec<MemberDevice<B::Device>> = devices
             .iter()
             .map(|device| MemberDevice {
@@ -118,7 +118,7 @@ impl ShardedComputeDevice {
     /// # Panics
     ///
     /// When the process already has 65,536 sharded compute devices.
-    pub fn with_member_settings<B: BackendIr>(
+    pub fn with_member_settings<B: IrBackend>(
         members: &[MemberDevice<B::Device>],
         custom_ops: ShardCustomOps,
         split_gathers: SplitGathers,
@@ -143,7 +143,7 @@ impl ShardedComputeDevice {
 
     /// The devices of its members, in member order, when they run `B`, or `None` when they run
     /// another backend.
-    pub fn members<B: BackendIr>(&self) -> Option<Vec<B::Device>> {
+    pub fn members<B: IrBackend>(&self) -> Option<Vec<B::Device>> {
         get_client::<ShardChannel>(self).members::<B::Device>()
     }
 
@@ -174,7 +174,7 @@ impl ShardedComputeDevice {
     /// floats or ints, or when a shard's shape is not its member's part: the whole value when
     /// replicated or a partial sum, and its balanced chunk of the split dim when split, a
     /// quantized chunk holding whole quantization blocks.
-    pub fn join_shards<B: BackendIr>(
+    pub fn join_shards<B: IrBackend>(
         &self,
         shards: Shards<HandleKind<B>>,
     ) -> Result<RouterTensor<ShardClient>, ShardsError> {

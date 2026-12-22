@@ -362,6 +362,14 @@ impl BridgeTensor {
         tensors.into_iter().map(Into::into).collect()
     }
 
+    /// Dequantizes packed or native quantized floats and leaves all other tensors unchanged.
+    pub(crate) fn dequantize(self) -> Self {
+        if self.is_qfloat() {
+            return Self::float(self.into_float());
+        }
+        self
+    }
+
     pub(crate) fn into_float(self) -> DispatchTensor {
         match self.into_variant() {
             BridgeTensorVariant::Float(tensor) => tensor,

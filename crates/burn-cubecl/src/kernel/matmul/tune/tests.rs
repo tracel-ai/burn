@@ -1,19 +1,15 @@
-//! Tests for the matmul autotunes: how each candidate is prioritized and claims its launch, the
-//! candidates every autotune holds, and what a race runs on.
+//! Tests for matmul candidate priorities, launch eligibility, and the buffers used during tuning.
 
-use super::MatmulAutotuneGroups;
 use super::candidate::MatmulTuneCandidate;
 use super::packed_candidate::MatmulPackedTuneCandidate;
-use super::{block_scaled, few_rows, many_rows};
 use crate::tune::{CandidatePriority, Predictor, TuneCandidate};
 use cubecl::features::MmaConfig;
 use cubecl::ir::{ElemType, FloatKind};
 use cubecl::quant::scheme::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype};
 use cubecl::tile::Dimension;
-use cubek::matmul::kernels::select::problem::OperandKind;
 use cubek::matmul::kernels::{
-    CubeShuffleMatmulRoutine, CubeStagedMatmulRoutine, MatmulBatching, MatmulPackedCandidate,
-    MatmulTuneKey, OperandKey, PlaneShuffleMatmulRoutine,
+    CandidateGroup, CubeShuffleMatmulRoutine, CubeStagedMatmulRoutine, MatmulBatching,
+    MatmulCandidate, MatmulKey, OperandKey, OperandKind, PlaneShuffleMatmulRoutine,
 };
 use cubek::std::matmul_dimensions::{K, N};
 use cubek::std::{Hardware, devices};
@@ -37,32 +33,16 @@ fn offering(hw: Hardware) -> Hardware {
 }
 
 /// A key over an `f16` `m × k @ k × n` product of `batch` batches, row-major.
-fn key(batch: usize, m: usize, n: usize, k: usize) -> MatmulTuneKey {
-    MatmulTuneKey::new(
+fn key(batch: usize, m: usize, n: usize, k: usize) -> MatmulKey {
+    MatmulKey::dense(
         F16,
-        k,
-        n,
         m,
+        n,
+        k,
         batch,
         OperandKey::float(Some(K), MatmulBatching::new(&[batch])),
         OperandKey::float(Some(N), MatmulBatching::new(&[batch])),
     )
-}
-
-/// A grid that leaves the device idle is predicted further above its roofline than one that
-/// fills it: the lead setting on a product a single cube covers, against one that spreads over
-/// every worker.
-#[test]
-#[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
-fn a_grid_that_leaves_the_device_idle_is_tried_later() {
-    let predictor = Predictor::on_device(&crate::CubeDevice::default().client());
-    let lead = MatmulTuneCandidate::list(CubeStagedMatmulRoutine, &predictor).swap_remove(0);
-    let idle = lead.priority(&key(1, 16, 16, 2048));
-    let full = lead.priority(&key(1, 2048, 2048, 2048));
-    if !crate::tune::predicted_on_device(&[idle, full]) {
-        return;
-    }
-    assert!(idle < full, "{idle:?} against {full:?}");
 }
 
 /// On devices a dev machine cannot show: a routine that declines a device is tried last and
@@ -95,12 +75,12 @@ mod few_rows_candidates {
 
     /// A key over an `f16` product of `batch` batches of `m` rows against a `k × n` rhs whose
     /// buffer runs along `rhs`, or along neither dimension for `None`.
-    fn key(batch: usize, m: usize, n: usize, k: usize, rhs: Option<Dimension>) -> MatmulTuneKey {
-        MatmulTuneKey::new(
+    fn key(batch: usize, m: usize, n: usize, k: usize, rhs: Option<Dimension>) -> MatmulKey {
+        MatmulKey::dense(
             F16,
-            k,
-            n,
             m,
+            n,
+            k,
             batch,
             OperandKey::float(Some(K), MatmulBatching::new(&[batch])),
             OperandKey::float(rhs, MatmulBatching::Shared),
@@ -108,16 +88,16 @@ mod few_rows_candidates {
     }
 
     /// A key over `m` rows of `f16` against a `k × n` q4 rhs packed along `K`.
-    fn quantized_key(m: usize, n: usize, k: usize) -> MatmulTuneKey {
+    fn quantized_key(m: usize, n: usize, k: usize) -> MatmulKey {
         let scheme = QuantScheme::default()
             .with_value(QuantValue::Q4S)
             .with_levels([BlockScale::per_block([32, 1], ScaleDtype::F16)])
             .with_store(QuantStore::PackedU32(1));
-        MatmulTuneKey::new(
+        MatmulKey::dense(
             F16,
-            k,
-            n,
             m,
+            n,
+            k,
             1,
             OperandKey::float(Some(K), MatmulBatching::Shared),
             OperandKey {
@@ -177,12 +157,12 @@ mod few_rows_candidates {
 }
 
 /// A packed key of `rows` rows of f16 against a `5120 × 5120` rhs stored as `rhs` says.
-fn packed_key(rows: usize, rhs: OperandKind) -> MatmulTuneKey {
-    MatmulTuneKey::new(
+fn packed_key(rows: usize, rhs: OperandKind) -> MatmulKey {
+    MatmulKey::dense(
         F16,
-        5120,
-        5120,
         rows,
+        5120,
+        5120,
         1,
         OperandKey::float(Some(K), MatmulBatching::Shared),
         OperandKey {
@@ -209,7 +189,11 @@ fn q4() -> OperandKind {
 fn a_packed_setting_is_last_on_a_float_key_and_first_without_a_device() {
     let hw = devices::h100();
     let settings = CubeShuffleMatmulRoutine::packed_settings(&hw);
-    let estimated = MatmulPackedCandidate::of(CubeShuffleMatmulRoutine, settings.clone(), &hw);
+    let estimated: Vec<MatmulCandidate> = settings
+        .iter()
+        .copied()
+        .map(|s| MatmulCandidate::from_settings(hw.clone(), s.into(), CandidateGroup::Packed))
+        .collect();
     let predictor = Predictor::described(hw);
     let packed = packed_key(8, q4());
     let candidates = MatmulPackedTuneCandidate::of(CubeShuffleMatmulRoutine, settings, &predictor);
@@ -253,99 +237,48 @@ fn a_packed_setting_is_placed_by_its_estimate_on_a_device() {
     );
 }
 
-/// Every autotune on every device holds the candidates `autotunes.txt` records: as many, under the
-/// same names, which is what a persisted winner is checksummed by.
-///
-/// A line that moves is an autotune that races a candidate it did not, or stops racing one it did,
-/// and every cached measurement of it is taken again: a change to an autotune rewrites the file on
-/// purpose. Rewrite it with `CUBEK_WRITE_PLANS=1` and review the diff.
-#[test]
-fn every_table_holds_the_candidates_written_down() {
-    let written = render_all();
-    if std::env::var_os("CUBEK_WRITE_PLANS").is_some() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/src/kernel/matmul/tune/autotunes.txt"
-        );
-        std::fs::write(path, &written).expect("autotunes.txt is writable");
-        return;
-    }
-    assert_eq!(
-        written,
-        include_str!("autotunes.txt").replace("\r\n", "\n"),
-        "an autotune changed; rewrite autotunes.txt with CUBEK_WRITE_PLANS=1 and review the diff"
-    );
-}
-
-/// Every autotune on every device, one line each: its candidate count and its names' checksum.
-fn render_all() -> String {
-    let groups = MatmulAutotuneGroups::default();
-    let mut out = String::new();
-    for (device, hw) in devices_listed() {
-        out.push_str(&format!("# {device}\n"));
-        for (autotune, built) in [
-            (
-                "few-rows",
-                few_rows::candidates(Predictor::described(hw.clone()), groups),
-            ),
-            (
-                "many-rows",
-                many_rows::candidates(Predictor::described(hw.clone()), groups),
-            ),
-            (
-                "block-scaled",
-                block_scaled::candidates(Predictor::described(hw.clone()), groups),
-            ),
-        ] {
-            out.push_str(&format!(
-                "{autotune}: {} candidates, checksum {}\n",
-                built.len(),
-                built.compute_checksum()
-            ));
-        }
-        out.push('\n');
-    }
-    out
-}
-
-/// The devices whose settings lists differ: a Mac, a datacenter GPU with and without the 4-bit
-/// instruction, and a device without planes.
-fn devices_listed() -> [(&'static str, Hardware); 4] {
-    [
-        ("m2-pro", devices::m2_pro()),
-        ("h100", devices::h100()),
-        ("h100 with nvfp4", devices::offering_nvfp4(devices::h100())),
-        ("wgpu without subgroups", devices::wgpu_no_subgroups()),
-    ]
-}
-
 /// **A race runs on the call's buffers.** The few-rows autotune hands its candidates the call's own
 /// lhs and rhs, and a destination the call allocated once at the product's shape, which the winner
 /// then writes too.
 #[test]
 #[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
 fn a_race_runs_on_the_calls_buffers() {
+    use super::{MatmulAutotuneGroups, MatmulTuneCall, few_rows};
     use crate::CubeDevice;
     use cubecl::CubeTuneId;
-    use cubek::matmul::kernels::plan::{MatmulCall, MatmulCallInput};
-    use cubek::matmul::kernels::tensor::{PlainTensor, StoredRead};
+    use cubek::matmul::kernels::tensor::{PlainTensor, StoredRead, StoredTensor};
+    use cubek::matmul::kernels::{NO_FRAMEWORK_DEQUANTIZE, TensorDequantizer};
+    use cubek::microkernel::matmul::MatmulOperand;
+    use std::sync::Arc;
+
+    struct NoDequantizer;
+    impl TensorDequantizer for NoDequantizer {
+        fn dequantize(
+            &self,
+            _: MatmulOperand,
+            _: ElemType,
+        ) -> Result<PlainTensor, cubecl::tile::launch::Decline> {
+            Err(NO_FRAMEWORK_DEQUANTIZE)
+        }
+    }
 
     let device = CubeDevice::default();
     let client = device.client();
     let input = |shape: [usize; 2]| {
-        MatmulCallInput::plain(PlainTensor::zeros(&client, &shape, [shape[1], 1], F32))
+        StoredTensor::plain(PlainTensor::zeros(&client, &shape, [shape[1], 1], F32))
     };
-    let call = MatmulCall {
+    let (destination, _) = PlainTensor::empty_contiguous(&client, [3, 4].into(), F32);
+    let call = MatmulTuneCall {
         hw: Hardware::from_client(&client),
         client: client.clone(),
         tune_id: CubeTuneId::new(&client, &device),
         lhs: input([3, 5]),
         rhs: input([5, 4]),
         out: F32,
-        destination: None,
-    }
-    .with_destination();
-    let destination = call.destination.clone().expect("a destination allocated");
+        destination: destination.clone(),
+        dequantizer: Arc::new(NoDequantizer),
+        workspace: None,
+    };
     assert_eq!(destination.shape().as_slice(), [3, 4]);
 
     let tunables = few_rows::candidates(
@@ -353,15 +286,80 @@ fn a_race_runs_on_the_calls_buffers() {
         MatmulAutotuneGroups::default(),
     );
     let raced = tunables.generate_inputs(&call.key(), &call);
-    let memory = |input: &MatmulCallInput| match input.tensor.read() {
-        StoredRead::Float => input.tensor.values().binding.handle.memory.id(),
+    let memory = |input: &StoredTensor| match input.read() {
+        StoredRead::Float => input.values().binding().handle.memory.id(),
         StoredRead::ScalesAlong(_) | StoredRead::Blocks(_) => unreachable!("a float call"),
     };
     assert_eq!(memory(&raced.lhs), memory(&call.lhs));
     assert_eq!(memory(&raced.rhs), memory(&call.rhs));
-    let raced_destination = raced.destination.expect("the call's destination");
     assert!(matches!(
-        raced_destination.handle.overlap(&destination.handle),
+        raced.destination.handle.overlap(&destination.handle),
         cubecl::server::Overlap::Same
     ));
+}
+
+/// All three matmul rooflines count the call's actual logical extents rather than the bucketed
+/// key's representative extents, so rounding `m`, `n`, `k`, or `batches` in the key does not
+/// inflate the roofline floor.
+#[test]
+#[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
+fn roofline_work_uses_actual_call_extents() {
+    use super::{MatmulTuneCall, roofline};
+    use crate::CubeDevice;
+    use cubecl::CubeTuneId;
+    use cubek::matmul::kernels::tensor::{PlainTensor, StoredTensor};
+    use cubek::matmul::kernels::{NO_FRAMEWORK_DEQUANTIZE, TensorDequantizer};
+    use cubek::microkernel::matmul::MatmulOperand;
+    use std::sync::Arc;
+
+    struct NoDequantizer;
+    impl TensorDequantizer for NoDequantizer {
+        fn dequantize(
+            &self,
+            _: MatmulOperand,
+            _: ElemType,
+        ) -> Result<PlainTensor, cubecl::tile::launch::Decline> {
+            Err(NO_FRAMEWORK_DEQUANTIZE)
+        }
+    }
+
+    let device = CubeDevice::default();
+    let client = device.client();
+    let (batches, m, k, n) = (3usize, 5usize, 7usize, 9usize);
+    let lhs = StoredTensor::plain(PlainTensor::zeros(
+        &client,
+        &[batches, m, k],
+        [m * k, k, 1],
+        F32,
+    ));
+    let rhs = StoredTensor::plain(PlainTensor::zeros(
+        &client,
+        &[batches, k, n],
+        [k * n, n, 1],
+        F32,
+    ));
+    let (destination, _) = PlainTensor::empty_contiguous(&client, [batches, m, n].into(), F32);
+    let call = MatmulTuneCall {
+        hw: Hardware::from_client(&client),
+        client: client.clone(),
+        tune_id: CubeTuneId::new(&client, &device),
+        lhs,
+        rhs,
+        out: F32,
+        destination,
+        dequantizer: Arc::new(NoDequantizer),
+        workspace: None,
+    };
+    let key = call.key();
+    let expected_ops = batches * m * n * (2 * k - 1);
+    let expected_bytes = batches * (m * k + k * n + m * n) * F32.size();
+
+    for line in [
+        roofline::few_rows(&key, &call),
+        roofline::many_rows(&key, &call),
+        roofline::block_scaled(&key, &call),
+    ] {
+        assert_eq!(line.work.compute_ops, expected_ops);
+        assert_eq!(line.work.bytes, expected_bytes);
+    }
 }

@@ -17,17 +17,20 @@ use crate::{
     },
     optim::{FusedOperation, elemwise::ElemwiseRunner},
 };
-use burn_backend::cubecl::dtype_to_storage_type;
+use burn_backend::DType;
+use burn_backend::cubecl::{dtype_to_elem_type, dtype_to_storage_type};
 use burn_fusion::stream::Context;
 use burn_ir::ReduceDimOpIr;
 use cubecl::{
-    bytes::Bytes,
     client::Client,
     prelude::TensorBinding,
+    std::tensor::TensorHandle,
     tile::{Geometry, launch::Decline},
 };
 use cubek::microkernel::reduce::ReduceOperation;
-use cubek::reduce::kernels::{ReduceElements, ReduceKey, ReduceTensors, ReduceWorkspace};
+use cubek::reduce::{
+    ReduceElements, ReduceError, ReduceKey, ReduceOutputMode, ReduceTensors, ReduceWorkspace,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -179,6 +182,8 @@ pub enum FusedReduceError {
     NoRoutineElected,
     /// The elected routine declined the reduce, as its read block states it.
     Routine(Decline),
+    /// cubek refused the reduce's operands as its read block states them.
+    Operands(ReduceError),
 }
 
 impl ReduceOptimizationTuneArg {
@@ -396,13 +401,7 @@ impl TraceRunner for FusedReduceLaunch<'_> {
             accumulator: self.reduce.acc.into_elem(),
             out: dtype_to_storage_type(self.reduce.op.out.dtype),
         };
-        let workspace = reduce_workspace(
-            client,
-            geometry.shape(),
-            self.reduce.axis,
-            operation,
-            elements,
-        );
+        let shape = geometry.shape().to_vec();
         let tensors = ReduceTensors::unbound(
             client,
             geometry,
@@ -412,9 +411,23 @@ impl TraceRunner for FusedReduceLaunch<'_> {
             operation,
             elements,
         )
-        .with_workspace(workspace);
-        let candidate = elected_reduce(client, self.device, &ReduceKey::from(&tensors))
-            .ok_or(FusedReduceError::NoRoutineElected)?;
+        .map_err(FusedReduceError::Operands)?;
+        let key = ReduceKey {
+            has_workspace: true,
+            ..ReduceKey::from(&tensors)
+        };
+        let candidate =
+            elected_reduce(client, self.device, &key).ok_or(FusedReduceError::NoRoutineElected)?;
+        let tensors = match candidate.takes_workspace() {
+            true => tensors.with_workspace(reduce_workspace(
+                client,
+                &shape,
+                self.reduce.axis,
+                operation,
+                elements,
+            )),
+            false => tensors,
+        };
         candidate
             .launch_unbound::<TraceReadTileOperand>(&tensors, |source| {
                 TraceReadArgLaunch::of(
@@ -439,14 +452,21 @@ fn reduce_workspace(
     operation: ReduceOperation,
     elements: ReduceElements,
 ) -> ReduceWorkspace {
-    let bytes = ReduceWorkspace::bytes_for(client, shape, axis, operation, elements, false);
+    let bytes = ReduceWorkspace::bytes_for(
+        client,
+        shape,
+        axis,
+        operation,
+        elements,
+        ReduceOutputMode::Single,
+    );
     // A runtime may refuse an empty allocation: every buffer holds at least one counter.
     let at_least_one = |bytes: u64| (bytes as usize).max(size_of::<u32>());
     let counters = at_least_one(bytes.arrivals_bytes) / size_of::<u32>();
     ReduceWorkspace {
         partials: client.empty(at_least_one(bytes.partials_bytes)),
         partial_indices: client.empty(at_least_one(bytes.partial_indices_bytes)),
-        arrivals: client.create(Bytes::from_elems(vec![0u32; counters])),
+        arrivals: TensorHandle::zeros(client, [counters], dtype_to_elem_type(DType::U32)).handle,
     }
 }
 

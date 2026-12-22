@@ -806,6 +806,10 @@ impl RelativeOps for FloatOperationIr {
                 input: desc.input.to_relative(converter),
                 out: desc.out.to_relative(converter),
             }),
+            FloatOperationIr::Expm1(desc) => FloatOperationIr::Expm1(UnaryOpIr {
+                input: desc.input.to_relative(converter),
+                out: desc.out.to_relative(converter),
+            }),
             FloatOperationIr::Erf(desc) => FloatOperationIr::Erf(UnaryOpIr {
                 input: desc.input.to_relative(converter),
                 out: desc.out.to_relative(converter),
@@ -1094,6 +1098,11 @@ impl RelativeOps for BoolOperationIr {
 impl RelativeOps for IntOperationIr {
     fn to_relative(&self, converter: &mut OperationConverter) -> Self {
         match self {
+            IntOperationIr::Arange(desc) => IntOperationIr::Arange(ArangeOpIr {
+                start: desc.start.to_relative(converter),
+                step: desc.step.to_relative(converter),
+                out: desc.out.to_relative(converter),
+            }),
             IntOperationIr::IntoFloat(desc) => IntOperationIr::IntoFloat(CastOpIr {
                 input: desc.input.to_relative(converter),
                 out: desc.out.to_relative(converter),
@@ -1963,6 +1972,34 @@ mod tests_ir {
             converter.scalars.get(&ScalarId { value: 0 }),
             Some(&ScalarIr::Bool(true))
         );
+    }
+
+    #[test]
+    fn arange_reuses_the_relative_graph_with_new_scalar_bindings() {
+        let relative = |range: core::ops::Range<i64>, step: usize| {
+            let start = range.start;
+            let desc = ArangeOpIr::create(
+                burn_std::IntRange::new(range, step),
+                burn_backend::IntDType::I32,
+                || TensorId::new(10),
+            );
+            let mut converter = OperationConverter::default();
+            let relative = IntOperationIr::Arange(desc).to_relative(&mut converter);
+            let IntOperationIr::Arange(desc) = &relative else {
+                unreachable!()
+            };
+            for (placeholder, value) in [
+                (desc.start, ScalarIr::Int(start)),
+                (desc.step, ScalarIr::UInt(step as u64)),
+            ] {
+                let ScalarIr::UInt(id) = placeholder else {
+                    panic!("expected a scalar binding")
+                };
+                assert_eq!(converter.scalars[&ScalarId { value: id }], value);
+            }
+            relative
+        };
+        assert_eq!(relative(1..8, 3), relative(2..11, 4));
     }
 
     #[test]

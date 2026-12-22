@@ -1,6 +1,6 @@
 use super::*;
 use burn_tensor::{
-    TensorData, Tolerance,
+    DType, Element, FloatDType, TensorData, Tolerance,
     ops::{GridSampleMode, GridSampleOptions, GridSamplePaddingMode},
 };
 
@@ -147,6 +147,28 @@ fn should_pad_reflection_grid_sample_2d() {
     output
         .to_data()
         .assert_approx_eq::<FloatElem>(&expected, Tolerance::default());
+}
+
+#[test]
+fn should_preserve_grid_sample_2d_position_just_inside_reflection_border() {
+    let device = burn_tensor::Device::default();
+    // Flex computes coordinates in f64 even for lower precision inputs.
+    for dtype in [FloatElem::dtype(), DType::F64] {
+        if !device.supports_dtype(dtype) {
+            continue;
+        }
+        let input = TestTensor::<4>::from_data([[[[0.0, 1.0, 3.0, 2.0]]]], (&device, dtype));
+        let eps = FloatDType::from(dtype).finfo().epsilon;
+        // With width 4, one step inside the first pixel center maps to x = eps.
+        let grid = TestTensor::<4>::from_data([[[[-0.75 + eps / 2.0, 0.0]]]], (&device, dtype));
+        let options = GridSampleOptions::new(GridSampleMode::Bilinear)
+            .with_padding_mode(GridSamplePaddingMode::Reflection);
+        let output = input.grid_sample_2d(grid, options);
+
+        output
+            .into_data()
+            .assert_eq(&TensorData::from([[[[eps]]]]), false);
+    }
 }
 
 /// Tests nearest grid_sample_2d on coordinates that fall exactly halfway between two pixels.

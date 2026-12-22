@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use burn_backend::{BackendGraph, ExecutionError};
-use burn_ir::{BackendIr, CapturedGraphId};
+use burn_ir::{CapturedGraphId, IrBackend};
 use burn_router::TensorInterpreter;
 use burn_std::id::StreamId;
 
@@ -61,7 +61,7 @@ impl DeviceCaptureLock {
 /// [Closing](Self::close) ends the open capture and releases the lock; dropping releases it
 /// too, so a teardown that panics before or inside the close still hands the device on, though
 /// its backend stream may be left recording and the next capture on it fail.
-pub struct SessionCaptures<B: BackendIr> {
+pub struct SessionCaptures<B: IrBackend> {
     session: SessionId,
     capture_lock: DeviceCaptureLock,
     open: Option<OpenCapture>,
@@ -72,7 +72,7 @@ pub struct SessionCaptures<B: BackendIr> {
     replay_failures: HashMap<StreamId, ExecutionError>,
 }
 
-impl<B: BackendIr> SessionCaptures<B> {
+impl<B: IrBackend> SessionCaptures<B> {
     /// The captures of `session`, which runs on the device `capture_lock` guards.
     pub fn new(session: SessionId, capture_lock: DeviceCaptureLock) -> Self {
         Self {
@@ -271,7 +271,7 @@ impl<B: BackendIr> SessionCaptures<B> {
     }
 }
 
-impl<B: BackendIr> Drop for SessionCaptures<B> {
+impl<B: IrBackend> Drop for SessionCaptures<B> {
     fn drop(&mut self) {
         self.capture_lock.release(self.session);
     }

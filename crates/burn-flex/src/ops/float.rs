@@ -1038,6 +1038,10 @@ impl FloatTensorOps<Flex> for Flex {
         unary::log1p(tensor)
     }
 
+    fn float_expm1(tensor: FloatTensor<Flex>) -> FloatTensor<Flex> {
+        unary::expm1(tensor)
+    }
+
     fn float_powf(lhs: FloatTensor<Flex>, rhs: FloatTensor<Flex>) -> FloatTensor<Flex> {
         binary_op(lhs, rhs, |a: f32, b| a.powf(b), |a: f64, b| a.powf(b), None)
     }

@@ -1,11 +1,8 @@
 use burn_backend::cubecl::autotune::{RACED_PRIORITY, raced_group};
-use burn_backend::cubecl::dtype_to_storage_type;
 use burn_backend::ops::ConvOptions;
 use burn_std::Shape;
-use cubecl::{
-    ir::ElemType,
-    tune::{Anchor, LocalTuner, Tunable, TunableSet, local_tuner},
-};
+use cubecl::tune::{Anchor, LocalTuner, Tunable, TunableSet, local_tuner};
+use cubek::convolution::components::ConvSetupError;
 use cubek::convolution::{
     AcceleratedTileKind, UnitStrategy, UnitTiling, backward_weight::split::PartialColumnOrder,
 };
@@ -19,8 +16,10 @@ use crate::{
             depthwise::wgrad_depthwise, fallback::conv_weight_backward_fallback, implicit_gemm::*,
             split_implicit::wgrad_split_implicit,
         },
-        im2col::{wgrad_im2col, wgrad_im2col_1x1, wgrad_im2col_1x1_split},
+        channel_alignment,
+        im2col::{check_pointwise, wgrad_im2col, wgrad_im2col_1x1, wgrad_im2col_1x1_split},
         unit::wgrad_unit,
+        wgrad_tile,
     },
     tensor::CubeTensor,
 };
@@ -85,6 +84,16 @@ pub fn wgrad_autotune<const N: usize>(
                         )
                     },
                 )
+                .group(&raced, |_| RACED_PRIORITY),
+            )
+            // A pointwise convolution skips the tile path's first try to race it here against
+            // the two matmuls below, and this candidate declines every other shape. The tile
+            // path's own tuner can decline an input of a key this candidate won, so it falls
+            // back to the matmul rather than fail as the winner.
+            .with(
+                Tunable::new("wgrad_tile", |(input, grad, shape, options)| {
+                    wgrad_tile_pointwise::<N>(input, grad, shape, options)
+                })
                 .group(&raced, |_| RACED_PRIORITY),
             )
             // The same matmul with its contraction cut into pieces, which is
@@ -216,6 +225,18 @@ pub fn wgrad_autotune<const N: usize>(
     )
 }
 
+/// A pointwise weight gradient on the tile path, or as a matmul where the tile path declines it.
+fn wgrad_tile_pointwise<const N: usize>(
+    input: CubeTensor,
+    out_grad: CubeTensor,
+    weight_shape: Shape,
+    options: ConvOptions<N>,
+) -> Result<CubeTensor, ConvSetupError> {
+    check_pointwise(&weight_shape[1..N + 1], &options)?;
+    wgrad_tile::<N>(&input, &out_grad, &weight_shape, &options)
+        .or_else(|_| wgrad_im2col_1x1_split::<N>(input, out_grad, weight_shape, options))
+}
+
 pub fn create_wgrad_input<const N: usize>(
     _key: &CubeAutotuneKey,
     (input, out_grad, weight_shape, options): &(CubeTensor, CubeTensor, Shape, ConvOptions<N>),
@@ -252,21 +273,8 @@ fn create_key<const N: usize>(
         groups,
     } = options.clone();
 
-    let lhs_stride_align = if out_grad.meta.strides()[dim_c] == 1 {
-        stride_align(
-            out_grad.meta.strides(),
-            dtype_to_storage_type(out_grad.dtype),
-        )
-    } else {
-        0
-    };
-    let lhs_shape_align = pow2_factor(out_channels).min(lhs_stride_align);
-    let rhs_stride_align = if input.meta.strides()[dim_c] == 1 {
-        stride_align(input.meta.strides(), dtype_to_storage_type(input.dtype))
-    } else {
-        0
-    };
-    let rhs_shape_align = pow2_factor(in_channels).min(rhs_stride_align);
+    let (lhs_shape_align, lhs_stride_align) = channel_alignment(out_grad, out_channels);
+    let (rhs_shape_align, rhs_stride_align) = channel_alignment(input, in_channels);
 
     let mut key = ConvAutotuneKey::new(
         kernel_size,
@@ -291,28 +299,6 @@ fn create_key<const N: usize>(
     // group. A cached depthwise selection must not serve that problem.
     key.in_channels = in_channels;
     CubeAutotuneKey::Conv(key)
-}
-
-/// Maximum factor relevant for strides. Currently set to 2^10 because that's 128-byte swizzle's
-/// repeat number, so it's the largest align that can have performance impacts.
-const MAX_STRIDE_FACTOR: u32 = 10;
-
-/// Defines the non-contiguous stride alignment in terms of powers of two
-fn stride_align(strides: &[usize], elem: ElemType) -> u8 {
-    let max = MAX_STRIDE_FACTOR;
-    let dim_c = strides.len() - 1;
-    let factor = strides[..dim_c]
-        .iter()
-        .map(|it| (*it * elem.size_bits()) / 8)
-        .map(|it| it.trailing_zeros())
-        .min()
-        .unwrap_or(max);
-    factor.min(max) as u8
-}
-
-/// Defines the potential vectorization.
-fn pow2_factor(axis: usize) -> u8 {
-    axis.trailing_zeros().min(4) as u8
 }
 
 #[cfg(all(test, any(feature = "cuda", feature = "vulkan", feature = "metal")))]

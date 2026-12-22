@@ -25,6 +25,11 @@ pub trait DeviceOps: Clone + Default + PartialEq + Send + Sync + core::fmt::Debu
         self.to_id()
     }
 
+    /// Identity used to share configured settings between views of the same device.
+    fn settings_key(&self) -> (DeviceId, TypeId) {
+        (self.to_id(), TypeId::of::<Self>())
+    }
+
     /// Returns the default [settings](DeviceSettings) for this device.
     fn defaults(&self) -> DeviceSettings;
 }
@@ -46,7 +51,7 @@ impl DeviceSettingsRegistry {
     fn get<D: DeviceOps>(device: &D) -> Option<DeviceSettings> {
         REGISTRY
             .read()
-            .get(&Self::key(device))
+            .get(&device.settings_key())
             .and_then(|settings| settings.get().copied())
     }
 
@@ -55,7 +60,7 @@ impl DeviceSettingsRegistry {
         device: &D,
         default_fn: impl FnOnce() -> DeviceSettings,
     ) -> DeviceSettings {
-        let key = Self::key(device);
+        let key = device.settings_key();
         #[cfg(feature = "std")]
         {
             let cached = LOCAL_CACHE.with(|cache| cache.borrow().get(&key).copied());
@@ -101,7 +106,7 @@ impl DeviceSettingsRegistry {
     ///
     /// Returns `Err` with the existing settings if already initialized.
     fn init<D: DeviceOps>(device: &D, settings: DeviceSettings) -> Result<(), DeviceError> {
-        let key = Self::key(device);
+        let key = device.settings_key();
         let mut map = REGISTRY.write();
         let cell = map.entry(key).or_insert_with(|| Arc::new(OnceLock::new()));
 
@@ -117,11 +122,6 @@ impl DeviceSettingsRegistry {
             cell.call_once(|| settings);
             Ok(())
         }
-    }
-
-    /// Returns the device registry key.
-    fn key<D: Device>(device: &D) -> RegistryKey {
-        (device.to_id(), TypeId::of::<D>())
     }
 }
 
