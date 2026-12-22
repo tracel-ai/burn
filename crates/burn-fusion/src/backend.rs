@@ -45,6 +45,11 @@ impl<B: FusionBackend> Fusion<B> {
     /// - No clone of `tensor` outlives the call: fusion may consume the storage of a tensor it
     ///   holds alone, and a backend whose handles are ids, such as a router, shares that id.
     ///
+    /// # Guarantees
+    ///
+    /// - When `tensor.can_mut()` is `false`, the returned tensor is registered read-only
+    ///   (`can_mut() == false`) so fused operations never mutate its storage in place.
+    ///
     /// # Panics
     ///
     /// When `tensor` holds no floats, before anything is registered.
@@ -63,6 +68,10 @@ impl<B: FusionBackend> Fusion<B> {
     ///
     /// - `tensor` holds integers.
     /// - Those of [`float_from_backend`](Self::float_from_backend) on its clones.
+    ///
+    /// # Guarantees
+    ///
+    /// - Those of [`float_from_backend`](Self::float_from_backend).
     ///
     /// # Panics
     ///
@@ -83,6 +92,10 @@ impl<B: FusionBackend> Fusion<B> {
     /// - `tensor` holds booleans.
     /// - Those of [`float_from_backend`](Self::float_from_backend) on its clones.
     ///
+    /// # Guarantees
+    ///
+    /// - Those of [`float_from_backend`](Self::float_from_backend).
+    ///
     /// # Panics
     ///
     /// When `tensor` holds no booleans, before anything is registered.
@@ -101,6 +114,10 @@ impl<B: FusionBackend> Fusion<B> {
     ///
     /// - `tensor` holds quantized floats (`DType::QFloat`).
     /// - Those of [`float_from_backend`](Self::float_from_backend) on its clones.
+    ///
+    /// # Guarantees
+    ///
+    /// - Those of [`float_from_backend`](Self::float_from_backend).
     ///
     /// # Panics
     ///
