@@ -87,6 +87,7 @@ pub fn conv_forward_nhwc<const N: usize>(
 ) -> Result<CubeTensor, ConvSetupError> {
     let in_channels = input.meta.shape()[N + 1];
     let (input, weight) = (channels_contiguous(input), channels_contiguous(weight));
+    let bias = bias.map(channels_contiguous);
     let weight = depthwise_channels_innermost::<N>(weight, options.groups, in_channels);
     let mut shape = calculate_conv_output_sizes(
         &weight.meta.shape()[1..N + 1],
