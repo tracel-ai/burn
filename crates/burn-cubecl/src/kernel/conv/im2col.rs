@@ -22,7 +22,7 @@ use crate::{
         utils::{address_type, decompose_linear, shape_divmod, split_dim},
     },
     ops::{
-        numeric::{empty_device_contiguous_dtype, fill_device_dtype},
+        numeric::{empty_device_contiguous_dtype, empty_device_dtype, fill_device_dtype},
         reshape, swap_dims,
     },
     tensor::CubeTensor,
@@ -384,7 +384,14 @@ pub fn dgrad_im2col<const N: usize>(
     let out_grad = reshape_input(out_grad);
     let weight = reshape(weight, Shape::new([out_channels, cols]));
     matmul_accepts_rhs(&weight)?;
-    let columns = forward_columns(&out_grad, rows, cols);
+    // Padded rows, unlike the other workspaces: the matmul writes these columns, and a dense row of
+    // an odd width leaves it one element a write.
+    let columns = empty_device_dtype(
+        out_grad.client.clone(),
+        out_grad.device.clone(),
+        Shape::new([rows, cols]),
+        dtype,
+    );
     matmul_into(
         out_grad,
         weight,
@@ -820,10 +827,6 @@ fn im2col<const N: usize>(
 /// Scatter-add [`im2col`]'s adjoint in one kernel into `grad_in`, a dense channels-last tensor.
 /// One thread owns one input element and sums every tap that read it, so overlapping taps do not
 /// race, and every element of `grad_in` is written.
-///
-/// # Assumptions
-///
-/// `columns` is dense.
 fn col2im<const N: usize>(
     columns: CubeTensor,
     out_shape: &[usize],
@@ -1002,7 +1005,7 @@ mod tests {
     use super::*;
     use crate::{
         kernel::into_contiguous,
-        ops::{expand, from_data, into_data_sync, numeric::empty_device_dtype},
+        ops::{expand, from_data, into_data_sync},
     };
     use burn_backend::TensorData;
 
