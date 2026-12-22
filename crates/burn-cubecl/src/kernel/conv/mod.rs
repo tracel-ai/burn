@@ -33,8 +33,8 @@ pub(crate) use race::cause;
 pub(crate) use race::dense_key;
 #[cfg(feature = "autotune")]
 pub(crate) use race::{
-    ConvCandidates, ConvIdentity, ConvKernel, ConvRaceKey, ConvTunables, GemmKind,
-    KernelCandidate, conv_key, race, register, tile_refusal,
+    ConvCandidates, ConvIdentity, ConvKernel, ConvRaceKey, ConvTunables, GemmKind, KernelCandidate,
+    conv_key, race, register, tile_refusal,
 };
 #[cfg(feature = "autotune")]
 pub(crate) use tile::{TileCandidate, conv_tile, elems, features_support_elements, wgrad_tile};

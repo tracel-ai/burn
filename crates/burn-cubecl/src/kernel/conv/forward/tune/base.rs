@@ -6,7 +6,11 @@ use crate::{
     tune::{Autotune, CheckedOutput, HasDestination, Predictor},
 };
 use burn_backend::ops::ConvOptions;
-use cubecl::{client::Client, std::tensor::TensorHandle, tune::{LocalTuner, local_tuner}};
+use cubecl::{
+    client::Client,
+    std::tensor::TensorHandle,
+    tune::{LocalTuner, local_tuner},
+};
 
 /// What one forward race call hands every candidate: the operands and the dense output they all
 /// write.

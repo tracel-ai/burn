@@ -4,8 +4,8 @@
 use super::base::ConvForwardCall;
 use crate::{
     kernel::conv::{
-        ConvCandidates, ConvKernel, ConvRaceKey, GemmKind, KernelCandidate,
-        TileCandidate, cause, conv_im2col, conv_im2col_1x1, conv_tile,
+        ConvCandidates, ConvKernel, ConvRaceKey, GemmKind, KernelCandidate, TileCandidate, cause,
+        conv_im2col, conv_im2col_1x1, conv_tile,
         forward::depthwise::{conv_depthwise, skips_filter},
         forward::implicit_gemm::*,
         register, tile_refusal,

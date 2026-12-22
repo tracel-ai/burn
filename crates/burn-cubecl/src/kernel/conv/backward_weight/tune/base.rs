@@ -6,7 +6,11 @@ use crate::{
     tune::{Autotune, CheckedOutput, HasDestination, Predictor},
 };
 use burn_backend::ops::ConvOptions;
-use cubecl::{client::Client, std::tensor::TensorHandle, tune::{LocalTuner, local_tuner}};
+use cubecl::{
+    client::Client,
+    std::tensor::TensorHandle,
+    tune::{LocalTuner, local_tuner},
+};
 
 /// What one weight gradient race call hands every candidate: the operands and the dense gradient
 /// they all write.
@@ -67,7 +71,10 @@ impl<const N: usize> HasDestination for ConvWeightCall<N> {
             handle: destination.handle,
             ..self.weight_grad
         };
-        Self { weight_grad, ..self }
+        Self {
+            weight_grad,
+            ..self
+        }
     }
 }
 

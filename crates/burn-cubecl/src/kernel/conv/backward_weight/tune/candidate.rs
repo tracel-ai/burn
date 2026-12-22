@@ -4,8 +4,7 @@
 use super::base::ConvWeightCall;
 use crate::{
     kernel::conv::{
-        ConvCandidates, ConvKernel, ConvRaceKey, GemmKind, KernelCandidate,
-        TileCandidate,
+        ConvCandidates, ConvKernel, ConvRaceKey, GemmKind, KernelCandidate, TileCandidate,
         backward_weight::{
             depthwise::wgrad_depthwise,
             implicit_gemm::*,
