@@ -308,6 +308,7 @@ pub fn reshape_analysis(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::{vec, vec::Vec};
 
     #[test]
     fn test_reshape_analysis_is_contiguous() {

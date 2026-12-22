@@ -238,7 +238,16 @@ pub fn conv_transpose3d_direct(
     Ok(output)
 }
 
-#[cfg(test)]
+#[cfg(all(
+    test,
+    any(
+        feature = "wgpu",
+        feature = "metal",
+        feature = "cpu",
+        feature = "cuda",
+        feature = "hip"
+    )
+))]
 mod tests {
     use burn_std::{Shape, TensorData};
 
