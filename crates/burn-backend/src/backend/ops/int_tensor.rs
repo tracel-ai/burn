@@ -9,7 +9,7 @@ use crate::{Scalar, get_or_init_device_settings};
 use alloc::vec::Vec;
 use burn_std::reader::try_read_sync;
 use burn_std::{
-    BoolDType, DType, FloatDType, IndexingUpdateOp, IntDType, IntRange, PadMode, Shape, Slice,
+    BoolDType, FloatDType, IndexingUpdateOp, IntDType, IntRange, PadMode, Shape, Slice,
 };
 use core::ops::Range;
 
@@ -767,12 +767,11 @@ pub trait IntTensorOps<B: Backend> {
     fn int_neg(tensor: IntTensor<B>) -> IntTensor<B> {
         // `-1` does not fit an unsigned dtype, but its maximum `2^bits - 1` is congruent to `-1`
         // modulo `2^bits`, so multiplying by it gives the wrapping negation.
-        let minus_one = match tensor.dtype() {
-            DType::U8 => Scalar::UInt(u8::MAX.into()),
-            DType::U16 => Scalar::UInt(u16::MAX.into()),
-            DType::U32 => Scalar::UInt(u32::MAX.into()),
-            DType::U64 => Scalar::UInt(u64::MAX),
-            _ => Scalar::Int(-1),
+        let dtype = tensor.dtype();
+        let minus_one = if dtype.is_uint() {
+            Scalar::UInt(IntDType::from(dtype).max_value())
+        } else {
+            Scalar::Int(-1)
         };
         Self::int_mul_scalar(tensor, minus_one)
     }
