@@ -260,7 +260,7 @@ mod unit_tests {
             &f32_elems
         ));
 
-        let no_mma_hw = devices::m2_pro();
+        let no_mma_hw = devices::without_matrix_instructions(devices::m2_pro());
         assert!(!features_support_elements(
             &no_mma_hw.properties.features,
             &f32_elems
