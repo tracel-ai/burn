@@ -1750,6 +1750,12 @@ only the selected input triangle is read. Non-positive or non-finite pivots are 
   rounding of the two vectors on CUDA, improving QR reconstruction and preserving zero
   pivots when eliminating duplicate rows.
 
+##### Vector norms
+
+- `l2_norm`, `lp_norm`, and `vector_norm` now produce finite zero gradients for zero vectors
+  instead of `NaN`, fixing downstream gradients in `vector_normalize`, `cosine_similarity`, and
+  `TripletMarginLoss`. ([#6931](https://github.com/tracel-ai/burn/issues/6931))
+
 #### Signal processing (`burn-signal`)
 
 ##### FFTs of arbitrary sizes

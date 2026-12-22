@@ -600,3 +600,206 @@ fn test_vector_norm_panic() {
     let x = TestTensor::<2>::from([[1., 2.], [3., 4.]]);
     let _ = linalg::vector_norm(x, linalg::Norm::L2, 5);
 }
+
+#[cfg(feature = "autodiff")]
+#[test]
+fn test_l2_norm_zero_vector_grad() {
+    use burn_core::tensor::{DType, Device};
+
+    let base_device = Device::default();
+    for dtype in [DType::F32, DType::F64, DType::F16, DType::BF16] {
+        if !base_device.supports_dtype(dtype) {
+            continue;
+        }
+        let device = base_device.clone().autodiff();
+        // Zero row, negative-zero row, and nonzero row in one batch.
+        let x =
+            TestTensor::<2>::from_data([[0.0f32, 0.0], [-0.0, -0.0], [3.0, 4.0]], (&device, dtype))
+                .require_grad();
+        let norm = linalg::l2_norm(x.clone(), 1);
+        let grads = norm.clone().sum().backward();
+        let grad = x.grad(&grads).unwrap();
+
+        let tol = if matches!(dtype, DType::F16 | DType::BF16) {
+            Tolerance::rel_abs(1e-2, 1e-2)
+        } else {
+            Tolerance::default()
+        };
+        norm.cast(DType::F32)
+            .into_data()
+            .assert_approx_eq::<f32>(&TensorData::from([[0.0], [0.0], [5.0]]), tol);
+        grad.cast(DType::F32)
+            .into_data()
+            .assert_approx_eq::<f32>(&TensorData::from([[0.0, 0.0], [0.0, 0.0], [0.6, 0.8]]), tol);
+    }
+}
+
+#[cfg(feature = "autodiff")]
+#[test]
+fn test_l2_norm_zero_grad_edge_cases() {
+    use burn_core::tensor::{DType, Device};
+
+    let base_device = Device::default();
+    let device = base_device.clone().autodiff();
+
+    // Empty dims (`noop_with_empty_axes=true`): elementwise |x|, zero gradient at 0.
+    let x = TestTensor::<1>::from_data([0.0f32, -3.0, 4.0], &device).require_grad();
+    let norm = linalg::l2_norm_dims(x.clone(), &[] as &[usize]);
+    let grads = norm.clone().sum().backward();
+    norm.into_data()
+        .assert_approx_eq::<FloatElem>(&TensorData::from([0.0, 3.0, 4.0]), Tolerance::default());
+    x.grad(&grads)
+        .unwrap()
+        .into_data()
+        .assert_approx_eq::<FloatElem>(&TensorData::from([0.0, -1.0, 1.0]), Tolerance::default());
+
+    // Multi-dimensional reduction with a zero slice.
+    let x = TestTensor::<3>::from_data(
+        [[[0.0f32, 0.0], [0.0, 0.0]], [[3.0, 0.0], [0.0, 4.0]]],
+        &device,
+    )
+    .require_grad();
+    let grads = linalg::l2_norm_dims(x.clone(), &[1, 2]).sum().backward();
+    x.grad(&grads)
+        .unwrap()
+        .into_data()
+        .assert_approx_eq::<FloatElem>(
+            &TensorData::from([[[0.0, 0.0], [0.0, 0.0]], [[0.6, 0.0], [0.0, 0.8]]]),
+            Tolerance::default(),
+        );
+
+    // NaN inputs still propagate NaN (not masked to 0).
+    let x = TestTensor::<2>::from_data([[f32::NAN, 0.0]], &device).require_grad();
+    let norm = linalg::l2_norm(x.clone(), 1);
+    let norm_val = norm.clone().into_data().iter::<f32>().next().unwrap();
+    assert!(norm_val.is_nan());
+    let grads = norm.sum().backward();
+    let grad_vals: Vec<f32> = x.grad(&grads).unwrap().into_data().iter().collect();
+    assert!(grad_vals.iter().all(|v| v.is_nan()));
+
+    // Underflowing f16 squares (`1e-4^2 == 0` in f16) produce finite zero gradients.
+    if base_device.supports_dtype(DType::F16) {
+        let x = TestTensor::<2>::from_data([[1e-4f32, 0.0]], (&device, DType::F16)).require_grad();
+        let grads = linalg::l2_norm(x.clone(), 1).sum().backward();
+        x.grad(&grads)
+            .unwrap()
+            .cast(DType::F32)
+            .into_data()
+            .assert_approx_eq::<f32>(&TensorData::from([[0.0, 0.0]]), Tolerance::default());
+    }
+}
+
+#[cfg(feature = "autodiff")]
+#[test]
+fn test_lp_norm_zero_vector_grad() {
+    use burn_core::tensor::Device;
+
+    let device = Device::default().autodiff();
+    let tol = Tolerance::rel_abs(1e-4, 1e-4);
+
+    // All-zero row and nonzero row across p > 1, p == 1, 0 < p < 1, p < 0, and ±inf.
+    // Expected gradients on the nonzero row [3, 4]:
+    //   d(||x||_p)/dx_i = sign(x_i) * (|x_i| / ||x||_p)^(p - 1).
+    let cases: &[(f64, [f32; 2])] = &[
+        (
+            0.5,
+            [1.0 + (4.0f32 / 3.0).sqrt(), 1.0 + (3.0f32 / 4.0).sqrt()],
+        ),
+        (1.0, [1.0, 1.0]),
+        (1.5, {
+            let n = (3.0f64.powf(1.5) + 4.0f64.powf(1.5)).powf(1.0 / 1.5);
+            [(3.0 / n).powf(0.5) as f32, (4.0 / n).powf(0.5) as f32]
+        }),
+        (2.0, [0.6, 0.8]),
+        (3.0, {
+            let n = (27.0f64 + 64.0).powf(1.0 / 3.0);
+            [(3.0 / n).powi(2) as f32, (4.0 / n).powi(2) as f32]
+        }),
+        (4.0, {
+            let n = (81.0f64 + 256.0).powf(0.25);
+            [(3.0 / n).powi(3) as f32, (4.0 / n).powi(3) as f32]
+        }),
+        (-1.0, {
+            let n = 12.0f64 / 7.0;
+            [(n / 3.0).powi(2) as f32, (n / 4.0).powi(2) as f32]
+        }),
+        (-2.0, {
+            let n = 2.4f64;
+            [(n / 3.0).powi(3) as f32, (n / 4.0).powi(3) as f32]
+        }),
+        (-4.0, {
+            let n = (3.0f64.powi(-4) + 4.0f64.powi(-4)).powf(-0.25);
+            [(n / 3.0).powi(5) as f32, (n / 4.0).powi(5) as f32]
+        }),
+        (f64::INFINITY, [0.0, 1.0]),
+        (f64::NEG_INFINITY, [1.0, 0.0]),
+    ];
+
+    for &(p, expected_nonzero_grad) in cases {
+        let x = TestTensor::<2>::from_data([[0.0f32, 0.0], [3.0, 4.0]], &device).require_grad();
+        let grads = linalg::lp_norm(x.clone(), p, 1).sum().backward();
+        let expected = TensorData::from([[0.0, 0.0], expected_nonzero_grad]);
+        x.grad(&grads)
+            .unwrap()
+            .into_data()
+            .assert_approx_eq::<FloatElem>(&expected, tol);
+    }
+
+    // Partial-zero vector [0, 4]:
+    // - For 0 < p < 1: PyTorch defines gradient as [0, 1].
+    // - For p < 0: any zero entry makes norm 0 and gradient [0, 0].
+    let x = TestTensor::<2>::from_data([[0.0f32, 4.0]], &device).require_grad();
+    let grads = linalg::lp_norm(x.clone(), 0.5, 1).sum().backward();
+    x.grad(&grads)
+        .unwrap()
+        .into_data()
+        .assert_approx_eq::<FloatElem>(&TensorData::from([[0.0, 1.0]]), tol);
+
+    for p in [-1.0, -2.0, -4.0] {
+        let x = TestTensor::<2>::from_data([[0.0f32, 4.0]], &device).require_grad();
+        let grads = linalg::lp_norm(x.clone(), p, 1).sum().backward();
+        x.grad(&grads)
+            .unwrap()
+            .into_data()
+            .assert_approx_eq::<FloatElem>(&TensorData::from([[0.0, 0.0]]), tol);
+    }
+
+    // Negative p preserves NaN when a slice contains both 0 and NaN.
+    for p in [-1.0, -2.0] {
+        let x = TestTensor::<2>::from_data([[0.0f32, f32::NAN]], &device).require_grad();
+        let norm = linalg::lp_norm(x.clone(), p, 1);
+        let norm_val = norm.clone().into_data().iter::<f32>().next().unwrap();
+        assert!(norm_val.is_nan());
+    }
+}
+
+#[cfg(feature = "autodiff")]
+#[test]
+fn test_vector_normalize_zero_vector_grad() {
+    use burn_core::tensor::{DType, Device};
+
+    let base_device = Device::default();
+    for dtype in [DType::F32, DType::F16] {
+        if !base_device.supports_dtype(dtype) {
+            continue;
+        }
+        let device = base_device.clone().autodiff();
+        // Matches PyTorch F.normalize([0, 0], eps=1e-2): norm is clamped to eps, so d/dx = 1 / eps = 100.
+        let x = TestTensor::<2>::from_data([[0.0f32, 0.0], [3.0, 4.0]], (&device, dtype))
+            .require_grad();
+        let grads = linalg::vector_normalize(x.clone(), linalg::Norm::L2, 1, 1e-2)
+            .sum()
+            .backward();
+        let tol = if dtype == DType::F16 {
+            Tolerance::rel_abs(1e-2, 1e-1)
+        } else {
+            Tolerance::rel_abs(1e-4, 1e-4)
+        };
+        // Nonzero row [3, 4]: d(sum(x / ||x||))/dx = (1 - (3+4)*[3,4]/25) / 5 = [0.032, -0.024].
+        x.grad(&grads)
+            .unwrap()
+            .cast(DType::F32)
+            .into_data()
+            .assert_approx_eq::<f32>(&TensorData::from([[100.0, 100.0], [0.032, -0.024]]), tol);
+    }
+}

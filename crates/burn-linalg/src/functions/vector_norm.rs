@@ -1,7 +1,7 @@
 use crate::check::unwrap_dim_index;
 use crate::tensor::Tensor;
 use crate::{
-    AsIndex, ElementConversion,
+    AsIndex, Bool, ElementConversion,
     kind::{Numeric, Ordered},
 };
 use alloc::vec::Vec;
@@ -427,8 +427,56 @@ pub fn l2_norm<const D: usize>(x: Tensor<D>, dim: impl AsIndex) -> Tensor<D> {
     l2_norm_impl(x, &[dim])
 }
 
+/// Returns whether `tensor` may participate in a backward pass and therefore needs
+/// zero-masking to prevent `inf * 0 = NaN` gradients.
+///
+/// Outside autodiff (inference), this returns `false` so forward evaluation pays no mask cost.
+fn needs_grad_mask<const D: usize>(tensor: &Tensor<D>) -> bool {
+    #[cfg(feature = "autodiff")]
+    {
+        tensor.is_tracked()
+    }
+    #[cfg(not(feature = "autodiff"))]
+    {
+        tensor.is_autodiff()
+    }
+}
+
+/// Raises `sum` to `exponent` (`0 < exponent < 1`) while keeping the gradient at `sum == 0`
+/// equal to zero instead of `inf * 0 = NaN`.
+fn safe_root<const D: usize>(sum: Tensor<D>, exponent: f64) -> Tensor<D> {
+    if !needs_grad_mask(&sum) {
+        return sum.powf_scalar(exponent);
+    }
+    let is_zero = sum.clone().equal_elem(0.0);
+    sum.mask_fill(is_zero.clone(), 1.0)
+        .powf_scalar(exponent)
+        .mask_fill(is_zero, 0.0)
+}
+
+/// Masks `norm` to zero for any reduced slice containing a zero element, preserving `NaN`.
+fn mask_any_zero<const D: usize>(
+    norm: Tensor<D>,
+    is_zero: Tensor<D, Bool>,
+    dims: &[usize],
+) -> Tensor<D> {
+    let any_zero = dims.iter().fold(is_zero, |mask, &dim| mask.any_dim(dim));
+    let zero_out = any_zero.bool_and(norm.clone().is_nan().bool_not());
+    norm.mask_fill(zero_out, 0.0)
+}
+
 pub(super) fn l2_norm_impl<const D: usize>(x: Tensor<D>, dims: &[usize]) -> Tensor<D> {
-    x.square().sum_dims(dims).sqrt()
+    let sq_sum = x.square().sum_dims(dims);
+    if !needs_grad_mask(&sq_sum) {
+        return sq_sum.sqrt();
+    }
+    let is_zero = sq_sum.clone().equal_elem(0.0);
+    // Replace zero sums with 1 before `sqrt` so its backward evaluates at 1 instead of 0
+    // (where `d/ds sqrt(s) = inf`), preventing `inf * 0 = NaN` through `square`.
+    sq_sum
+        .mask_fill(is_zero.clone(), 1.0)
+        .sqrt()
+        .mask_fill(is_zero, 0.0)
 }
 
 fn is_i32_even_integer(x: f64) -> bool {
@@ -439,7 +487,21 @@ fn is_i32_even_integer(x: f64) -> bool {
 ///
 /// This lets us skip the abs.
 fn lp_signed_norm<const D: usize>(x: Tensor<D>, p: i32, dims: &[usize]) -> Tensor<D> {
-    x.powi_scalar(p).sum_dims(dims).powf_scalar(1. / (p as f64))
+    if !needs_grad_mask(&x) {
+        return x.powi_scalar(p).sum_dims(dims).powf_scalar(1. / (p as f64));
+    }
+    if p > 0 {
+        let sum = x.powi_scalar(p).sum_dims(dims);
+        safe_root(sum, 1. / (p as f64))
+    } else {
+        let is_zero = x.clone().equal_elem(0.0);
+        let norm = x
+            .mask_fill(is_zero.clone(), 1.0)
+            .powi_scalar(p)
+            .sum_dims(dims)
+            .powf_scalar(1. / (p as f64));
+        mask_any_zero(norm, is_zero, dims)
+    }
 }
 
 /// Computes the general ``L(p)`` using the generalized method.
@@ -449,7 +511,34 @@ fn lp_signed_norm<const D: usize>(x: Tensor<D>, p: i32, dims: &[usize]) -> Tenso
 /// * f64::INFINITY,
 /// * f64::NEG_INFINITY,
 fn lp_norm_base<const D: usize>(x: Tensor<D>, p: f64, dims: &[usize]) -> Tensor<D> {
-    x.abs().powf_scalar(p).sum_dims(dims).powf_scalar(1. / p)
+    if !needs_grad_mask(&x) {
+        return x.abs().powf_scalar(p).sum_dims(dims).powf_scalar(1. / p);
+    }
+    if p > 1.0 {
+        let sum = x.abs().powf_scalar(p).sum_dims(dims);
+        safe_root(sum, 1. / p)
+    } else if p > 0.0 {
+        // For 0 < p < 1, `|x|^p` has an infinite derivative at `x = 0` while `1 / p > 1`
+        // keeps the outer power smooth at zero.
+        let abs_x = x.abs();
+        let is_zero = abs_x.clone().equal_elem(0.0);
+        let terms = abs_x
+            .mask_fill(is_zero.clone(), 1.0)
+            .powf_scalar(p)
+            .mask_fill(is_zero, 0.0);
+        terms.sum_dims(dims).powf_scalar(1. / p)
+    } else if p < 0.0 {
+        let abs_x = x.abs();
+        let is_zero = abs_x.clone().equal_elem(0.0);
+        let norm = abs_x
+            .mask_fill(is_zero.clone(), 1.0)
+            .powf_scalar(p)
+            .sum_dims(dims)
+            .powf_scalar(1. / p);
+        mask_any_zero(norm, is_zero, dims)
+    } else {
+        x.abs().powf_scalar(p).sum_dims(dims).powf_scalar(1. / p)
+    }
 }
 
 /// Computes the L:INFINITY norm of a tensor along specified dimensions.
