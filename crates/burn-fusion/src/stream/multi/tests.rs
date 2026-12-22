@@ -2359,3 +2359,93 @@ fn a_stall_consumes_the_block_it_was_going_to_run() {
     over.consume_stalled(4);
     assert_eq!(over.finish().num_executed, 1, "clamped to what is held");
 }
+
+#[test]
+fn read_only_tensor_stays_read_only_when_sole_owner_and_frees_after_use() {
+    let client = Client::<TestRuntime>::new(TestDevice::default());
+    let stream = StreamId::current();
+    let id = client.register_tensor_handle(TestHandle);
+    let tensor = FusionTensor::with_read_only(
+        id,
+        Shape::new([32, 32]),
+        DType::F32,
+        client.clone(),
+        stream,
+        true,
+    );
+
+    assert!(!burn_backend::TensorMetadata::can_mut(&tensor));
+    let input = tensor.into_ir();
+    assert_eq!(input.status, TensorStatus::ReadOnly);
+
+    let seen = Arc::new(AtomicBool::new(false));
+    let out = client.create_empty_handle();
+    let outputs = client.register(
+        stream,
+        OperationIr::Float(
+            DType::F32,
+            FloatOperationIr::Exp(UnaryOpIr {
+                input,
+                out: tensor_ir(out, TensorStatus::NotInit),
+            }),
+        ),
+        SeeInputOp {
+            input: id,
+            seen: seen.clone(),
+        },
+    );
+    client.sync(|| ());
+    drop(outputs);
+    assert!(seen.load(Ordering::Relaxed), "operation saw read-only input");
+
+    let found_after = Arc::new(AtomicBool::new(true));
+    let out = client.create_empty_handle();
+    let outputs = client.register(
+        stream,
+        exp_op(id, out),
+        SeeInputOp {
+            input: id,
+            seen: found_after.clone(),
+        },
+    );
+    client.sync(|| ());
+    drop(outputs);
+    assert!(
+        !found_after.load(Ordering::Relaxed),
+        "read-only input was freed once its sole owner was consumed"
+    );
+}
+
+#[test]
+fn read_only_tensor_frees_handle_when_dropped_unused() {
+    let client = Client::<TestRuntime>::new(TestDevice::default());
+    let stream = StreamId::current();
+    let id = client.register_tensor_handle(TestHandle);
+    let tensor = FusionTensor::with_read_only(
+        id,
+        Shape::new([32, 32]),
+        DType::F32,
+        client.clone(),
+        stream,
+        true,
+    );
+    drop(tensor);
+    client.sync(|| ());
+
+    let found_after = Arc::new(AtomicBool::new(true));
+    let out = client.create_empty_handle();
+    let outputs = client.register(
+        stream,
+        exp_op(id, out),
+        SeeInputOp {
+            input: id,
+            seen: found_after.clone(),
+        },
+    );
+    client.sync(|| ());
+    drop(outputs);
+    assert!(
+        !found_after.load(Ordering::Relaxed),
+        "unused read-only tensor was freed on drop"
+    );
+}

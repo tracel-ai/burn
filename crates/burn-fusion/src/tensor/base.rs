@@ -29,6 +29,8 @@ pub struct FusionTensor<R: FusionRuntime> {
     /// The clones sharing the tensor, counting this one until [`into_ir`](Self::into_ir) hands its
     /// reference over.
     pub(crate) count: Option<Arc<AtomicU32>>,
+    /// Whether the underlying storage cannot be mutated in place (e.g. imported host memory).
+    read_only: bool,
 }
 
 impl<R: FusionRuntime> Clone for FusionTensor<R> {
@@ -48,6 +50,7 @@ impl<R: FusionRuntime> Clone for FusionTensor<R> {
             dtype: self.dtype,
             stream: self.stream,
             count: Some(count.clone()),
+            read_only: self.read_only,
         }
     }
 }
@@ -100,6 +103,17 @@ impl<R: FusionRuntime> FusionTensor<R> {
         client: Client<R>,
         stream: StreamId,
     ) -> Self {
+        Self::with_read_only(id, shape, dtype, client, stream, false)
+    }
+
+    pub(crate) fn with_read_only(
+        id: TensorId,
+        shape: Shape,
+        dtype: DType,
+        client: Client<R>,
+        stream: StreamId,
+        read_only: bool,
+    ) -> Self {
         Self {
             id,
             shape,
@@ -107,6 +121,7 @@ impl<R: FusionRuntime> FusionTensor<R> {
             dtype,
             stream,
             count: Some(Arc::new(AtomicU32::new(1))),
+            read_only,
         }
     }
 
@@ -117,7 +132,7 @@ impl<R: FusionRuntime> FusionTensor<R> {
     }
 
     fn status(&self, count: u32) -> TensorStatus {
-        if count <= 1 {
+        if !self.read_only && count <= 1 {
             TensorStatus::ReadWrite
         } else {
             TensorStatus::ReadOnly
@@ -192,12 +207,13 @@ impl<R: FusionRuntime> FusionTensor<R> {
 
         self.client.tag_shared_view(self.stream, self.id, new_id);
 
-        Self::new(
+        Self::with_read_only(
             new_id,
             self.shape.clone(),
             self.dtype,
             self.client.clone(),
             current,
+            self.read_only,
         )
     }
 
@@ -267,9 +283,9 @@ impl<R: FusionRuntime> Drop for FusionTensor<R> {
         };
         let count = count.fetch_sub(1, Ordering::Acquire);
 
-        let TensorStatus::ReadWrite = self.status(count) else {
+        if count > 1 {
             return;
-        };
+        }
 
         let mut shape = Shape::from(Vec::<usize>::new());
         core::mem::swap(&mut shape, &mut self.shape);
