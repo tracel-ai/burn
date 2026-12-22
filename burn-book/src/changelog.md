@@ -38,6 +38,10 @@ See CONTRIBUTING.md#changelog for entry guidance. -->
   ([#6861](https://github.com/tracel-ai/burn/pull/6861))
   [@Ammar-S-Malik](https://github.com/Ammar-S-Malik)
 
+- Compute the `sqrt` gradient as `grad / (2 * sqrt(x))` so the sign of `-0` is preserved instead
+  of producing `+inf` through `powf(-0.5)`.
+  ([#6901](https://github.com/tracel-ai/burn/issues/6901))
+
 #### Backend extensions
 
 Backend extensions run on the remote backend without handwritten remote code: listing `Remote`

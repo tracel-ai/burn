@@ -1,6 +1,5 @@
 use super::*;
-use burn_tensor::TensorData;
-use burn_tensor::Tolerance;
+use burn_tensor::{DType, TensorData, Tolerance};
 
 #[test]
 fn should_diff_sqrt() {
@@ -28,4 +27,30 @@ fn should_diff_sqrt() {
     grad_2
         .to_data()
         .assert_approx_eq::<FloatElem>(&expected, tolerance);
+}
+
+#[test]
+fn should_diff_sqrt_signed_zero() {
+    let device = AutodiffDevice::new();
+    for dtype in [DType::F32, DType::F16, DType::F64] {
+        if !device.supports_dtype(dtype) {
+            continue;
+        }
+        let input =
+            TestTensor::<1>::from_data(TensorData::from([0.0f32, -0.0f32, 4.0]), (&device, dtype))
+                .require_grad();
+
+        let grads = input.clone().sqrt().sum().backward();
+        let values = input
+            .grad(&grads)
+            .unwrap()
+            .into_data()
+            .convert::<f32>()
+            .try_to_vec::<f32>()
+            .unwrap();
+
+        assert!(values[0].is_infinite() && values[0].is_sign_positive());
+        assert!(values[1].is_infinite() && values[1].is_sign_negative());
+        assert!((values[2] - 0.25).abs() < 1e-6);
+    }
 }

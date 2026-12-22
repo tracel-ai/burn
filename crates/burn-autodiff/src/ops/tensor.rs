@@ -3461,12 +3461,8 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
             ) {
                 let input = checkpointer.retrieve_node_output(ops.state);
                 unary::<B, _>(ops.parents, ops.node, grads, |grad| {
-                    let value = B::float_div_scalar(
-                        B::float_powf_scalar(input, (-0.5).into()),
-                        2f32.into(),
-                    );
-
-                    B::float_mul(grad, value)
+                    let denom = B::float_mul_scalar(B::float_sqrt(input), 2f32.into());
+                    B::float_div(grad, denom)
                 });
             }
         }
