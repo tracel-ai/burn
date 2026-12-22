@@ -9,8 +9,8 @@ use cubek::convolution::{
 };
 
 /// The convolution `key` states as the tile path keys `operation`, or `None` where the tile path
-/// does not serve it: a depthwise convolution, an end padding neither the beginning's nor none, or
-/// a data gradient over a dimension that both strides and dilates.
+/// does not serve it: a depthwise convolution, or a data gradient over a dimension that both strides
+/// and dilates.
 ///
 /// A data gradient gathers the output gradient and writes the input, so the key's `shape` is the
 /// extent it writes.
@@ -31,7 +31,7 @@ pub(crate) fn staged_key(
     if is_depthwise_channels(key.groups, key.in_channels, key.out_channels, channels) {
         return None;
     }
-    let windows = windows(&key.stride, &key.padding, &key.dilation)?;
+    let windows = windows(&key.stride, &key.padding, &key.dilation);
     let out = calculate_conv_output_sizes(
         &key.kernel_size,
         &key.stride,
@@ -89,6 +89,19 @@ mod unit_tests {
             assert_eq!(staged.spatial[0].gathered_cells, 17);
             assert_eq!(staged.spatial[0].out_cells, 17);
         }
+    }
+
+    #[test]
+    fn a_key_padded_unevenly_is_staged_with_the_padding_of_each_end() {
+        let mut uneven = dense_key(1, 64, 3);
+        uneven.padding = vec![(2, 1), (0, 3)];
+        let staged = staged_key(&uneven, ConvolutionOperation::Forward)
+            .expect("an uneven padding is staged");
+        let ends = |dim: usize| {
+            let window = staged.spatial[dim].window;
+            (window.padding_start, window.padding_end)
+        };
+        assert_eq!([ends(0), ends(1)], [(2, 1), (0, 3)]);
     }
 
     #[test]

@@ -10,34 +10,28 @@ use cubecl::{
 };
 use cubek::{
     convolution::{
-        EndPadding, SpatialWindow,
+        SpatialWindow,
         components::ConvSetupError,
         kernels::tiled::{ConvTensors, CubeStagedConvCandidate},
     },
     matmul::definition::{MatmulElems, MatmulGlobalElems},
 };
 
-/// The window of each spatial dim, or `None` where the end padding is neither the beginning's nor
-/// none, which the tile path does not express.
+/// The window of each spatial dim.
 pub(crate) fn windows(
     stride: &[usize],
     padding: &[(usize, usize)],
     dilation: &[usize],
-) -> Option<Vec<SpatialWindow>> {
+) -> Vec<SpatialWindow> {
     (0..stride.len())
         .map(|dim| {
-            let (begin, end) = padding[dim];
-            let end = match (end == begin, end == 0) {
-                (true, _) => EndPadding::AsBeginning,
-                (false, true) => EndPadding::Omitted,
-                (false, false) => return None,
-            };
-            Some(SpatialWindow {
+            let (start, end) = padding[dim];
+            SpatialWindow {
                 stride: stride[dim],
-                padding: begin,
+                padding_start: start,
                 dilation: dilation[dim],
-                end,
-            })
+                padding_end: end as isize,
+            }
         })
         .collect()
 }
@@ -140,8 +134,7 @@ fn launch_staged<const N: usize>(
     dtypes: MatmulElems,
     tensors: impl FnOnce(&Client, &[SpatialWindow], MatmulElems) -> Result<ConvTensors, Decline>,
 ) -> Result<(), ConvSetupError> {
-    let windows = windows(&options.stride, &options.padding, &options.dilation)
-        .ok_or(ConvSetupError::Unknown)?;
+    let windows = windows(&options.stride, &options.padding, &options.dilation);
     if is_depthwise_channels(
         options.groups,
         input.meta.shape()[N + 1],
@@ -267,7 +260,7 @@ mod unit_tests {
             &f32_elems
         ));
 
-        let no_mma_hw = devices::m2_pro();
+        let no_mma_hw = devices::without_matrix_instructions(devices::m2_pro());
         assert!(!features_support_elements(
             &no_mma_hw.properties.features,
             &f32_elems
