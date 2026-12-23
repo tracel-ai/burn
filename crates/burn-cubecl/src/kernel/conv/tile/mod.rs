@@ -3,6 +3,7 @@
 mod candidate;
 mod key;
 mod launch;
+crate::tune::checks_tests_mod!(tests);
 
 pub(crate) use candidate::TileCandidate;
 use launch::is_depthwise_channels;

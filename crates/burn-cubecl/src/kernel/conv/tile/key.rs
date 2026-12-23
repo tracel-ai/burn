@@ -104,6 +104,19 @@ mod unit_tests {
     }
 
     #[test]
+    fn a_key_padded_unevenly_is_staged_with_the_padding_of_each_end() {
+        let mut uneven = dense_key(1, 64, 3);
+        uneven.padding = vec![(2, 1), (0, 3)];
+        let staged = staged_key(&uneven, ConvolutionOperation::Forward)
+            .expect("an uneven padding is staged");
+        let ends = |dim: usize| {
+            let window = staged.spatial[dim].window;
+            (window.padding_start, window.padding_end)
+        };
+        assert_eq!([ends(0), ends(1)], [(2, 1), (0, 3)]);
+    }
+
+    #[test]
     fn a_depthwise_key_is_not_staged() {
         for operation in [
             ConvolutionOperation::Forward,

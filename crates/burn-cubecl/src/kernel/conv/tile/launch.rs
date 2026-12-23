@@ -24,11 +24,14 @@ pub(crate) fn windows(
     dilation: &[usize],
 ) -> Vec<SpatialWindow> {
     (0..stride.len())
-        .map(|dim| SpatialWindow {
-            stride: stride[dim],
-            padding_start: padding[dim].0,
-            dilation: dilation[dim],
-            padding_end: padding[dim].1 as isize,
+        .map(|dim| {
+            let (start, end) = padding[dim];
+            SpatialWindow {
+                stride: stride[dim],
+                padding_start: start,
+                dilation: dilation[dim],
+                padding_end: end as isize,
+            }
         })
         .collect()
 }
@@ -261,7 +264,7 @@ mod unit_tests {
             &f32_elems
         ));
 
-        let no_mma_hw = devices::m2_pro();
+        let no_mma_hw = devices::without_matrix_instructions(devices::m2_pro());
         assert!(!features_support_elements(
             &no_mma_hw.properties.features,
             &f32_elems
