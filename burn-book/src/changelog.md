@@ -1594,6 +1594,7 @@ let pack_tensor = tensor.into_pack();
 
 - Add `ModuleRecord::names` to inspect tensor paths and `ModuleRecord::strip_path_prefix` to load
   a wrapped checkpoint into its inner module.
+  ([#6853](https://github.com/tracel-ai/burn/pull/6853))
 
 #### PyTorch checkpoint loading
 
