@@ -13,7 +13,8 @@ use burn_std::reader::try_read_sync;
         feature = "metal",
         feature = "cuda",
         feature = "rocm",
-        feature = "cpu"
+        feature = "cpu",
+        feature = "described"
     )),
     Remote: cfg(feature = "remote"),
     Capture: cfg(feature = "capture"),

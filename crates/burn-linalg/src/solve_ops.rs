@@ -21,7 +21,8 @@ pub(crate) fn supports_device(device: &DispatchDevice) -> bool {
             feature = "metal",
             feature = "cuda",
             feature = "rocm",
-            feature = "cpu"
+            feature = "cpu",
+            feature = "described"
         ))]
         DispatchDevice::Cube(_) => true,
         #[cfg(feature = "autodiff")]
@@ -41,7 +42,8 @@ pub(crate) fn supports_device(device: &DispatchDevice) -> bool {
         feature = "metal",
         feature = "cuda",
         feature = "rocm",
-        feature = "cpu"
+        feature = "cpu",
+        feature = "described"
     )),
     Autodiff: cfg(feature = "autodiff"),
 )]

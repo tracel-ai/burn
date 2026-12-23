@@ -31,6 +31,7 @@ webgpu = ["cubecl-backend", "burn-core/webgpu"]
 wgpu-msl = ["cubecl-backend", "burn-core/wgpu-msl"]
 metal = ["cubecl-backend", "burn-core/metal"]
 cpu = ["cubecl-backend", "burn-core/cpu"]
+described = ["cubecl-backend", "burn-core/described"]
 flex = ["burn-core/flex", "burn-flex"]
 remote-websocket = ["remote", "burn-core/remote-websocket"]
 # Enable the remote transport integration test and its server dependencies.

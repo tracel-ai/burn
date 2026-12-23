@@ -48,6 +48,7 @@ webgpu = ["cubecl-backend", "burn-core/webgpu", "burn-cubecl/webgpu"]
 wgpu-msl = ["cubecl-backend", "burn-core/wgpu-msl", "burn-cubecl/wgpu-msl"]
 metal = ["cubecl-backend", "burn-core/metal", "burn-cubecl/metal"]
 cpu = ["cubecl-backend", "burn-core/cpu", "burn-cubecl/cpu"]
+described = ["cubecl-backend", "burn-core/described", "burn-cubecl/described"]
 flex = ["burn-core/flex"]
 
 # TODO: move somewhere else

@@ -210,7 +210,7 @@ impl core::fmt::Debug for DispatchDevice {
 impl Default for DispatchDevice {
     /// Select an enabled backend in this order: CUDA, Metal, ROCm, Vulkan, WebGPU,
     /// wgpu, CPU, Flex, Remote. `BURN_DEVICE` overrides this in
-    /// std builds. External and capture devices must be constructed explicitly.
+    /// std builds. External, capture and described-card devices must be constructed explicitly.
     ///
     /// The `metal`, `vulkan`, and `webgpu` overrides require their matching Cargo features
     /// and pin the graphics API. Explicit Metal selection requires native MSL support.

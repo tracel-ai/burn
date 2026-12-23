@@ -1156,6 +1156,7 @@ fn cube_runtime_enabled(runtime: RuntimeId) -> bool {
         // `metal` is cubecl's own Metal runtime; `wgpu-msl` is wgpu compiling to MSL, a
         // `RuntimeId::Wgpu` device.
         RuntimeId::Metal => cfg!(feature = "metal"),
+        RuntimeId::Described => cfg!(feature = "described"),
     }
 }
 

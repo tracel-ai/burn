@@ -12,6 +12,7 @@ fn main() {
     let vulkan = cfg!(feature = "vulkan");
     let webgpu = cfg!(feature = "webgpu");
     let wgpu = cfg!(feature = "wgpu");
+    let described = cfg!(feature = "described");
 
     let remote = cfg!(feature = "remote");
     let capture = cfg!(feature = "capture");
@@ -19,7 +20,7 @@ fn main() {
     // variant in the dispatch enums.
     let shard = cfg!(feature = "shard");
 
-    let cube = cuda || rocm || cpu || metal || wgpu_msl || vulkan || webgpu || wgpu;
+    let cube = cuda || rocm || cpu || metal || wgpu_msl || vulkan || webgpu || wgpu || described;
     let local = cube || flex || cfg!(feature = "external");
     let executing = local || remote;
 

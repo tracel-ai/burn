@@ -12,7 +12,8 @@ use burn_core::backend::{Backend, backend_extension, tensor::FloatTensor};
         feature = "metal",
         feature = "cuda",
         feature = "rocm",
-        feature = "cpu"
+        feature = "cpu",
+        feature = "described"
     )),
     Remote: cfg(feature = "remote"),
     Capture: cfg(feature = "capture"),

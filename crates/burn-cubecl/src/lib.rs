@@ -18,6 +18,7 @@
 //! # Feature flags
 //!
 //! - `cuda`, `hip`, `wgpu`, `metal`, `vulkan`, `webgpu`, `cpu`: compile in a CubeCL runtime.
+//! - `described`: devices described from a card's report, which run no kernel.
 //! - `fusion`: kernel fusion through `burn-fusion`.
 //! - `autotune`: benchmark kernel variants at runtime and keep the fastest.
 //! - `fft`: FFT kernels.

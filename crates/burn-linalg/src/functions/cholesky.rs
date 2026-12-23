@@ -87,7 +87,8 @@ pub fn cholesky<const D: usize>(mut a: Tensor<D>, upper: bool) -> Tensor<D> {
                     feature = "metal",
                     feature = "cuda",
                     feature = "rocm",
-                    feature = "cpu"
+                    feature = "cpu",
+                    feature = "described"
                 ))]
                 burn_core::backend::DispatchDevice::Cube(cube) => {
                     a.dtype() == DType::F32

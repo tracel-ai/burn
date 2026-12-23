@@ -11,7 +11,8 @@ use burn_std::{DType, Shape};
 #[backend_extension(
     Flex: cfg(feature = "flex"),
     Cube: cfg(any(feature = "wgpu", feature = "webgpu", feature = "vulkan", feature = "wgpu-msl",
-        feature = "metal", feature = "cuda", feature = "rocm", feature = "cpu")),
+        feature = "metal", feature = "cuda", feature = "rocm", feature = "cpu",
+        feature = "described")),
     Fusion: cfg(feature = "fusion")
 )]
 pub(crate) trait CholeskyOps: Backend {
@@ -47,7 +48,8 @@ mod tests {
             feature = "metal",
             feature = "cuda",
             feature = "rocm",
-            feature = "cpu"
+            feature = "cpu",
+            feature = "described"
         ))]
         if let burn_core::backend::DispatchDevice::Cube(cube) = device.as_dispatch()
             && !crate::cholesky_gpu::supported(cube, n, batch)
