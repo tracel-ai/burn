@@ -150,8 +150,9 @@ mod tests {
                 Tensor::<1>::from_floats([2.0], &Device::default()).cast(FloatDType::F16),
             );
             params = optim.step(1.0 / 4096.0, params, grads);
+            // Read the stored F16 weight before the next step can fuse the cast back to F32.
+            assert_eq!(params[0].val().into_scalar::<f32>(), 1.0);
         }
-        assert_eq!(params[0].val().into_scalar::<f32>(), 1.0);
         assert_eq!(params[1].val().into_scalar::<f32>(), 1.0 - 1.0 / 2048.0);
         let record = optim.to_record();
         assert_eq!(record.len(), 1);
@@ -174,13 +175,14 @@ mod tests {
         let mut optim =
             ModuleOptimizer::with_precision(rmsprop, DIRECT.with_state_storage(FloatDType::BF16));
         let mut param = parameter(0.0, FloatDType::F32);
-        for _ in 0..7 {
-            param = update(&mut optim, param, 0.0, 1.02);
+        let grad = 1.43;
+        for _ in 0..8 {
+            param = update(&mut optim, param, 0.0, grad);
         }
-        // On step eight, BF16 rounding makes the estimated variance negative.
+        // On step nine, both nearest and truncated BF16 moments give negative variance.
         // With zero variance and a learning rate equal to epsilon, the update is the gradient.
-        let param = update(&mut optim, param, 0.125, 1.02);
-        assert_eq!(param.val().into_scalar::<f32>(), -1.02);
+        let param = update(&mut optim, param, 0.125, grad);
+        assert_eq!(param.val().into_scalar::<f32>(), -grad);
     }
 
     #[test]

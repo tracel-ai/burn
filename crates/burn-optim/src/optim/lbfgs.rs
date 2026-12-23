@@ -909,7 +909,7 @@ mod tests {
     use super::*;
     use crate::GradientsParams;
     use burn::module::Param;
-    use burn::tensor::{Tensor, TensorData};
+    use burn::tensor::{DType, Tensor, TensorData};
     use burn_nn::Linear;
 
     fn given_linear_layer(weight: TensorData, bias: TensorData, device: &Device) -> Linear {
@@ -1306,15 +1306,18 @@ mod tests {
     #[test]
     fn test_lbfgs_no_gradients_leaves_parameters_unchanged() {
         let device = Device::default().autodiff();
-        let module = Param::from_tensor(
-            Tensor::<1>::from_floats([1.0, 2.0], &device).cast(burn::tensor::DType::F64),
-        )
-        .freeze();
+        let dtype = if device.supports_dtype(DType::F64) {
+            DType::F64
+        } else {
+            DType::F32
+        };
+        let module =
+            Param::from_tensor(Tensor::<1>::from_data([1.0, 2.0], (&device, dtype))).freeze();
         let mut optimizer = LBFGSConfig::new().init();
         let (module, _) = optimizer.step(1.0, module, |_| (0.0, GradientsParams::new()));
 
         assert_eq!(optimizer.state.g_iter, 0);
-        assert_eq!(module.val().dtype(), burn::tensor::DType::F64);
+        assert_eq!(module.val().dtype(), dtype);
         module
             .val()
             .into_data()

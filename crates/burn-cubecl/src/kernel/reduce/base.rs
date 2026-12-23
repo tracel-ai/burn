@@ -443,7 +443,6 @@ pub fn reduce_dim(
         dtype_to_elem_type(input.dtype),
         output_dtype.map(dtype_to_elem_type),
     );
-    let client = input.client.clone();
     let output = init_reduce_output(&input, dim, &elements, accumulator_len).ok_or(
         cubek::reduce::ReduceError::InvalidAxis {
             axis: dim,
@@ -462,10 +461,40 @@ pub fn reduce_dim(
         return Ok(output);
     }
 
-    let device = input.device.clone();
     if config.carrier().carries_indices() {
         check_indexed_axis_len(axis_length);
     }
+    launch_reduce_into(input, output.clone(), dim, config, elements, strategy).map(|()| output)
+}
+
+/// Sums `input` along `dim` into `output`, a dense tensor of `input`'s shape with `dim` set to 1.
+///
+/// # Assumptions
+///
+/// No axis of `input` is empty.
+pub(crate) fn sum_dim_into(
+    input: CubeTensor,
+    output: CubeTensor,
+    dim: usize,
+    strategy: KernelReduceStrategy,
+) -> Result<(), cubek::reduce::ReduceError> {
+    let input = crate::kernel::untile(input);
+    let config = ReduceOperation::Sum;
+    let elements = ReduceElements::for_operation(config, dtype_to_elem_type(input.dtype), None);
+    launch_reduce_into(input, output, dim, config, elements, strategy)
+}
+
+/// Reduces `input` along `dim` into `output`, its single-value output, by `strategy`.
+fn launch_reduce_into(
+    input: CubeTensor,
+    output: CubeTensor,
+    dim: usize,
+    config: ReduceOperation,
+    elements: ReduceElements,
+    strategy: KernelReduceStrategy,
+) -> Result<(), ReduceError> {
+    let client = input.client.clone();
+    let device = input.device.clone();
     let scratch = ReduceScratch {
         shape: input.meta.shape().to_vec(),
         axis: dim,
@@ -476,12 +505,12 @@ pub fn reduce_dim(
     let tensors = ReduceTensors::new(
         &client,
         input.binding(),
-        output.clone().binding(),
+        output.binding(),
         dim,
         config,
         elements,
     )?;
-    launch_reduce(strategy, &device, tensors, scratch).map(|_| output)
+    launch_reduce(strategy, &device, tensors, scratch)
 }
 
 /// Reduce the given `axis` of `input`, returning the values **and** their indices from a
@@ -711,5 +740,36 @@ mod tests {
     fn indexed_axis_length_must_fit_u32() {
         check_indexed_axis_len(u32::MAX as usize);
         check_indexed_axis_len(u32::MAX as usize + 1);
+    }
+}
+
+#[cfg(all(
+    test,
+    any(
+        feature = "cuda",
+        feature = "hip",
+        feature = "vulkan",
+        feature = "metal"
+    )
+))]
+mod device_tests {
+    use super::*;
+    use crate::{
+        CubeDevice,
+        ops::{from_data, into_data_sync},
+    };
+    use burn_backend::TensorData;
+
+    #[test]
+    fn a_sum_is_written_into_the_given_output() {
+        let device = CubeDevice::default();
+        let data = (0..12).map(|value| value as f32).collect::<Vec<_>>();
+        let input = from_data(TensorData::new(data, [3, 2, 2]), &device);
+        let output = from_data(TensorData::new(vec![-1.0f32; 4], [1, 2, 2]), &device);
+        sum_dim_into(input, output.clone(), 0, KernelReduceStrategy::default()).unwrap();
+        assert_eq!(
+            into_data_sync(output).try_to_vec::<f32>().unwrap(),
+            vec![12.0, 15.0, 18.0, 21.0]
+        );
     }
 }

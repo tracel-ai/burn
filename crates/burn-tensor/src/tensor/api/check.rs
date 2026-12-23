@@ -135,7 +135,9 @@ impl TensorCheck {
         Self::Ok
     }
 
-    /// Checks device and shape compatibility for element wise binary operations.
+    /// Checks device, dtype, and shape compatibility for element-wise binary operations.
+    ///
+    /// Quantized operands are checked against the dtype produced by `into_float`.
     pub(crate) fn binary_ops_ew<const D: usize, K: BasicOps>(
         ops: &str,
         lhs: &Tensor<D, K>,
@@ -143,6 +145,20 @@ impl TensorCheck {
     ) -> Self {
         Self::Ok
             .binary_ops_device(ops, &lhs.device(), &rhs.device())
+            .binary_ops_float_dtype(ops, lhs, rhs)
+            .binary_ops_ew_shape(ops, &lhs.shape(), &rhs.shape())
+    }
+
+    /// Checks device, dtype, and shape compatibility for element-wise binary operations
+    /// that dequantize a quantized operand directly to the other operand's float dtype.
+    pub(crate) fn binary_ops_ew_quantized<const D: usize, K: BasicOps>(
+        ops: &str,
+        lhs: &Tensor<D, K>,
+        rhs: &Tensor<D, K>,
+    ) -> Self {
+        Self::Ok
+            .binary_ops_device(ops, &lhs.device(), &rhs.device())
+            .binary_ops_dtype_unless_quantized(ops, lhs.dtype(), rhs.dtype())
             .binary_ops_ew_shape(ops, &lhs.shape(), &rhs.shape())
     }
 
@@ -1472,6 +1488,14 @@ impl TensorCheck {
         }
     }
 
+    /// Mixed float and quantized pairs dequantize to the float operand's dtype.
+    fn binary_ops_dtype_unless_quantized(self, ops: &str, lhs: DType, rhs: DType) -> Self {
+        match (lhs, rhs) {
+            (DType::QFloat(_), _) | (_, DType::QFloat(_)) => self,
+            _ => self.binary_ops_dtype(ops, lhs, rhs),
+        }
+    }
+
     /// Checks the dtypes passed to float backend operations after `into_float`.
     pub(crate) fn binary_ops_float_dtype<const D1: usize, const D2: usize, K: BasicOps>(
         self,
@@ -1655,11 +1679,7 @@ impl TensorCheck {
             check = check.binary_ops_device(ops, &input.device(), &bias.device());
             if quantized_weight {
                 // The tensor addition dequantizes a quantized bias to the output dtype.
-                let in_dtype = input.dtype();
-                let b_dtype = bias.dtype();
-                if !matches!(in_dtype, DType::QFloat(_)) && !matches!(b_dtype, DType::QFloat(_)) {
-                    check = check.binary_ops_dtype(ops, in_dtype, b_dtype);
-                }
+                check = check.binary_ops_dtype_unless_quantized(ops, input.dtype(), bias.dtype());
             } else {
                 check = check.binary_ops_float_dtype(ops, input, bias);
             }
@@ -2186,6 +2206,65 @@ mod tests {
             &Shape::new([2, 3, 1]),
             &Shape::new([2])
         ));
+    }
+
+    #[test]
+    #[should_panic(expected = "The provided tensors do not have the same dtype")]
+    fn binary_ops_ew_rejects_mismatched_float_dtypes() {
+        let device = Device::default();
+        let a = Tensor::<1>::from_floats([1.5, 2.0, -3.0, 4.0], &device).cast(DType::F16);
+        let b = Tensor::<1>::from_floats([2.0, 2.0, 2.0, 2.0], &device);
+        let _ = a * b;
+    }
+
+    #[test]
+    #[should_panic(expected = "The provided tensors do not have the same dtype")]
+    fn binary_ops_ew_rejects_mismatched_int_dtypes() {
+        let device = Device::default();
+        let a = Tensor::<1, Int>::from_data([1, 2], (&device, DType::I32));
+        let b = Tensor::<1, Int>::from_data([3, 4], (&device, DType::U32));
+        let _ = a + b;
+    }
+
+    #[test]
+    #[should_panic(expected = "The provided tensors do not have the same dtype")]
+    fn binary_ops_ew_rejects_mismatched_comparison_dtypes() {
+        let device = Device::default();
+        let a = Tensor::<1>::from_floats([1.0, 2.0], &device).cast(DType::F16);
+        let b = Tensor::<1>::from_floats([1.0, 2.0], &device);
+        let _ = a.equal(b);
+    }
+
+    #[test]
+    #[should_panic(expected = "The provided tensors do not have the same dtype")]
+    fn binary_ops_ew_rejects_f16_with_quantized_on_into_float_op() {
+        let device = Device::default();
+        let scheme = device.settings().quantization.scheme;
+        let a = Tensor::<1>::from_floats([1.0, 2.0], &device).cast(DType::F16);
+        let b = Tensor::<1>::from_floats([1.0, 2.0], &device).quantize_dynamic(&scheme);
+        let _ = a.equal(b);
+    }
+
+    #[test]
+    fn binary_ops_ew_allows_default_float_with_quantized_comparison() {
+        let device = Device::default();
+        let scheme = device.settings().quantization.scheme;
+        let a = Tensor::<1>::from_floats([0.0, 1.0], &device);
+        let b = Tensor::<1>::from_floats([0.0, 4.0], &device).quantize_dynamic(&scheme);
+
+        a.equal(b)
+            .into_data()
+            .assert_eq(&crate::TensorData::from([true, false]), false);
+    }
+
+    #[test]
+    fn binary_ops_ew_quantized_allows_bf16_with_quantized_operand() {
+        let device = Device::default();
+        let scheme = device.settings().quantization.scheme;
+        let a = Tensor::<1>::from_floats([1.0, 2.0], &device).cast(DType::BF16);
+        let b = Tensor::<1>::from_floats([3.0, 4.0], &device).quantize_dynamic(&scheme);
+        let out = a + b;
+        assert_eq!(out.dtype(), DType::BF16);
     }
 
     #[test]

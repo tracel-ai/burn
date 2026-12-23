@@ -28,6 +28,7 @@ mod few_rows_block_scaled;
 mod floor;
 mod many_rows;
 mod packed_candidate;
+crate::tune::checks_tests_mod!(race_checks);
 mod roofline;
 #[cfg(test)]
 mod tests;

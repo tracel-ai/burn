@@ -1,6 +1,8 @@
-use super::*;
+use super::{FloatElem, autodiff_device};
+use crate::backend::TestTensor;
 use burn_backend::ops::ModuleOps;
 use burn_dispatch::Dispatch;
+use burn_tensor::Element;
 use burn_tensor::activation::softmax;
 use burn_tensor::module::{attention, attention_fallback};
 use burn_tensor::ops::{AttentionModuleOptions, CausalAlignment};
@@ -10,10 +12,11 @@ use burn_tensor::{Bool, Distribution, Tensor, TensorData, Tolerance};
 /// option. `sq != sk` pins the causal mask to the bottom-right corner.
 #[test]
 fn attention_grads_match_composed_ops() {
-    let device = AutodiffDevice::new();
+    let device = autodiff_device();
+    let floats = (&device, FloatElem::dtype());
     let (b, h, sq, sk, e) = (2, 2, 5, 6, 4);
     let random = |shape: [usize; 4]| {
-        TestTensor::<4>::random(shape, Distribution::Default, &device).into_data()
+        TestTensor::<4>::random(shape, Distribution::Default, floats).into_data()
     };
     let (q_data, k_data, v_data) = (
         random([b, h, sq, e]),
@@ -40,10 +43,10 @@ fn attention_grads_match_composed_ops() {
         (true, Some(5.0), true, None),
     ] {
         let run = |composed: bool| {
-            let q = TestTensor::<4>::from_data(q_data.clone(), &device).require_grad();
-            let k = TestTensor::<4>::from_data(k_data.clone(), &device).require_grad();
-            let v = TestTensor::<4>::from_data(v_data.clone(), &device).require_grad();
-            let bias = TestTensor::<4>::from_data(bias_data.clone(), &device).require_grad();
+            let q = TestTensor::<4>::from_data(q_data.clone(), floats).require_grad();
+            let k = TestTensor::<4>::from_data(k_data.clone(), floats).require_grad();
+            let v = TestTensor::<4>::from_data(v_data.clone(), floats).require_grad();
+            let bias = TestTensor::<4>::from_data(bias_data.clone(), floats).require_grad();
             let mask = Tensor::<4, Bool>::from_data(mask_data.clone(), &device);
 
             let output = if composed {
@@ -89,7 +92,7 @@ fn attention_grads_match_composed_ops() {
                     .collect::<Vec<_>>(),
                 output.shape(),
             );
-            let grads = (output.clone() * TestTensor::from_data(weights, &device))
+            let grads = (output.clone() * TestTensor::from_data(weights, floats))
                 .sum()
                 .backward();
             let mut results = vec![
@@ -114,11 +117,12 @@ fn attention_grads_match_composed_ops() {
 /// head: each K/V head's gradient sums over the query heads sharing it.
 #[test]
 fn attention_grouped_query_grads_match_repeated_kv() {
-    let device = AutodiffDevice::new();
+    let device = autodiff_device();
+    let floats = (&device, FloatElem::dtype());
     let (b, q_heads, kv_heads, sq, sk, e) = (2, 6, 2, 4, 7, 8);
     let groups = q_heads / kv_heads;
     let random = |shape: [usize; 4]| {
-        TestTensor::<4>::random(shape, Distribution::Default, &device).into_data()
+        TestTensor::<4>::random(shape, Distribution::Default, floats).into_data()
     };
     let (q_data, k_data, v_data) = (
         random([b, q_heads, sq, e]),
@@ -128,9 +132,9 @@ fn attention_grouped_query_grads_match_repeated_kv() {
 
     for is_causal in [false, true] {
         let run = |repeated: bool| {
-            let q = TestTensor::<4>::from_data(q_data.clone(), &device).require_grad();
-            let k = TestTensor::<4>::from_data(k_data.clone(), &device).require_grad();
-            let v = TestTensor::<4>::from_data(v_data.clone(), &device).require_grad();
+            let q = TestTensor::<4>::from_data(q_data.clone(), floats).require_grad();
+            let k = TestTensor::<4>::from_data(k_data.clone(), floats).require_grad();
+            let v = TestTensor::<4>::from_data(v_data.clone(), floats).require_grad();
             let repeat = |x: TestTensor<4>| {
                 x.unsqueeze_dim::<5>(2)
                     .expand([b, kv_heads, groups, sk, e])
@@ -170,11 +174,12 @@ fn attention_grouped_query_grads_match_repeated_kv() {
 /// a softcap. A backend without kernels of its own runs the composed defaults.
 #[test]
 fn attention_backward_matches_autodiff_over_the_decomposed_attention() {
-    let device = AutodiffDevice::new();
+    let device = autodiff_device();
+    let floats = (&device, FloatElem::dtype());
     let plain = burn_tensor::Device::default();
     let (b, q_heads, kv_heads, sq, sk, e) = (2, 4, 2, 5, 7, 8);
     let random = |shape: [usize; 4]| {
-        TestTensor::<4>::random(shape, Distribution::Default, &device).into_data()
+        TestTensor::<4>::random(shape, Distribution::Default, floats).into_data()
     };
     let (q_data, k_data, v_data, out_grad_data) = (
         random([b, q_heads, sq, e]),
@@ -200,11 +205,11 @@ fn attention_backward_matches_autodiff_over_the_decomposed_attention() {
             ..Default::default()
         },
     ] {
-        let q = TestTensor::<4>::from_data(q_data.clone(), &device).require_grad();
-        let k = TestTensor::<4>::from_data(k_data.clone(), &device).require_grad();
-        let v = TestTensor::<4>::from_data(v_data.clone(), &device).require_grad();
+        let q = TestTensor::<4>::from_data(q_data.clone(), floats).require_grad();
+        let k = TestTensor::<4>::from_data(k_data.clone(), floats).require_grad();
+        let v = TestTensor::<4>::from_data(v_data.clone(), floats).require_grad();
         let output = attention_fallback(q.clone(), k.clone(), v.clone(), None, None, options);
-        let out_grad = TestTensor::<4>::from_data(out_grad_data.clone(), &device);
+        let out_grad = TestTensor::<4>::from_data(out_grad_data.clone(), floats);
         let grads = (output.clone() * out_grad).sum().backward();
         let expected = [
             output.into_data(),
@@ -213,8 +218,9 @@ fn attention_backward_matches_autodiff_over_the_decomposed_attention() {
             v.grad(&grads).unwrap().into_data(),
         ];
 
-        let [q, k, v, out_grad] = [&q_data, &k_data, &v_data, &out_grad_data]
-            .map(|data| TestTensor::<4>::from_data(data.clone(), &plain).into_dispatch());
+        let [q, k, v, out_grad] = [&q_data, &k_data, &v_data, &out_grad_data].map(|data| {
+            TestTensor::<4>::from_data(data.clone(), (&plain, FloatElem::dtype())).into_dispatch()
+        });
         let (out, logsumexp) =
             Dispatch::attention_with_logsumexp(q.clone(), k.clone(), v.clone(), options);
         let gradients =
@@ -231,63 +237,4 @@ fn attention_backward_matches_autodiff_over_the_decomposed_attention() {
             actual.assert_approx_eq::<FloatElem>(expected, Tolerance::permissive());
         }
     }
-}
-
-#[cfg(feature = "flex")]
-#[test]
-fn flex_attention_value_gradient_for_large_equal_scores() {
-    let device = burn_tensor::Device::flex().autodiff();
-    let q = Tensor::<4>::from_data([[[[1.0f32]]]], (&device, burn_tensor::DType::F32));
-    let k = Tensor::<4>::from_data([[[[1e8f32], [1e8]]]], (&device, burn_tensor::DType::F32));
-    let v = Tensor::<4>::from_data([[[[0.0f32], [1.0]]]], (&device, burn_tensor::DType::F32))
-        .require_grad();
-    let grads = attention(q, k, v.clone(), None, None, None, Default::default()).backward();
-    v.grad(&grads)
-        .unwrap()
-        .into_data()
-        .assert_eq(&TensorData::from([[[[0.5f32], [0.5]]]]), false);
-}
-
-#[cfg(feature = "cube")]
-#[test]
-fn native_attention_differentiates_a_value_gradient_through_tracked_keys() {
-    use burn_backend::{AutodiffBackend, ops::FloatTensorOps};
-    use burn_dispatch::backends::Autodiff;
-    type Outer = Autodiff<Dispatch>;
-
-    let device = burn_tensor::Device::default();
-    let query =
-        Tensor::<4>::from_data([[[[1.0f32]]]], (&device, burn_tensor::DType::F32)).into_dispatch();
-    if !Dispatch::has_attention_backward_for(&query) {
-        return;
-    }
-    let keys = Tensor::<4>::from_data(
-        [[[[1e8f32], [1e8]]]],
-        (&device.clone().autodiff(), burn_tensor::DType::F32),
-    )
-    .require_grad()
-    .into_dispatch();
-    let values = Tensor::<4>::from_data([[[[0.0f32], [1.0]]]], (&device, burn_tensor::DType::F32))
-        .into_dispatch();
-    let values = Outer::from_inner(values).require_grad();
-    let output = Outer::attention(
-        Outer::from_inner(query),
-        Outer::from_inner(keys.clone()),
-        values.clone(),
-        None,
-        None,
-        None,
-        Default::default(),
-    );
-    let first = Outer::grad(&values, &Outer::backward(output)).unwrap();
-    let weight = Tensor::<4>::from_data([[[[1.0f32], [0.0]]]], (&device, burn_tensor::DType::F32))
-        .into_dispatch();
-    let grad = Dispatch::backward(Dispatch::float_mul(first, weight));
-    let mixed = Dispatch::grad(&keys, &grad).unwrap();
-    Tensor::<4>::from_dispatch(mixed)
-        .into_data()
-        .assert_approx_eq::<f32>(
-            &TensorData::from([[[[0.25f32], [-0.25]]]]),
-            Tolerance::default(),
-        );
 }

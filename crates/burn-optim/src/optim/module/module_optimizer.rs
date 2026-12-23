@@ -1069,6 +1069,10 @@ mod tests {
 
     #[test]
     fn global_norm_preserves_small_products_for_f64_updates() {
+        if !Device::default().supports_dtype(DType::F64) {
+            return;
+        }
+
         let model = scalar_params(DType::F64);
         let small = 2.0_f32.powi(-80);
         let mut grads = GradientsParams::new();
@@ -1089,6 +1093,10 @@ mod tests {
 
     #[test]
     fn global_norm_shares_the_f64_coefficient_across_groups() {
+        if !Device::default().supports_dtype(DType::F64) {
+            return;
+        }
+
         let model = scalar_params(DType::F32);
         let limit = 2.0_f32.powi(-80);
         let mut optim = sgd()

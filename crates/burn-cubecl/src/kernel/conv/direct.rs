@@ -1,59 +1,26 @@
-use crate::{
-    kernel::into_contiguous_aligned, ops::numeric::empty_device_dtype, tensor::CubeTensor,
-};
+use crate::tensor::CubeTensor;
 use burn_backend::cubecl::dtype_to_storage_type;
-use burn_backend::ops::{ConvOptions, conv::calculate_conv_output_sizes};
+use burn_backend::ops::ConvOptions;
 use cubek::convolution::{
     ConvolutionArgs, DirectTensors, components::ConvSetupError, launch_direct,
 };
 
-/// Perform a convolution using the direct convolution algorithm.
+/// Perform a convolution using the direct convolution algorithm, writing into `out`.
 ///
-/// * `input` - The input feature map
-/// * `weight` - The weights (filter) applied to each kernel
+/// * `input` - The input feature map, its channels contiguous
+/// * `weight` - The weights (filter) applied to each kernel, its channels contiguous
 /// * `bias` - The bias added to each channel
 /// * `options` - The options to use for the convolution
+/// * `out` - The output of the convolution's shape, or a leading sub-extent of it, written through
+///   its strides, so a swapped or strided view of a larger tensor is served; it need not be dense
 pub fn conv_direct<const N: usize>(
-    mut input: CubeTensor,
-    mut weight: CubeTensor,
+    input: CubeTensor,
+    weight: CubeTensor,
     bias: Option<CubeTensor>,
     options: ConvOptions<N>,
-) -> Result<CubeTensor, ConvSetupError> {
+    out: CubeTensor,
+) -> Result<(), ConvSetupError> {
     let out_dtype = input.dtype;
-    let rank = input.meta.shape().num_dims();
-    let dim_c = rank - 1;
-
-    // We only care about the channels here, everything else can be permuted
-    if input.meta.strides()[dim_c] != 1 {
-        input = into_contiguous_aligned(input);
-    }
-    if weight.meta.strides()[dim_c] != 1 {
-        weight = into_contiguous_aligned(weight);
-    }
-
-    let batch_size = input.meta.shape()[0];
-    let in_shape = &input.meta.shape()[1..dim_c];
-    let out_channels = weight.meta.shape()[0];
-    let kernel_shape = &weight.meta.shape()[1..dim_c];
-
-    let out_size = calculate_conv_output_sizes(
-        kernel_shape,
-        &options.stride,
-        &options.padding,
-        &options.dilation,
-        in_shape,
-    );
-
-    let mut shape_out = vec![batch_size];
-    shape_out.extend(out_size.iter().copied());
-    shape_out.push(out_channels);
-
-    let out = empty_device_dtype(
-        input.client.clone(),
-        input.device.clone(),
-        shape_out.into(),
-        out_dtype,
-    );
 
     let padding = options.padding_begin();
     let args = ConvolutionArgs::<N> {
@@ -69,10 +36,10 @@ pub fn conv_direct<const N: usize>(
         input: input.binding(),
         weight: weight.binding(),
         bias: bias.map(|bias| bias.binding()),
-        out: out.clone().binding(),
+        out: out.binding(),
     };
 
     launch_direct::<N>(&client, tensors, args, options.groups, dtype)?;
 
-    Ok(out)
+    Ok(())
 }

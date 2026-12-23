@@ -8,6 +8,12 @@ Register new test modules in the corresponding `mod.rs` or `tests/common/tensor.
 executables reuse those modules across precisions; backend features select which runtime to test.
 Backend-specific implementation tests also live alongside the backend code.
 
+Attention has its own integration test target in `tests/attention.rs`. Add forward, KV cache and
+gradient cases under `tests/attention/`. The target runs F32 and supported F16 cases in one
+process. Pass the dtype explicitly when creating float tensors, using `float_options::<FloatElem>()`
+on the default device or `(&device, FloatElem::dtype())` on a specific device. Backward tests use
+`autodiff_device()` to run with and without gradient checkpointing.
+
 Run the relevant shared suites using the backend aliases defined in
 [`crates/burn-backend-tests/.cargo/config.toml`](https://github.com/tracel-ai/burn/blob/main/crates/burn-backend-tests/.cargo/config.toml).
 Start from the repository root and change into the crate directory so Cargo discovers its aliases:
@@ -16,6 +22,7 @@ Start from the repository root and change into the crate directory so Cargo disc
 cd crates/burn-backend-tests
 cargo test-flex --test tensor
 cargo test-flex --test autodiff
+cargo test-flex --test attention
 ```
 
 These aliases run in release mode and select the backend features explicitly. Omit `--test` to run
@@ -94,15 +101,23 @@ Keep CubeCL and CubeK features aligned across the two builds so Cargo can reuse 
 The fused build includes `burn-cubecl` unit tests. The other includes `burn-cubecl-fusion` unit
 tests, which enable the same CubeCL test runtime while leaving backend fusion off.
 
-Scheduled GPU and Metal jobs share a fresh CubeCL environment across binaries for each run attempt,
-backend, and fusion mode. This reuses matching autotune results, throughput measurements, and CUDA
-kernel artifacts. The gather tuning and execution mode tests bypass the autotune cache.
+CUDA, Vulkan and WGPU correctness jobs share a fresh CubeCL environment across test binaries
+for each run attempt, backend and fusion mode. This applies to both PRs and nightlies.
+With `CUBECL_AUTOTUNE_RACE=0`, xtask runs the ignored `measure_device_peaks` test in
+`device_queries` once before each group. It populates the throughput cache after the test
+harness starts, so CUDA can use LLVM. The suite reuses those measurements and, on CUDA,
+compiled kernels. The gather tuning and execution mode tests bypass the autotune cache.
 
-To reproduce a nightly CUDA run locally, use a fresh environment prefix.
+Metal nightlies also disable races and measure device peaks once per fusion mode.
+Manually dispatch the Metal workflow to run with normal autotuning.
+
+To reproduce a nightly GPU run locally, use a fresh environment prefix.
 
 ```sh
 CUBECL_AUTOTUNE_RACE=0 BURN_TEST_ENVIRONMENT=local-$(date +%s) \
   cargo xtask test --release --ci gpu --backend cuda --keep-going
+CUBECL_AUTOTUNE_RACE=0 BURN_TEST_ENVIRONMENT=local-$(date +%s) \
+  cargo xtask test --release --ci gpu --backend vulkan --keep-going
 ```
 
 Coverage is collected by the three Linux test shards on pushes to `main`; PR tests run without
@@ -111,7 +126,7 @@ can be uploaded. The coverage upload job combines the three reports.
 
 ## Autodiff
 
-Shared backward tests live in
+Shared backward tests for operations other than attention live in
 [`crates/burn-backend-tests/tests/autodiff`](https://github.com/tracel-ai/burn/tree/main/crates/burn-backend-tests/tests/autodiff)
 and are registered through `tests/common/autodiff.rs`. Graph engine unit tests also live in
 `burn-autodiff`. For operations with multiple differentiable inputs, verify every input gradient.
@@ -146,9 +161,9 @@ matching semantics and dtypes, and compare with an appropriate tolerance as desc
 
 ## Precision
 
-Shared suites define `FloatElem` and `IntElem` aliases for each test executable and configure the
-device defaults before creating tensors. They are not associated types of a `TestBackend`. Use the
-aliases in expected data and use `.elem()` when a literal needs conversion.
+The tensor and autodiff suites define `FloatElem` and `IntElem` aliases for each test executable
+and configure the device defaults before creating tensors. Use the aliases in expected data and
+use `.elem()` when a literal needs conversion.
 
 For approximate floating-point comparisons, follow nearby tests:
 
