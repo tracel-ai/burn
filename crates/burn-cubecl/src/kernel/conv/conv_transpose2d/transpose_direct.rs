@@ -331,6 +331,7 @@ pub fn conv_transpose2d_direct_nhwc_into(
 ))]
 mod tests {
     use burn_std::{Shape, TensorData};
+    use cubecl::features::TypeUsage;
 
     use crate::{
         CubeDevice,
@@ -634,13 +635,20 @@ mod tests {
         const TERMS: usize = 4096;
         const CHANNELS: usize = 4;
         let device = CubeDevice::default();
-        let input: Vec<E> = vec![encode(0.3); TERMS];
+        let input = TensorData::new(vec![encode(0.3); TERMS], [1, TERMS, 1, 1]);
+        // Not `supports_dtype`: the kernel does no arithmetic in `E`, which Vulkan lacks for bf16.
+        let dtype = dtype_to_storage_type(input.dtype());
+        let usage = device.client().properties().type_usage(dtype);
+        if !usage.is_superset(TypeUsage::Buffer | TypeUsage::Conversion) {
+            eprintln!("skipped: the device has no {dtype:?} buffers");
+            return;
+        }
         let weight: Vec<E> = vec![encode(0.1); TERMS * CHANNELS];
         let expected =
             TERMS as f64 * f64::from(decode(encode(0.3))) * f64::from(decode(encode(0.1)));
 
         let actual = conv_transpose2d_direct(
-            from_data(TensorData::new(input, [1, TERMS, 1, 1]), &device),
+            from_data(input, &device),
             from_data(TensorData::new(weight, [TERMS, CHANNELS, 1, 1]), &device),
             None,
             ConvTransposeOptions::new([1, 1], [0, 0], [0, 0], [1, 1], 1),

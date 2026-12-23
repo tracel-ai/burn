@@ -3,10 +3,13 @@
 use super::{elems, is_depthwise_channels, windows};
 use crate::kernel::conv::ConvRaceKey;
 use burn_backend::ops::conv::calculate_conv_output_sizes;
-use cubek::convolution::{
-    SpatialWindow,
-    components::ConvolutionOperation,
-    kernels::tiled::{ConvBias, CubeStagedConvTuneKey, SpatialDim},
+use cubek::{
+    convolution::{
+        SpatialWindow,
+        components::ConvolutionOperation,
+        kernels::tiled::{ConvBias, CubeStagedConvTuneKey, SpatialDim},
+    },
+    matmul::kernels::MatmulReading,
 };
 
 /// The convolution `key` states as the tile path keys `operation`, or `None` where the tile path
@@ -62,6 +65,7 @@ pub(crate) fn staged_key(
         },
         lhs_width_elems: key.lhs_width,
         rhs_width_elems: key.rhs_width,
+        reading: MatmulReading::AsStored,
     })
 }
 
