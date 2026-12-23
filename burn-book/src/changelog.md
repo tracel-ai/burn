@@ -38,9 +38,11 @@ See CONTRIBUTING.md#changelog for entry guidance. -->
   ([#6861](https://github.com/tracel-ai/burn/pull/6861))
   [@Ammar-S-Malik](https://github.com/Ammar-S-Malik)
 
-- Compute the `sqrt` gradient as `grad / (2 * sqrt(x))` so the sign of `-0` is preserved instead
-  of producing `+inf` through `powf(-0.5)`.
-  ([#6901](https://github.com/tracel-ai/burn/issues/6901))
+- The `sqrt` gradient now uses `grad / (2 * sqrt(x))`, preserving the sign of zero when the
+  backend's `sqrt` does.
+  ([#7000](https://github.com/tracel-ai/burn/pull/7000),
+  [issue #6901](https://github.com/tracel-ai/burn/issues/6901))
+  [@onenewcode](https://github.com/onenewcode)
 
 #### Backend extensions
 

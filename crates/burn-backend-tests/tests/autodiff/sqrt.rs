@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "wgpu")]
+use burn_dispatch::{DispatchDevice, devices::CubeDevice};
 use burn_tensor::{DType, TensorData, Tolerance};
 
 #[test]
@@ -37,20 +39,25 @@ fn should_diff_sqrt_signed_zero() {
             continue;
         }
         let input =
-            TestTensor::<1>::from_data(TensorData::from([0.0f32, -0.0f32, 4.0]), (&device, dtype))
-                .require_grad();
+            TestTensor::<1>::from_data([0.0f32, -0.0, 4.0], (&device, dtype)).require_grad();
+        let output = input.clone().sqrt();
+        let mut grads = output.backward();
+        let grad = input.grad_remove(&mut grads).unwrap().into_data();
+        let values = grad.try_into_vec_as::<f64>().unwrap();
 
-        let grads = input.clone().sqrt().sum().backward();
-        let values = input
-            .grad(&grads)
-            .unwrap()
-            .into_data()
-            .convert::<f32>()
-            .try_to_vec::<f32>()
-            .unwrap();
+        assert_eq!(values[0], f64::INFINITY, "{dtype:?}");
+        assert!((values[2] - 0.25).abs() < 1e-6, "{dtype:?}");
 
-        assert!(values[0].is_infinite() && values[0].is_sign_positive());
-        assert!(values[1].is_infinite() && values[1].is_sign_negative());
-        assert!((values[2] - 0.25).abs() < 1e-6);
+        // Without signed-zero preservation, a Vulkan shader may return +0 for f64 sqrt(-0).
+        #[cfg(feature = "wgpu")]
+        if dtype == DType::F64
+            && values[1] == f64::INFINITY
+            && let DispatchDevice::Cube(CubeDevice::Wgpu(_)) = device.as_dispatch().clone().inner()
+        {
+            let root = output.into_data().as_slice::<f64>().unwrap()[1];
+            assert_eq!(root.to_bits(), 0.0f64.to_bits(), "sqrt(-0) = {root}");
+            continue;
+        }
+        assert_eq!(values[1], f64::NEG_INFINITY, "{dtype:?}");
     }
 }
