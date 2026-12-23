@@ -98,9 +98,9 @@ fn objective(x: Tensor<2>) -> Tensor<1> {
     (x.clone() * x).sum()
 }
 
-fn gradient(x: Tensor<2>) -> Tensor<2> {
+fn gradients(x: Tensor<2>) -> (Tensor<2>, Tensor<2>) {
     let df = grad(objective); // reusable
-    df(x)
+    (df(x.clone()), df(x))
 }
 
 fn value_and_gradient(x: Tensor<2>) -> (Tensor<1>, Tensor<2>) {
