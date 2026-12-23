@@ -8,7 +8,9 @@ use crate::{
         backward_data::{
             dgrad_direct,
             implicit_gemm::*,
-            stride_phases::{PhasedTileCandidate, dgrad_stride_phases, dgrad_tile_phases},
+            stride_phases::{
+                MOST_PHASE_COUNT, PhasedTileCandidate, dgrad_stride_phases, dgrad_tile_phases,
+            },
         },
         cause, conv_group, dgrad_tile,
         im2col::{dgrad_im2col, dgrad_im2col_1x1},
@@ -103,7 +105,7 @@ impl ConvKernel for Kernel {
             Kernel::StridePhases => {
                 key.is_ungrouped()
                     && unit_dilation
-                    && (2..=16).contains(&phases)
+                    && (2..=MOST_PHASE_COUNT).contains(&phases)
                     && key.dtype.is_float()
             }
             Kernel::Direct => key.kernel_size.len() <= 2,

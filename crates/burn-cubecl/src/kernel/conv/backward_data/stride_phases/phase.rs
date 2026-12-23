@@ -1,9 +1,13 @@
-use crate::tensor::CubeTensor;
+use crate::{
+    kernel::conv::{spatial_dims, windows},
+    tensor::CubeTensor,
+};
+use burn_backend::ops::ConvOptions;
 use burn_std::Metadata;
 use cubek::convolution::{SpatialWindow, kernels::tiled::SpatialDim};
 
 /// The most phases a split launches.
-const MOST_PHASES: usize = 16;
+pub const MOST_PHASE_COUNT: usize = 16;
 
 /// One phase along one spatial dim.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,7 +59,7 @@ pub(super) fn phases(whole: &[SpatialDim]) -> Option<Vec<Vec<PhaseDim>>> {
         .try_fold(1usize, |count, dim| count.checked_mul(dim.window.stride))?;
     let undilated = whole.iter().all(|dim| dim.window.dilation == 1);
     let reached = whole.iter().all(|dim| dim.window.stride <= dim.tap_count);
-    if !(2..=MOST_PHASES).contains(&count) || !undilated || !reached {
+    if !(2..=MOST_PHASE_COUNT).contains(&count) || !undilated || !reached {
         return None;
     }
     let mut phases = vec![Vec::new()];
@@ -75,16 +79,49 @@ pub(super) fn phases(whole: &[SpatialDim]) -> Option<Vec<Vec<PhaseDim>>> {
     Some(phases)
 }
 
+/// Each spatial dim of the whole data gradient of channels-last operands.
+pub(super) fn whole_dims<const N: usize>(
+    out_grad: &CubeTensor,
+    weights: &CubeTensor,
+    in_grad: &CubeTensor,
+    options: &ConvOptions<N>,
+) -> Vec<SpatialDim> {
+    let extents = |tensor: &CubeTensor| tensor.meta.shape()[1..=N].to_vec();
+    spatial_dims(
+        &extents(out_grad),
+        &extents(weights),
+        &extents(in_grad),
+        &windows(&options.stride, &options.padding, &options.dilation),
+    )
+}
+
+/// The filter taps `phase` reads and the input positions it writes.
+///
+/// # Assumptions
+///
+/// `phase` is one of the split of these operands at `stride`, and both are stored in rows.
+pub(super) fn phase_views<const N: usize>(
+    weights: &CubeTensor,
+    in_grad: &CubeTensor,
+    phase: &[PhaseDim],
+    stride: [usize; N],
+) -> (CubeTensor, CubeTensor) {
+    let view = |tensor, start: fn(&PhaseDim) -> usize| {
+        spatial_phase(tensor, phase.iter().map(start).zip(stride))
+    };
+    (
+        view(weights, |dim| dim.weight_start),
+        view(in_grad, |dim| dim.input_start),
+    )
+}
+
 /// A view of the channels-last `tensor` holding, of each spatial dim, the positions from its
 /// `start` on at its `stride`.
 ///
 /// # Assumptions
 ///
 /// `tensor` is stored in rows and each start is inside its extent.
-pub(super) fn spatial_phase(
-    tensor: &CubeTensor,
-    steps: impl Iterator<Item = (usize, usize)>,
-) -> CubeTensor {
+fn spatial_phase(tensor: &CubeTensor, steps: impl Iterator<Item = (usize, usize)>) -> CubeTensor {
     let mut shape = tensor.meta.shape().to_vec();
     let mut strides = tensor.meta.strides().to_vec();
     let mut offset = 0;
@@ -160,6 +197,22 @@ mod tests {
     #[test]
     fn a_data_gradient_with_a_phase_no_tap_reaches_does_not_split() {
         assert!(phases(&[whole(8, 1, 2, 0)]).is_none());
+    }
+
+    #[test]
+    fn a_data_gradient_at_stride_one_has_no_phases() {
         assert!(phases(&[whole(8, 3, 1, 1)]).is_none());
+    }
+
+    #[test]
+    fn a_dilated_data_gradient_does_not_split() {
+        let mut dilated = whole(8, 3, 2, 1);
+        dilated.window.dilation = 2;
+        assert!(phases(&[dilated]).is_none());
+    }
+
+    #[test]
+    fn a_data_gradient_of_too_many_phases_does_not_split() {
+        assert!(phases(&[whole(40, 20, 17, 0)]).is_none());
     }
 }

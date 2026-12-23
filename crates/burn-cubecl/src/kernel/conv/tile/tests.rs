@@ -1,6 +1,6 @@
 //! The tile convolutions on a device, against the direct kernels.
 
-use super::{conv_tile, dgrad_tile, elems, features_support_elements, wgrad_tile};
+use super::{conv_tile, dgrad_tile, elems, features_support_elements, wgrad_tile, windows};
 use crate::{
     CubeDevice,
     kernel::conv::{backward_data::dgrad_direct, backward_weight::wgrad_direct, conv_direct},
@@ -91,6 +91,17 @@ fn a_data_gradient_padded_unevenly_matches_the_direct_kernel() {
     assert_matches_direct(
         IMAGE,
         |out| dgrad_direct::<2>(out_grad.clone(), weights.clone(), out, options()),
-        |candidate, out| dgrad_tile::<2>(candidate, &out_grad, &weights, out, &options()),
+        |candidate, out| {
+            let options = options();
+            let windows = windows(&options.stride, &options.padding, &options.dilation);
+            dgrad_tile(
+                candidate,
+                &out_grad,
+                &weights,
+                out,
+                &windows,
+                options.groups,
+            )
+        },
     );
 }

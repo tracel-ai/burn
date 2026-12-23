@@ -7,12 +7,8 @@ use cubek::{
     matmul::definition::{MatmulElems, MatmulGlobalElems},
 };
 
-use super::phase::{PhaseDim, phases, spatial_phase};
-use crate::{
-    CubeDevice,
-    kernel::conv::{spatial_dims, windows},
-    tensor::CubeTensor,
-};
+use super::phase::{MOST_PHASE_COUNT, phase_views, phases, whole_dims};
+use crate::{CubeDevice, tensor::CubeTensor};
 
 /// Computes NHWC input gradients from NHWC output gradients and channel-last weights into
 /// `in_grad`.
@@ -39,7 +35,7 @@ pub(crate) fn dgrad_stride_phases<const N: usize>(
         .iter()
         .try_fold(1usize, |count, stride| count.checked_mul(*stride));
     if !matches!(out_grad.device, CubeDevice::Cuda(_))
-        || !matches!(phase_count, Some(2..=16))
+        || !matches!(phase_count, Some(2..=MOST_PHASE_COUNT))
         || options.dilation.iter().any(|dilation| *dilation != 1)
         || options
             .padding
@@ -108,19 +104,9 @@ fn launch_phases<const N: usize>(
         algorithm: ConvAlgorithm::SimpleSyncStrided,
         tile_kind: AcceleratedTileKind::Mma,
     };
-    let extents = |tensor: &CubeTensor| tensor.meta.shape()[1..=N].to_vec();
-    let whole = spatial_dims(
-        &extents(out_grad),
-        &extents(weights),
-        &extents(input_grad),
-        &windows(&options.stride, &options.padding, &options.dilation),
-    );
+    let whole = whole_dims(out_grad, weights, input_grad, options);
     for phase in phases(&whole).ok_or(ConvSetupError::Unknown)? {
-        let view = |tensor, start: fn(&PhaseDim) -> usize| {
-            spatial_phase(tensor, phase.iter().map(start).zip(options.stride))
-        };
-        let filter = view(weights, |dim| dim.weight_start);
-        let output = view(input_grad, |dim| dim.input_start);
+        let (filter, output) = phase_views(weights, input_grad, &phase, options.stride);
         launch_ref::<N>(
             &strategy,
             &out_grad.client,

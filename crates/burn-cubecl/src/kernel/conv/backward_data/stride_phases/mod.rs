@@ -9,4 +9,5 @@ mod tile;
 mod tests;
 
 pub(super) use gemm::dgrad_stride_phases;
+pub(super) use phase::MOST_PHASE_COUNT;
 pub(super) use tile::{PhasedTileCandidate, dgrad_tile_phases};

@@ -1,7 +1,7 @@
-use super::phase::{PhaseDim, phases, spatial_phase};
+use super::phase::{phase_views, phases, whole_dims};
 use crate::{
     CubeDevice,
-    kernel::conv::{ConvRaceKey, TileCandidate, dgrad_tile, spatial_dims, staged_key, windows},
+    kernel::conv::{ConvRaceKey, TileCandidate, dgrad_tile, staged_key},
     tensor::CubeTensor,
     tune::{CandidatePriority, Predictor, TuneCandidate},
 };
@@ -89,22 +89,12 @@ pub(crate) fn dgrad_tile_phases<const N: usize>(
     in_grad: &CubeTensor,
     options: &ConvOptions<N>,
 ) -> Result<(), ConvSetupError> {
-    let extents = |tensor: &CubeTensor| tensor.meta.shape()[1..=N].to_vec();
-    let whole = spatial_dims(
-        &extents(out_grad),
-        &extents(weights),
-        &extents(in_grad),
-        &windows(&options.stride, &options.padding, &options.dilation),
-    );
+    let whole = whole_dims(out_grad, weights, in_grad, options);
     // A phase starts at any byte of its buffer, which only CUDA is known to bind.
     let binds = matches!(out_grad.device, CubeDevice::Cuda(_));
     let phases = phases(&whole).filter(|_| binds && options.groups == 1);
     for phase in phases.ok_or(ConvSetupError::Unknown)? {
-        let view = |tensor, start: fn(&PhaseDim) -> usize| {
-            spatial_phase(tensor, phase.iter().map(start).zip(options.stride))
-        };
-        let filter = view(weights, |dim| dim.weight_start);
-        let output = view(in_grad, |dim| dim.input_start);
+        let (filter, output) = phase_views(weights, in_grad, &phase, options.stride);
         let windows: Vec<_> = phase.iter().map(|dim| dim.spatial.window).collect();
         dgrad_tile(candidate, out_grad, &filter, &output, &windows, 1)?;
     }

@@ -165,6 +165,10 @@ fn launch_staged(
 /// # Errors
 ///
 /// Whatever the tile path declines, in which case nothing was launched.
+///
+/// # Assumptions
+///
+/// `windows` holds one entry a spatial dim of the operands.
 pub(crate) fn dgrad_tile(
     candidate: &CubeStagedConvCandidate,
     out_grad: &CubeTensor,
