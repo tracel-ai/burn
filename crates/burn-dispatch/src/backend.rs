@@ -1157,6 +1157,8 @@ fn cube_runtime_enabled(runtime: RuntimeId) -> bool {
         // `RuntimeId::Wgpu` device.
         RuntimeId::Metal => cfg!(feature = "metal"),
         RuntimeId::Described => cfg!(feature = "described"),
+        // A runtime this crate has no feature for.
+        _ => false,
     }
 }
 
