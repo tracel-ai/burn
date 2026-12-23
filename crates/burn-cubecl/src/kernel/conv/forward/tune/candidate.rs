@@ -158,7 +158,12 @@ impl ConvKernel for Kernel {
                         .supports_type(dtype_to_storage_type(key.dtype))
             }
             Kernel::Im2col1x1 => key.is_ungrouped() && key.is_pointwise(),
-            Kernel::Im2col => key.is_ungrouped() && key.lowers_f32() && key.taps() > 1,
+            Kernel::Im2col => {
+                key.is_ungrouped()
+                    && key.lowers_f32()
+                    && key.taps() > 1
+                    && !key.im2col_workspace_too_large
+            }
             Kernel::Unit(_) => key.served_by_unit(hw),
             Kernel::Gemm(kind, tile) => key.served_by_gemm(hw, *kind, *tile),
         }

@@ -33,6 +33,9 @@ pub struct ConvRaceKey {
     pub batch_size: usize,
     pub has_bias: bool,
     pub dtype: DType,
+    /// Separates forward shapes that cannot use the im2col workspace from smaller shapes.
+    #[serde(default)]
+    pub im2col_workspace_too_large: bool,
 
     pub lhs_shape_align: u8,
     pub lhs_stride_align: u8,
@@ -140,6 +143,7 @@ pub(crate) fn conv_key<const N: usize>(
         input.meta.shape()[0],
         has_bias,
         dtype,
+        false,
         lhs_shape_align,
         lhs_stride_align,
         rhs_shape_align,

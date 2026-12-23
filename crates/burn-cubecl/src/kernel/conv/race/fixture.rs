@@ -16,6 +16,7 @@ pub(crate) fn dense_key(groups: usize, channels: usize, kernel: usize) -> ConvRa
         batch_size: 4,
         has_bias: false,
         dtype: DType::F32,
+        im2col_workspace_too_large: false,
         lhs_shape_align: 4,
         lhs_stride_align: 4,
         rhs_shape_align: 4,
