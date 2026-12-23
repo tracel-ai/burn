@@ -325,9 +325,10 @@ impl<const D: usize, K: Autodiff> Tensor<D, K> {
 /// ```rust,ignore
 /// use burn::tensor::{Tensor, grad};
 ///
-/// let df = grad(|x: Tensor<2>| (x * x).sum());
-/// let first = df(x.clone());
-/// let second = df(x);
+/// fn derivatives(x: Tensor<2>) -> (Tensor<2>, Tensor<2>) {
+///     let df = grad(|x: Tensor<2>| (x.clone() * x).sum());
+///     (df(x.clone()), df(x))
+/// }
 /// ```
 #[cfg(feature = "autodiff")]
 pub fn grad<F, const D: usize>(f: F) -> impl Fn(Tensor<D>) -> Tensor<D>
@@ -355,7 +356,9 @@ where
 /// ```rust,ignore
 /// use burn::tensor::{Tensor, value_and_grad};
 ///
-/// let (value, derivative) = value_and_grad(|x: Tensor<2>| (x * x).sum())(x);
+/// fn value_and_derivative(x: Tensor<2>) -> (Tensor<1>, Tensor<2>) {
+///     value_and_grad(|x: Tensor<2>| (x.clone() * x).sum())(x)
+/// }
 /// ```
 #[cfg(feature = "autodiff")]
 pub fn value_and_grad<F, const D: usize>(f: F) -> impl Fn(Tensor<D>) -> (Tensor<1>, Tensor<D>)

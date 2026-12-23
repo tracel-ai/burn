@@ -204,7 +204,7 @@ impl DispatchAutodiffContext {
     /// # Panics
     ///
     /// Panics when two ordinary contexts use different gradient-checkpointing strategies or when
-    /// two scoped contexts belong to different scopes.
+    /// two scoped contexts belong to different scopes or use different strategies.
     #[doc(hidden)]
     #[inline]
     pub fn merge(self, other: Self) -> Self {

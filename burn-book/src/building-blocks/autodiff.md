@@ -95,12 +95,17 @@ backpropagated to model parameters with one `backward()`.
 use burn::tensor::{Tensor, grad, value_and_grad};
 
 fn objective(x: Tensor<2>) -> Tensor<1> {
-    (x * x).sum()
+    (x.clone() * x).sum()
 }
 
-let df = grad(objective); // reusable
-let derivative = df(x.clone());
-let (value, derivative) = value_and_grad(objective)(x);
+fn gradient(x: Tensor<2>) -> Tensor<2> {
+    let df = grad(objective); // reusable
+    df(x)
+}
+
+fn value_and_gradient(x: Tensor<2>) -> (Tensor<1>, Tensor<2>) {
+    value_and_grad(objective)(x)
+}
 ```
 
 The function must return one element; reduce batched outputs explicitly. Transforms compose for
