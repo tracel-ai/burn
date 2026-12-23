@@ -338,7 +338,12 @@ fn nested_scopes_can_change_gradient_checkpointing_strategy() {
             balanced.gradient_checkpointing_strategy(),
             Some(GradientCheckpointingStrategy::Balanced)
         );
-        grad(|y: Tensor<1>| (y.clone() * y.clone() * y).sum())(balanced).sum()
+        let first = grad(|y: Tensor<1>| (y.clone() * y.clone() * y).sum())(balanced);
+        assert_eq!(
+            first.gradient_checkpointing_strategy(),
+            Some(GradientCheckpointingStrategy::Balanced)
+        );
+        first.sum()
     })(input);
 
     assert_close(&values(second), &[12.0]);
