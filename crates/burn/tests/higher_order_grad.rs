@@ -4,7 +4,10 @@
 use core::cell::Cell;
 
 use burn::tensor::{
-    Device, GradientCheckpointingStrategy, Tensor, grad, module::layer_norm, value_and_grad,
+    Device, GradientCheckpointingStrategy, Shape, Tensor, TensorData, grad,
+    module::layer_norm,
+    quantization::{QuantScheme, QuantizationParameters, coarser_shape, params_shape},
+    value_and_grad,
 };
 
 fn device() -> Device {
@@ -283,6 +286,62 @@ fn scoped_gradients_work_with_gradient_checkpointing() {
 
     assert_close(&values(derivative), &[12.0]);
     assert_close(&values(weight_grad), &[6.0]);
+}
+
+#[test]
+fn scoped_input_aligns_with_captured_quantization_parameters() {
+    let device = device();
+    let scheme = QuantScheme::mxfp4_row_factored();
+    let shape = Shape::new([2, 64]);
+    let scales_shape = params_shape(&shape, &scheme);
+    let coarser_shape = coarser_shape(&shape, &scheme).expect("two-level scheme");
+    let qparams = QuantizationParameters {
+        scales: Tensor::<1>::from_data(
+            TensorData::new(
+                vec![0.5f32; scales_shape.num_elements()],
+                [scales_shape.num_elements()],
+            ),
+            &device,
+        ),
+        coarser: Some(Tensor::<1>::from_data(
+            TensorData::new(
+                vec![0.5f32; coarser_shape.num_elements()],
+                [coarser_shape.num_elements()],
+            ),
+            &device,
+        )),
+    };
+    let input = Tensor::<2>::from_data(
+        TensorData::new((0..128).map(|i| i as f32 / 128.0).collect(), shape),
+        &device,
+    );
+
+    let derivative = grad(|x: Tensor<2>| {
+        // Quantization itself detaches, but its forward still aligns the scoped input with the
+        // captured parameters at the caller's level.
+        let _quantized = x.clone().quantize(&scheme, qparams.clone());
+        x.sum()
+    })(input);
+
+    assert_close(&values(derivative), &[1.0; 128]);
+}
+
+#[test]
+fn nested_scopes_can_change_gradient_checkpointing_strategy() {
+    let device = Device::flex().autodiff();
+    let input = Tensor::<1>::from_data([2.0f32], &device);
+
+    let second = grad(|x: Tensor<1>| {
+        let balanced =
+            x.with_gradient_checkpointing_strategy(GradientCheckpointingStrategy::Balanced);
+        assert_eq!(
+            balanced.gradient_checkpointing_strategy(),
+            Some(GradientCheckpointingStrategy::Balanced)
+        );
+        grad(|y: Tensor<1>| (y.clone() * y.clone() * y).sum())(balanced).sum()
+    })(input);
+
+    assert_close(&values(second), &[12.0]);
 }
 
 #[test]

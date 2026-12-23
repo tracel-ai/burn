@@ -1124,6 +1124,17 @@ mod autodiff_context_tests {
     }
 
     #[test]
+    #[should_panic(expected = "Gradient checkpointing strategy mismatch")]
+    fn same_scoped_context_rejects_mismatched_checkpointing_strategy() {
+        let scope = ScopeId::new();
+        let first = DispatchAutodiffContext::Scoped(scope, GradientCheckpointingStrategy::Disabled);
+        let second =
+            DispatchAutodiffContext::Scoped(scope, GradientCheckpointingStrategy::Balanced);
+
+        let _ = first.merge(second);
+    }
+
+    #[test]
     fn disabled_and_enabled_contexts_merge_across_vector_inputs() {
         let strategy = GradientCheckpointingStrategy::Balanced;
         let disabled = float([1.0, 2.0], &inner_device());
