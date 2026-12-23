@@ -84,18 +84,22 @@ impl<const D: usize> Tensor<D> {
 
     /// Returns this tensor's retained gradient, if present.
     ///
-    /// The returned gradient doesn't have an autodiff association. This returns `None` when the
-    /// tensor is outside autodiff, doesn't retain gradients, or isn't present in `grads`.
-    /// Repeated calls return handles to the same gradient. If the gradient is only needed once,
-    /// prefer [`grad_remove`](Tensor::grad_remove), which can enable in-place optimizations.
+    /// The returned gradient is at the level below this tensor's autodiff level. At the first
+    /// autodiff level it has no autodiff association; inside a derivative scope it is at the
+    /// caller's level. This returns `None` when the tensor is outside autodiff, doesn't retain
+    /// gradients, or isn't present in `grads`. Repeated calls return handles to the same gradient.
+    /// If the gradient is only needed once, prefer [`grad_remove`](Tensor::grad_remove), which can
+    /// enable in-place optimizations.
     pub fn grad(&self, grads: &Gradients) -> Option<Tensor<D>> {
         grad_impl(&self.primitive, grads).map(Tensor::new)
     }
 
     /// Removes and returns this tensor's retained gradient, if present.
     ///
-    /// The returned gradient doesn't have an autodiff association. This returns `None` when the
-    /// tensor is outside autodiff, doesn't retain gradients, or isn't present in `grads`.
+    /// The returned gradient is at the level below this tensor's autodiff level. At the first
+    /// autodiff level it has no autodiff association; inside a derivative scope it is at the
+    /// caller's level. This returns `None` when the tensor is outside autodiff, doesn't retain
+    /// gradients, or isn't present in `grads`.
     pub fn grad_remove(&self, grads: &mut Gradients) -> Option<Tensor<D>> {
         grad_remove_impl(&self.primitive, grads).map(Tensor::new)
     }
@@ -313,8 +317,8 @@ impl<const D: usize, K: Autodiff> Tensor<D, K> {
 /// Panics if `f` returns more than one element, if the returned derivative has no path back to the
 /// input, or if operands belong to scopes that cannot be aligned to the input's level (a captured
 /// tensor above it, or operands from different active scopes). Nested transforms over a vector input
-/// panic instead of computing a Hessian: a gradient must itself be scalar to be differentiated by
-/// another derivative transform.
+/// don't compile: a gradient must itself be scalar to be differentiated by another derivative
+/// transform.
 ///
 /// # Examples
 ///
