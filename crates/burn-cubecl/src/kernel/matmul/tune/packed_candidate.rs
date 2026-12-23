@@ -1,9 +1,11 @@
 //! The candidate the autotunes race a routine as at the settings it lists for a packed input
 //! ([`MatmulPackedTuneCandidate`]).
 
-use super::base::{MatmulProduct, MatmulTuneCall, RoutineIdentity, tensors_for_setting};
+use super::base::{MatmulTuneCall, RoutineIdentity, tensors_for_setting};
 use super::roofline;
-use crate::tune::{Arithmetic, CandidateIdentity, CandidatePriority, Predictor, TuneCandidate};
+use crate::tune::{
+    Arithmetic, CandidateIdentity, CandidatePriority, CheckedOutput, Predictor, TuneCandidate,
+};
 use cubek::matmul::kernels::{
     CandidateGroup, MatmulCandidate, MatmulKey, MatmulPrepared, MatmulRoutine,
     MatmulRoutineProblem, MatmulRoutineSettings, OperandKey,
@@ -79,16 +81,17 @@ where
     pub fn launch<M: MatmulMicrokernel, SM>(
         &self,
         call: MatmulTuneCall,
-    ) -> Result<MatmulProduct, String>
+    ) -> Result<CheckedOutput, String>
     where
         R: MatmulRoutine<M, SM>,
     {
+        let (call, product) = CheckedOutput::swapped(call);
         let tensors = tensors_for_setting(&call, R::ROWS_KIND, self.settings.into())
             .map_err(|why| why.to_string())?;
         self.candidate
             .launch(&tensors)
             .map_err(|why| why.to_string())?;
-        MatmulProduct::snapshot(call.client, call.destination)
+        Ok(product)
     }
 
     /// [`launch`](Self::launch) with a packed lhs decoded first
@@ -96,15 +99,16 @@ where
     pub fn launch_activation_decoded<M: MatmulMicrokernel, SM>(
         &self,
         call: MatmulTuneCall,
-    ) -> Result<MatmulProduct, String>
+    ) -> Result<CheckedOutput, String>
     where
         R: MatmulRoutine<M, SM>,
     {
+        let (call, product) = CheckedOutput::swapped(call);
         let tensors = call.tensors(R::ROWS_KIND).map_err(|why| why.to_string())?;
         self.candidate
             .launch_activation_decoded(&tensors, call.dequantizer.as_ref())
             .map_err(|why| why.to_string())?;
-        MatmulProduct::snapshot(call.client, call.destination)
+        Ok(product)
     }
 
     /// What a [`launch_activation_decoded`](Self::launch_activation_decoded) candidate is

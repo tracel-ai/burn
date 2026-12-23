@@ -133,6 +133,48 @@ fn should_not_corrupt_after_slice() {
     );
 }
 
+/// The first 16 of 32 columns of 3 rows, from the first one so every backend slices without copying.
+fn column_range() -> TestTensor<3> {
+    TestTensorInt::<1>::arange(0..96, &Default::default())
+        .float()
+        .reshape([3, 1, 32])
+        .slice([0..3, 0..1, 0..16])
+}
+
+/// The values [`column_range`] holds, times `scale`, as `shape`.
+fn column_range_data<const D: usize>(shape: [usize; D], scale: f32) -> TensorData {
+    let row = |row: usize| (0..16).map(move |column| (row * 32 + column) as f32 * scale);
+    let values: alloc::vec::Vec<f32> = (0..3).flat_map(row).collect();
+    TensorData::new(values, shape)
+}
+
+#[test]
+fn should_read_a_column_range_through_unit_dims() {
+    let squeezed = column_range().squeeze_dim::<2>(1);
+    let unsqueezed = column_range().unsqueeze_dim::<4>(2);
+
+    (squeezed.into_data()).assert_eq(&column_range_data([3, 16], 1.0), false);
+    (unsqueezed.into_data()).assert_eq(&column_range_data([3, 1, 1, 16], 1.0), false);
+}
+
+#[test]
+fn should_not_write_a_column_range_through_its_squeezed_view() {
+    let range = column_range();
+
+    let scaled = (range.clone().squeeze_dim::<2>(1) * 2.0).into_data();
+
+    scaled.assert_eq(&column_range_data([3, 16], 2.0), false);
+    (range.into_data()).assert_eq(&column_range_data([3, 1, 16], 1.0), false);
+}
+
+#[test]
+fn should_write_in_place_over_a_squeezed_column_range() {
+    // The last reader of the range, so the product may reuse its buffer, gaps between rows included.
+    let scaled = (column_range().squeeze_dim::<2>(1) * 2.0).into_data();
+
+    scaled.assert_eq(&column_range_data([3, 16], 2.0), false);
+}
+
 #[test]
 #[should_panic(expected = "Repeated -1 in reshape")]
 fn multiple_neg_ones() {

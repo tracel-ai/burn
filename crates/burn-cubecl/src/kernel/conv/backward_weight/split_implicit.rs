@@ -1,5 +1,4 @@
 use burn_backend::{DType, cubecl::dtype_to_storage_type, ops::ConvOptions};
-use burn_std::Shape;
 use cubek::{
     convolution::{
         AcceleratedTileKind, ConvolutionArgs,
@@ -10,19 +9,24 @@ use cubek::{
     std::InputBinding,
 };
 
-use crate::{ops::numeric::empty_device_dtype, tensor::CubeTensor};
+use crate::{
+    kernel::conv::{elems, features_support_elements},
+    tensor::CubeTensor,
+};
+use cubecl::{
+    features::Features,
+    ir::{ElemType, FloatKind},
+};
 
-use super::fallback::conv_weight_backward_fallback;
-
-/// Computes weights `[out_channels, ...kernel, in_channels]` from NHWC tensors of rank `N + 2`.
-/// CubeK splits the contraction and combines F32 partial sums before casting to the output dtype.
+/// The weight gradient with cubek's split contraction: F32 partial sums combined before the cast to
+/// the output dtype. Declines before launching where the device lacks the matrix instruction.
 pub(crate) fn wgrad_split_implicit<const N: usize>(
     input: CubeTensor,
     out_grad: CubeTensor,
-    weight_shape: Shape,
+    weight_grad: CubeTensor,
     options: ConvOptions<N>,
     column_order: PartialColumnOrder,
-) -> Result<CubeTensor, ConvSetupError> {
+) -> Result<(), ConvSetupError> {
     if options.groups != 1 {
         return Err(ConvSetupError::Groups(options.groups));
     }
@@ -33,30 +37,22 @@ pub(crate) fn wgrad_split_implicit<const N: usize>(
         return Err(ConvSetupError::Unknown);
     }
 
-    let input = crate::kernel::untile(input);
-    let out_grad = crate::kernel::untile(out_grad);
-    let output = empty_device_dtype(
-        input.client.clone(),
-        input.device.clone(),
-        weight_shape.clone(),
-        out_grad.dtype,
-    );
     let dtypes = MatmulElems::from_globals(&MatmulGlobalElems {
         lhs: dtype_to_storage_type(out_grad.dtype),
         rhs: dtype_to_storage_type(input.dtype),
-        out: dtype_to_storage_type(output.dtype),
+        out: dtype_to_storage_type(weight_grad.dtype),
     });
     let client = input.client.clone();
+    if !split_supports(&client.properties().features, input.dtype) {
+        return Err(ConvSetupError::Unknown);
+    }
     let input_dtype = input.dtype;
     let out_grad_dtype = out_grad.dtype;
-    let result = cubek::convolution::backward_weight::split::launch_accelerated::<N>(
+    cubek::convolution::backward_weight::split::launch_accelerated::<N>(
         &client,
-        InputBinding::new(input.clone().binding(), dtype_to_storage_type(input_dtype)),
-        InputBinding::new(
-            out_grad.clone().binding(),
-            dtype_to_storage_type(out_grad_dtype),
-        ),
-        output.clone().binding(),
+        InputBinding::new(input.binding(), dtype_to_storage_type(input_dtype)),
+        InputBinding::new(out_grad.binding(), dtype_to_storage_type(out_grad_dtype)),
+        weight_grad.binding(),
         ConvolutionArgs {
             stride: options.stride,
             padding: options.padding_begin(),
@@ -67,15 +63,19 @@ pub(crate) fn wgrad_split_implicit<const N: usize>(
             column_order,
         },
         dtypes,
-    );
-    match result {
-        Ok(()) => Ok(output),
-        // CubeK reports workspace and size limits as Unknown for these dtypes.
-        // A cached candidate must still serve shapes sharing an anchored key.
-        Err(ConvSetupError::Unknown) => {
-            drop(output);
-            conv_weight_backward_fallback(input, out_grad, weight_shape, options)
-        }
-        Err(error) => Err(error),
+    )
+}
+
+/// Whether `features` offer the matrix instruction the split reads `dtype` through: an f32 one
+/// where it reads f32 or tf32 as stored, and the dtype's own otherwise.
+pub(crate) fn split_supports(features: &Features, dtype: DType) -> bool {
+    match dtype {
+        DType::F32 => features.matmul.mma.iter().any(|config| {
+            matches!(
+                config.a_type,
+                ElemType::Float(FloatKind::F32 | FloatKind::TF32)
+            )
+        }),
+        _ => features_support_elements(features, &elems(dtype, dtype, dtype)),
     }
 }

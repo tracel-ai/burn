@@ -7,6 +7,7 @@
 //! launches, and measures nothing.
 
 mod base;
+mod checked;
 #[cfg(feature = "autotune-checks")]
 mod checks;
 mod group;
@@ -21,7 +22,30 @@ mod roofline;
 mod tests;
 mod worker;
 
+/// Declares a module of the device tests of the autotune checks, which run only where a runtime
+/// and the feature are on.
+macro_rules! checks_tests_mod {
+    ($vis:vis $name:ident) => {
+        #[cfg(all(
+            test,
+            feature = "autotune-checks",
+            any(
+                feature = "wgpu",
+                feature = "metal",
+                feature = "cpu",
+                feature = "cuda",
+                feature = "hip"
+            )
+        ))]
+        $vis mod $name;
+    };
+}
+pub(crate) use checks_tests_mod;
+
+checks_tests_mod!(pub(crate) flagged);
+
 pub use base::*;
+pub(crate) use checked::{CheckedOutput, HasDestination};
 #[cfg(feature = "autotune-checks")]
 pub(crate) use checks::check_equivalent;
 pub use group::*;

@@ -11,7 +11,8 @@ use cubek::convolution::{
 /// * `weight` - The weights (filter) applied to each kernel, its channels contiguous
 /// * `bias` - The bias added to each channel
 /// * `options` - The options to use for the convolution
-/// * `out` - The dense output of the convolution's shape
+/// * `out` - The output of the convolution's shape, or a leading sub-extent of it, written through
+///   its strides, so a swapped or strided view of a larger tensor is served; it need not be dense
 pub fn conv_direct<const N: usize>(
     input: CubeTensor,
     weight: CubeTensor,
