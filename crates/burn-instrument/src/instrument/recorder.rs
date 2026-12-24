@@ -744,6 +744,13 @@ mod tests {
         assert_eq!(row.members[0], member_time(30, 10));
     }
 
+    fn unshaped() -> LaunchShape {
+        LaunchShape {
+            cube_count: None,
+            binding_bytes: Vec::new(),
+        }
+    }
+
     /// A kernel is on the member whose device its place names, whichever thread launched it,
     /// and one on a device that is no member's is on none: in each member's totals, and in the
     /// part of the kernel's own time each member ran.
@@ -756,10 +763,7 @@ mod tests {
                 stream: StreamRole::Compute(StreamId { value: 0 }),
             },
             name: "Matmul",
-            shape: LaunchShape {
-                cube_count: None,
-                binding_bytes: Vec::new(),
-            },
+            shape: unshaped(),
         };
         let [on_second, elsewhere] = minted();
         recorder.issue(on_second, None, kernel(MEMBERS[1]));
@@ -793,10 +797,7 @@ mod tests {
                 stream: StreamRole::Compute(StreamId { value: 0 }),
             },
             name: "Matmul",
-            shape: LaunchShape {
-                cube_count: None,
-                binding_bytes: Vec::new(),
-            },
+            shape: unshaped(),
         };
         for (id, member) in minted::<3>().into_iter().zip([0, 1, 0]) {
             recorder.issue(id, None, kernel(member));
@@ -818,10 +819,7 @@ mod tests {
                 stream: StreamRole::Compute(StreamId { value: 0 }),
             },
             name: "Matmul",
-            shape: LaunchShape {
-                cube_count: None,
-                binding_bytes: Vec::new(),
-            },
+            shape: unshaped(),
         };
         let [first, second, empty] = minted();
         for (id, member, micros) in [(first, 0, 100), (second, 1, 100), (empty, 0, 0)] {
@@ -849,10 +847,7 @@ mod tests {
                 stream: StreamRole::Compute(StreamId { value: 0 }),
             },
             name: "Matmul",
-            shape: LaunchShape {
-                cube_count: None,
-                binding_bytes: Vec::new(),
-            },
+            shape: unshaped(),
         };
         let epoch = Instant::now();
         let at = |micros| epoch + Duration::from_micros(micros);
