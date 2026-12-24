@@ -1,4 +1,10 @@
 //! Public higher-order autodiff coverage on the WGPU backend.
+//!
+//! Run with:
+//! `cargo test -p burn --no-default-features --features std,autodiff,wgpu --test higher_order_grad_wgpu`
+//!
+//! This target is not part of CI yet: the macOS/GPU jobs don't build this `burn` test target, and a
+//! separate release build would materially lengthen those jobs.
 #![cfg(all(feature = "autodiff", feature = "wgpu"))]
 
 use burn::tensor::{Device, Tensor, grad, value_and_grad};
