@@ -16,7 +16,7 @@ use cubecl::{CubeTuneId, Device};
 use cubek::matmul::kernels::tensor::StoredTensor;
 use cubek::std::Hardware;
 use cubek::swiglu::kernels::{
-    SwigluCall, SwigluCandidate, SwigluKey, SwigluPrepared, SwigluSettings, SwigluTensors,
+    SwigluCall, SwigluCandidate, SwigluKey, SwigluPrepared, SwigluTensors,
 };
 use std::sync::Arc;
 
@@ -53,24 +53,31 @@ static TUNER: LocalTuner<SwigluKey, CubeTuneId> = local_tuner!("activation");
 
 /// The gate of `call` through the autotune, its candidates grouped at priority `tile` on `device`.
 ///
+/// # Assumptions
+///
+/// - `call.both` has at least one dimension, an even last dimension holding fused `[gate | up]`
+///   halves, and float elements supported on `call.client`.
+///
 /// # Guarantees
 ///
 /// - The output is allocated once, before the race: every candidate of a round writes into it,
 ///   and so does the winner's run on the call.
-/// - Fused rows with no elements are not tuned: the floor hands back an empty output of the
-///   gate's shape.
+/// - Fused rows with no elements launch nothing and are not tuned: an empty output of the gate's
+///   shape is returned.
+///
+/// # Panics
+///
+/// Panics if `call.both` has no dimensions or an odd last dimension, or if non-empty rows hold an
+/// element type not supported as a float on `call.client`.
 pub fn launch_tuned(call: SwigluCall, device: &Device, tile: GroupPriority) -> TensorHandle {
+    let out = SwigluTensors::allocate_out(&call.client, &call.both)
+        .unwrap_or_else(|why| panic!("no swiglu output serves these rows: {why}"));
     // Nothing to gate is nothing to tune: an empty input shares the key of a single row, and a
     // round measured on it would time no launch and keep a winner for the decode bucket.
-    if call.both.binding().shape.contains(&0) {
-        let hw = Hardware::from_client(&call.client);
-        return SwigluCandidate::floor(&hw)
-            .launch(&call)
-            .expect("the floor gates every float row");
+    if out.shape().contains(&0) {
+        return out;
     }
     let client = call.client.clone();
-    let out = SwigluTensors::allocate_out(&client, &call.both)
-        .unwrap_or_else(|why| panic!("no swiglu output serves these rows: {why}"));
     // Keyed by the device: the set is built from what this device supports.
     let id = CubeTuneId::new(&client, device);
     let tunables = tunables(&id, &client, tile);
@@ -111,7 +118,10 @@ pub fn launch_into_tuned(
     tile: GroupPriority,
     out: StoredTensor,
 ) -> Result<(), Decline> {
-    if let Some(elected) = fastest_swiglu_routine(call, device, tile)
+    let id = CubeTuneId::new(&call.client, device);
+    let tunables = tunables(&id, &call.client, tile);
+    let key = SwigluKey::from(&call.both);
+    if let Some(SwigluIdentity::Routine(elected)) = TUNER.winner_identity(&id, &tunables, &key)
         && elected.launch_into(call, out.clone()).is_ok()
     {
         return Ok(());
@@ -120,90 +130,54 @@ pub fn launch_into_tuned(
     SwigluCandidate::floor(&hw).launch_into(call, out)
 }
 
-/// The candidate the autotune found fastest for the gate of `call`'s rows on `device`, or `None`
-/// where no round has settled the key, or the floor named apart won it.
-fn fastest_swiglu_routine(
-    call: &SwigluCall,
-    device: &Device,
-    tile: GroupPriority,
-) -> Option<SwigluCandidate> {
-    let id = CubeTuneId::new(&call.client, device);
-    let tunables = tunables(&id, &call.client, tile);
-    TUNER
-        .winner_identity(&id, &tunables, &SwigluKey::from(&call.both))?
-        .routine()
-}
-
-/// The autotune for the device `id` names, built on first touch, its candidates grouped at
-/// priority `tile`. The one place it is built: a tuner caches a set per initializer *type*, so a
-/// second `init` site would build a second set.
+/// The autotune for the device `id` names, built on first touch with the routine's candidates
+/// grouped at priority `tile` over its default as the floor. The one place it is built: a tuner
+/// caches a set per initializer *type*, so a second `init` site would build a second set.
 fn tunables(id: &CubeTuneId, client: &Client, tile: GroupPriority) -> SwigluTunables {
-    let predictor = Predictor::on_device(client);
-    TUNER.init(id, move || candidates(predictor.clone(), tile))
-}
-
-/// The routine's candidates on `predictor`'s device, identified by their setting, over its
-/// default as the floor.
-fn candidates(
-    predictor: Predictor,
-    priority: GroupPriority,
-) -> TunableSet<SwigluKey, SwigluRace, CheckedOutput, SwigluIdentity> {
-    let mut autotune = Autotune::<SwigluKey, SwigluRace, CheckedOutput, SwigluIdentity>::new(
-        |race: &SwigluRace| SwigluKey::from(&race.call.both),
-    );
-    let tile = autotune.group("tile", priority);
-    let floor = SwigluTuneCandidate::floor(&predictor);
-    autotune
-        .identified(
-            &tile,
-            SwigluTuneCandidate::list(&predictor),
-            |raced| SwigluIdentity::Routine(raced.candidate.clone()),
-            SwigluTuneCandidate::run,
-        )
+    let client = client.clone();
+    TUNER.init(id, move || {
+        let predictor = Predictor::on_device(&client);
+        let mut autotune = Autotune::new(|race: &SwigluRace| SwigluKey::from(&race.call.both));
+        let group = autotune.group("tile", tile);
+        let raced = SwigluCandidate::list(predictor.hardware())
+            .into_iter()
+            .map(|candidate| SwigluTuneCandidate {
+                candidate,
+                predictor: predictor.clone(),
+            })
+            .collect();
+        let floor = SwigluTuneCandidate::floor(&predictor);
         // The default, which runs everywhere: taking `tile` out of the autotune stops the family
         // being measured, not being served.
-        .floor(SwigluIdentity::named(
-            "cube-swiglu-floor",
-            move |race: SwigluRace| floor.run(race),
-        ))
-        .finish()
+        let floor =
+            SwigluIdentity::named("cube-swiglu-floor", move |race: SwigluRace| floor.run(race));
+        let autotune = autotune.identified(
+            &group,
+            raced,
+            |raced: &SwigluTuneCandidate| SwigluIdentity::Routine(raced.candidate.clone()),
+            SwigluTuneCandidate::run,
+        );
+        autotune.floor(floor).finish()
+    })
 }
 
 /// One setting of a SwiGLU candidate, as the autotune races it, on the device it was listed for.
 ///
 /// Its priority is how far its prepared estimate, timed at the device's peaks, sits above the
 /// gate's own roofline ([`Predictor::priority_of`]).
-#[derive(Clone)]
 struct SwigluTuneCandidate {
     candidate: SwigluCandidate,
-    settings: SwigluSettings,
     predictor: Predictor,
 }
 
 impl SwigluTuneCandidate {
-    fn new(candidate: SwigluCandidate, predictor: Predictor) -> Self {
-        let settings = candidate.settings();
-        Self {
-            candidate,
-            settings,
-            predictor,
-        }
-    }
-
     /// The cube candidate at its default: the autotune's floor.
     fn floor(predictor: &Predictor) -> Self {
-        Self::new(
-            SwigluCandidate::floor(predictor.hardware()),
-            predictor.clone(),
-        )
-    }
-
-    /// Every setting listed on `predictor`'s device, its default first.
-    fn list(predictor: &Predictor) -> Vec<Self> {
-        SwigluCandidate::list(predictor.hardware())
-            .into_iter()
-            .map(|candidate| Self::new(candidate, predictor.clone()))
-            .collect()
+        let candidate = SwigluCandidate::floor(predictor.hardware());
+        Self {
+            candidate,
+            predictor: predictor.clone(),
+        }
     }
 
     /// The gate of `race`'s call at this candidate's setting, written into the race's output.
@@ -217,23 +191,23 @@ impl SwigluTuneCandidate {
 }
 
 impl TuneCandidate for SwigluTuneCandidate {
-    type Strategy = SwigluSettings;
+    type Strategy = SwigluCandidate;
     type Key = SwigluKey;
     type Blueprint = SwigluPrepared;
 
-    fn strategy(&self) -> &SwigluSettings {
-        &self.settings
+    fn strategy(&self) -> &SwigluCandidate {
+        &self.candidate
     }
 
     /// The candidate's estimate at this setting, timed at the device's peaks, against the gate's
     /// roofline, the arithmetic counted in `f32`, which the gate computes in.
     fn priority(&self, key: &SwigluKey) -> CandidatePriority {
-        self.predictor.priority_of(
-            self.candidate
-                .prepared(key)
-                .map(|prepared| prepared.estimate().clone()),
-            Arithmetic::plain(ElemType::Float(FloatKind::F32)),
-        )
+        let estimate = self
+            .candidate
+            .prepared(key)
+            .map(|prepared| prepared.estimate().clone());
+        let arithmetic = Arithmetic::plain(ElemType::Float(FloatKind::F32));
+        self.predictor.priority_of(estimate, arithmetic)
     }
 
     fn blueprint(&self, key: &SwigluKey) -> Option<SwigluPrepared> {
@@ -275,10 +249,8 @@ mod tests {
     #[test]
     fn a_race_runs_on_the_calls_rows() {
         let race = race_of_three_rows();
-        let tunables = candidates(
-            Predictor::on_device(&race.call.client),
-            GroupPriority::DEFAULT,
-        );
+        let id = CubeTuneId::new(&race.call.client, &crate::CubeDevice::default());
+        let tunables = tunables(&id, &race.call.client, GroupPriority::DEFAULT);
         let raced = tunables.generate_inputs(&SwigluKey::from(&race.call.both), &race);
         let memory = |tensor: &PlainTensor| tensor.binding().handle.memory.id();
         assert_eq!(memory(&raced.call.both), memory(&race.call.both));
@@ -291,8 +263,12 @@ mod tests {
     fn every_candidate_writes_the_races_output() {
         let race = race_of_three_rows();
         let predictor = Predictor::on_device(&race.call.client);
-        let outputs = SwigluTuneCandidate::list(&predictor)
-            .iter()
+        let outputs = SwigluCandidate::list(predictor.hardware())
+            .into_iter()
+            .map(|candidate| SwigluTuneCandidate {
+                candidate,
+                predictor: predictor.clone(),
+            })
             .filter_map(|candidate| candidate.run(race.clone()).ok())
             .collect::<Vec<_>>();
         assert!(!outputs.is_empty(), "the floor runs everywhere");
