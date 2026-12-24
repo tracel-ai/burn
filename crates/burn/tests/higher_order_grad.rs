@@ -511,6 +511,24 @@ fn inner_removes_one_level_while_without_autodiff_removes_all() {
 }
 
 #[test]
+fn detach_keeps_lower_level_graph_history() {
+    let device = device();
+    let parameter = Tensor::<1>::from_data([2.0f32], &device).require_grad();
+    let input = parameter.clone() * parameter.clone();
+
+    let derivative = grad(|x: Tensor<1>| {
+        let detached = x.clone().detach();
+        (x * detached).sum()
+    })(input);
+    let derivative_data = values(derivative.clone());
+    let grads = derivative.sum().backward();
+    let parameter_grad = parameter.grad(&grads).expect("lower-level graph retained");
+
+    assert_close(&derivative_data, &[4.0]);
+    assert_close(&values(parameter_grad), &[4.0]);
+}
+
+#[test]
 fn plain_input_supports_nested_transforms() {
     let input = Tensor::<1>::from_data([2.0f32], &Device::flex());
 
