@@ -240,10 +240,10 @@ operations. Flex optimizes by:
 ### Activation Operations (ActivationOps)
 
 NdArray overrides `relu` and takes the default trait implementations for the rest. Flex overrides
-every `ActivationOps` method except `log_softmax` and `softmin` with a fused kernel, replacing the
+every `ActivationOps` method except `softmin` with a fused kernel, replacing the
 multi-op decompositions the defaults build (`src/ops/activation.rs`). Fused does not always mean
-single-pass: `softmax` is a three-pass row kernel (max, exp+sum, normalize) that keeps each row
-cache-hot instead of materializing five intermediate tensors.
+single-pass: `softmax` and `log_softmax` are three-pass row kernels (max+argmax, exp+sum_others,
+normalize/shift) that keep each row cache-hot instead of materializing intermediate tensors.
 
 ### Transaction Operations
 

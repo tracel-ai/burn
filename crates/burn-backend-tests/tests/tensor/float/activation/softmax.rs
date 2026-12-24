@@ -139,3 +139,85 @@ fn test_softmax_non_last_axis_d4_dim0() {
         .into_data()
         .assert_approx_eq::<FloatElem>(&expected.into_data(), Tolerance::default());
 }
+
+#[test]
+fn test_softmax_ties_masked_and_single_element() {
+    // Tied maxima: both equal maxima receive equal mass.
+    let tied = activation::softmax(TestTensor::<2>::from([[5.0, 5.0, -5.0]]), 1);
+    let denom = 2.0 + (-10.0f64).exp();
+    let p_max = (1.0 / denom) as f32;
+    let p_lo = ((-10.0f64).exp() / denom) as f32;
+    tied.into_data().assert_approx_eq::<FloatElem>(
+        &TensorData::from([[p_max, p_max, p_lo]]),
+        Tolerance::default().set_half_precision_absolute(2e-3),
+    );
+
+    // Masked non-max entries (-inf).
+    let masked = activation::softmax(
+        TestTensor::<2>::from([[5.0, f32::NEG_INFINITY, f32::NEG_INFINITY]]),
+        1,
+    );
+    masked
+        .into_data()
+        .assert_approx_eq::<FloatElem>(&TensorData::from([[1.0, 0.0, 0.0]]), Tolerance::default());
+
+    // All -inf -> NaN.
+    let all_masked = activation::softmax(
+        TestTensor::<2>::from([[f32::NEG_INFINITY, f32::NEG_INFINITY]]),
+        1,
+    )
+    .into_data()
+    .convert::<f32>()
+    .try_to_vec::<f32>()
+    .unwrap();
+    assert!(all_masked.iter().all(|v| v.is_nan()));
+
+    // +inf anywhere in a row -> NaN (matches +inf - +inf = NaN).
+    for row in [
+        [f32::INFINITY, 1.0],
+        [1.0, f32::INFINITY],
+        [f32::INFINITY, f32::INFINITY],
+    ] {
+        let out = activation::softmax(TestTensor::<2>::from([row]), 1)
+            .into_data()
+            .convert::<f32>()
+            .try_to_vec::<f32>()
+            .unwrap();
+        assert!(out.iter().all(|v| v.is_nan()), "softmax({row:?}) = {out:?}");
+    }
+
+    // Single-element axis -> 1.0.
+    let single = activation::softmax(TestTensor::<2>::from([[7.0], [-2.0]]), 1);
+    single
+        .into_data()
+        .assert_approx_eq::<FloatElem>(&TensorData::from([[1.0], [1.0]]), Tolerance::default());
+}
+
+#[test]
+fn test_softmax_accumulated_small_probabilities() {
+    use burn_tensor::{DType, Element};
+
+    if matches!(FloatElem::dtype(), DType::F16 | DType::BF16) {
+        return;
+    }
+
+    let n_others = 100_000usize;
+    let mut data = alloc::vec![-9.0f32; n_others + 1];
+    data[0] = 9.0;
+    let tensor = TestTensor::<2>::from_data(
+        TensorData::new(data, [1, n_others + 1]),
+        &Default::default(),
+    );
+    let out = activation::softmax(tensor, 1)
+        .into_data()
+        .convert::<f32>()
+        .try_to_vec::<f32>()
+        .unwrap();
+    let exact_p0 = (1.0f64 / (1.0 + (n_others as f64) * (-18.0f64).exp())) as f32;
+    assert!(
+        (out[0] - exact_p0).abs() < 1e-5,
+        "softmax[0] absorbed tail mass: got {}, expected {}",
+        out[0],
+        exact_p0
+    );
+}

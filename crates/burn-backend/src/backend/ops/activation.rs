@@ -1,5 +1,10 @@
-use crate::tensor::FloatTensor;
-use crate::{Backend, Scalar, TensorMetadata, get_or_init_device_settings};
+use alloc::vec;
+use burn_std::{DType, FloatDType};
+
+use crate::tensor::{BoolTensor, FloatTensor};
+use crate::{
+    Backend, Scalar, Shape, TensorMetadata, get_or_init_device_settings, internal_index_dtype,
+};
 use core::f64::consts::SQRT_2;
 
 /// Activation function operations.
@@ -220,9 +225,10 @@ pub trait ActivationOps<B: Backend> {
 
     /// Applies the softmax function along the given dimension.
     ///
-    /// Uses the max-shift trick for numerical stability: the per-row `max` is detached
-    /// so no gradient flows back through it (the shift is a numerical-stability
-    /// transformation, not part of the function).
+    /// Uses a differentiable argmax-excluding formulation (`exp(shifted) / (1 + sum_{j != argmax} exp(shifted_j))`)
+    /// so that high-confidence predictions do not suffer from softmax collapse in the backward pass.
+    /// Low-precision float inputs (`f16`, `bf16`, `flex32`) are computed in `f32` when supported so
+    /// normalization and backward division stay accurate over wide axes.
     ///
     /// # Arguments
     ///
@@ -233,17 +239,35 @@ pub trait ActivationOps<B: Backend> {
     ///
     /// The output tensor.
     fn softmax(tensor: FloatTensor<B>, dim: usize) -> FloatTensor<B> {
-        let max = B::float_max_dim(B::float_detach(tensor.clone()), dim);
-        let shifted = B::float_sub(tensor, max);
-        let exp = B::float_exp(shifted);
-        let sum = B::float_sum_dim(exp.clone(), dim);
-        B::float_div(exp, sum)
+        let shape = tensor.shape();
+        let axis_len = shape[dim];
+        if shape.num_elements() == 0 {
+            return tensor;
+        }
+        if axis_len == 1 {
+            return B::float_exp(B::float_sub(tensor.clone(), tensor));
+        }
+
+        let dtype = tensor.dtype();
+        let device = tensor.device();
+        if matches!(dtype, DType::F16 | DType::BF16 | DType::Flex32)
+            && B::supports_dtype(&device, DType::F32)
+        {
+            let tensor_f32 = B::float_cast(tensor, FloatDType::F32);
+            let probs = softmax_impl::<B>(tensor_f32, dim);
+            return B::float_cast(probs, dtype.into());
+        }
+
+        softmax_impl::<B>(tensor, dim)
     }
 
     /// Applies the log-softmax function along the given dimension.
     ///
-    /// Computed via the log-sum-exp trick with a detached max-shift for numerical
-    /// stability.
+    /// Uses a differentiable argmax-excluding `log1p` formulation
+    /// (`shifted - log1p(sum_{j != argmax} exp(shifted_j))`) so that high-confidence predictions
+    /// preserve small representable log-probabilities and zero-sum gradients without collapsing
+    /// `1 + sum` to `1`. Low-precision float inputs (`f16`, `bf16`, `flex32`) are computed in
+    /// `f32` when supported so wide axes do not overflow `sum_others`.
     ///
     /// # Arguments
     ///
@@ -254,10 +278,26 @@ pub trait ActivationOps<B: Backend> {
     ///
     /// The output tensor.
     fn log_softmax(tensor: FloatTensor<B>, dim: usize) -> FloatTensor<B> {
-        let max = B::float_max_dim(B::float_detach(tensor.clone()), dim);
-        let shifted = B::float_sub(tensor, max);
-        let log_sum_exp = B::float_log(B::float_sum_dim(B::float_exp(shifted.clone()), dim));
-        B::float_sub(shifted, log_sum_exp)
+        let shape = tensor.shape();
+        let axis_len = shape[dim];
+        if shape.num_elements() == 0 {
+            return tensor;
+        }
+        if axis_len == 1 {
+            return B::float_sub(tensor.clone(), tensor);
+        }
+
+        let dtype = tensor.dtype();
+        let device = tensor.device();
+        if matches!(dtype, DType::F16 | DType::BF16 | DType::Flex32)
+            && B::supports_dtype(&device, DType::F32)
+        {
+            let tensor_f32 = B::float_cast(tensor, FloatDType::F32);
+            let out = log_softmax_impl::<B>(tensor_f32, dim);
+            return B::float_cast(out, dtype.into());
+        }
+
+        log_softmax_impl::<B>(tensor, dim)
     }
 
     /// Applies the softmin function along the given dimension.
@@ -325,4 +365,65 @@ pub trait ActivationOps<B: Backend> {
             ),
         )
     }
+}
+
+/// Computes `shifted = where(is_finite_max, 0, tensor - gather(tensor, argmax))` and the
+/// single-element finite-argmax mask `is_finite_max` along `dim`.
+///
+/// The maximum value is gathered from `tensor` without detaching so gradients flow
+/// through the margin `z_j - z_max` without `1 + s` rounding away small residuals.
+/// Masking is gated on `max_vals` being finite so non-finite maxima (`+inf`, `-inf`,
+/// `NaN`) retain `max_vals - max_vals = NaN` and propagate `NaN` across the row.
+fn softmax_shifted_and_mask<B: Backend>(
+    tensor: FloatTensor<B>,
+    dim: usize,
+) -> (FloatTensor<B>, BoolTensor<B>) {
+    let shape = tensor.shape();
+    let axis_len = shape[dim];
+    let device = tensor.device();
+    let index_dtype = internal_index_dtype::<B>(&device, axis_len);
+    let bool_dtype = get_or_init_device_settings::<B>(&device).bool_dtype;
+
+    let max_indices = B::float_argmax(B::float_detach(tensor.clone()), dim, index_dtype);
+    let max_vals = B::float_gather(dim, tensor.clone(), max_indices.clone());
+
+    let mut range_shape = vec![1; shape.num_dims()];
+    range_shape[dim] = axis_len;
+    let axis_indices = B::int_reshape(
+        B::int_arange(0..axis_len as i64, &device, index_dtype),
+        Shape::from(range_shape),
+    );
+    let is_max = B::int_equal(axis_indices, max_indices, bool_dtype);
+    let detached_max = B::float_detach(max_vals.clone());
+    let finite_max = B::bool_expand(
+        B::float_equal_elem(
+            B::float_sub(detached_max.clone(), detached_max),
+            0.0.into(),
+            bool_dtype,
+        ),
+        shape,
+    );
+    let is_finite_max = B::bool_and(is_max, finite_max);
+
+    let shifted = B::float_mask_fill(
+        B::float_sub(tensor, max_vals),
+        is_finite_max.clone(),
+        0.0.into(),
+    );
+    (shifted, is_finite_max)
+}
+
+fn softmax_impl<B: Backend>(tensor: FloatTensor<B>, dim: usize) -> FloatTensor<B> {
+    let (shifted, is_max) = softmax_shifted_and_mask::<B>(tensor, dim);
+    let exp_shifted = B::float_exp(shifted);
+    let exp_others = B::float_mask_fill(exp_shifted.clone(), is_max, 0.0.into());
+    let denom = B::float_add_scalar(B::float_sum_dim(exp_others, dim), 1.0.into());
+    B::float_div(exp_shifted, denom)
+}
+
+fn log_softmax_impl<B: Backend>(tensor: FloatTensor<B>, dim: usize) -> FloatTensor<B> {
+    let (shifted, is_max) = softmax_shifted_and_mask::<B>(tensor, dim);
+    let exp_others = B::float_mask_fill(B::float_exp(shifted.clone()), is_max, 0.0.into());
+    let sum_others = B::float_sum_dim(exp_others, dim);
+    B::float_sub(shifted, B::float_log1p(sum_others))
 }
