@@ -144,10 +144,12 @@ mod tests {
     use cubek::rms_norm::kernels::{RmsNormCandidate, RmsNormKey, RmsNormRoutineProblem};
 
     const F32: ElemType = ElemType::Float(FloatKind::F32);
+    const COLUMN_COUNT: usize = 4096;
+    const ROW_COUNT: usize = 512;
 
     /// An RMS norm key over a prompt's rows of 4096 columns.
     fn norm_key() -> RmsNormKey {
-        RmsNormKey::new(F32, 4096, 512)
+        RmsNormKey::new(F32, COLUMN_COUNT, ROW_COUNT)
     }
 
     /// An RMS norm over a prompt's rows of 4096 columns.
@@ -155,13 +157,14 @@ mod tests {
         RmsNormRoutineProblem::from(&norm_key())
     }
 
-    /// The estimate of the first setting that prepares [`norm`] on the device, the planes' before
-    /// the cubes', which a device without plane operations still prepares, and the norm's demand.
+    /// The estimate of the first setting that prepares [`norm`] on the device — the planes',
+    /// cubes', then cube groups' floor, which every device prepares — and the norm's demand.
     fn lead_estimate(predictor: &Predictor) -> (KernelEstimate, Work) {
         let key = norm_key();
         let prepared = RmsNormCandidate::list_plane(predictor.hardware())
             .into_iter()
             .chain(RmsNormCandidate::list_cube(predictor.hardware()))
+            .chain(RmsNormCandidate::list_cube_groups(predictor.hardware()))
             .find_map(|candidate| candidate.prepared(&key))
             .expect("a setting the device lists should prepare a norm over 4096 columns");
         let estimate = prepared.estimate().clone();

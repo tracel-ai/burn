@@ -55,8 +55,9 @@ static TUNER: LocalTuner<SwigluKey, CubeTuneId> = local_tuner!("activation");
 ///
 /// # Assumptions
 ///
-/// - `call.both` has at least one dimension, an even last dimension holding fused `[gate | up]`
-///   halves, and float elements supported on `call.client`.
+/// - `call.client` belongs to `device`, and every call for `device` passes the same `tile`.
+/// - `call.both` is untiled, has at least one dimension, an even last dimension holding fused
+///   `[gate | up]` halves, and float elements supported on `call.client`.
 ///
 /// # Guarantees
 ///
@@ -101,6 +102,10 @@ fn race_into(
 /// The gate of `call`'s rows written into `out`, a matrix of its rows as a product reads its lhs
 /// ([`SwigluCandidate::launch_into`]).
 ///
+/// # Assumptions
+///
+/// - `call.client` belongs to `device`, and every call for `device` passes the same `tile`.
+///
 /// # Guarantees
 ///
 /// - The gate is written at the setting the autotune elected for the rows, so the output inherits
@@ -118,13 +123,16 @@ pub fn launch_into_tuned(
     tile: GroupPriority,
     out: StoredTensor,
 ) -> Result<(), Decline> {
-    let id = CubeTuneId::new(&call.client, device);
-    let tunables = tunables(&id, &call.client, tile);
-    let key = SwigluKey::from(&call.both);
-    if let Some(SwigluIdentity::Routine(elected)) = TUNER.winner_identity(&id, &tunables, &key)
-        && elected.launch_into(call, out.clone()).is_ok()
-    {
-        return Ok(());
+    let shape = call.both.shape();
+    if !shape.is_empty() && !shape.contains(&0) {
+        let id = CubeTuneId::new(&call.client, device);
+        let tunables = tunables(&id, &call.client, tile);
+        let key = SwigluKey::from(&call.both);
+        if let Some(SwigluIdentity::Routine(elected)) = TUNER.winner_identity(&id, &tunables, &key)
+            && elected.launch_into(call, out.clone()).is_ok()
+        {
+            return Ok(());
+        }
     }
     let hw = Hardware::from_client(&call.client);
     SwigluCandidate::floor(&hw).launch_into(call, out)
@@ -136,29 +144,29 @@ pub fn launch_into_tuned(
 fn tunables(id: &CubeTuneId, client: &Client, tile: GroupPriority) -> SwigluTunables {
     let client = client.clone();
     TUNER.init(id, move || {
-        let predictor = Predictor::on_device(&client);
-        let mut autotune = Autotune::new(|race: &SwigluRace| SwigluKey::from(&race.call.both));
-        let group = autotune.group("tile", tile);
-        let raced = SwigluCandidate::list(predictor.hardware())
-            .into_iter()
-            .map(|candidate| SwigluTuneCandidate {
-                candidate,
-                predictor: predictor.clone(),
-            })
-            .collect();
-        let floor = SwigluTuneCandidate::floor(&predictor);
-        // The default, which runs everywhere: taking `tile` out of the autotune stops the family
-        // being measured, not being served.
-        let floor =
-            SwigluIdentity::named("cube-swiglu-floor", move |race: SwigluRace| floor.run(race));
-        let autotune = autotune.identified(
-            &group,
-            raced,
-            |raced: &SwigluTuneCandidate| SwigluIdentity::Routine(raced.candidate.clone()),
-            SwigluTuneCandidate::run,
-        );
-        autotune.floor(floor).finish()
+        build_tunables(Predictor::on_device(&client), tile)
     })
+}
+
+/// Builds a fresh SwiGLU tunable set for `predictor`'s device at priority `tile`.
+fn build_tunables(
+    predictor: Predictor,
+    tile: GroupPriority,
+) -> TunableSet<SwigluKey, SwigluRace, CheckedOutput, SwigluIdentity> {
+    let mut autotune = Autotune::new(|race: &SwigluRace| SwigluKey::from(&race.call.both));
+    let group = autotune.group("tile", tile);
+    let raced = SwigluTuneCandidate::list(&predictor);
+    let floor = SwigluTuneCandidate::floor(&predictor);
+    // The default, which runs everywhere: taking `tile` out of the autotune stops the family
+    // being measured, not being served.
+    let floor = SwigluIdentity::named("cube-swiglu-floor", move |race: SwigluRace| floor.run(race));
+    let autotune = autotune.identified(
+        &group,
+        raced,
+        |raced: &SwigluTuneCandidate| SwigluIdentity::Routine(raced.candidate.clone()),
+        SwigluTuneCandidate::run,
+    );
+    autotune.floor(floor).finish()
 }
 
 /// One setting of a SwiGLU candidate, as the autotune races it, on the device it was listed for.
@@ -171,6 +179,17 @@ struct SwigluTuneCandidate {
 }
 
 impl SwigluTuneCandidate {
+    /// Every setting listed on `predictor`'s device, the default floor first.
+    fn list(predictor: &Predictor) -> Vec<Self> {
+        SwigluCandidate::list(predictor.hardware())
+            .into_iter()
+            .map(|candidate| Self {
+                candidate,
+                predictor: predictor.clone(),
+            })
+            .collect()
+    }
+
     /// The cube candidate at its default: the autotune's floor.
     fn floor(predictor: &Predictor) -> Self {
         let candidate = SwigluCandidate::floor(predictor.hardware());
@@ -199,8 +218,7 @@ impl TuneCandidate for SwigluTuneCandidate {
         &self.candidate
     }
 
-    /// The candidate's estimate at this setting, timed at the device's peaks, against the gate's
-    /// roofline, the arithmetic counted in `f32`, which the gate computes in.
+    /// Counts arithmetic in `f32`, which the gate computes in.
     fn priority(&self, key: &SwigluKey) -> CandidatePriority {
         let estimate = self
             .candidate
@@ -249,8 +267,10 @@ mod tests {
     #[test]
     fn a_race_runs_on_the_calls_rows() {
         let race = race_of_three_rows();
-        let id = CubeTuneId::new(&race.call.client, &crate::CubeDevice::default());
-        let tunables = tunables(&id, &race.call.client, GroupPriority::DEFAULT);
+        let tunables = build_tunables(
+            Predictor::on_device(&race.call.client),
+            GroupPriority::DEFAULT,
+        );
         let raced = tunables.generate_inputs(&SwigluKey::from(&race.call.both), &race);
         let memory = |tensor: &PlainTensor| tensor.binding().handle.memory.id();
         assert_eq!(memory(&raced.call.both), memory(&race.call.both));
@@ -263,12 +283,8 @@ mod tests {
     fn every_candidate_writes_the_races_output() {
         let race = race_of_three_rows();
         let predictor = Predictor::on_device(&race.call.client);
-        let outputs = SwigluCandidate::list(predictor.hardware())
+        let outputs = SwigluTuneCandidate::list(&predictor)
             .into_iter()
-            .map(|candidate| SwigluTuneCandidate {
-                candidate,
-                predictor: predictor.clone(),
-            })
             .filter_map(|candidate| candidate.run(race.clone()).ok())
             .collect::<Vec<_>>();
         assert!(!outputs.is_empty(), "the floor runs everywhere");
@@ -278,5 +294,39 @@ mod tests {
                 cfg!(not(feature = "autotune-checks"))
             );
         }
+    }
+
+    /// Empty inputs return the halved gate shape without tuning.
+    #[test]
+    fn empty_input_returns_gated_shape_without_tuning() {
+        let device = crate::CubeDevice::default();
+        let client = device.client();
+        let f32 = ElemType::Float(FloatKind::F32);
+        let out = launch_tuned(
+            SwigluCall {
+                client: client.clone(),
+                both: PlainTensor::zeros(&client, &[0, 128], [128, 1], f32),
+            },
+            &device,
+            GroupPriority::DEFAULT,
+        );
+        assert_eq!(out.shape().as_slice(), &[0, 64]);
+    }
+
+    /// Odd last dimension panics before launching.
+    #[test]
+    #[should_panic(expected = "no swiglu output serves these rows")]
+    fn odd_last_dim_panics_in_launch_tuned() {
+        let device = crate::CubeDevice::default();
+        let client = device.client();
+        let f32 = ElemType::Float(FloatKind::F32);
+        let _ = launch_tuned(
+            SwigluCall {
+                client: client.clone(),
+                both: PlainTensor::zeros(&client, &[2, 7], [7, 1], f32),
+            },
+            &device,
+            GroupPriority::DEFAULT,
+        );
     }
 }
