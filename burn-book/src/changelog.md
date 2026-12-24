@@ -1037,6 +1037,14 @@ own a random generator.
   argument in `IntTensorOps::int_argsort` and `int_sort_with_indices` and return indices of that
   dtype. Upgrade remote clients and servers together for protocol version 18.
 
+#### Tensor casting
+
+- Float-to-integer casts now saturate at the target integer's bounds on every backend, matching
+  Rust's float-to-int `as` semantics: out-of-range finite values and infinities clamp to
+  `MIN`/`MAX`, and NaN becomes `0`. Previously CubeCL backends could wrap or truncate differently
+  (for example `i32::MAX as f32` became `i32::MIN` on CubeCL CPU and `2147483520` on WebGPU).
+  ([#6812](https://github.com/tracel-ai/burn/issues/6812))
+
 #### Tensor chunking
 
 - Fix `chunk` panicking when the requested number of chunks cannot all be filled. It now returns

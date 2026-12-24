@@ -176,6 +176,11 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     /// Returns a new tensor with the same shape and device as the current tensor and the data
     /// cast to Integer.
     ///
+    /// The conversion truncates toward zero and saturates at the target integer's bounds:
+    /// values at or above `2^(N-1)` (or `2^N` for unsigned) become the maximum, values below
+    /// the minimum become the minimum, and NaN becomes `0`. This policy is identical on all
+    /// backends, so selecting a device never changes the result at the boundary.
+    ///
     /// # Example
     ///
     /// ```rust
