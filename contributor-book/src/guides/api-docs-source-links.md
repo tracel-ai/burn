@@ -24,18 +24,14 @@ cargo xtask doc build
 ```
 
 That runs `cargo doc --workspace --no-deps` (with CUDA/ROCm crates excluded on the portable
-runner), documents dataset features, then checks that representative re-exported pages still
-contain Source links into their defining crates.
+runner), documents dataset features, then checks that representative re-exported pages still have their
+own Source link into the defining crate.
 
-For a minimal local check of the Linear page:
-
-```bash
-cargo doc -p burn -p burn-nn -p burn-core -p burn-tensor -p burn-backend -p burn-std \
-  -p burn-derive -p burn-optim -p burn-train -p burn-dataset -p burn-pack --no-deps
-```
-
-Open `target/doc/burn/nn/struct.Linear.html` and confirm Source points at
-`src/burn_nn/modules/linear.rs.html`.
+Check locally with this full build. Documenting a hand-picked set of crates with `-p` is not a
+substitute: Cargo does not wait for a member crate's docs before documenting `burn` under
+`--no-deps`, so a clean build can still miss Source links. The same applies to the workspace
+build, where the check catches it. If it fails for this reason, run
+`touch crates/burn/src/lib.rs` and build again.
 
 ## Publishing burn.dev
 

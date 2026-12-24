@@ -20,7 +20,7 @@ pub(crate) fn handle_command(
     set_burn_device("flex");
 
     // Read before the portable exclusions below, which never leave out a checked crate.
-    let covers_workspace = covers_workspace(&args.target, &args.only, &args.exclude);
+    let covers_workspace = covers_workspace(&args.target, &args.exclude);
 
     // Neither backend can link on the portable documentation runner. This also applies to
     // doctests: workspace feature unification would otherwise enable the HIP/CUDA runtime in
@@ -52,14 +52,9 @@ pub(crate) fn handle_command(
     Ok(())
 }
 
-fn covers_workspace(target: &Target, only: &[String], exclude: &[String]) -> bool {
-    let selects_all = match target {
-        // The workspace build ignores `--only`.
-        Target::Workspace => true,
-        Target::Crates | Target::AllPackages => only.is_empty(),
-        Target::Examples => false,
-    };
-    selects_all && exclude.is_empty()
+/// Only the workspace build documents every crate in one `cargo doc` run. It ignores `--only`.
+fn covers_workspace(target: &Target, exclude: &[String]) -> bool {
+    *target == Target::Workspace && exclude.is_empty()
 }
 
 fn doc_root() -> PathBuf {
@@ -143,13 +138,14 @@ mod tests {
         let none: &[String] = &[];
         let some = &["burn-std".to_string()];
 
-        assert!(covers_workspace(&Target::Workspace, none, none));
-        assert!(covers_workspace(&Target::Workspace, some, none));
-        assert!(covers_workspace(&Target::Crates, none, none));
-        assert!(covers_workspace(&Target::AllPackages, none, none));
-        assert!(!covers_workspace(&Target::Crates, some, none));
-        assert!(!covers_workspace(&Target::Crates, none, some));
-        assert!(!covers_workspace(&Target::Workspace, none, some));
-        assert!(!covers_workspace(&Target::Examples, none, none));
+        assert!(covers_workspace(&Target::Workspace, none));
+        assert!(!covers_workspace(&Target::Workspace, some));
+        assert!(!covers_workspace(&Target::Examples, none));
+    }
+
+    #[test]
+    fn check_skips_crate_by_crate_builds() {
+        assert!(!covers_workspace(&Target::Crates, &[]));
+        assert!(!covers_workspace(&Target::AllPackages, &[]));
     }
 }
