@@ -1548,6 +1548,13 @@ For example, update custom progress logger implementations:
 - Add `ImageFolderDataset::class_name` to look up the class name of a label.
   ([#6310](https://github.com/tracel-ai/burn/pull/6310))
 
+#### Examples
+
+- Add a time-series forecasting example: sliding-window samples over a synthetic seasonal series,
+  a chronological train/validation split, an MLP forecaster, and a naive-baseline RMSE for
+  comparison. No dataset download is required.
+  [@ashhal-kaleem](https://github.com/ashhal-kaleem)
+
 #### Experiment log file
 
 - Training no longer warns "Failed to install the experiment logger" in an application that has
