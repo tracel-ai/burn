@@ -4601,10 +4601,12 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
                 grads: &mut Gradients,
                 _checkpointer: &mut Checkpointer,
             ) {
-                unary::<B, _>(ops.parents, ops.node, grads, |grad|
-                        // Always return 0 because the derivative of the sign function
-                        // does not contribute to gradient updates in a meaningful way.
-                        B::float_mul_scalar(grad, 0f32.into()));
+                unary::<B, _>(ops.parents, ops.node, grads, |grad| {
+                    // Always return 0 because the derivative of the sign function
+                    // does not contribute to gradient updates in a meaningful way.
+                    // Use zeros directly so non-finite upstream grads do not turn into NaN.
+                    B::float_zeros(grad.shape(), &grad.device(), grad.dtype().into())
+                });
             }
         }
 
