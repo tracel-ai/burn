@@ -125,7 +125,8 @@ association and strategy before calling the transform.
 The transform differentiates only its explicit argument. Captured tracked tensors keep their
 gradient history, so a mixed partial through a captured variable can be computed by differentiating
 the returned derivative with the enclosing graph's `backward()` pass. This is not the same as a
-transform that takes several independent inputs.
+transform that takes several independent inputs; tuple inputs aren't supported yet, which keeps the
+single-tensor signature's closure type inference.
 
 - Captured float tensors at the input's level or below keep their gradient history. Dispatch aligns
   float operands (direct, borrowed, extension-field, and `Option`/`Vec`) to the deepest level.

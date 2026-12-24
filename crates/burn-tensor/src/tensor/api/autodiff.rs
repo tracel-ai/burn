@@ -293,7 +293,8 @@ impl<const D: usize, K: Autodiff> Tensor<D, K> {
 ///
 /// The returned closure takes a float tensor and returns its gradient with the same shape as the
 /// input. The function must return exactly one element; reduce batched outputs explicitly, for
-/// example with `.sum()`.
+/// example with `.sum()`. Tuple inputs aren't supported yet; the single-tensor signature preserves
+/// closure argument type inference.
 ///
 /// The transform differentiates only with respect to its argument. Tensors captured by `f`
 /// participate at their current autodiff level, and tracked captured tensors keep their gradient
