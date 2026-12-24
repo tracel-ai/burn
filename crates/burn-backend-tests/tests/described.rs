@@ -9,8 +9,6 @@ use std::sync::{Arc, Mutex};
 
 use burn_cubecl::CubeDevice;
 use burn_cubecl::cubecl::client::Client;
-use burn_cubecl::cubecl::described::CardReport;
-use burn_cubecl::cubecl::ir::devices::{Codegen, hip::HipDeviceReport};
 use burn_cubecl::cubecl::logging::{
     Execution, ExecutionKind, ExecutionObservation, ExecutionObserver,
 };
@@ -18,31 +16,12 @@ use burn_tensor::module::attention;
 use burn_tensor::ops::AttentionModuleOptions;
 use burn_tensor::quantization::{BlockScale, QuantStore, QuantValue, ScaleDtype};
 use burn_tensor::{DType, Device, Tensor, TensorData};
+use cubek::std::devices::DescribedCard;
 use serial_test::serial;
 
-/// An AMD Radeon AI PRO R9700.
 fn r9700() -> CubeDevice {
-    let report = HipDeviceReport {
-        arch_name: "gfx1201".into(),
-        name: "AMD Radeon AI PRO R9700".into(),
-        memory_bytes: 32 << 30,
-        plane_lane_count: 32,
-        multiprocessor_count: Some(32),
-        max_shared_memory_bytes: 64 << 10,
-        max_cube_count: (2_147_483_647, 65535, 65535),
-        max_cube_unit_count: 1024,
-        max_cube_dim: (1024, 1024, 1024),
-        alignment_bytes: 256,
-        integrated: false,
-        host_memory_import: true,
-        physical: None,
-    };
-
-    let report = CardReport::Hip {
-        report,
-        codegen: Codegen::Llvm,
-    };
-    CubeDevice::described(report, None).expect("the report should describe a card")
+    CubeDevice::described(DescribedCard::R9700.to_report(), None)
+        .expect("the report should describe a card")
 }
 
 /// Hears the kernels launched on one device.
@@ -53,7 +32,7 @@ struct Launches {
 
 impl ExecutionObserver for Launches {
     fn observe(&self, execution: &Execution) {
-        if let ExecutionKind::Kernel { place, name, .. } = &execution.kind
+        if let ExecutionKind::Kernel { place, name } = &execution.kind
             && place.service == self.client.service_id()
         {
             self.names.lock().unwrap().push(*name);
