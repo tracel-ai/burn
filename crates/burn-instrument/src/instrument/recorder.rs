@@ -758,7 +758,7 @@ mod tests {
             name: "Matmul",
             shape: LaunchShape {
                 cube_count: None,
-                bindings: Vec::new(),
+                binding_bytes: Vec::new(),
             },
         };
         let [on_second, elsewhere] = minted();
@@ -795,7 +795,7 @@ mod tests {
             name: "Matmul",
             shape: LaunchShape {
                 cube_count: None,
-                bindings: Vec::new(),
+                binding_bytes: Vec::new(),
             },
         };
         for (id, member) in minted::<3>().into_iter().zip([0, 1, 0]) {
@@ -820,7 +820,7 @@ mod tests {
             name: "Matmul",
             shape: LaunchShape {
                 cube_count: None,
-                bindings: Vec::new(),
+                binding_bytes: Vec::new(),
             },
         };
         let [first, second, empty] = minted();
@@ -851,7 +851,7 @@ mod tests {
             name: "Matmul",
             shape: LaunchShape {
                 cube_count: None,
-                bindings: Vec::new(),
+                binding_bytes: Vec::new(),
             },
         };
         let epoch = Instant::now();

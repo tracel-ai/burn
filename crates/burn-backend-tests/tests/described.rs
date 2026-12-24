@@ -38,11 +38,11 @@ fn r9700() -> CubeDevice {
         physical: None,
     };
 
-    CubeDevice::described(CardReport::Hip {
+    let report = CardReport::Hip {
         report,
         codegen: Codegen::Llvm,
-    })
-    .expect("the report should describe a card")
+    };
+    CubeDevice::described(report, None).expect("the report should describe a card")
 }
 
 /// Hears the kernels launched on one device.
