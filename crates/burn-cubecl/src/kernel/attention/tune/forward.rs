@@ -313,6 +313,7 @@ fn many_queries_kernels(predictor: &Predictor) -> Vec<AttentionKernel> {
     with_unit_without_plane(
         vec![
             CubeStaged,
+            CubeStagedRegisters,
             CubeShuffle,
             HypercubeLastArrivalShuffle,
             HypercubeShufflePartial,
