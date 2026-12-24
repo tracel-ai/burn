@@ -123,9 +123,9 @@ impl GaussianNLLLoss {
         );
 
         // Clamp the variance for numerical stability. As in PyTorch, the clamp only changes the
-        // value: the gradient still reaches a variance below `eps`, so it can grow back.
-        let clamped = var.clone().clamp_min(self.eps);
-        let var = var.clone() + (clamped - var).detach();
+        // value: the gradient still reaches a variance below `eps`, so it can grow back. The
+        // correction is zero from `eps` up, so an infinite variance stays infinite.
+        let var = var.clone() - var.sub_scalar(self.eps).clamp_max(0.0).detach();
 
         // 0.5 * (log(var) + (input - target)^2 / var)
         let squared_error = (input - target).square();
@@ -239,6 +239,33 @@ mod tests {
                 &TensorData::from([-1.249995e11, 1.0, -0.25, 500000.0]),
                 Tolerance::relative(1e-4),
             );
+    }
+
+    #[test]
+    fn infinite_variance_gives_an_infinite_loss() {
+        use burn::tensor::Device;
+        let device = Device::default().autodiff();
+        let input = Tensor::<1>::from_data(TensorData::from([1.0]), &device);
+        let target = Tensor::<1>::from_data(TensorData::from([0.0]), &device);
+        let var = Tensor::<1>::from_data(TensorData::from([f32::INFINITY]), &device).require_grad();
+
+        let loss = GaussianNLLLossConfig::new().init();
+        let loss = loss.forward_no_reduction(input, target, var.clone());
+        let grads = loss.clone().sum().backward();
+
+        // PyTorch's `gaussian_nll_loss` gives `inf` with a zero variance gradient here.
+        let value = loss.into_data().to_vec::<f32>().unwrap()[0];
+        assert!(
+            value.is_infinite() && value > 0.0,
+            "expected +inf, got {value}"
+        );
+        let grad = var
+            .grad(&grads)
+            .unwrap()
+            .into_data()
+            .to_vec::<f32>()
+            .unwrap()[0];
+        assert_eq!(grad, 0.0);
     }
 
     #[test]
