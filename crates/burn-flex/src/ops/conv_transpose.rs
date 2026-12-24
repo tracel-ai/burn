@@ -9,13 +9,13 @@
 //! the columns matrix into the output via col2im. The GEMM handles the heavy
 //! channel-reduction multiply-adds; col2im is a lightweight spatial scatter.
 //!
-//! Supported dtypes: f32, f64, f16 (native gemm), bf16 (via f32 conversion)
+//! Supported dtypes: f32, f64, f16 and bf16 (both via f32 conversion)
 
 use alloc::vec;
 use burn_backend::DType;
 use burn_backend::ops::ConvTransposeOptions;
 use burn_backend::ops::conv::calculate_conv_transpose_output_size;
-use burn_std::{Bytes, Shape, f16};
+use burn_std::{Bytes, Shape};
 
 use crate::{FlexTensor, Layout};
 
@@ -71,11 +71,9 @@ conv_nd_via_3d!(
     1,
     ConvTransposeOptions
 );
-conv_nd_via_3d!(
+f16_via_f32!(
     conv_transpose1d_f16,
-    conv_transpose3d_f16,
-    expand_transpose_1d_to_3d,
-    squeeze_3d_to_1d,
+    conv_transpose1d_f32,
     1,
     ConvTransposeOptions
 );
@@ -130,11 +128,9 @@ conv_nd_via_3d!(
     2,
     ConvTransposeOptions
 );
-conv_nd_via_3d!(
+f16_via_f32!(
     conv_transpose2d_f16,
-    conv_transpose3d_f16,
-    expand_transpose_2d_to_3d,
-    squeeze_3d_to_2d,
+    conv_transpose2d_f32,
     2,
     ConvTransposeOptions
 );
@@ -191,12 +187,11 @@ conv_transpose3d_typed!(
     0.0f64,
     conv_transpose_gemm_f64
 );
-conv_transpose3d_typed!(
+f16_via_f32!(
     conv_transpose3d_f16,
-    f16,
-    DType::F16,
-    f16::from_f32(0.0),
-    conv_transpose_gemm_f16
+    conv_transpose3d_f32,
+    3,
+    ConvTransposeOptions
 );
 bf16_via_f32!(
     conv_transpose3d_bf16,
@@ -595,12 +590,6 @@ macro_rules! conv_transpose_gemm_typed {
 
 conv_transpose_gemm_typed!(conv_transpose_gemm_f32, f32, 0.0f32, 1.0f32);
 conv_transpose_gemm_typed!(conv_transpose_gemm_f64, f64, 0.0f64, 1.0f64);
-conv_transpose_gemm_typed!(
-    conv_transpose_gemm_f16,
-    f16,
-    f16::from_f32(0.0),
-    f16::from_f32(1.0)
-);
 
 // ============================================================================
 // Tests
@@ -616,7 +605,9 @@ conv_transpose_gemm_typed!(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ops::conv_common::f16_grid;
     use burn_backend::TensorData;
+    use burn_std::f16;
 
     fn check_tiled_matches_untiled<const BYTES: usize>(
         spatial: [usize; 3],
@@ -891,15 +882,6 @@ mod tests {
         0.0,
         conv_transpose_gemm_f64
     );
-    #[cfg(feature = "rayon")]
-    check_parallel_channels!(
-        test_conv_transpose_parallel_channels_f16,
-        test_conv_transpose_parallel_channels_lower_limit_and_serial_tail_f16,
-        f16,
-        DType::F16,
-        f16::from_f32(0.0),
-        conv_transpose_gemm_f16
-    );
 
     macro_rules! check_addition_order {
         ($name:ident, $ty:ty, $dtype:expr, $gemm:ident, $values:expr, $one:expr, $zero:expr) => {
@@ -951,15 +933,6 @@ mod tests {
         [1e100, 1.0, -1e100, 3.0, 0.5],
         1.0,
         0.0
-    );
-    check_addition_order!(
-        test_tiles_f16_addition_order,
-        f16,
-        DType::F16,
-        conv_transpose_gemm_f16,
-        [2048.0, 1.0, -2048.0, 3.0, 0.5].map(f16::from_f32),
-        f16::ONE,
-        f16::ZERO
     );
 
     #[test]
@@ -1022,5 +995,62 @@ mod tests {
         for (a, e) in out.iter().zip(expected.iter()) {
             assert!((a.to_f32() - e).abs() < 0.1);
         }
+    }
+
+    /// Counts the outputs of an f16 `conv_transpose2d` (no padding, stride 1) that differ from
+    /// the exact sum rounded once to f16.
+    fn f16_conv_transpose2d_mismatches(
+        [n, c_in, h, w]: [usize; 4],
+        [c_out, kh, kw]: [usize; 3],
+    ) -> usize {
+        let x = f16_grid(n * c_in * h * w, 1);
+        let wt = f16_grid(c_in * c_out * kh * kw, 2);
+        let to_f16 = |v: &[f32]| v.iter().copied().map(f16::from_f32).collect::<Vec<_>>();
+        let result = conv_transpose2d_f16(
+            FlexTensor::from_data(TensorData::new(to_f16(&x), vec![n, c_in, h, w])),
+            FlexTensor::from_data(TensorData::new(to_f16(&wt), vec![c_in, c_out, kh, kw])),
+            None,
+            &ConvTransposeOptions::new([1, 1], [0, 0], [0, 0], [1, 1], 1),
+        );
+        let out: Vec<f16> = result.into_data().try_into_vec().unwrap();
+
+        let (oh, ow) = (h + kh - 1, w + kw - 1);
+        let mut exact = vec![0f64; n * c_out * oh * ow];
+        for b in 0..n {
+            for ic in 0..c_in {
+                for i in 0..h {
+                    for j in 0..w {
+                        let xv = x[((b * c_in + ic) * h + i) * w + j] as f64;
+                        for oc in 0..c_out {
+                            for ki in 0..kh {
+                                for kj in 0..kw {
+                                    exact[((b * c_out + oc) * oh + i + ki) * ow + j + kj] +=
+                                        xv * wt[((ic * c_out + oc) * kh + ki) * kw + kj] as f64;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out.iter()
+            .zip(&exact)
+            .filter(|&(&got, &e)| got != f16::from_f64(e))
+            .count()
+    }
+
+    #[test]
+    fn test_conv_transpose2d_f16_long_reduction_sums_in_f32() {
+        // 512 input channels: a reduction of 512 in the gemm, then up to 9 taps in col2im.
+        assert_eq!(
+            f16_conv_transpose2d_mismatches([1, 512, 4, 4], [8, 3, 3]),
+            0
+        );
+    }
+
+    #[test]
+    fn test_conv_transpose2d_f16_overlapping_taps_sum_in_f32() {
+        // Few channels and a 7x7 kernel: up to 49 overlapping taps per output added in col2im.
+        assert_eq!(f16_conv_transpose2d_mismatches([2, 4, 8, 8], [4, 7, 7]), 0);
     }
 }
