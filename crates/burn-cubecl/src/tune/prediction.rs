@@ -44,6 +44,8 @@ pub struct Arithmetic {
     pub vector: ThroughputKey,
     /// The matrix instruction a plane issues together, where the family has one.
     pub matrix: Option<ThroughputKey>,
+    /// Packed dot products of 8-bit integers, where the family contracts inputs stored in them.
+    pub packed_dot: Option<ThroughputKey>,
 }
 
 impl Arithmetic {
@@ -52,6 +54,7 @@ impl Arithmetic {
         Self {
             vector: ThroughputKey::compute(None, element, element),
             matrix: None,
+            packed_dot: None,
         }
     }
 
@@ -83,6 +86,7 @@ impl Arithmetic {
         Self {
             vector: ThroughputKey::compute(None, lhs, acc),
             matrix: matrix.map(|dims| ThroughputKey::compute(Some(dims), lhs, acc)),
+            packed_dot: None,
         }
     }
 }
@@ -105,6 +109,9 @@ pub struct Peaks {
     pub vector_ops_per_s: f64,
     /// Operations a second the family's matrix instruction sustains, where it has one.
     pub matrix_ops_per_s: Option<f64>,
+    /// Operations a second packed dot products sustain, where the family contracts in them and
+    /// the device measured them.
+    pub packed_dot_ops_per_s: Option<f64>,
     /// What one launch costs on top of its kernel.
     pub launch_overhead: Duration,
 }
@@ -166,6 +173,7 @@ impl Peaks {
             shared_bytes_per_s: measure_shared_read(client),
             vector_ops_per_s: rate(arithmetic.vector),
             matrix_ops_per_s: arithmetic.matrix.map(rate),
+            packed_dot_ops_per_s: arithmetic.packed_dot.map(rate).filter(|rate| *rate > 0.0),
             launch_overhead: measure_launch_overhead(client),
         }
     }
@@ -213,6 +221,7 @@ impl Peaks {
         let fastest = self
             .matrix_ops_per_s
             .unwrap_or(0.0)
+            .max(self.packed_dot_ops_per_s.unwrap_or(0.0))
             .max(self.vector_ops_per_s);
         let memory = time_at(demand.bytes as f64, self.floor_memory_bytes_per_s);
         let compute = time_at(demand.compute_ops as f64, fastest);
@@ -336,10 +345,14 @@ impl Peaks {
     }
 
     /// The rate the estimate's work computes at: its matrix instruction's, where it names one,
-    /// else plain arithmetic's. `None` for a matrix instruction these peaks hold no rate for.
+    /// its packed dot products', where they were measured, else plain arithmetic's. `None` for a
+    /// matrix instruction these peaks hold no rate for.
     fn rate_of(&self, estimate: &KernelEstimate) -> Option<f64> {
         match estimate.work.map(|work| work.instruction) {
             Some(ArithmeticInstruction::Matrix) => self.matrix_ops_per_s,
+            Some(ArithmeticInstruction::PackedDot) => {
+                self.packed_dot_ops_per_s.or(Some(self.vector_ops_per_s))
+            }
             _ => Some(self.vector_ops_per_s),
         }
     }
@@ -666,6 +679,7 @@ mod tests {
         shared_bytes_per_s: 8e9,
         vector_ops_per_s: 1e9,
         matrix_ops_per_s: None,
+        packed_dot_ops_per_s: None,
         launch_overhead: Duration::ZERO,
     };
 
@@ -1029,6 +1043,44 @@ mod tests {
         assert_eq!(PEAKS.predict(&matrix, ANY_DEMAND, &hw, Some(LIMITS)), None);
     }
 
+    /// Packed dot products are timed at their own rate, and as plain arithmetic on a device that
+    /// measured none.
+    #[test]
+    fn packed_dots_are_timed_at_their_own_rate_where_it_is_measured() {
+        let hw = devices::strix_halo();
+        let plain = computing(WAVE, 4096.0);
+        let mut packed = plain.clone();
+        packed.work.as_mut().unwrap().instruction = ArithmeticInstruction::PackedDot;
+        assert_close(time(&packed), time(&plain));
+
+        let measured = Peaks {
+            packed_dot_ops_per_s: Some(4e9),
+            ..PEAKS
+        };
+        let timed = |kernel| {
+            measured
+                .predict(kernel, ANY_DEMAND, &hw, Some(LIMITS))
+                .expect("timed")
+                .time()
+        };
+        assert_close(timed(&packed) * 4, timed(&plain));
+    }
+
+    /// The floor of a family that contracts in packed dot products is at their rate where they are
+    /// the fastest.
+    #[test]
+    fn the_floor_counts_packed_dots() {
+        let peaks = Peaks {
+            packed_dot_ops_per_s: Some(4e9),
+            ..PEAKS
+        };
+        let demand = Work {
+            compute_ops: 800,
+            bytes: 0,
+        };
+        assert_close(peaks.floor_of(demand).unwrap(), Duration::from_nanos(200));
+    }
+
     /// A peak the device did not measure places the candidate below every timed one.
     #[test]
     fn an_unmeasured_peak_is_unpredicted() {
@@ -1040,6 +1092,7 @@ mod tests {
             shared_bytes_per_s: 0.0,
             vector_ops_per_s: 0.0,
             matrix_ops_per_s: None,
+            packed_dot_ops_per_s: None,
             launch_overhead: Duration::ZERO,
         };
         let demand = Work {

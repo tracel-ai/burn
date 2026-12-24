@@ -3,8 +3,12 @@
 
 use super::base::MatmulTuneCall;
 use crate::tune::{Arithmetic, Ceiling, MatrixLists, PRODUCT_ACCUMULATOR, Roofline};
+use cubecl::client::Client;
 use cubecl::ir::{ElemType, FloatKind};
-use cubecl::throughput::{CmmaDims, ComputeCmmaConfig, MemoryAccess, ThroughputKey};
+use cubecl::std::throughput::faster_peak_key;
+use cubecl::throughput::{
+    CmmaDims, ComputeCmmaConfig, MemoryAccess, ThroughputKey, ThroughputMode,
+};
 use cubecl::tune::Work;
 use cubek::matmul::definition::{MatmulCost, MatmulGlobalElems, MatmulInputBytes};
 use cubek::matmul::kernels::{MatmulKey, MatmulReading, MatmulRoutineProblem};
@@ -83,11 +87,12 @@ pub fn few_rows(key: &MatmulKey, call: &MatmulTuneCall) -> Roofline {
 /// among them. So the autotune names the largest cooperative matrix instruction the device offers
 /// at the key's contraction element accumulating in `f32`, plain arithmetic where it offers none,
 /// and the read bus, and argues the stop from whichever is higher for the key
-/// ([`Ceiling::Either`]).
+/// ([`Ceiling::Either`]). Two inputs of 8-bit integers may also contract in packed dot products,
+/// whose rate is the arithmetic's where the device measured it the higher.
 pub fn many_rows(key: &MatmulKey, call: &MatmulTuneCall) -> Roofline {
     Roofline {
         client: call.client.clone(),
-        ceiling: many_rows_ceiling(&call.hw, key),
+        ceiling: many_rows_measured_ceiling(&call.client, &call.hw, key),
         work: work(key, call),
     }
 }
@@ -141,6 +146,7 @@ pub fn block_scaled_arithmetic(hw: &Hardware, problem: &MatmulRoutineProblem) ->
         Some(matrix) => Arithmetic {
             vector: ThroughputKey::compute(None, problem.elements.out, PRODUCT_ACCUMULATOR),
             matrix: Some(matrix),
+            packed_dot: None,
         },
         None => Arithmetic::product(hw, problem_pricing_element(hw, problem)),
     }
@@ -168,6 +174,34 @@ pub fn matmul_ceiling(hw: &Hardware, elem: ElemType) -> Ceiling {
 /// element [`pricing_element`] chooses for `key`.
 fn many_rows_ceiling(hw: &Hardware, key: &MatmulKey) -> Ceiling {
     matmul_ceiling(hw, pricing_element(hw, key))
+}
+
+/// [`many_rows_ceiling`] of `key` on `client`'s device, `hw`, its arithmetic in packed dot products
+/// where `key` contracts in them ([`packed_dot_key`]) and the device runs them faster.
+fn many_rows_measured_ceiling(client: &Client, hw: &Hardware, key: &MatmulKey) -> Ceiling {
+    match (many_rows_ceiling(hw, key), packed_dot_key(hw, key)) {
+        (Ceiling::Either { compute, memory }, Some(packed_dot)) => Ceiling::Either {
+            compute: faster_peak_key(client, compute, packed_dot),
+            memory,
+        },
+        (ceiling, _) => ceiling,
+    }
+}
+
+/// The packed dot products a routine contracts the inputs of `key` in as they are stored, where
+/// both hold 8-bit integers.
+pub(super) fn packed_dot_key(hw: &Hardware, key: &MatmulKey) -> Option<ThroughputKey> {
+    let problem = key.to_problem(hw)?;
+    let integers = [problem.inputs.lhs, problem.inputs.rhs]
+        .iter()
+        .all(|input| {
+            input
+                .packing()
+                .is_some_and(|packing| packing.holds_8_bit_integers())
+        });
+    integers.then_some(ThroughputKey {
+        mode: ThroughputMode::ComputePackedDot,
+    })
 }
 
 /// The ceiling of `key` in the block-scaled autotune on `hw`: [`Ceiling::Either`] pairing the
@@ -452,6 +486,38 @@ mod tests {
             )
         );
         assert_eq!(memory, MemoryAccess::Read);
+    }
+
+    /// A key of an lhs and a rhs of `value`s along `K` in words, under a scale every 32 of them.
+    fn along_k_key(lhs: QuantValue, rhs: QuantValue) -> MatmulKey {
+        let scheme = |value, block, axis| {
+            QuantScheme::new(value, QuantStore::PackedU32(axis))
+                .with_levels([BlockScale::per_block(block, ScaleDtype::F16)])
+        };
+        matmul_key(
+            quantized_operand(scheme(lhs, [1, 32], 0)),
+            quantized_operand(scheme(rhs, [32, 1], 1)),
+        )
+    }
+
+    #[test]
+    fn only_two_8_bit_integer_inputs_contract_in_packed_dots() {
+        let hw = devices::bare_h100();
+        let integers = along_k_key(QuantValue::Q8S, QuantValue::Q8S);
+        assert_eq!(
+            packed_dot_key(&hw, &integers),
+            Some(ThroughputKey {
+                mode: ThroughputMode::ComputePackedDot,
+            })
+        );
+        let float_lhs = MatmulKey {
+            lhs: OperandKey::float(Some(K), MatmulBatching::Shared),
+            ..integers
+        };
+        let four_bits = along_k_key(QuantValue::Q8S, QuantValue::Q4S);
+        for key in [float_lhs, four_bits] {
+            assert_eq!(packed_dot_key(&hw, &key), None);
+        }
     }
 
     #[test]
