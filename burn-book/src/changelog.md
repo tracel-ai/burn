@@ -1561,6 +1561,15 @@ For example, update custom progress logger implementations:
 - In an application that logs through a `log` logger of its own, the experiment log file now gets
   the tracing events without a warning, and the application's logger keeps the `log` records.
 
+#### Exponential moving average (EMA)
+
+- Add `ExponentialMovingAverage` (`Ema`), `ExponentialMovingAverageConfig` (`EmaConfig`),
+  `EmaWarmup`, and `EmaRecord` to `burn-optim` (`burn::optim` / `burn::ema`) for maintaining a
+  detached exponential moving average of a module's floating-point parameters across optimizer
+  steps with decay warmup and burnpack checkpointing.
+  ([#6441](https://github.com/tracel-ai/burn/pull/6441))
+  [@divakantpandey](https://github.com/divakantpandey)
+
 #### File downloads
 
 - Retry interrupted file downloads up to five times. With a strong ETag, first request the remaining
