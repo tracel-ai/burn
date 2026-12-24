@@ -471,6 +471,11 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
   related lane ops) above 64K elements instead of 4M, keeping cheap rounding and arithmetic ops at
   4M. ([#6586](https://github.com/tracel-ai/burn/issues/6586))
 
+- Run F32 last-dim `argmax` and `argmin` in a single SIMD pass on Flex instead of a SIMD
+  reduction followed by a scalar scan, matching the scalar first-extremum and first-NaN rules.
+  ([#6954](https://github.com/tracel-ai/burn/pull/6954),
+  [@Kostyanikov](https://github.com/Kostyanikov))
+
 #### Flex strided operations
 
 - Speed up Flex CPU arithmetic, comparisons, and unary operations on strided views.
