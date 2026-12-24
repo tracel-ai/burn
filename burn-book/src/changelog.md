@@ -1569,6 +1569,11 @@ For example, update custom progress logger implementations:
   HTTP 429 and 503 and stop if the server asks for more than 30 seconds.
   ([#6604](https://github.com/tracel-ai/burn/pull/6604))
 
+#### Gaussian NLL loss
+
+- `GaussianNLLLoss` still passes the gradient to a variance below `eps`, as PyTorch does. The clamp
+  used to zero it, so a variance that fell below `eps` could not grow back during training.
+
 #### LBFGS optimizer
 
 - Keep LBFGS parameter updates aligned when some parameters have no gradients, including when
