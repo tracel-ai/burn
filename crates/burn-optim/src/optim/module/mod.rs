@@ -2,6 +2,15 @@ mod global_norm;
 mod group;
 pub use group::OptimizerGroupSettings;
 
+mod group_optimizer;
+pub use group_optimizer::GroupOptimizer;
+mod group_stepper;
+pub use group_stepper::GroupStepper;
+mod group_update;
+pub use group_update::GroupUpdate;
+mod group_parameter;
+pub use group_parameter::GroupParameter;
+
 mod base;
 pub use base::*;
 
