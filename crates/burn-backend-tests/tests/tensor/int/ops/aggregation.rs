@@ -11,6 +11,45 @@ fn test_should_mean_int() {
 }
 
 #[test]
+fn test_should_mean_unsigned_int() {
+    let device = burn_tensor::Device::default();
+
+    if device.supports_dtype(burn_tensor::DType::U8) {
+        let tensor =
+            TestTensorInt::<1>::from_data([10u8, 20, 30], (&device, burn_tensor::DType::U8));
+        tensor
+            .mean()
+            .into_data()
+            .assert_eq(&TensorData::from([20u8]), false);
+    }
+    if device.supports_dtype(burn_tensor::DType::U16) {
+        let tensor =
+            TestTensorInt::<1>::from_data([100u16, 200, 300], (&device, burn_tensor::DType::U16));
+        tensor
+            .mean()
+            .into_data()
+            .assert_eq(&TensorData::from([200u16]), false);
+    }
+    if device.supports_dtype(burn_tensor::DType::U32) {
+        let tensor =
+            TestTensorInt::<1>::from_data([2u32, 4, 6], (&device, burn_tensor::DType::U32));
+        tensor
+            .mean()
+            .into_data()
+            .assert_eq(&TensorData::from([4u32]), false);
+    }
+    if device.supports_dtype(burn_tensor::DType::U64) {
+        // Sum exceeds i64::MAX, covering unsigned division in u64.
+        let tensor =
+            TestTensorInt::<1>::from_data([1u64 << 63, 2], (&device, burn_tensor::DType::U64));
+        tensor
+            .mean()
+            .into_data()
+            .assert_eq(&TensorData::from([(1u64 << 62) + 1]), false);
+    }
+}
+
+#[test]
 fn test_should_mean_last_dim_int() {
     let tensor = TestTensorInt::<2>::from([[0, 1, 2], [3, 4, 5]]);
 

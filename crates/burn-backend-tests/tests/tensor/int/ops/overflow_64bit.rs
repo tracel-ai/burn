@@ -96,6 +96,27 @@ fn should_wrap_u64_sum_dim_on_overflow() {
 }
 
 #[test]
+fn should_wrap_u64_mean_on_overflow() {
+    let tensor = TestTensorInt::<1>::from_data([u64::MAX, 1, 7], (&Device::default(), DType::U64));
+
+    tensor
+        .mean()
+        .into_data()
+        .assert_eq(&TensorData::from([2u64]), false);
+}
+
+#[test]
+fn should_wrap_u64_mean_dim_on_overflow() {
+    let tensor =
+        TestTensorInt::<2>::from_data([[u64::MAX, 1, 7]], (&Device::default(), DType::U64));
+
+    tensor
+        .mean_dim(1)
+        .into_data()
+        .assert_eq(&TensorData::from([[2u64]]), false);
+}
+
+#[test]
 fn should_wrap_u64_prod_on_overflow() {
     let tensor = TestTensorInt::<1>::from_data(
         [1u64 << 32, (1u64 << 32) + 1],

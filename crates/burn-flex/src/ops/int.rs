@@ -1235,11 +1235,11 @@ impl IntTensorOps<Flex> for Flex {
         assert!(n > 0, "int_mean: cannot take mean of empty tensor");
         let dtype = tensor.dtype();
         let sum_result = crate::ops::reduce::sum(tensor);
-        // Compute in i64 to avoid truncation of n for small int types
+        // Compute in i64/u64 to avoid truncation of n for small int types
         macro_rules! compute_mean {
-            ($ty:ty) => {{
+            ($ty:ty, $acc:ty) => {{
                 let data: &[$ty] = sum_result.storage();
-                let mean_val = (data[0] as i64 / n as i64) as $ty;
+                let mean_val = (data[0] as $acc / n as $acc) as $ty;
                 FlexTensor::new(
                     Bytes::from_elems(alloc::vec![mean_val]),
                     Layout::contiguous(Shape::from(alloc::vec![1])),
@@ -1248,10 +1248,14 @@ impl IntTensorOps<Flex> for Flex {
             }};
         }
         match dtype {
-            DType::I64 => compute_mean!(i64),
-            DType::I32 => compute_mean!(i32),
-            DType::I16 => compute_mean!(i16),
-            DType::I8 => compute_mean!(i8),
+            DType::I64 => compute_mean!(i64, i64),
+            DType::I32 => compute_mean!(i32, i64),
+            DType::I16 => compute_mean!(i16, i64),
+            DType::I8 => compute_mean!(i8, i64),
+            DType::U64 => compute_mean!(u64, u64),
+            DType::U32 => compute_mean!(u32, u64),
+            DType::U16 => compute_mean!(u16, u64),
+            DType::U8 => compute_mean!(u8, u64),
             other => panic!("int_mean: unsupported dtype {:?}", other),
         }
     }
@@ -1858,5 +1862,60 @@ mod tests {
         assert_eq!(result.dtype(), DType::I32);
         let data: Vec<i32> = result.into_data().try_into_vec().unwrap();
         assert_eq!(data, vec![20]); // (10 + 20 + 30) / 3 = 20
+    }
+
+    #[test]
+    fn test_int_mean_u8() {
+        use burn_backend::{DType, ops::IntTensorOps};
+
+        let t = FlexTensor::from_data(TensorData::new(vec![10u8, 20, 30], [3]));
+        let result = Flex::int_mean(t);
+        assert_eq!(result.dtype(), DType::U8);
+        let data: Vec<u8> = result.into_data().try_into_vec().unwrap();
+        assert_eq!(data, vec![20]);
+
+        // Ensure element count > u8::MAX does not truncate to 0.
+        let mut elems = vec![0u8; 256];
+        elems[0] = 200;
+        elems[1] = 55;
+        let t = FlexTensor::from_data(TensorData::new(elems, [256]));
+        let result = Flex::int_mean(t);
+        assert_eq!(result.dtype(), DType::U8);
+        let data: Vec<u8> = result.into_data().try_into_vec().unwrap();
+        assert_eq!(data, vec![0]);
+    }
+
+    #[test]
+    fn test_int_mean_u16() {
+        use burn_backend::{DType, ops::IntTensorOps};
+
+        let t = FlexTensor::from_data(TensorData::new(vec![100u16, 200, 300], [3]));
+        let result = Flex::int_mean(t);
+        assert_eq!(result.dtype(), DType::U16);
+        let data: Vec<u16> = result.into_data().try_into_vec().unwrap();
+        assert_eq!(data, vec![200]);
+    }
+
+    #[test]
+    fn test_int_mean_u32() {
+        use burn_backend::{DType, ops::IntTensorOps};
+
+        let t = FlexTensor::from_data(TensorData::new(vec![2u32, 4, 6], [3]));
+        let result = Flex::int_mean(t);
+        assert_eq!(result.dtype(), DType::U32);
+        let data: Vec<u32> = result.into_data().try_into_vec().unwrap();
+        assert_eq!(data, vec![4]);
+    }
+
+    #[test]
+    fn test_int_mean_u64() {
+        use burn_backend::{DType, ops::IntTensorOps};
+
+        // Sum exceeds i64::MAX, verifying unsigned division in u64.
+        let t = FlexTensor::from_data(TensorData::new(vec![1u64 << 63, 2], [2]));
+        let result = Flex::int_mean(t);
+        assert_eq!(result.dtype(), DType::U64);
+        let data: Vec<u64> = result.into_data().try_into_vec().unwrap();
+        assert_eq!(data, vec![(1u64 << 62) + 1]);
     }
 }
