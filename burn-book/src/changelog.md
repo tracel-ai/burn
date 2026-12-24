@@ -241,6 +241,12 @@ and saved on any device that reaches its storage, a remote server's included.
   For `groups.of(...)`, replace `QueryPositions::One` and `QueryPositions::Many` with
   `AttentionRace::OneQuery` and `AttentionRace::ManyQueries`, respectively. ([#6863](https://github.com/tracel-ai/burn/pull/6863), [#6869](https://github.com/tracel-ai/burn/pull/6869)) [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
 
+#### Cumulative operations
+
+- `cumsum` and `cumprod` accumulate f16 and bf16 inputs in f32 and round each prefix once, so a
+  long scan no longer stops growing once the running value leaves the half-precision range.
+  ([#6479](https://github.com/tracel-ai/burn/issues/6479))
+
 #### Device descriptions and measurements
 
 **Breaking:** What a device is and what it measures are `Backend` methods in Burn's own types, so a
