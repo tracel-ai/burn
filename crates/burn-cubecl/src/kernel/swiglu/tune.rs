@@ -15,10 +15,8 @@ use cubecl::tune::{LocalTuner, TunableSet, local_tuner};
 use cubecl::{CubeTuneId, Device};
 use cubek::matmul::kernels::tensor::StoredTensor;
 use cubek::std::Hardware;
-use cubek::std::routine::Routine;
 use cubek::swiglu::kernels::{
-    CubeSwigluRoutine, SwigluBlueprint, SwigluCall, SwigluKey, SwigluRoutine,
-    SwigluRoutineCandidate, SwigluRoutinePrepared, SwigluRoutineProblem, SwigluTensors,
+    SwigluCall, SwigluCandidate, SwigluKey, SwigluPrepared, SwigluSettings, SwigluTensors,
 };
 use std::sync::Arc;
 
@@ -46,7 +44,7 @@ impl HasDestination for SwigluRace {
 
 /// What a candidate of the autotune is identified by: the candidate itself, so a launch outside a
 /// round reads the launches the winner prepared in it, or the floor by name.
-type SwigluIdentity = CandidateIdentity<SwigluRoutineCandidate<CubeSwigluRoutine>>;
+type SwigluIdentity = CandidateIdentity<SwigluCandidate>;
 
 /// The autotune's candidates, as the tuner holds them.
 type SwigluTunables = Arc<TunableSet<SwigluKey, SwigluRace, CheckedOutput, SwigluIdentity>>;
@@ -66,7 +64,7 @@ pub fn launch_tuned(call: SwigluCall, device: &Device, tile: GroupPriority) -> T
     // round measured on it would time no launch and keep a winner for the decode bucket.
     if call.both.binding().shape.contains(&0) {
         let hw = Hardware::from_client(&call.client);
-        return SwigluRoutineCandidate::floor(&hw)
+        return SwigluCandidate::floor(&hw)
             .launch(&call)
             .expect("the floor gates every float row");
     }
@@ -94,7 +92,7 @@ fn race_into(
 }
 
 /// The gate of `call`'s rows written into `out`, a matrix of its rows as a product reads its lhs
-/// ([`SwigluRoutineCandidate::launch_into`]).
+/// ([`SwigluCandidate::launch_into`]).
 ///
 /// # Guarantees
 ///
@@ -119,7 +117,7 @@ pub fn launch_into_tuned(
         return Ok(());
     }
     let hw = Hardware::from_client(&call.client);
-    SwigluRoutineCandidate::floor(&hw).launch_into(call, out)
+    SwigluCandidate::floor(&hw).launch_into(call, out)
 }
 
 /// The candidate the autotune found fastest for the gate of `call`'s rows on `device`, or `None`
@@ -128,7 +126,7 @@ fn fastest_swiglu_routine(
     call: &SwigluCall,
     device: &Device,
     tile: GroupPriority,
-) -> Option<SwigluRoutineCandidate<CubeSwigluRoutine>> {
+) -> Option<SwigluCandidate> {
     let id = CubeTuneId::new(&call.client, device);
     let tunables = tunables(&id, &call.client, tile);
     TUNER
@@ -158,7 +156,7 @@ fn candidates(
     autotune
         .identified(
             &tile,
-            SwigluTuneCandidate::list(CubeSwigluRoutine, &predictor),
+            SwigluTuneCandidate::list(&predictor),
             |raced| SwigluIdentity::Routine(raced.candidate.clone()),
             SwigluTuneCandidate::run,
         )
@@ -171,43 +169,43 @@ fn candidates(
         .finish()
 }
 
-/// One setting of a SwiGLU routine, as the autotune races it, on the device it was listed for.
+/// One setting of a SwiGLU candidate, as the autotune races it, on the device it was listed for.
 ///
-/// Its priority is how far its routine's estimate, timed at the device's peaks, sits above the
-/// gate's own roofline ([`Predictor::predict_priority`]).
+/// Its priority is how far its prepared estimate, timed at the device's peaks, sits above the
+/// gate's own roofline ([`Predictor::priority_of`]).
 #[derive(Clone)]
-struct SwigluTuneCandidate<R: Routine> {
-    candidate: SwigluRoutineCandidate<R>,
+struct SwigluTuneCandidate {
+    candidate: SwigluCandidate,
+    settings: SwigluSettings,
     predictor: Predictor,
 }
 
-impl SwigluTuneCandidate<CubeSwigluRoutine> {
-    /// The cube routine at its default: the autotune's floor.
-    fn floor(predictor: &Predictor) -> Self {
+impl SwigluTuneCandidate {
+    fn new(candidate: SwigluCandidate, predictor: Predictor) -> Self {
+        let settings = candidate.settings();
         Self {
-            candidate: SwigluRoutineCandidate::floor(predictor.hardware()),
-            predictor: predictor.clone(),
+            candidate,
+            settings,
+            predictor,
         }
     }
-}
 
-impl<R: Routine + Copy> SwigluTuneCandidate<R> {
-    /// Every setting `routine` lists on `predictor`'s device, its default first.
-    fn list(routine: R, predictor: &Predictor) -> Vec<Self> {
-        SwigluRoutineCandidate::list(routine, predictor.hardware())
+    /// The cube candidate at its default: the autotune's floor.
+    fn floor(predictor: &Predictor) -> Self {
+        Self::new(
+            SwigluCandidate::floor(predictor.hardware()),
+            predictor.clone(),
+        )
+    }
+
+    /// Every setting listed on `predictor`'s device, its default first.
+    fn list(predictor: &Predictor) -> Vec<Self> {
+        SwigluCandidate::list(predictor.hardware())
             .into_iter()
-            .map(|candidate| Self {
-                candidate,
-                predictor: predictor.clone(),
-            })
+            .map(|candidate| Self::new(candidate, predictor.clone()))
             .collect()
     }
-}
 
-impl<R, M> SwigluTuneCandidate<R>
-where
-    R: SwigluRoutine<M> + Routine<Microkernel = M, Blueprint = SwigluBlueprint<M>>,
-{
     /// The gate of `race`'s call at this candidate's setting, written into the race's output.
     fn run(&self, race: SwigluRace) -> Result<CheckedOutput, String> {
         let (SwigluRace { call, out }, output) = CheckedOutput::swapped(race);
@@ -218,30 +216,27 @@ where
     }
 }
 
-impl<R, M: PartialEq> TuneCandidate for SwigluTuneCandidate<R>
-where
-    R: SwigluRoutine<M>
-        + Routine<Problem = SwigluRoutineProblem, Microkernel = M, Blueprint = SwigluBlueprint<M>>,
-{
-    type Strategy = R::Settings;
+impl TuneCandidate for SwigluTuneCandidate {
+    type Strategy = SwigluSettings;
     type Key = SwigluKey;
-    type Blueprint = SwigluRoutinePrepared<M>;
+    type Blueprint = SwigluPrepared;
 
-    fn strategy(&self) -> &R::Settings {
-        self.candidate.settings()
+    fn strategy(&self) -> &SwigluSettings {
+        &self.settings
     }
 
-    /// The routine's estimate at this setting, timed at the device's peaks, against the gate's
+    /// The candidate's estimate at this setting, timed at the device's peaks, against the gate's
     /// roofline, the arithmetic counted in `f32`, which the gate computes in.
     fn priority(&self, key: &SwigluKey) -> CandidatePriority {
-        self.predictor.predict_priority::<R>(
-            &SwigluRoutineProblem::from(key),
-            self.candidate.settings(),
+        self.predictor.priority_of(
+            self.candidate
+                .prepared(key)
+                .map(|prepared| prepared.estimate().clone()),
             Arithmetic::plain(ElemType::Float(FloatKind::F32)),
         )
     }
 
-    fn blueprint(&self, key: &SwigluKey) -> Option<SwigluRoutinePrepared<M>> {
+    fn blueprint(&self, key: &SwigluKey) -> Option<SwigluPrepared> {
         self.candidate.prepared(key)
     }
 }
@@ -296,7 +291,7 @@ mod tests {
     fn every_candidate_writes_the_races_output() {
         let race = race_of_three_rows();
         let predictor = Predictor::on_device(&race.call.client);
-        let outputs = SwigluTuneCandidate::list(CubeSwigluRoutine, &predictor)
+        let outputs = SwigluTuneCandidate::list(&predictor)
             .iter()
             .filter_map(|candidate| candidate.run(race.clone()).ok())
             .collect::<Vec<_>>();

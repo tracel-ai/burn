@@ -69,7 +69,7 @@ fn race_delivers_the_gate_to_its_output() {
     let race = race(1.0);
     let client = race.call.client.clone();
     let hw = Hardware::from_client(&client);
-    let expected = SwigluRoutineCandidate::floor(&hw)
+    let expected = SwigluCandidate::floor(&hw)
         .launch(&race.call)
         .expect("the floor gates every float row");
     let id = CubeTuneId::new(&client, &crate::CubeDevice::default());
