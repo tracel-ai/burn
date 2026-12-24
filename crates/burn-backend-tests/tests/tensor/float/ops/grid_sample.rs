@@ -179,9 +179,6 @@ fn should_preserve_grid_sample_2d_position_just_inside_reflection_border() {
 /// - (0.0, -0.5) maps to pixel (1.5, 0.0) -> x rounds to 2 -> 2.0
 /// - (0.5, -0.5) maps to pixel (2.5, 0.0) -> x rounds to 2 -> 2.0
 /// - (-0.75, 0.0) maps to pixel (0.0, 0.5) -> y rounds to 0 -> 0.0
-///
-/// Other backends do not implement nearest grid sampling yet.
-#[cfg(feature = "flex")]
 #[test]
 fn should_grid_sample_2d_nearest_round_half_to_even() {
     let device = Default::default();
@@ -199,4 +196,49 @@ fn should_grid_sample_2d_nearest_round_half_to_even() {
     output
         .to_data()
         .assert_approx_eq::<FloatElem>(&expected, Tolerance::default());
+}
+
+#[test]
+fn should_grid_sample_2d_nearest_pad_permuted_grid() {
+    use GridSamplePaddingMode::{Border, Reflection, Zeros};
+
+    let device = Default::default();
+    let input = TestTensor::<4>::from_data([[[[1., 2., 3., 4.], [5., 6., 7., 8.]]]], &device);
+    // Permute a flow field so that x and y are not adjacent in memory.
+    let grid = TestTensor::<4>::from_data(
+        [[[[-1., 1., 2., -4.5, 0.625]], [[-0.5, 0.5, -0.5, 0.5, -0.5]]]],
+        &device,
+    )
+    .permute([0, 2, 3, 1]);
+
+    // With align_corners=false, the right edge maps to 3.5 and rounds out of bounds.
+    for (padding, align, expected) in [
+        (Zeros, false, [1., 0., 0., 0., 4.]),
+        (Zeros, true, [1., 8., 0., 0., 3.]),
+        (Border, false, [1., 8., 4., 5., 4.]),
+        (Border, true, [1., 8., 4., 5., 3.]),
+        (Reflection, false, [1., 8., 3., 5., 4.]),
+        (Reflection, true, [1., 8., 3., 6., 3.]),
+    ] {
+        let options = GridSampleOptions::new(GridSampleMode::Nearest)
+            .with_padding_mode(padding)
+            .with_align_corners(align);
+        let output = input.clone().grid_sample_2d(grid.clone(), options);
+        output
+            .into_data()
+            .assert_eq(&TensorData::from([[[expected]]]), false);
+    }
+}
+
+#[test]
+fn should_grid_sample_2d_nearest_preserve_position_above_half() {
+    let device = Default::default();
+    let input = TestTensor::<4>::from_data([[[[1., 2., 3., 4.]]]], &device);
+    // One f16 step above 0.5. Computing the pixel coordinate in f16 rounds it
+    // back to the tie at 2.5, which would select index 2 instead of 3.
+    let grid = TestTensor::<4>::from_data([[[[0.50048828125, 0.]]]], &device);
+    let output = input.grid_sample_2d(grid, GridSampleMode::Nearest);
+    output
+        .into_data()
+        .assert_eq(&TensorData::from([[[[4.]]]]), false);
 }
