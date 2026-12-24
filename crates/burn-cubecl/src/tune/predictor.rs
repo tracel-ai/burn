@@ -141,35 +141,34 @@ impl Predictor {
 mod tests {
     use super::*;
     use cubecl::ir::{ElemType, FloatKind};
-    use cubek::rms_norm::kernels::{
-        CubeRmsNormRoutine, PlaneRmsNormRoutine, RmsNormKey, RmsNormRoutineProblem,
-    };
+    use cubek::rms_norm::kernels::{RmsNormCandidate, RmsNormKey, RmsNormRoutineProblem};
 
     const F32: ElemType = ElemType::Float(FloatKind::F32);
 
+    /// An RMS norm key over a prompt's rows of 4096 columns.
+    fn norm_key() -> RmsNormKey {
+        RmsNormKey::new(F32, 4096, 512)
+    }
+
     /// An RMS norm over a prompt's rows of 4096 columns.
     fn norm() -> RmsNormRoutineProblem {
-        RmsNormRoutineProblem::from(&RmsNormKey::new(F32, 4096, 512))
+        RmsNormRoutineProblem::from(&norm_key())
     }
 
     /// The estimate of the first setting that prepares [`norm`] on the device, the planes' before
     /// the cubes', which a device without plane operations still prepares, and the norm's demand.
     fn lead_estimate(predictor: &Predictor) -> (KernelEstimate, Work) {
-        let problem = norm();
-        let plane = PlaneRmsNormRoutine::settings(predictor.hardware())
-            .iter()
-            .find_map(|settings| predictor.estimate::<PlaneRmsNormRoutine>(&problem, settings));
-        let mut estimate = plane
-            .or_else(|| {
-                CubeRmsNormRoutine::settings(predictor.hardware())
-                    .iter()
-                    .find_map(|settings| {
-                        predictor.estimate::<CubeRmsNormRoutine>(&problem, settings)
-                    })
-            })
+        let key = norm_key();
+        let prepared = RmsNormCandidate::list_plane(predictor.hardware())
+            .into_iter()
+            .chain(RmsNormCandidate::list_cube(predictor.hardware()))
+            .find_map(|candidate| candidate.prepared(&key))
             .expect("a setting the device lists should prepare a norm over 4096 columns");
-        estimate.demand = Some(problem.demand());
-        (estimate, problem.demand())
+        let estimate = prepared.estimate().clone();
+        let demand = estimate
+            .demand
+            .expect("prepared estimate carries the problem's demand");
+        (estimate, demand)
     }
 
     /// A candidate that runs a launch after the first is predicted to take both: placed below
