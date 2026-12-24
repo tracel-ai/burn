@@ -34,7 +34,7 @@ impl ModuleCodegen for StructModuleCodegen {
         let container_type = format!("Struct:{}", struct_name);
         let body = self.gen_fields_fn(|name, field_type| {
             if field_type.is_module {
-                let name_str = name.to_token_stream().to_string();
+                let name_str = field_type.saved_name(&name);
                 quote! {
                     visitor.enter_module(#name_str, #container_type);
                     burn::module::Module::visit(&self.#name, visitor);
@@ -117,7 +117,7 @@ impl ModuleCodegen for StructModuleCodegen {
         let container_type = format!("Struct:{}", struct_name);
         let (names, body) = self.gen_fields_fn_names(|local, name, field_type| {
             if field_type.is_module {
-                let name_str = name.to_token_stream().to_string();
+                let name_str = field_type.saved_name(&name);
                 quote! {
                     mapper.enter_module(#name_str, #container_type);
                     let #local = burn::module::Module::map(self.#name, mapper);
@@ -297,6 +297,14 @@ pub enum ModuleFieldAttribute {
 pub struct ModuleFieldType {
     pub is_module: bool,
     pub attr: Option<ModuleFieldAttribute>,
+    pub rename: Option<String>,
+}
+
+impl ModuleFieldType {
+    pub fn saved_name(&self, member: &Member) -> String {
+        let rust_name = || member.to_token_stream().to_string();
+        self.rename.clone().unwrap_or_else(rust_name)
+    }
 }
 
 pub(crate) fn parse_module_fields(ast: &syn::DeriveInput) -> syn::Result<Vec<ModuleField>> {
@@ -330,6 +338,10 @@ pub(crate) fn parse_module_field_type(field: &Field) -> syn::Result<ModuleFieldT
                         return Err(meta.error("Fields of type 'Param' should not be marked as 'skip'. Use a 'Tensor' instead."));
                     }
                     field_type.attr = Some(ModuleFieldAttribute::Skip);
+                    Ok(())
+                } else if meta.path.is_ident("rename") {
+                    let name: syn::LitStr = meta.value()?.parse()?;
+                    field_type.rename = Some(name.value());
                     Ok(())
                 } else {
                     let path = meta.path.to_token_stream().to_string();
