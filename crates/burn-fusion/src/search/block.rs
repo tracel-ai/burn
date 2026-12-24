@@ -250,6 +250,13 @@ impl<O: NumOperations> Block<O> {
         !self_ready && !other_ready && self.has_ready_optimization()
     }
 
+    /// Only a fuser covering the entire block can request a search boundary.
+    pub fn prefers_no_horizontal_fusion(&self) -> bool {
+        self.builders.iter().any(|builder| {
+            builder.prefers_no_horizontal_fusion() && builder.len() == self.operations.len()
+        })
+    }
+
     fn has_ready_optimization(&self) -> bool {
         self.builders.iter().any(|b| b.properties().ready)
     }

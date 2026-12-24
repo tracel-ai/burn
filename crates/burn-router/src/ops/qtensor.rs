@@ -1,16 +1,36 @@
 use burn_backend::ops::ReadFuture;
 use burn_backend::{
     DType, FloatDType, Shape, Slice, TensorData, TensorPrimitive,
-    ops::{FloatTensorOps, QTensorOps},
+    ops::{FloatTensorOps, QTensorOps, quantize_dynamic_default},
     quantization::{QuantScheme, QuantizationParametersPrimitive},
     tensor::{Device, FloatTensor, IntTensor, QuantizedTensor},
 };
 use burn_ir::{
     DequantizeOpIr, FloatOperationIr, MatmulOpIr, OperationIr, OperationOutput,
-    QuantizationParametersIr, QuantizeOpIr,
+    QuantizationParametersIr, QuantizeOpIr, QuantizeParamsIr,
 };
 
 use crate::{BackendRouter, RouterChannel, RouterClient, RouterTensor};
+
+impl<R: RouterChannel> BackendRouter<R> {
+    fn register_quantize(
+        tensor: FloatTensor<Self>,
+        scheme: &QuantScheme,
+        qparams: QuantizeParamsIr,
+    ) -> QuantizedTensor<Self> {
+        let client = tensor.client.clone();
+        let desc = QuantizeOpIr::create(tensor.into_ir(), qparams, *scheme, || {
+            client.create_empty_handle()
+        });
+
+        client
+            .register(OperationIr::Float(
+                desc.tensor.dtype,
+                FloatOperationIr::Quantize(desc),
+            ))
+            .output()
+    }
+}
 
 // A quantized tensor routes as a float one: its IR carries the `QFloat` dtype the server reads.
 impl<R: RouterChannel> QTensorOps<Self> for BackendRouter<R> {
@@ -23,21 +43,18 @@ impl<R: RouterChannel> QTensorOps<Self> for BackendRouter<R> {
         scheme: &QuantScheme,
         qparams: QuantizationParametersPrimitive<Self>,
     ) -> QuantizedTensor<Self> {
-        let client = tensor.client.clone();
         let qparams = QuantizationParametersIr {
             scales: qparams.scales.into_ir(),
             coarser: qparams.coarser.map(RouterTensor::into_ir),
         };
-        let desc = QuantizeOpIr::create(tensor.into_ir(), qparams, *scheme, || {
-            client.create_empty_handle()
-        });
+        Self::register_quantize(tensor, scheme, QuantizeParamsIr::Explicit(qparams))
+    }
 
-        client
-            .register(OperationIr::Float(
-                desc.tensor.dtype,
-                FloatOperationIr::Quantize(desc),
-            ))
-            .output()
+    fn quantize_dynamic(tensor: FloatTensor<Self>, scheme: &QuantScheme) -> QuantizedTensor<Self> {
+        if R::requires_shared_calibration(&tensor, scheme) {
+            return quantize_dynamic_default::<Self>(tensor, scheme);
+        }
+        Self::register_quantize(tensor, scheme, QuantizeParamsIr::Dynamic)
     }
 
     fn dequantize(tensor: QuantizedTensor<Self>, dtype: FloatDType) -> FloatTensor<Self> {

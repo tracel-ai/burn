@@ -226,6 +226,22 @@ impl TraceOperationFuser {
         }
     }
 
+    /// Consume a value produced by this block directly in a runner's epilogue. The
+    /// input's last-use status determines whether the trace also writes it to memory.
+    /// Reserve the bindings used by the entire epilogue before committing the change.
+    pub fn local_output(&mut self, tensor: &TensorIr, extra_bindings: u32) -> Option<FuseArg> {
+        if tensor.shape != self.current_output_shape {
+            return None;
+        }
+        let mut trace = self.fuser.fuser.clone();
+        let local = trace.local_output(tensor)?;
+        if trace.estimate_bindings() + extra_bindings > self.max_bindings {
+            return None;
+        }
+        self.fuser.fuser = trace;
+        Some(local)
+    }
+
     /// Closes the fuser.
     pub fn close(&mut self) {
         self.status = FuserStatus::Closed;
@@ -1045,6 +1061,22 @@ mod tests {
             "a cat of {num_inputs} inputs (estimated {} bindings) should be accepted with max_bindings = {MAX_BINDINGS}",
             num_inputs + CAT_OVERHEAD
         );
+    }
+
+    #[test]
+    fn standalone_dequantization_saves_no_io() {
+        let mut fuser = TraceOperationFuser::new(MAX_BINDINGS, FuseSettings::default());
+        let mut input = tensor(0, &[128], TensorStatus::ReadWrite);
+        input.dtype = DType::QFloat(Default::default());
+        let out = tensor(1, &[128], TensorStatus::NotInit);
+        fuser.fuse(&OperationIr::Float(
+            DType::F32,
+            FloatOperationIr::Dequantize(burn_ir::DequantizeOpIr { input, out }),
+        ));
+
+        let properties = fuser.properties();
+        assert!(properties.ready);
+        assert_eq!(properties.score, 0);
     }
 
     fn fuse_n_inputs_with_cat(n: usize, fuser: &mut TraceOperationFuser) {

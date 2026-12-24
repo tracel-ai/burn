@@ -495,6 +495,36 @@ mod fusion_tests {
         out
     }
 
+    #[test]
+    fn replay_recalibrates_quantization_from_each_input() {
+        use burn_backend::{
+            ops::{FloatTensorOps, QTensorOps},
+            quantization::{QuantScheme, QuantStore, QuantValue},
+        };
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_io()
+            .build()
+            .unwrap();
+        let address = serve(
+            &rt,
+            BackendServer::<burn_flex::Flex>::new(vec![Default::default()]),
+        );
+        let device = RemoteDevice::websocket(&address, 0);
+        let scheme = QuantScheme::default()
+            .with_value(QuantValue::Q8S)
+            .with_store(QuantStore::Native);
+
+        for (peak, rounded) in [(127.0f32, 1.0), (508.0, 0.0), (254.0, 2.0)] {
+            let input = TensorData::from([-peak, 1.2, 0.0, 8.0]);
+            let tensor = RemoteBackend::float_from_data(input, &device);
+            let packed = RemoteBackend::quantize_dynamic(tensor, &scheme);
+            let output = RemoteBackend::dequantize(packed, burn_backend::FloatDType::F32);
+            let data = rt.block_on(RemoteBackend::float_into_data(output)).unwrap();
+            data.assert_eq(&TensorData::from([-peak, rounded, 0.0, 8.0]), true);
+        }
+    }
+
     /// The fusion-enabled remote backend must produce exactly the same results as the plain remote
     /// backend across a repeated computation that exercises register-once + replay-by-id.
     #[test]
