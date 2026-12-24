@@ -58,6 +58,46 @@ fn test_cosine_similarity_basic() {
         .assert_approx_eq::<FloatElem>(&expected, Tolerance::default());
 }
 
+#[cfg(feature = "autodiff")]
+#[test]
+fn test_cosine_similarity_zero_vector_grad() {
+    use burn_core::tensor::{DType, Device};
+
+    let base_device = Device::default();
+    for dtype in [DType::F32, DType::F16] {
+        if !base_device.supports_dtype(dtype) {
+            continue;
+        }
+        let device = base_device.clone().autodiff();
+        // Matches PyTorch cosine_similarity([0, 0], [1, 2], eps=1e-2):
+        // d/dx1 = [1, 2] / (1e-2 * sqrt(5)) = [44.72136, 89.44272].
+        let x1 = TestTensor::<2>::from_data([[0.0f32, 0.0], [0.0, 0.0]], (&device, dtype))
+            .require_grad();
+        let x2 = TestTensor::<2>::from_data([[1.0f32, 2.0], [0.0, 0.0]], (&device, dtype))
+            .require_grad();
+        let grads = linalg::cosine_similarity(x1.clone(), x2.clone(), 1, Some(1e-2))
+            .sum()
+            .backward();
+
+        let inv = 1.0f32 / (1e-2 * 5.0f32.sqrt());
+        let tol = if dtype == DType::F16 {
+            Tolerance::rel_abs(1e-2, 1e-1)
+        } else {
+            Tolerance::rel_abs(1e-4, 1e-4)
+        };
+        x1.grad(&grads)
+            .unwrap()
+            .cast(DType::F32)
+            .into_data()
+            .assert_approx_eq::<f32>(&TensorData::from([[inv, 2.0 * inv], [0.0, 0.0]]), tol);
+        x2.grad(&grads)
+            .unwrap()
+            .cast(DType::F32)
+            .into_data()
+            .assert_approx_eq::<f32>(&TensorData::from([[0.0, 0.0], [0.0, 0.0]]), tol);
+    }
+}
+
 #[test]
 fn test_cosine_similarity_orthogonal() {
     // Create orthogonal vectors
