@@ -1697,6 +1697,12 @@ let pack_tensor = tensor.into_pack();
   ([#6041](https://github.com/tracel-ai/burn/pull/6041),
   [#6113](https://github.com/tracel-ai/burn/pull/6113))
 
+#### Module records
+
+- Add `ModuleRecord::names` to inspect tensor paths and `ModuleRecord::strip_path_prefix` to load
+  a wrapped checkpoint into its inner module.
+  ([#6853](https://github.com/tracel-ai/burn/pull/6853))
+
 #### PyTorch checkpoint loading
 
 - Add `PytorchReader::from_bytes` for loading checkpoints from memory.
