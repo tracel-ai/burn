@@ -88,6 +88,11 @@ where
     /// Returns a [`PrimitiveConversionError`] if the tensor does not currently live on the requested
     /// backend `B`, including an autodiff context mismatch.
     ///
+    /// Tensors inside a derivative scope from [`grad`](crate::grad) or
+    /// [`value_and_grad`](crate::value_and_grad) cannot be converted: the conversion would lose the
+    /// scope identity. Use [`into_dispatch`](Tensor::into_dispatch) or the backend-extension path
+    /// when working with scoped tensors.
+    ///
     /// CubeCL aliases such as `Wgpu` and `Cuda` share a backend type. A successful downcast checks
     /// that type, not the execution runtime; inspect the primitive's device before invoking a
     /// runtime-specific kernel. With fusion enabled, the primitive is a fusion handle rather than
@@ -110,6 +115,9 @@ where
     /// Reconstructs a high-level [`Tensor`] from a concrete backend primitive.
     ///
     /// This is the inverse of [`Tensor::try_into_primitive`].
+    ///
+    /// For an autodiff backend, the returned tensor uses the ordinary (unscoped) autodiff context.
+    /// A derivative-scope identity cannot be reconstructed from a backend primitive.
     ///
     /// # Panics
     /// Panics if the tensor kind `K` does not match the tensor underlying primitive kind.

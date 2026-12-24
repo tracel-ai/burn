@@ -491,6 +491,26 @@ fn plain_input_uses_default_caller_level() {
 }
 
 #[test]
+fn inner_removes_one_level_while_without_autodiff_removes_all() {
+    let device = device();
+    let input = Tensor::<1>::from_data([2.0f32], &device);
+    let observed = Cell::new((false, false));
+
+    let derivative = grad(|x: Tensor<1>| {
+        observed.set((
+            x.clone().inner().is_autodiff(),
+            x.clone().without_autodiff().is_autodiff(),
+        ));
+        x.sum()
+    })(input);
+
+    // Inside the transform the input is at the scope level. `inner()` leaves the caller's
+    // autodiff level, while `without_autodiff()` removes every level.
+    assert_eq!(observed.get(), (true, false));
+    assert_close(&values(derivative), &[1.0]);
+}
+
+#[test]
 fn plain_input_supports_nested_transforms() {
     let input = Tensor::<1>::from_data([2.0f32], &Device::flex());
 

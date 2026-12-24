@@ -177,25 +177,28 @@ impl<const D: usize, K: Autodiff> Tensor<D, K> {
         self.device().is_autodiff()
     }
 
-    /// Returns this tensor without its autodiff association.
+    /// Returns this tensor without its outermost autodiff level.
     ///
-    /// If the tensor uses autodiff, this moves it to the inner backend and drops any graph
-    /// reference it carries. If autodiff is already disabled, the tensor is returned unchanged.
-    /// This operation is idempotent.
+    /// If the tensor uses autodiff, this moves it one level to the inner backend and drops that
+    /// level's graph reference. Any nested levels remain. If autodiff is already disabled, the
+    /// tensor is returned unchanged.
     ///
-    /// This is equivalent to [`without_autodiff`](Tensor::without_autodiff). `inner` reflects the
-    /// underlying backend-decorator model, while `without_autodiff` describes the operation in
-    /// terms of the high-level tensor API.
+    /// Unlike [`without_autodiff`](Tensor::without_autodiff), which removes every autodiff level,
+    /// this mirrors the underlying backend-decorator model. It isn't idempotent when levels are
+    /// nested.
     #[must_use]
     pub fn inner(self) -> Tensor<D, K> {
-        self.without_autodiff()
+        if self.is_autodiff() {
+            Tensor::new(K::inner(self.primitive))
+        } else {
+            self
+        }
     }
 
-    /// Returns this tensor without its autodiff association.
+    /// Returns this tensor without any autodiff association.
     ///
-    /// If the tensor uses autodiff, this moves it to the inner backend and drops any graph
-    /// reference it carries. If autodiff is already disabled, the tensor is returned unchanged.
-    /// This operation is idempotent.
+    /// This removes every autodiff level and drops the graph reference at each level. If autodiff
+    /// is already disabled, the tensor is returned unchanged. This operation is idempotent.
     ///
     /// Unlike [`detach`](Tensor::detach), which severs the tensor from its current graph but keeps
     /// its autodiff association, the returned tensor pays no autodiff dispatch for subsequent
@@ -203,11 +206,11 @@ impl<const D: usize, K: Autodiff> Tensor<D, K> {
     /// uses autodiff, it is treated as a constant for that operation.
     #[must_use]
     pub fn without_autodiff(self) -> Self {
-        if self.is_autodiff() {
-            Tensor::new(K::inner(self.primitive))
-        } else {
-            self
+        let mut tensor = self;
+        while tensor.is_autodiff() {
+            tensor = Tensor::new(K::inner(tensor.primitive));
         }
+        tensor
     }
 
     /// Returns this tensor with autodiff enabled.
@@ -311,6 +314,9 @@ impl<const D: usize, K: Autodiff> Tensor<D, K> {
 /// differentiating the returned derivative with the enclosing graph's backward pass. The transform
 /// itself differentiates only its argument. Callers that need a non-default checkpointing strategy
 /// should establish the autodiff association and strategy before calling the transform.
+///
+/// Tensors produced inside `f` belong to the call's scope and must not be retained after the
+/// transform returns.
 ///
 /// # Panics
 ///

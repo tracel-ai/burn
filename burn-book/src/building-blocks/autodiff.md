@@ -49,7 +49,8 @@ Disabling gradients on a plain tensor is harmless. Quantized tensors cannot reta
 `require_grad()` and `set_require_grad(...)` calls leave them unchanged.
 
 `detach()` keeps the autodiff association but starts a new graph lineage, preserving a leaf's
-gradient-retention setting. `without_autodiff()` removes the association entirely.
+gradient-retention setting. For nested autodiff, it detaches the current outermost level; lower
+levels retain their history. `without_autodiff()` removes every autodiff level.
 
 `to_device()` preserves the source tensor's autodiff association and checkpointing strategy,
 ignoring the destination's autodiff configuration. For tracked inputs, it records a differentiable
@@ -132,6 +133,10 @@ transform that takes several independent inputs.
   cannot be aligned are rejected with a panic rather than silently re-associated.
 - The same rules apply to float tensors inside extension structs/enums and containers. An extension
   input whose own fields span multiple active scopes is rejected by the extension's field merge.
+- Tensors produced inside a transform scope are valid for that call only. Retaining or reusing a
+  scoped tensor after the transform returns is unsupported.
+- `try_into_primitive` and `from_primitive` operate on ordinary autodiff contexts and cannot
+  round-trip a derivative scope. Use `into_dispatch`/`from_dispatch` or extension inputs instead.
 
 ## Backward consumes the graph
 
@@ -179,7 +184,7 @@ with torch.no_grad():
 
 With Burn, call `without_autodiff()` on a tensor to remove its autodiff association for inference or
 validation. Moving it to a device without autodiff leaves its existing association intact. The
-historical `inner()` method is equivalent to `without_autodiff()`.
+historical `inner()` method removes one autodiff level; `without_autodiff()` removes all levels.
 
 When an operation combines a tensor with autodiff and a tensor without it, the operation uses
 autodiff and treats the latter tensor as a constant. The original tensor remains unchanged.

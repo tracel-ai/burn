@@ -155,7 +155,9 @@ pub enum DispatchAutodiffContext {
     /// Associate the tensor with an autodiff level owned by a scoped derivative transform.
     ///
     /// The scope identifier distinguishes autodiff levels introduced by different derivative
-    /// invocations. The strategy is the strategy of that scoped level.
+    /// invocations. The strategy is the strategy of that scoped level. A scope is valid only for
+    /// the duration of its transform call; retaining or reusing a scoped tensor after the transform
+    /// returns is unsupported.
     Scoped(ScopeId, GradientCheckpointingStrategy),
 }
 
