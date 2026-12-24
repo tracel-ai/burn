@@ -201,8 +201,6 @@ fn lower_extension(attr: Backends, item: &ItemTrait) -> syn::Result<Extension> {
                 }
             } else if let Some(kind) = InputKind::owned_tensor(&pt.ty) {
                 kind
-            } else if let Some(kind) = InputKind::container_tensor(&pt.ty) {
-                kind
             } else {
                 InputKind::Other
             };
@@ -394,12 +392,10 @@ fn gen_dispatch_method(ir: &Extension, op: &ExtensionOperation) -> TokenStream2 
     let name = &op.name;
     let has_ad = ir.backends.autodiff.0;
 
-    let has_tensor_input = op.inputs.iter().any(|a| {
-        matches!(
-            a.kind,
-            InputKind::Tensor { .. } | InputKind::OptionTensor(_) | InputKind::VecTensor(_)
-        )
-    });
+    let has_tensor_input = op
+        .inputs
+        .iter()
+        .any(|a| matches!(a.kind, InputKind::Tensor { .. }));
 
     let has_ext_input = op
         .inputs

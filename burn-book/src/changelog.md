@@ -78,12 +78,6 @@ conflicts with it (E0119); delete the handwritten one.
   extension inputs alongside direct, borrowed, and `Option`/`Vec` operands. The derive implements
   it. ([#1942](https://github.com/tracel-ai/burn/issues/1942))
 
-- Backend-extension method parameters can be owned `Option`/`Vec` containers of tensor primitives.
-  They participate in backend selection and autodiff context merging; float containers also
-  participate in derivative scopes. The lazy `Fusion`/`Remote` argument lowering still accepts bare
-  tensor and extension arguments only.
-  ([#1942](https://github.com/tracel-ai/burn/issues/1942))
-
 - Backend extensions run on a sharded compute device: list `ShardedCompute` beside `Fusion` in
   `#[backend_extension]` and pass the handlers with `ShardOptions::with_custom_ops`. A custom op
   gathers its inputs, unless a `CustomOpRule` splits it like a built-in op of a given kind or runs it
