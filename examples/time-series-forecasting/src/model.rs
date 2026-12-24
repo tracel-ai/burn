@@ -1,9 +1,6 @@
 use crate::data::{WINDOW_SIZE, WindowBatch};
 use burn::{
-    nn::{
-        Linear, LinearConfig, Relu,
-        loss::{MseLoss, Reduction::Mean},
-    },
+    nn::{Linear, LinearConfig, Relu, loss::MseLoss},
     prelude::*,
     train::{InferenceStep, RegressionOutput, TrainOutput, TrainStep},
 };
@@ -45,7 +42,12 @@ impl ForecastModel {
         let targets: Tensor<2> = item.targets.unsqueeze_dim(1);
         let output: Tensor<2> = self.forward(item.inputs);
 
-        let loss = MseLoss::new().forward(output.clone(), targets.clone(), Mean);
+        // Per-sample squared errors, so LossMetric weights every sample
+        // equally instead of weighting the final partial batch the same as
+        // a full batch.
+        let loss = MseLoss::new()
+            .forward_no_reduction(output.clone(), targets.clone())
+            .squeeze_dim::<1>(1);
 
         RegressionOutput {
             loss,
@@ -61,7 +63,7 @@ impl TrainStep for ForecastModel {
 
     fn step(&self, item: WindowBatch) -> TrainOutput<RegressionOutput> {
         let item = self.forward_step(item);
-        TrainOutput::new(self, item.loss.backward(), item)
+        TrainOutput::new(self, item.loss.clone().mean().backward(), item)
     }
 }
 
