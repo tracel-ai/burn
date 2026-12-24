@@ -686,6 +686,9 @@ mod tests {
         lanes_count: 64,
     };
 
+    /// Cubes resident at once under [`LIMITS`]: eight on each of a strix halo's 20 multiprocessors.
+    const WAVE: u64 = 8 * 20;
+
     /// A kernel of `cubes` cubes of 128 units, each reading `bytes` in full transactions, in
     /// one stage it holds alone, and computing nothing.
     fn reading(cubes: u64, bytes: u64) -> KernelEstimate {
@@ -754,7 +757,7 @@ mod tests {
     fn a_full_device_hiding_its_latency_reads_at_the_bandwidth() {
         let hw = devices::strix_halo();
         let bytes = hiding_bytes(&hw);
-        let cubes = 8 * 40;
+        let cubes = WAVE;
         assert_close(
             time(&reading(cubes, bytes)),
             Duration::from_nanos(cubes * bytes),
@@ -767,7 +770,7 @@ mod tests {
     fn too_few_reads_in_flight_reach_part_of_the_bandwidth() {
         let hw = devices::strix_halo();
         let bytes = hiding_bytes(&hw) / 2;
-        let cubes = 8 * 40;
+        let cubes = WAVE;
         assert_close(
             time(&reading(cubes, bytes)),
             Duration::from_nanos(2 * cubes * bytes),
@@ -779,7 +782,7 @@ mod tests {
     fn stages_in_flight_hide_latency() {
         let hw = devices::strix_halo();
         let bytes = hiding_bytes(&hw);
-        let mut staged = reading(8 * 40, bytes);
+        let mut staged = reading(WAVE, bytes);
         let staging = staged.staging.as_mut().unwrap();
         staging.stages = 2;
         let single = time(&staged);
@@ -795,7 +798,7 @@ mod tests {
     fn shared_memory_limits_the_cubes_resident() {
         let hw = devices::strix_halo();
         let bytes = hiding_bytes(&hw);
-        let free = reading(8 * 40, bytes);
+        let free = reading(WAVE, bytes);
         let mut staged = free.clone();
         staged.cube.shared_memory = LIMITS.shared_memory_bytes / 4;
         assert_close(time(&staged), time(&free) * 2);
@@ -806,7 +809,7 @@ mod tests {
     fn registers_limit_the_cubes_resident() {
         let hw = devices::strix_halo();
         let bytes = hiding_bytes(&hw);
-        let free = reading(8 * 40, bytes);
+        let free = reading(WAVE, bytes);
         let mut heavy = free.clone();
         // 128 units of 128 registers fill a quarter of the file: four cubes a worker.
         heavy.work.as_mut().unwrap().registers = 128;
@@ -818,7 +821,7 @@ mod tests {
     fn a_short_run_moves_whole_transactions() {
         let hw = devices::strix_halo();
         let bytes = hiding_bytes(&hw) * 4;
-        let whole = reading(8 * 40, bytes);
+        let whole = reading(WAVE, bytes);
         let mut short = whole.clone();
         short.staging.as_mut().unwrap().reads[0].run_bytes = hw.transaction_bytes() / 4;
         assert_close(time(&short), time(&whole) * 4);
@@ -857,10 +860,9 @@ mod tests {
     /// Arithmetic one cube past a whole wave of resident cubes takes a second wave.
     #[test]
     fn arithmetic_past_a_wave_takes_the_next_one() {
-        let wave = 8 * 40;
         assert_close(
-            time(&computing(wave + 1, 4096.0)),
-            time(&computing(2 * wave, 4096.0)),
+            time(&computing(WAVE + 1, 4096.0)),
+            time(&computing(2 * WAVE, 4096.0)),
         );
     }
 
@@ -870,10 +872,9 @@ mod tests {
     fn traffic_past_a_wave_costs_its_own_bytes() {
         let hw = devices::strix_halo();
         let bytes = hiding_bytes(&hw);
-        let wave = 8 * 40;
         assert_close(
-            time(&reading(wave + 1, bytes)),
-            Duration::from_nanos((wave + 1) * bytes),
+            time(&reading(WAVE + 1, bytes)),
+            Duration::from_nanos((WAVE + 1) * bytes),
         );
     }
 
@@ -894,7 +895,7 @@ mod tests {
                 .expect("timed")
                 .time()
         };
-        let cubes = 8 * 40;
+        let cubes = WAVE;
         let bytes = 8 * hiding_bytes(&hw);
         let mut kernel = reading(cubes, bytes);
         kernel.staging.as_mut().unwrap().operations = bytes as f64;
@@ -958,9 +959,9 @@ mod tests {
     /// Drain atomics serialize their plane, so they cost arithmetic as a plane's worth each.
     #[test]
     fn drain_atomics_cost_a_plane_each() {
-        let mut atomics = reading(8 * 40, 0);
+        let mut atomics = reading(WAVE, 0);
         atomics.staging.as_mut().unwrap().drain_atomics = 1024;
-        let mut plain = reading(8 * 40, 0);
+        let mut plain = reading(WAVE, 0);
         let plane = f64::from(devices::strix_halo().properties.hardware.plane_size_max);
         plain.staging.as_mut().unwrap().operations = 1024.0 * plane;
         assert_close(time(&atomics), time(&plain));
@@ -972,7 +973,7 @@ mod tests {
     fn reads_past_the_problems_bytes_come_from_the_cache() {
         let hw = devices::strix_halo();
         let bytes = hiding_bytes(&hw);
-        let cubes = 8 * 40;
+        let cubes = WAVE;
         let requested = cubes * bytes;
         let demand = Work {
             compute_ops: 0,
@@ -989,12 +990,12 @@ mod tests {
     /// alongside its traffic and arithmetic.
     #[test]
     fn staging_moves_through_shared_memory() {
-        let mut staged = computing(8 * 40, 0.0);
+        let mut staged = computing(WAVE, 0.0);
         let staging = staged.staging.as_mut().unwrap();
         staging.shared_reads = 6000;
         staging.shared_writes = 2000;
         // 8000 bytes a cube at 8 bytes a nanosecond.
-        assert_close(time(&staged), Duration::from_nanos(8 * 40 * 1000));
+        assert_close(time(&staged), Duration::from_nanos(WAVE * 1000));
     }
 
     /// On a worker holding one cube of one stage, nothing interleaves with its own work: its
@@ -1011,7 +1012,7 @@ mod tests {
                 .unwrap()
                 .time()
         };
-        let arithmetic = computing(8 * 40, 1000.0);
+        let arithmetic = computing(WAVE, 1000.0);
         let mut both = arithmetic.clone();
         both.staging.as_mut().unwrap().shared_reads = 8000;
         // 8000 staged bytes a cube take as long as its 1000 operations: twice the arithmetic.
@@ -1023,7 +1024,7 @@ mod tests {
     #[test]
     fn a_matrix_instruction_without_its_peak_predicts_nothing() {
         let hw = devices::strix_halo();
-        let mut matrix = reading(8 * 40, 1024);
+        let mut matrix = reading(WAVE, 1024);
         matrix.work.as_mut().unwrap().instruction = ArithmeticInstruction::Matrix;
         assert_eq!(PEAKS.predict(&matrix, ANY_DEMAND, &hw, Some(LIMITS)), None);
     }

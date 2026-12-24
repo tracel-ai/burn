@@ -1,7 +1,7 @@
 //! The floor under every matmul autotune: the candidate that serves any product.
 
-use super::base::{MatmulProduct, MatmulTuneCall, RoutineIdentity};
-use crate::tune::CandidateIdentity;
+use super::base::{MatmulTuneCall, RoutineIdentity};
+use crate::tune::{CandidateIdentity, CheckedOutput};
 use cubecl::tune::Tunable;
 use cubek::matmul::kernels::tensor::{PlainTensor, StoredRead, StoredTensor};
 use cubek::matmul::kernels::{
@@ -27,27 +27,30 @@ use cubek::std::routine::Routine;
 /// own, since the floor decodes first.
 pub(super) fn decoded(
     hw: &Hardware,
-) -> Tunable<MatmulKey, MatmulTuneCall, MatmulProduct, RoutineIdentity> {
+) -> Tunable<MatmulKey, MatmulTuneCall, CheckedOutput, RoutineIdentity> {
     let lead = floor_settings(hw);
     let candidate = MatmulCandidate::from_settings(hw.clone(), lead.into(), CandidateGroup::Float);
     let identity = CandidateIdentity::Named(format!("{lead} decoded floor"));
-    Tunable::identified(identity, move |call: MatmulTuneCall| {
-        let lhs = decode_input(&call, &call.lhs, MatmulOperand::Lhs).map_err(|w| w.to_string())?;
-        let rhs = decode_input(&call, &call.rhs, MatmulOperand::Rhs).map_err(|w| w.to_string())?;
-        let tensors = MatmulTensors::writing_into(
-            &call.client,
-            lhs,
-            rhs,
-            PlainTensor::from_handle(call.destination.clone()),
-            UnitRegistersMatmulRoutine::ROWS_KIND,
-        )
-        .map_err(|why| why.to_string())?;
-        candidate.launch(&tensors).map_err(|why| why.to_string())?;
-        Ok::<_, String>(MatmulProduct {
-            client: call.client,
-            handle: call.destination,
-        })
-    })
+    Tunable::identified(
+        identity,
+        move |call: MatmulTuneCall| -> Result<CheckedOutput, String> {
+            let (call, product) = CheckedOutput::swapped(call);
+            let lhs =
+                decode_input(&call, &call.lhs, MatmulOperand::Lhs).map_err(|w| w.to_string())?;
+            let rhs =
+                decode_input(&call, &call.rhs, MatmulOperand::Rhs).map_err(|w| w.to_string())?;
+            let tensors = MatmulTensors::writing_into(
+                &call.client,
+                lhs,
+                rhs,
+                PlainTensor::from_handle(call.destination.clone()),
+                UnitRegistersMatmulRoutine::ROWS_KIND,
+            )
+            .map_err(|why| why.to_string())?;
+            candidate.launch(&tensors).map_err(|why| why.to_string())?;
+            Ok(product)
+        },
+    )
 }
 
 fn decode_input(

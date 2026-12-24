@@ -19,11 +19,13 @@ fn assert_reconstruction<const D: usize, const D1: usize>(
     s: &TestTensor<D1>,
     vt: &TestTensor<D>,
 ) {
-    // Scale the columns of U by S ([.., k] becomes [.., 1, k]) and multiply.
-    let recon = u
-        .clone()
-        .mul(s.clone().unsqueeze_dim(D - 2))
-        .matmul(vt.clone());
+    // Sum the rank-one terms in full precision, independent of TF32 matmul settings.
+    let us = u.clone() * s.clone().unsqueeze_dim(D - 2);
+    let [m, n, k] = [a.dims()[D - 2], a.dims()[D - 1], vt.dims()[D - 2]];
+    let batch = a.dims()[..D - 2].iter().product::<usize>();
+    let columns = us.reshape([batch, m, k, 1]);
+    let rows = vt.clone().reshape([batch, 1, k, n]);
+    let recon = (columns * rows).sum_dim(2).reshape(a.dims());
     recon
         .into_data()
         .assert_approx_eq::<FloatElem>(&a.clone().into_data(), tolerance());

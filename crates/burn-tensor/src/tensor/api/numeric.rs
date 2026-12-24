@@ -23,6 +23,12 @@ where
     ///
     /// * `other` - The tensor to add.
     ///
+    /// # Panics
+    ///
+    /// Panics if the devices differ, the shapes cannot broadcast, or two non-quantized
+    /// operands have different dtypes. A quantized operand paired with a float tensor
+    /// is dequantized to that tensor's dtype.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -37,7 +43,7 @@ where
     /// ```
     #[allow(clippy::should_implement_trait)]
     pub fn add(self, other: Self) -> Self {
-        check!(TensorCheck::binary_ops_ew("Add", &self, &other));
+        check!(TensorCheck::binary_ops_ew_quantized("Add", &self, &other));
         Self::new(K::add(self.primitive, other.primitive))
     }
 
@@ -74,6 +80,12 @@ where
     ///
     /// * `other` - The tensor to subtract.
     ///
+    /// # Panics
+    ///
+    /// Panics if the devices differ, the shapes cannot broadcast, or two non-quantized
+    /// operands have different dtypes. A quantized operand paired with a float tensor
+    /// is dequantized to that tensor's dtype.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -88,7 +100,7 @@ where
     /// ```
     #[allow(clippy::should_implement_trait)]
     pub fn sub(self, other: Self) -> Self {
-        check!(TensorCheck::binary_ops_ew("Sub", &self, &other));
+        check!(TensorCheck::binary_ops_ew_quantized("Sub", &self, &other));
         Self::new(K::sub(self.primitive, other.primitive))
     }
 
@@ -125,6 +137,12 @@ where
     ///
     /// * `other` - The tensor to divide.
     ///
+    /// # Panics
+    ///
+    /// Panics if the devices differ, the shapes cannot broadcast, or two non-quantized
+    /// operands have different dtypes. A quantized operand paired with a float tensor
+    /// is dequantized to that tensor's dtype.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -139,7 +157,7 @@ where
     /// ```
     #[allow(clippy::should_implement_trait)]
     pub fn div(self, other: Self) -> Self {
-        check!(TensorCheck::binary_ops_ew("Div", &self, &other));
+        check!(TensorCheck::binary_ops_ew_quantized("Div", &self, &other));
         Self::new(K::div(self.primitive, other.primitive))
     }
 
@@ -178,6 +196,11 @@ where
     /// Portable behavior requires a nonzero divisor and excludes signed `MIN % -1`,
     /// where `MIN` is the minimum value of the operand dtype. For these excluded
     /// inputs, no particular result or error behavior is guaranteed across backends.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the devices differ, the shapes cannot broadcast, or the dtypes differ
+    /// after dequantizing any quantized operands to the device's default float dtype.
     pub fn remainder(self, other: Self) -> Self {
         check!(TensorCheck::binary_ops_ew("Remainder", &self, &other));
         Self::new(K::remainder(self.primitive, other.primitive))
@@ -225,6 +248,12 @@ where
     ///
     /// * `other` - The tensor to multiply.
     ///
+    /// # Panics
+    ///
+    /// Panics if the devices differ, the shapes cannot broadcast, or two non-quantized
+    /// operands have different dtypes. A quantized operand paired with a float tensor
+    /// is dequantized to that tensor's dtype.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -239,7 +268,7 @@ where
     /// ```
     #[allow(clippy::should_implement_trait)]
     pub fn mul(self, other: Self) -> Self {
-        check!(TensorCheck::binary_ops_ew("Mul", &self, &other));
+        check!(TensorCheck::binary_ops_ew_quantized("Mul", &self, &other));
         Self::new(K::mul(self.primitive, other.primitive))
     }
 
@@ -724,6 +753,12 @@ where
     ///
     /// * `other` - The tensor to apply the power operation with.
     ///
+    /// # Panics
+    ///
+    /// Panics if the devices differ, the shapes cannot broadcast, or two non-quantized
+    /// operands have different dtypes. A quantized operand paired with a float tensor
+    /// is dequantized to that tensor's dtype.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -737,7 +772,7 @@ where
     /// // [[1, -8, 81], [5, 81, 216]]
     /// ```
     pub fn powi(self, other: Self) -> Self {
-        check!(TensorCheck::binary_ops_ew("Powi", &self, &other));
+        check!(TensorCheck::binary_ops_ew_quantized("Powi", &self, &other));
         Self::new(K::powi(self.primitive, other.primitive))
     }
 

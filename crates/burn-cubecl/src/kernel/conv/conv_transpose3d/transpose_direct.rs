@@ -7,7 +7,10 @@ use cubecl::{
 };
 
 use crate::{
-    kernel::utils::{address_type, decompose_linear, shape_divmod},
+    kernel::{
+        into_contiguous_aligned,
+        utils::{address_type, decompose_linear, shape_divmod},
+    },
     ops::numeric::empty_device_dtype,
     tensor::CubeTensor,
 };
@@ -165,6 +168,9 @@ pub fn conv_transpose3d_direct(
     bias: Option<CubeTensor>,
     options: ConvTransposeOptions<3>,
 ) -> Result<CubeTensor, ConvSetupError> {
+    // The kernel indexes the bias as a plain buffer, which a strided one is not.
+    let bias = bias.map(into_contiguous_aligned);
+
     let [batch_size, _, in_depth, in_height, in_width] = input.meta.shape().dims();
     let [_, out_channels, kernel_0, kernel_1, kernel_2] = weight.meta.shape().dims();
 
@@ -230,4 +236,56 @@ pub fn conv_transpose3d_direct(
     );
 
     Ok(output)
+}
+
+#[cfg(all(
+    test,
+    any(
+        feature = "wgpu",
+        feature = "metal",
+        feature = "cpu",
+        feature = "cuda",
+        feature = "hip"
+    )
+))]
+mod tests {
+    use burn_std::{Shape, TensorData};
+
+    use crate::{
+        CubeDevice,
+        kernel::{into_contiguous, slice},
+        ops::{from_data, into_data_sync, reshape},
+    };
+
+    use super::*;
+
+    #[test]
+    fn a_strided_bias_is_read_by_its_stride() {
+        let device = CubeDevice::default();
+        // Nine columns, so the slice ends on an alignment that lets it be a view.
+        let (channels, columns) = (8, 9);
+        let tensor = |shape: &[usize], values: Vec<f32>| {
+            from_data(TensorData::new(values, shape.to_vec()), &device)
+        };
+        let table = tensor(
+            &[channels, columns],
+            (0..channels * columns).map(|value| value as f32).collect(),
+        );
+        let first_column = slice(table, &[0..channels, 0..1]);
+        let strided = reshape(first_column, Shape::new([channels]));
+        assert_ne!(strided.meta.strides()[0], 1, "the column is a view");
+        let dense = into_contiguous(strided.clone());
+
+        let [expected, actual] = [dense, strided].map(|bias| {
+            let output = conv_transpose3d_direct(
+                tensor(&[1, 1, 2, 2, 2], vec![1.0; 8]),
+                tensor(&[1, channels, 1, 1, 1], vec![1.0; channels]),
+                Some(bias),
+                ConvTransposeOptions::new([1; 3], [0; 3], [0; 3], [1; 3], 1),
+            );
+            into_data_sync(output.expect("the kernel accepts these shapes"))
+        });
+
+        assert_eq!(actual, expected);
+    }
 }

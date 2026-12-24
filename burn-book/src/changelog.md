@@ -854,6 +854,14 @@ whose tensors are split over `devices` (crate `burn-shard`).
 
 ### Tensors
 
+#### Binary element-wise operations
+
+- Element-wise arithmetic and comparisons now panic at the tensor API boundary when operand
+  dtypes are incompatible. Use `cast` to match dtypes before the operation. For example, use
+  `mask.cast(FloatDType::F16)` when multiplying a boolean mask by an F16 tensor.
+  Mixed float and quantized arithmetic such as `BF16 + QFloat` remains supported.
+  ([issue #6902](https://github.com/tracel-ai/burn/issues/6902))
+
 #### Boolean indexing
 
 - Support all indexing update operations for boolean `scatter` and `select_assign`, and add boolean
@@ -1387,9 +1395,11 @@ The new multiplication order can change rounding and overflow in low precision.
 #### Module derivation
 
 `#[derive(Module)]` now supports generic fields, associated types, and recursive modules. Trait
-bounds are inferred from the actual field types, and generics can be shared between module fields
-and skipped configuration or caches. This makes reusable module definitions easier to write.
-([#6059](https://github.com/tracel-ai/burn/pull/6059))
+bounds are inferred from field types, including projections through `Self` and raw identifiers such
+as `r#T`. Generics can be shared between module fields and skipped configuration or caches.
+Mutual recursion is supported through concrete fields, such as a `Step` enum holding a `Sequence`
+struct that contains a `Vec<Step>`. ([#6059](https://github.com/tracel-ai/burn/pull/6059),
+[#6972](https://github.com/tracel-ai/burn/pull/6972))
 
 Enum variants can also hold named fields, such as `Wide { first: Linear, second: Linear }`. Their
 tensors are saved under `Wide.first` and `Wide.second`, the same paths as a tuple variant wrapping
@@ -1740,6 +1750,12 @@ implementation. Pass `false` for a lower triangular factor or `true` for an uppe
 only the selected input triangle is read. Non-positive or non-finite pivots are rejected.
 ([#5858](https://github.com/tracel-ai/burn/pull/5858))
 [@Mikyx-1](https://github.com/Mikyx-1) [@laggui](https://github.com/laggui)
+
+##### LU and QR decompositions
+
+- LU and QR now use elementwise multiplication for rank-one updates. This avoids TF32
+  rounding of the two vectors on CUDA, improving QR reconstruction and preserving zero
+  pivots when eliminating duplicate rows.
 
 #### Signal processing (`burn-signal`)
 

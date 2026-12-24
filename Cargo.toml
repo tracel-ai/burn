@@ -19,7 +19,7 @@ exclude = [
 edition = "2024"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
-version = "0.23.0-pre.3"
+version = "0.23.0-pre.4"
 
 [workspace.lints.clippy]
 # Temporary workaround for linting generated code:
@@ -175,51 +175,51 @@ realfft = "3"
 ### Internal burn crates ###
 # Declared here so each consumer Cargo.toml can use `workspace = true` instead of
 # repeating the path and version.
-burn = { path = "crates/burn", version = "0.23.0-pre.3", default-features = false }
-burn-autodiff = { path = "crates/burn-autodiff", version = "0.23.0-pre.3", default-features = false }
-burn-backend = { path = "crates/burn-backend", version = "0.23.0-pre.3", default-features = false }
-burn-backend-extension = { path = "crates/burn-backend-extension", version = "0.23.0-pre.3", default-features = false }
-burn-capture = { path = "crates/burn-capture", version = "0.23.0-pre.3", default-features = false }
-burn-communication = { path = "crates/burn-communication", version = "0.23.0-pre.3", default-features = false }
-burn-core = { path = "crates/burn-core", version = "0.23.0-pre.3", default-features = false }
-burn-cpu = { path = "crates/burn-cpu", version = "0.23.0-pre.3", default-features = false }
-burn-cubecl = { path = "crates/burn-cubecl", version = "0.23.0-pre.3", default-features = false }
-burn-cubecl-fusion = { path = "crates/burn-cubecl-fusion", version = "0.23.0-pre.3", default-features = false }
-burn-cuda = { path = "crates/burn-cuda", version = "0.23.0-pre.3", default-features = false }
-burn-dataset = { path = "crates/burn-dataset", version = "0.23.0-pre.3", default-features = false }
-burn-derive = { path = "crates/burn-derive", version = "0.23.0-pre.3", default-features = false }
-burn-dispatch = { path = "crates/burn-dispatch", version = "0.23.0-pre.3", default-features = false }
-burn-einsum = { path = "crates/burn-einsum", version = "0.23.0-pre.3", default-features = false }
-burn-flex = { path = "crates/burn-flex", version = "0.23.0-pre.3", default-features = false }
-burn-fusion = { path = "crates/burn-fusion", version = "0.23.0-pre.3", default-features = false }
-burn-shard = { path = "crates/burn-shard", version = "0.23.0-pre.3", default-features = false }
-burn-instrument = { path = "crates/burn-instrument", version = "0.23.0-pre.3", default-features = false }
-burn-instrument-report = { path = "crates/burn-instrument-report", version = "0.23.0-pre.3", default-features = false }
-burn-instrument-macros = { path = "crates/burn-instrument-macros", version = "0.23.0-pre.3", default-features = false }
-burn-ir = { path = "crates/burn-ir", version = "0.23.0-pre.3", default-features = false }
-burn-linalg = { path = "crates/burn-linalg", version = "0.23.0-pre.3", default-features = false }
-burn-nn = { path = "crates/burn-nn", version = "0.23.0-pre.3", default-features = false }
-burn-optim = { path = "crates/burn-optim", version = "0.23.0-pre.3", default-features = false }
-burn-pack = { path = "crates/burn-pack", version = "0.23.0-pre.3", default-features = false }
-burn-remote = { path = "crates/burn-remote", version = "0.23.0-pre.3", default-features = false }
-burn-rl = { path = "crates/burn-rl", version = "0.23.0-pre.3", default-features = false }
-burn-rocm = { path = "crates/burn-rocm", version = "0.23.0-pre.3", default-features = false }
-burn-router = { path = "crates/burn-router", version = "0.23.0-pre.3", default-features = false }
-burn-signal = { path = "crates/burn-signal", version = "0.23.0-pre.3", default-features = false }
-burn-std = { path = "crates/burn-std", version = "0.23.0-pre.3", default-features = false }
-burn-store = { path = "crates/burn-store", version = "0.23.0-pre.3", default-features = false }
-burn-tensor = { path = "crates/burn-tensor", version = "0.23.0-pre.3", default-features = false }
-burn-train = { path = "crates/burn-train", version = "0.23.0-pre.3", default-features = false }
-burn-vision = { path = "crates/burn-vision", version = "0.23.0-pre.3", default-features = false }
-burn-wgpu = { path = "crates/burn-wgpu", version = "0.23.0-pre.3", default-features = false }
-pytorch-reader = { path = "crates/pytorch-reader", version = "0.23.0-pre.3" }
+burn = { path = "crates/burn", version = "0.23.0-pre.4", default-features = false }
+burn-autodiff = { path = "crates/burn-autodiff", version = "0.23.0-pre.4", default-features = false }
+burn-backend = { path = "crates/burn-backend", version = "0.23.0-pre.4", default-features = false }
+burn-backend-extension = { path = "crates/burn-backend-extension", version = "0.23.0-pre.4", default-features = false }
+burn-capture = { path = "crates/burn-capture", version = "0.23.0-pre.4", default-features = false }
+burn-communication = { path = "crates/burn-communication", version = "0.23.0-pre.4", default-features = false }
+burn-core = { path = "crates/burn-core", version = "0.23.0-pre.4", default-features = false }
+burn-cpu = { path = "crates/burn-cpu", version = "0.23.0-pre.4", default-features = false }
+burn-cubecl = { path = "crates/burn-cubecl", version = "0.23.0-pre.4", default-features = false }
+burn-cubecl-fusion = { path = "crates/burn-cubecl-fusion", version = "0.23.0-pre.4", default-features = false }
+burn-cuda = { path = "crates/burn-cuda", version = "0.23.0-pre.4", default-features = false }
+burn-dataset = { path = "crates/burn-dataset", version = "0.23.0-pre.4", default-features = false }
+burn-derive = { path = "crates/burn-derive", version = "0.23.0-pre.4", default-features = false }
+burn-dispatch = { path = "crates/burn-dispatch", version = "0.23.0-pre.4", default-features = false }
+burn-einsum = { path = "crates/burn-einsum", version = "0.23.0-pre.4", default-features = false }
+burn-flex = { path = "crates/burn-flex", version = "0.23.0-pre.4", default-features = false }
+burn-fusion = { path = "crates/burn-fusion", version = "0.23.0-pre.4", default-features = false }
+burn-shard = { path = "crates/burn-shard", version = "0.23.0-pre.4", default-features = false }
+burn-instrument = { path = "crates/burn-instrument", version = "0.23.0-pre.4", default-features = false }
+burn-instrument-report = { path = "crates/burn-instrument-report", version = "0.23.0-pre.4", default-features = false }
+burn-instrument-macros = { path = "crates/burn-instrument-macros", version = "0.23.0-pre.4", default-features = false }
+burn-ir = { path = "crates/burn-ir", version = "0.23.0-pre.4", default-features = false }
+burn-linalg = { path = "crates/burn-linalg", version = "0.23.0-pre.4", default-features = false }
+burn-nn = { path = "crates/burn-nn", version = "0.23.0-pre.4", default-features = false }
+burn-optim = { path = "crates/burn-optim", version = "0.23.0-pre.4", default-features = false }
+burn-pack = { path = "crates/burn-pack", version = "0.23.0-pre.4", default-features = false }
+burn-remote = { path = "crates/burn-remote", version = "0.23.0-pre.4", default-features = false }
+burn-rl = { path = "crates/burn-rl", version = "0.23.0-pre.4", default-features = false }
+burn-rocm = { path = "crates/burn-rocm", version = "0.23.0-pre.4", default-features = false }
+burn-router = { path = "crates/burn-router", version = "0.23.0-pre.4", default-features = false }
+burn-signal = { path = "crates/burn-signal", version = "0.23.0-pre.4", default-features = false }
+burn-std = { path = "crates/burn-std", version = "0.23.0-pre.4", default-features = false }
+burn-store = { path = "crates/burn-store", version = "0.23.0-pre.4", default-features = false }
+burn-tensor = { path = "crates/burn-tensor", version = "0.23.0-pre.4", default-features = false }
+burn-train = { path = "crates/burn-train", version = "0.23.0-pre.4", default-features = false }
+burn-vision = { path = "crates/burn-vision", version = "0.23.0-pre.4", default-features = false }
+burn-wgpu = { path = "crates/burn-wgpu", version = "0.23.0-pre.4", default-features = false }
+pytorch-reader = { path = "crates/pytorch-reader", version = "0.23.0-pre.4" }
 
 ### For the main burn branch. ###
-cubecl = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "dc5195f5714d1d3a408cb8fe42f6e8f187a007a1" }
-cubecl-common = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "dc5195f5714d1d3a408cb8fe42f6e8f187a007a1" }
-cubecl-environment = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "dc5195f5714d1d3a408cb8fe42f6e8f187a007a1" }
-cubecl-zspace = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "dc5195f5714d1d3a408cb8fe42f6e8f187a007a1" }
-cubek = { git = "https://github.com/tracel-ai/cubek", default-features = false, rev = "fc538ce3799707b6dd03de09c1cf86ff2d7cf7ce" }
+cubecl = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "7f27ca4364b46d287bf601c66c47aae96b193773" }
+cubecl-common = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "7f27ca4364b46d287bf601c66c47aae96b193773" }
+cubecl-environment = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "7f27ca4364b46d287bf601c66c47aae96b193773" }
+cubecl-zspace = { git = "https://github.com/tracel-ai/cubecl", default-features = false, rev = "7f27ca4364b46d287bf601c66c47aae96b193773" }
+cubek = { git = "https://github.com/tracel-ai/cubek", default-features = false, rev = "124437a4e79ee8a0e65329bf9fbcb16982021f77" }
 ### For local development. ###
 # cubecl = { path = "../cubecl/crates/cubecl", default-features = false }
 # cubecl-common = { path = "../cubecl/crates/cubecl-common", default-features = false }
@@ -227,11 +227,11 @@ cubek = { git = "https://github.com/tracel-ai/cubek", default-features = false, 
 # cubecl-zspace = { path = "../cubecl/crates/cubecl-zspace", default-features = false }
 # cubek = { path = "../cubek/crates/cubek", default-features = false }
 ### For the release. ###
-# cubecl = { version = "=0.12.0-pre.3", default-features = false }
-# cubecl-common = { version = "=0.12.0-pre.3", default-features = false }
-# cubecl-environment = { version = "=0.12.0-pre.3", default-features = false }
-# cubecl-zspace = { version = "=0.12.0-pre.3", default-features = false }
-# cubek = { version = "=0.4.0-pre.3", default-features = false }
+# cubecl = { version = "=0.12.0-pre.4", default-features = false }
+# cubecl-common = { version = "=0.12.0-pre.4", default-features = false }
+# cubecl-environment = { version = "=0.12.0-pre.4", default-features = false }
+# cubecl-zspace = { version = "=0.12.0-pre.4", default-features = false }
+# cubek = { version = "=0.4.0-pre.4", default-features = false }
 
 [profile.dev]
 debug = 1 # Speed up compilation time and not necessary.
