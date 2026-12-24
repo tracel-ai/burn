@@ -192,8 +192,8 @@ autodiff and treats the latter tensor as a constant. The original tensor remains
 ```rust, ignore
 fn example_validation(tensor: Tensor<2>) {
     debug_assert!(tensor.is_autodiff());
-    let inner_tensor = tensor.without_autodiff();
-    let _ = inner_tensor + 5;
+    let plain_tensor = tensor.without_autodiff();
+    let _ = plain_tensor + 5;
 }
 
 fn example_inference(tensor: Tensor<2>) {
