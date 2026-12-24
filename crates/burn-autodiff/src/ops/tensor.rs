@@ -4485,10 +4485,20 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
                         //rhs*(lhs.val**(rhs-1))*grad
                         let rhs1 = rhs_4lhs.unwrap();
                         let rhs2 = rhs1.clone();
+                        let rhs3 = rhs1.clone();
                         let lhs = lhs_4lhs.unwrap();
+                        let bool_dtype =
+                            get_or_init_device_settings::<B>(&grad.device()).bool_dtype;
 
                         let tmp = B::float_powf(lhs, B::float_sub_scalar(rhs1, 1.0.into()));
                         let value = B::float_mul(tmp, rhs2);
+                        // `x^0` is constant, but `0 * 0^-1` above is NaN at `x = 0`.
+                        let zero_exponent = B::float_equal_elem(
+                            B::float_expand(rhs3, value.shape()),
+                            0.into(),
+                            bool_dtype,
+                        );
+                        let value = B::float_mask_fill(value, zero_exponent, 0.into());
                         let grad = B::float_mul(grad, value);
 
                         broadcast.backward_lhs::<B>(grad)
@@ -4496,10 +4506,31 @@ impl<B: Backend, C: CheckpointStrategy> FloatTensorOps<Self> for Autodiff<B, C> 
                     |grad| {
                         //lhs**rhs * ln(lhs) * grad
                         let rhs = rhs_4rhs.unwrap();
+                        let rhs2 = rhs.clone();
                         let lhs1 = lhs_4rhs.unwrap();
                         let lhs2 = lhs1.clone();
+                        let lhs3 = lhs1.clone();
+                        let bool_dtype =
+                            get_or_init_device_settings::<B>(&grad.device()).bool_dtype;
+
                         let tmp = B::float_powf(lhs1, rhs);
                         let value = B::float_mul(tmp, B::float_log(lhs2));
+                        // `0^y` is constant for `y > 0`, but `0^y * ln(0)` above is NaN or
+                        // -infinity. Like PyTorch, also take a zero gradient at `0^0`.
+                        let shape = value.shape();
+                        let zero_base = B::bool_and(
+                            B::float_equal_elem(
+                                B::float_expand(lhs3, shape.clone()),
+                                0.into(),
+                                bool_dtype,
+                            ),
+                            B::float_greater_equal_elem(
+                                B::float_expand(rhs2, shape),
+                                0.into(),
+                                bool_dtype,
+                            ),
+                        );
+                        let value = B::float_mask_fill(value, zero_base, 0.into());
                         let grad = B::float_mul(grad, value);
 
                         broadcast.backward_rhs::<B>(grad)
