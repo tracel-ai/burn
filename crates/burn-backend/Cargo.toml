@@ -39,6 +39,7 @@ cubecl-metal = ["cubecl-device", "cubecl/metal"]
 cubecl-vulkan = ["cubecl-device", "cubecl/vulkan"]
 cubecl-webgpu = ["cubecl-device", "cubecl/webgpu"]
 cubecl-cpu = ["cubecl-device", "cubecl/cpu"]
+cubecl-described = ["cubecl-device", "cubecl/described"]
 
 [dependencies]
 burn-std = { workspace = true }

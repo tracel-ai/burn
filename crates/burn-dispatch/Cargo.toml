@@ -47,6 +47,7 @@ wgpu-msl = ["wgpu", "burn-cubecl/wgpu-msl"]
 metal = ["cubecl", "burn-cubecl/metal"]
 wgpu = ["cubecl", "burn-cubecl/wgpu"]
 cpu = ["cubecl", "burn-cubecl/cpu"]
+described = ["cubecl", "burn-cubecl/described"]
 autodiff = ["burn-autodiff"]
 # Remote compute client over Iroh.
 remote = ["std", "burn-remote", "burn-remote/iroh", "burn-router", "dep:rmp-serde"]

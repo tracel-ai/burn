@@ -45,6 +45,7 @@ cubecl-metal = ["burn-backend/cubecl-metal"]
 cubecl-vulkan = ["burn-backend/cubecl-vulkan"]
 cubecl-webgpu = ["burn-backend/cubecl-webgpu"]
 cubecl-cpu = ["burn-backend/cubecl-cpu"]
+cubecl-described = ["burn-backend/cubecl-described"]
 
 # Backends
 cuda = ["burn-dispatch/cuda", "cubecl-cuda", "cubecl"]
@@ -56,6 +57,7 @@ webgpu = ["wgpu", "burn-dispatch/webgpu", "cubecl-webgpu"]
 wgpu-msl = ["wgpu", "burn-dispatch/wgpu-msl", "cubecl-wgpu-msl"]
 metal = ["burn-dispatch/metal", "cubecl-metal", "cubecl"]
 cpu = ["burn-dispatch/cpu", "cubecl-cpu", "cubecl"]
+described = ["burn-dispatch/described", "cubecl-described", "cubecl"]
 autodiff = ["burn-dispatch/autodiff"]
 # Remote compute client over Iroh.
 remote = ["std", "burn-dispatch/remote"]

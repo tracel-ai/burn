@@ -130,6 +130,8 @@
 //!   - `cuda`: Makes available the CUDA backend
 //!   - `rocm`: Makes available the ROCm backend
 //!   - `cpu`: Makes available the CubeCL CPU backend
+//!   - `described`: Devices described from a card's report, which run no kernel and are never
+//!     the default
 //!   - `external`: Run an application-supplied backend through `Device::external`.
 //!   - `flex`: Makes available the Flex backend (pure-Rust CPU, std/no_std/WASM)
 //! - Backend specifications

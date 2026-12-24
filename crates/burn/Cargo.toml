@@ -130,6 +130,7 @@ wgpu-msl = ["wgpu", "burn-core/wgpu-msl", "burn-linalg?/wgpu-msl", "burn-signal?
 metal = ["burn-core/metal", "burn-linalg?/metal", "burn-signal?/metal", "burn-vision?/metal"]
 wgpu = ["burn-core/wgpu", "burn-linalg?/wgpu", "burn-signal?/wgpu", "burn-vision?/wgpu"]
 cpu = ["burn-core/cpu", "burn-linalg?/cpu", "burn-signal?/cpu", "burn-vision?/cpu"]
+described = ["burn-core/described"]
 
 # Backend extensions
 extension = ["burn-core/extension"]

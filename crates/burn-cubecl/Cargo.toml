@@ -47,6 +47,8 @@ wgpu-msl = ["wgpu", "cubecl/wgpu-msl", "burn-backend/cubecl-wgpu-msl"]
 metal = ["cubecl/metal", "burn-backend/cubecl-metal"]
 vulkan = ["wgpu", "cubecl/vulkan", "burn-backend/cubecl-vulkan"]
 webgpu = ["wgpu", "cubecl/webgpu", "burn-backend/cubecl-webgpu"]
+# Devices described from a card's report, which run no kernel.
+described = ["cubecl/described", "burn-backend/cubecl-described"]
 
 # Compile persistent caches; runtime configuration controls which caches are used.
 persistence = ["cubecl/persistence", "burn-std/persistence"]

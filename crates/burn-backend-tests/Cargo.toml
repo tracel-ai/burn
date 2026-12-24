@@ -33,6 +33,8 @@ wgpu-msl = ["wgpu", "burn-tensor/wgpu-msl"]
 metal = ["burn-tensor/metal", "cube"]
 wgpu = ["burn-tensor/wgpu", "quantization", "cube"]
 cpu = ["burn-tensor/cpu", "cube"]
+# Tests of a card described from its report, on a machine that need not hold it.
+described = ["burn-tensor/described", "burn-cubecl", "cubek/devices"]
 # Runs the test suite against a remote `burn-remote` server.
 # At runtime, set `BURN_DEVICE=remote` (and optionally `BURN_REMOTE_ADDRESS=ws://host:port`).
 remote = ["burn-tensor/remote-websocket"]
