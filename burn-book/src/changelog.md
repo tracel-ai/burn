@@ -1283,6 +1283,8 @@ version 14).
 
 #### DoRA and rsLoRA reparameterization
 
+- **Breaking:** Added the `rslora` field to `Lora`, which breaks struct literal construction from
+  `v0.22.0`. Use `Lora::new(rank, alpha)` and `Lora::set_rslora(true)` instead.
 - `Lora::set_rslora` enables Rank-Stabilized LoRA scaling (`alpha / sqrt(rank)`).
 - Added `Dora`, `QDora`, `DoraAdapter`, `Module::apply_dora`, and `Module::apply_qdora` for
   Weight-Decomposed Low-Rank Adaptation (`DoRA` and `QDoRA`) via parameter reparameterization.

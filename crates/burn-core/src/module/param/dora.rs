@@ -32,28 +32,33 @@ pub struct DoraAdapter {
     pub eps: f64,
 }
 
-/// Computes the L2 norm of `weight` along `norm_dim` in F32 precision for numerical stability,
-/// casting back to `weight`'s float dtype if needed.
+/// Computes the scaled L2 norm of `weight` along `norm_dim` in at least F32 precision to avoid
+/// overflow on large values (e.g. `[49984, 49984]` in F16 or `[1e20, 1e20]` in F32) and NaN on
+/// near-zero vectors.
 pub(crate) fn weight_norm(weight: &Tensor<2>, norm_dim: usize, eps: f64) -> Tensor<1> {
     let orig_dtype = weight.dtype();
-    let w_f32 = if orig_dtype != DType::F32 {
-        weight.clone().cast(FloatDType::F32)
+    let work_dtype = if orig_dtype == DType::F64 {
+        FloatDType::F64
+    } else {
+        FloatDType::F32
+    };
+    let w = if orig_dtype != DType::from(work_dtype) {
+        weight.clone().cast(work_dtype)
     } else {
         weight.clone()
     };
 
-    let norm = w_f32
+    // Scaled L2 norm: max_abs * sqrt(sum((w / max_abs)^2))
+    let max_abs = w.clone().abs().max_dim(norm_dim).squeeze_dim::<1>(norm_dim);
+    let safe_max = max_abs.clone().clamp_min(1e-30);
+    let scaled = w / safe_max.unsqueeze_dim::<2>(norm_dim);
+    let scaled_norm = scaled
         .powf_scalar(2.0)
         .sum_dim(norm_dim)
         .squeeze_dim::<1>(norm_dim)
-        .add_scalar(eps)
         .sqrt();
-
-    if orig_dtype != DType::F32 && orig_dtype.is_float() {
-        norm.cast(FloatDType::from(orig_dtype))
-    } else {
-        norm
-    }
+    let raw_norm = max_abs * scaled_norm;
+    raw_norm.clamp_min(eps.sqrt())
 }
 
 impl Reparameterization for DoraAdapter {
@@ -71,17 +76,35 @@ impl Reparameterization for DoraAdapter {
         };
 
         let adapted = base_2d + delta;
-        let norm = weight_norm(&adapted, self.norm_dim, self.eps).detach();
+        let out_dtype = adapted.dtype();
+        let work_dtype = if out_dtype == DType::F64 {
+            FloatDType::F64
+        } else {
+            FloatDType::F32
+        };
+
+        let adapted_work = if out_dtype != DType::from(work_dtype) {
+            adapted.cast(work_dtype)
+        } else {
+            adapted
+        };
+        let norm = weight_norm(&adapted_work, self.norm_dim, self.eps).detach();
 
         let mag = self.magnitude.val();
-        let mag = if mag.dtype() != adapted.dtype() && adapted.dtype().is_float() {
-            mag.cast(FloatDType::from(adapted.dtype()))
+        let mag_work = if mag.dtype() != DType::from(work_dtype) {
+            mag.cast(work_dtype)
         } else {
             mag
         };
 
-        let scale = (mag / norm).unsqueeze_dim::<2>(self.norm_dim);
-        (adapted * scale).reshape(orig_shape)
+        let scale = (mag_work / norm).unsqueeze_dim::<2>(self.norm_dim);
+        let result = adapted_work * scale;
+        let result = if out_dtype != DType::from(work_dtype) && out_dtype.is_float() {
+            result.cast(FloatDType::from(out_dtype))
+        } else {
+            result
+        };
+        result.reshape(orig_shape)
     }
 }
 
@@ -186,6 +209,52 @@ mod tests {
         adapter.apply(base).into_data().assert_approx_eq::<f32>(
             &Tensor::<2>::from_data([[5.0, 0.0], [0.0, 6.0]], &device).into_data(),
             Tolerance::default().set_relative(1e-4),
+        );
+    }
+
+    #[test]
+    fn apply_f16_cancellation_produces_zero_not_nan() {
+        let device = test_device();
+        // Regression test: base = 8, delta = -8, magnitude = 8, default eps in F16
+        // Previously magnitude / norm overflowed F16 before multiplication, producing NaN.
+        let base = Tensor::<2>::from_data([[8.0]], (&device, DType::F16));
+        let a = Tensor::<2>::from_data([[8.0]], (&device, DType::F16));
+        let b = Tensor::<2>::from_data([[-1.0]], (&device, DType::F16));
+        let mag = Tensor::<1>::from_data([8.0], (&device, DType::F16));
+
+        let adapter = DoraAdapter {
+            a: Param::from_tensor(a),
+            b: Param::from_tensor(b),
+            magnitude: Param::from_tensor(mag),
+            scale: 1.0,
+            norm_dim: 0,
+            eps: 1e-8,
+        };
+
+        let out = adapter.apply(base);
+        assert_eq!(out.dtype(), DType::F16);
+        let val: f32 = out.into_data().try_to_vec::<half::f16>().unwrap()[0].to_f32();
+        assert_eq!(val, 0.0);
+        assert!(!val.is_nan());
+    }
+
+    #[test]
+    fn weight_norm_handles_large_f16_and_f32_values_without_overflow() {
+        let device = test_device();
+
+        let large_f16 = Tensor::<2>::from_data([[49984.0], [49984.0]], (&device, DType::F16));
+        let norm_f16 = weight_norm(&large_f16, 0, 1e-8);
+        let v_f16: f32 = norm_f16.into_data().try_to_vec::<f32>().unwrap()[0];
+        assert!(v_f16.is_finite());
+        assert!((v_f16 - 49984.0 * core::f32::consts::SQRT_2).abs() < 1.0);
+
+        let large_f32 = Tensor::<2>::from_data([[1e20], [1e20]], &device);
+        let norm_f32 = weight_norm(&large_f32, 0, 1e-8);
+        let v_f32: f32 = norm_f32.into_data().try_to_vec::<f32>().unwrap()[0];
+        assert!(v_f32.is_finite());
+        assert!(
+            (v_f32 - 1e20 * core::f32::consts::SQRT_2).abs() / (1e20 * core::f32::consts::SQRT_2)
+                < 1e-5
         );
     }
 }
