@@ -61,7 +61,7 @@ impl CheckedOutput {
     }
 
     /// Whether this product is `destination`'s own buffer.
-    #[cfg(test)]
+    #[cfg(all(test, any(feature = "cuda", feature = "wgpu", feature = "metal")))]
     pub fn is_buffer_of(&self, destination: &TensorHandle) -> bool {
         use cubecl::server::Overlap;
         matches!(

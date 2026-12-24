@@ -192,7 +192,7 @@ pub fn priority_of<C: TuneCandidate>(
 /// [`UNPREDICTED`](CandidatePriority::UNPREDICTED) on a device that does not say how many workers
 /// it has, as Vulkan and Metal through wgpu do not, and [`LAST`](CandidatePriority::LAST) where the
 /// device declines it.
-#[cfg(test)]
+#[cfg(all(test, any(feature = "cuda", feature = "wgpu", feature = "metal")))]
 pub(crate) fn predicted_on_device(priorities: &[CandidatePriority]) -> bool {
     let predicted = priorities.iter().all(|priority| {
         ![CandidatePriority::UNPREDICTED, CandidatePriority::LAST].contains(priority)
