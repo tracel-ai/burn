@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use tracel_xtask::prelude::*;
+use tracel_xtask::{prelude::*, utils::process::run_process};
 
 fn set_burn_device(device: &str) {
     // SAFETY: This is called in a single-threaded context within the xtask before spawning
@@ -29,10 +29,24 @@ pub(crate) fn handle_command(
         .extend(vec!["burn-cuda".to_string(), "burn-rocm".to_string()]);
 
     // Execute documentation command on workspace
-    base_commands::doc::handle_command(args.clone(), env, ctx)?;
+    base_commands::doc::handle_command(args.clone(), env.clone(), ctx.clone())?;
 
     // Specific additional commands to build other docs
     if args.get_command() == DocSubCommand::Build {
+        // `burn` re-exports other members, and rustdoc only links to their sources if their docs
+        // are already on disk. Cargo doesn't order that under `--no-deps`, so now that all of
+        // them are, document `burn` again. The same selection keeps its features unchanged.
+        if args.target == Target::Workspace && !args.exclude.iter().any(|name| name == "burn") {
+            run_process(
+                "cargo",
+                &["clean", "-p", "burn"],
+                None,
+                None,
+                "Failed to clean `burn` before documenting it again",
+            )?;
+            base_commands::doc::handle_command(args.clone(), env, ctx)?;
+        }
+
         // burn-dataset
         build_helpers::custom_crates_doc_build(
             vec!["burn-dataset"],
@@ -41,8 +55,7 @@ pub(crate) fn handle_command(
             None,
             "All features",
         )?;
-        // Workspace `--no-deps` docs must still document member crates that `burn` re-exports,
-        // otherwise rustdoc omits Source links for those items (see #1244).
+        // Without them, the published docs lose the Source button on re-exported items (#1244).
         if covers_workspace {
             verify_api_doc_source_links()?;
         } else {

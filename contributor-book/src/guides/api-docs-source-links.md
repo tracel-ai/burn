@@ -24,14 +24,13 @@ cargo xtask doc build
 ```
 
 That runs `cargo doc --workspace --no-deps` (with CUDA/ROCm crates excluded on the portable
-runner), documents dataset features, then checks that representative re-exported pages still have their
-own Source link into the defining crate.
+runner), documents `burn` again, documents dataset features, then checks that representative
+re-exported pages still have their own Source link into the defining crate.
 
-Check locally with this full build. Documenting a hand-picked set of crates with `-p` is not a
-substitute: Cargo does not wait for a member crate's docs before documenting `burn` under
-`--no-deps`, so a clean build can still miss Source links. The same applies to the workspace
-build, where the check catches it. If it fails for this reason, run
-`touch crates/burn/src/lib.rs` and build again.
+Cargo does not wait for a member crate's docs before documenting `burn` under `--no-deps`, so the
+command then documents `burn` a second time, once all of them are on disk. Check locally with this
+full build: a plain `cargo doc` run, including one over a hand-picked set of crates with `-p`, can
+miss Source links from a clean build.
 
 ## Publishing burn.dev
 
