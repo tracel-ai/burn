@@ -471,8 +471,8 @@ impl Device {
     ///
     /// Calling this method on a device that already has autodiff enabled returns it unchanged,
     /// preserving its gradient-checkpointing strategy. This operation is idempotent.
-    /// Calling it repeatedly doesn't enable higher-order differentiation; only first-order
-    /// autodiff is supported.
+    /// Calling it repeatedly doesn't stack autodiff levels. For higher-order derivatives, use the
+    /// [`grad`](crate::grad) and [`value_and_grad`](crate::value_and_grad) transforms.
     ///
     /// # Example
     ///

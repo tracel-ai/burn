@@ -6,8 +6,8 @@
 [![Documentation](https://docs.rs/burn-autodiff/badge.svg)](https://docs.rs/burn-autodiff)
 [![license](https://shields.io/badge/license-MIT%2FApache--2.0-blue)](https://github.com/tracel-ai/burn/blob/main/LICENSE-MIT)
 
-`Autodiff<B>` wraps any backend `B` and records the operations needed to compute gradients. Only
-first-order derivatives are supported.
+`Autodiff<B>` wraps any backend `B` and records the operations needed to compute gradients. Each
+`Autodiff` level records one derivative order, so nesting it computes higher-order derivatives.
 
 ## Usage
 

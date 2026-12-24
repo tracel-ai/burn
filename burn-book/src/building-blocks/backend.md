@@ -132,8 +132,9 @@ assert!(!inference_device.is_autodiff());
 
 `autodiff()` and `without_autodiff()` are idempotent. The historical `inner()` method is equivalent
 to `without_autodiff()`. Chain `autodiff().gradient_checkpointing()` to enable autodiff with the
-balanced checkpointing strategy. Repeating `autodiff()` doesn't enable higher-order differentiation;
-Burn currently supports first-order autodiff only.
+balanced checkpointing strategy. Repeating `autodiff()` doesn't stack autodiff levels; use the
+[`grad` and `value_and_grad` transforms](autodiff.md#higher-order-derivatives) for higher-order
+derivatives.
 
 Device equality compares compute resources and ignores autodiff and checkpointing settings. Use
 `tensor.is_autodiff()` to inspect a tensor's association; equality with an autodiff device does not

@@ -14,8 +14,8 @@ pub(crate) trait BasicAutodiffOps: BasicOps {
     /// with static dispatch. It is not designed for direct usage by users, and not recommended to import
     /// or use this function directly.
     ///
-    /// Users should prefer [`Tensor::without_autodiff`](crate::Tensor::without_autodiff), or its
-    /// [`Tensor::inner`](crate::Tensor::inner) equivalent, which are designed for public use.
+    /// Users should prefer [`Tensor::inner`](crate::Tensor::inner) to remove one autodiff level, or
+    /// [`Tensor::without_autodiff`](crate::Tensor::without_autodiff) to remove all levels.
     fn inner(tensor: BridgeTensor) -> BridgeTensor;
 
     /// Convert a tensor to the autodiff backend.

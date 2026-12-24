@@ -40,6 +40,19 @@ impl<B: BackendTypes> AutodiffTensor<B> {
         &self.primitive
     }
 
+    /// Applies `map` to the inner backend primitive while preserving the autodiff node.
+    ///
+    /// This is used by dispatch-level metadata updates that must keep the recorded graph and
+    /// gradient requirement intact.
+    #[doc(hidden)]
+    pub fn map_primitive<F>(mut self, map: F) -> Self
+    where
+        F: FnOnce(B::FloatTensorPrimitive) -> B::FloatTensorPrimitive,
+    {
+        self.primitive = map(self.primitive);
+        self
+    }
+
     /// Consumes the tensor, releasing its autodiff reference.
     ///
     /// When recording a dependent operation, obtain a guard with [`Self::node`]

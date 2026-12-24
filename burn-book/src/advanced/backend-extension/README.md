@@ -225,6 +225,10 @@ pub enum Operand<B: Backend> {
 }
 ```
 
+`#[derive(ExtensionType)]` also generates `visit_float_tensors_mut`, which derivative scopes use to
+align float fields. A manual `ExtensionType` implementation must implement that method and forward
+it to every floating-point tensor field, including nested extension fields.
+
 Such a type can be returned from an operation directly. To pass one as an input, mark the argument
 with `#[extension_type]`:
 

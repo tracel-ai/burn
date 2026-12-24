@@ -117,14 +117,14 @@ use alloc::boxed::Box;
 #[cfg(feature = "autodiff")]
 use burn_autodiff::grads::Gradients;
 
-#[cfg(feature = "autodiff")]
-use crate::DispatchAutodiffContext;
 #[allow(unused)]
 use crate::DispatchDeviceId;
 #[allow(unused)]
 use crate::DispatchTensorKind;
 #[cfg(feature = "flex")]
 use crate::devices::FlexDevice;
+#[cfg(feature = "autodiff")]
+use crate::{DispatchAutodiffContext, ScopeId};
 use crate::{DispatchDevice, DispatchTensor, backends::*};
 
 /// The main execution backend in Burn.
@@ -154,6 +154,43 @@ use crate::{DispatchDevice, DispatchTensor, backends::*};
 #[derive(Debug, Default, Clone)]
 pub struct Dispatch;
 
+/// Collects float inputs for one dispatch operation before aligning their autodiff levels.
+///
+/// Generated dispatch code uses this when an operation runs in a derivative scope. It lets
+/// extension inputs contribute their nested tensor fields to the same alignment pass as direct
+/// tensors without exposing dispatch internals to extension implementations.
+#[doc(hidden)]
+pub struct AutodiffInputs<'a> {
+    inputs: Vec<&'a mut DispatchTensor>,
+}
+
+impl<'a> AutodiffInputs<'a> {
+    /// Creates an empty input collector.
+    #[doc(hidden)]
+    pub fn new() -> Self {
+        Self { inputs: Vec::new() }
+    }
+
+    /// Adds one float tensor input.
+    #[doc(hidden)]
+    pub fn push(&mut self, input: &'a mut DispatchTensor) {
+        self.inputs.push(input);
+    }
+
+    /// Aligns the collected inputs to their deepest autodiff level.
+    #[doc(hidden)]
+    pub fn align(self) {
+        let mut inputs = self.inputs;
+        Dispatch::align_autodiff_float_inputs(&mut inputs);
+    }
+}
+
+impl<'a> Default for AutodiffInputs<'a> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(feature = "autodiff")]
 impl Dispatch {
     /// Returns whether an autodiff tensor's node is marked for graph participation.
@@ -161,6 +198,184 @@ impl Dispatch {
     pub fn is_tracked(tensor: &DispatchTensor) -> bool {
         backend_list!(is_tracked_arms, tensor)
     }
+
+    /// Adds one scoped autodiff level to a tensor.
+    ///
+    /// The new level is untracked. Callers mark it requiring gradients when it should be
+    /// differentiated. The input must already carry an autodiff level; the scope inherits that
+    /// level's checkpointing strategy.
+    #[doc(hidden)]
+    pub fn float_push_scope(tensor: DispatchTensor) -> DispatchTensor {
+        let strategy = tensor
+            .autodiff
+            .strategy()
+            .expect("a derivative scope requires an autodiff-enabled input");
+        let id = ScopeId::new();
+        let mut scoped = <Dispatch as AutodiffBackend>::from_inner(tensor);
+        scoped.autodiff = DispatchAutodiffContext::Scoped(id, strategy);
+        scoped
+    }
+
+    /// Returns the number of autodiff levels on a float tensor.
+    #[doc(hidden)]
+    pub fn float_autodiff_level(tensor: &DispatchTensor) -> usize {
+        match &tensor.kind {
+            DispatchTensorKind::Autodiff(tensor) => {
+                1 + Dispatch::float_autodiff_level(tensor.primitive())
+            }
+            _ => 0,
+        }
+    }
+
+    /// Aligns float inputs to the deepest autodiff level among them.
+    ///
+    /// Lower-level inputs are wrapped in untracked autodiff levels so their own level keeps its
+    /// gradient history. The scope identifiers of the deepest input define the active scope chain;
+    /// an input whose chain differs is rejected rather than silently dropping its gradient.
+    #[doc(hidden)]
+    #[inline]
+    pub fn align_autodiff_float_inputs(inputs: &mut [&mut DispatchTensor]) {
+        if inputs.iter().any(|tensor| tensor.autodiff.is_scoped()) {
+            Self::align_autodiff_float_inputs_scoped(inputs);
+        }
+    }
+
+    #[cold]
+    fn align_autodiff_float_inputs_scoped(inputs: &mut [&mut DispatchTensor]) {
+        let target_level = inputs
+            .iter()
+            .map(|tensor| Dispatch::float_autodiff_level(tensor))
+            .max()
+            .unwrap_or(0);
+        let target_chain = inputs
+            .iter()
+            .filter_map(|tensor| {
+                if Dispatch::float_autodiff_level(tensor) != target_level
+                    || !tensor.autodiff.is_scoped()
+                {
+                    return None;
+                }
+                let mut chain = Vec::with_capacity(target_level);
+                collect_autodiff_contexts(tensor, &mut chain);
+                (is_scope_chain(&chain)).then_some(chain)
+            })
+            .next()
+            .unwrap_or_else(|| {
+                let details: Vec<_> = inputs
+                    .iter()
+                    .map(|tensor| Dispatch::float_autodiff_level(tensor))
+                    .collect();
+                panic!(
+                    "no input carries a valid active autodiff scope chain at level \
+                     {target_level}: input levels {details:?}"
+                )
+            });
+
+        for tensor in inputs.iter_mut() {
+            let level = Dispatch::float_autodiff_level(tensor);
+            if level == 0 {
+                continue;
+            }
+            **tensor = retag_autodiff_chain((**tensor).clone(), level, &target_chain);
+            let mut chain = Vec::with_capacity(level);
+            collect_autodiff_contexts(tensor, &mut chain);
+            assert_eq!(
+                chain.len(),
+                level,
+                "an autodiff level must carry its complete context chain"
+            );
+            for (level, context) in chain.iter().enumerate() {
+                assert_eq!(
+                    *context,
+                    target_chain[level],
+                    "autodiff level {} belongs to a different scope or checkpointing strategy: \
+                     input chain {chain:?}, target chain {target_chain:?}",
+                    level + 1,
+                );
+            }
+        }
+
+        for tensor in inputs.iter_mut() {
+            let level = Dispatch::float_autodiff_level(tensor);
+            if level == target_level {
+                continue;
+            }
+            let mut promoted = (**tensor).clone();
+            for level in (level + 1)..=target_level {
+                let mut wrapped = <Dispatch as AutodiffBackend>::from_inner(promoted);
+                wrapped.autodiff = target_chain[level - 1];
+                promoted = wrapped;
+            }
+            **tensor = promoted;
+        }
+    }
+}
+
+/// A valid active scope chain has one ordinary autodiff level followed by scoped levels.
+#[cfg(feature = "autodiff")]
+fn is_scope_chain(chain: &[DispatchAutodiffContext]) -> bool {
+    matches!(chain.first(), Some(DispatchAutodiffContext::Enabled(_)))
+        && chain.iter().skip(1).all(|context| context.is_scoped())
+}
+
+/// Retags untracked ordinary levels that were created inside a scope.
+///
+/// Gradient constants created during a scoped backward pass can carry an ordinary `Enabled`
+/// context at an intermediate depth. Such a tensor is a constant at its own level, so its chain
+/// can be retagged to the enclosing scope without losing its lower graph. Tracked ordinary levels
+/// are rejected because absorbing them would hide an incompatible graph.
+#[cfg(feature = "autodiff")]
+fn retag_autodiff_chain(
+    mut tensor: DispatchTensor,
+    level: usize,
+    target_chain: &[DispatchAutodiffContext],
+) -> DispatchTensor {
+    if level == 0 {
+        return tensor;
+    }
+    if let DispatchAutodiffContext::Enabled(strategy) = tensor.autodiff
+        && let DispatchAutodiffContext::Scoped(_, target_strategy) = target_chain[level - 1]
+    {
+        assert_eq!(
+            strategy, target_strategy,
+            "an autodiff constant at level {level} uses a different checkpointing strategy than \
+             the enclosing scope"
+        );
+        assert!(
+            !Dispatch::is_tracked(&tensor),
+            "a tracked autodiff tensor at level {level} cannot be combined with an enclosing scope"
+        );
+        tensor.autodiff = target_chain[level - 1];
+    }
+
+    let DispatchTensor { kind, autodiff } = tensor;
+    let kind = match kind {
+        DispatchTensorKind::Autodiff(inner) => {
+            let inner = (*inner).map_primitive(|primitive| {
+                retag_autodiff_chain(primitive, level - 1, target_chain)
+            });
+            DispatchTensorKind::Autodiff(alloc::boxed::Box::new(inner))
+        }
+        kind => kind,
+    };
+    DispatchTensor { kind, autodiff }
+}
+
+#[cfg(feature = "autodiff")]
+fn collect_autodiff_contexts(tensor: &DispatchTensor, contexts: &mut Vec<DispatchAutodiffContext>) {
+    if let DispatchTensorKind::Autodiff(inner) = &tensor.kind {
+        collect_autodiff_contexts(inner.primitive(), contexts);
+        contexts.push(tensor.autodiff);
+    }
+}
+
+#[cfg(not(feature = "autodiff"))]
+impl Dispatch {
+    /// Aligns float inputs to the deepest autodiff level among them.
+    ///
+    /// Without the `autodiff` feature no input can carry an autodiff level.
+    #[doc(hidden)]
+    pub fn align_autodiff_float_inputs(_inputs: &mut [&mut DispatchTensor]) {}
 }
 
 /// The name of the backend behind `device`, one `autodiff<...>` per level.
@@ -441,7 +656,7 @@ impl Backend for Dispatch {
 #[cfg(feature = "autodiff")]
 fn disable_autodiff_context(context: DispatchAutodiffContext) -> DispatchAutodiffContext {
     assert!(
-        matches!(context, DispatchAutodiffContext::Enabled(_)),
+        context.is_autodiff(),
         "tensor is already on the inner backend"
     );
     DispatchAutodiffContext::Disabled
@@ -517,10 +732,7 @@ impl AutodiffBackend for Dispatch {
     }
 
     fn inner(tensor: DispatchTensor) -> DispatchTensor {
-        assert!(
-            matches!(tensor.autodiff, DispatchAutodiffContext::Enabled(_)),
-            "Requires autodiff tensor."
-        );
+        assert!(tensor.autodiff.is_autodiff(), "Requires autodiff tensor.");
 
         match tensor.kind {
             DispatchTensorKind::Autodiff(tensor) => tensor.into_primitive(),
@@ -580,9 +792,7 @@ impl AutodiffBackend for Dispatch {
         param_id: DistributedParamId,
     ) -> DispatchTensor {
         let DispatchTensor { kind, autodiff } = tensor;
-        let DispatchAutodiffContext::Enabled(strategy) = autodiff else {
-            panic!("Requires autodiff tensor.");
-        };
+        let strategy = autodiff.strategy().expect("Requires autodiff tensor.");
         let DispatchTensorKind::Autodiff(tensor) = kind else {
             panic!("Requires autodiff tensor.");
         };
@@ -601,9 +811,10 @@ impl AutodiffBackend for Dispatch {
         let DispatchTensorKind::Autodiff(autodiff) = &tensor.kind else {
             panic!("Requires autodiff tensor.");
         };
-        let DispatchAutodiffContext::Enabled(strategy) = tensor.autodiff else {
-            panic!("Requires autodiff tensor.");
-        };
+        let strategy = tensor
+            .autodiff
+            .strategy()
+            .expect("Requires autodiff tensor.");
         with_autodiff_backend!(strategy, |AD| {
             <AD as AutodiffBackend>::distributed_params(autodiff)
         })
@@ -613,9 +824,10 @@ impl AutodiffBackend for Dispatch {
         let DispatchTensorKind::Autodiff(autodiff) = &tensor.kind else {
             panic!("Requires autodiff tensor.");
         };
-        let DispatchAutodiffContext::Enabled(strategy) = tensor.autodiff else {
-            panic!("Requires autodiff tensor.");
-        };
+        let strategy = tensor
+            .autodiff
+            .strategy()
+            .expect("Requires autodiff tensor.");
         with_autodiff_backend!(strategy, |AD| {
             <AD as AutodiffBackend>::is_distributed(autodiff)
         })
@@ -625,7 +837,9 @@ impl AutodiffBackend for Dispatch {
 #[cfg(all(test, feature = "autodiff", feature = "flex"))]
 mod autodiff_context_tests {
     use super::*;
-    use crate::{DispatchAutodiffContext, DispatchTensorKind, GradientCheckpointingStrategy};
+    use crate::{
+        DispatchAutodiffContext, DispatchTensorKind, GradientCheckpointingStrategy, ScopeId,
+    };
     use alloc::vec;
     use burn_backend::{
         TensorData, TensorMetadata, TensorPrimitive,
@@ -885,6 +1099,39 @@ mod autodiff_context_tests {
             let output = Dispatch::float_add(disabled, enabled);
             assert_enabled_float(&output, strategy);
         }
+    }
+
+    #[test]
+    fn scoped_contexts_merge_with_constants_and_the_same_scope() {
+        let scope = ScopeId::new();
+        let strategy = GradientCheckpointingStrategy::Disabled;
+        let scoped = DispatchAutodiffContext::Scoped(scope, strategy);
+        let enabled = DispatchAutodiffContext::Enabled(strategy);
+
+        assert_eq!(scoped.merge(DispatchAutodiffContext::Disabled), scoped);
+        assert_eq!(scoped.merge(enabled), scoped);
+        assert_eq!(scoped.merge(scoped), scoped);
+    }
+
+    #[test]
+    #[should_panic(expected = "Autodiff scope mismatch")]
+    fn different_scoped_contexts_do_not_merge() {
+        let strategy = GradientCheckpointingStrategy::Disabled;
+        let first = DispatchAutodiffContext::Scoped(ScopeId::new(), strategy);
+        let second = DispatchAutodiffContext::Scoped(ScopeId::new(), strategy);
+
+        let _ = first.merge(second);
+    }
+
+    #[test]
+    #[should_panic(expected = "Gradient checkpointing strategy mismatch")]
+    fn same_scoped_context_rejects_mismatched_checkpointing_strategy() {
+        let scope = ScopeId::new();
+        let first = DispatchAutodiffContext::Scoped(scope, GradientCheckpointingStrategy::Disabled);
+        let second =
+            DispatchAutodiffContext::Scoped(scope, GradientCheckpointingStrategy::Balanced);
+
+        let _ = first.merge(second);
     }
 
     #[test]
@@ -1284,7 +1531,7 @@ mod autodiff_representation {
 
     /// The generated extraction rejects a tracked kind whose context says it is not associated.
     #[test]
-    #[should_panic(expected = "an autodiff float primitive must have an enabled autodiff context")]
+    #[should_panic(expected = "an autodiff float primitive must have an active autodiff context")]
     fn autodiff_input_with_disabled_context_panics() {
         let tracked = Dispatch::float_from_data(TensorData::from([1.0f32]), &flex_device());
         let tracked = Dispatch::float_set_require_grad(tracked, true);
