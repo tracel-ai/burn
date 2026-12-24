@@ -489,6 +489,11 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
   **Backend migration.** Pass `burn_std::IntRange::new(range, step)` to
   `IntTensorOps::int_arange_step`.
 
+- CubeCL fusion keeps F32 and Flex32 intermediates in separate slots when a block mixes both
+  precisions. Previously, one value could overwrite the other.
+  ([#6744](https://github.com/tracel-ai/burn/pull/6744))
+  [@L-Defraiteur](https://github.com/L-Defraiteur)
+
 - `Fusion::float_from_backend`, `int_from_backend` and `bool_from_backend` wrap a tensor of the
   backend fusion runs on as a fusion tensor, for storage a backend extension builds outside its
   tensor operations.
