@@ -72,7 +72,7 @@ fn race_delivers_the_norm_to_its_output() {
     let race = race(1.0);
     let client = race.call.client.clone();
     let hw = Hardware::from_client(&client);
-    let expected = RmsNormRoutineCandidate::floor(&hw)
+    let expected = RmsNormCandidate::floor(&hw)
         .launch(&race.call)
         .expect("the floor norms every float row");
     let id = CubeTuneId::new(&client, &crate::CubeDevice::default());
