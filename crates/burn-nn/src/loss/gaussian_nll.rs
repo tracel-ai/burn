@@ -41,7 +41,8 @@ impl GaussianNLLLossConfig {
 /// L = 0.5 * (log(var) + (input - target)^2 / var)   (+ 0.5 * log(2 * pi) if `full`)
 /// ```
 ///
-/// `input` is the predicted mean and `var` the predicted (positive) variance.
+/// `input` is the predicted mean and `var` the predicted (positive) variance. The clamp changes
+/// only the value of `var`: its gradient is not blocked, as in PyTorch.
 #[derive(Module, Debug)]
 #[module(custom_display)]
 pub struct GaussianNLLLoss {
@@ -121,8 +122,10 @@ impl GaussianNLLLoss {
             "GaussianNLLLoss expects non-negative variance."
         );
 
-        // Clamp the variance for numerical stability.
-        let var = var.clamp_min(self.eps);
+        // Clamp the variance for numerical stability. As in PyTorch, the clamp only changes the
+        // value: the gradient still reaches a variance below `eps`, so it can grow back.
+        let clamped = var.clone().clamp_min(self.eps);
+        let var = var.clone() + (clamped - var).detach();
 
         // 0.5 * (log(var) + (input - target)^2 / var)
         let squared_error = (input - target).square();
@@ -208,6 +211,34 @@ mod tests {
         clamped
             .into_data()
             .assert_approx_eq::<FT>(&at_eps.into_data(), Tolerance::default());
+    }
+
+    #[test]
+    fn variance_below_eps_still_gets_a_gradient() {
+        use burn::tensor::Device;
+        let device = Device::default().autodiff();
+        let input = Tensor::<1>::from_data(TensorData::from([0.0, 1.0, 2.0, 0.5]), &device);
+        let target = Tensor::<1>::from_data(TensorData::from([0.5, 1.0, 0.0, 0.5]), &device);
+        let var =
+            Tensor::<1>::from_data(TensorData::from([1e-8, 0.5, 2.0, 0.0]), &device).require_grad();
+
+        let loss = GaussianNLLLossConfig::new().init(); // eps = 1e-6
+        let loss = loss.forward_no_reduction(input, target, var.clone());
+        let grads = loss.clone().sum().backward();
+
+        // Expected values from PyTorch's `gaussian_nll_loss(..., eps=1e-6, reduction="none")`,
+        // which clamps the variance without blocking its gradient.
+        loss.into_data().assert_approx_eq::<FT>(
+            &TensorData::from([124993.09, -0.34657359, 1.3465736, -6.9077554]),
+            Tolerance::relative(1e-4),
+        );
+        var.grad(&grads)
+            .unwrap()
+            .into_data()
+            .assert_approx_eq::<FT>(
+                &TensorData::from([-1.249995e11, 1.0, -0.25, 500000.0]),
+                Tolerance::relative(1e-4),
+            );
     }
 
     #[test]
