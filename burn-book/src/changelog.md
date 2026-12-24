@@ -41,7 +41,9 @@ See CONTRIBUTING.md#changelog for entry guidance. -->
   defines the caller's scope; plain inputs are normalized with the default autodiff strategy, while
   existing autodiff associations and strategies are preserved. Mixed partials through captured
   variables can be computed by backpropagating from the returned derivative. Captured float operands
-  at or below that scope are promoted; operands from unrelated scopes are rejected.
+  at or below that scope are promoted; operands from unrelated scopes are rejected. On nested
+  autodiff tensors, `without_autodiff()` removes every level while `inner()` removes one. Tuple
+  inputs are deferred to preserve closure type inference.
   ([#1942](https://github.com/tracel-ai/burn/issues/1942))
 
 - **Breaking:** `DispatchAutodiffContext` gains a `Scoped(ScopeId, strategy)` variant for
