@@ -50,6 +50,23 @@ fn test_ctc_loss_empty_target() {
 }
 
 #[test]
+fn test_ctc_loss_zero_input_lengths_in_mixed_batch() {
+    // With no frames, only the empty target has a valid alignment.
+    let blank = 0.25f32.ln();
+    let label = 0.75f32.ln();
+    let log_probs = TestTensor::<3>::from([[[blank, label]; 4]]);
+    let targets = TestTensorInt::<2>::from([[0], [1], [0], [1]]);
+    let input_lengths = TestTensorInt::<1>::from([0, 0, 1, 1]);
+    let target_lengths = TestTensorInt::<1>::from([0, 1, 0, 1]);
+
+    let loss = ctc_loss(log_probs, targets, input_lengths, target_lengths, 0);
+
+    let expected = burn_tensor::TensorData::from([0.0, f32::INFINITY, -blank, -label]);
+    loss.into_data()
+        .assert_approx_eq::<FloatElem>(&expected, Tolerance::rel_abs(1e-3, 1e-3));
+}
+
+#[test]
 fn test_ctc_loss_uniform() {
     // T=3, N=1, C=2, blank=0, target=[1, 1], uniform P = 1/2.
     // Only valid path is (1, 0, 1) with prob (1/2)^3.

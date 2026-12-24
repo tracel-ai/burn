@@ -1490,6 +1490,10 @@ loading those checkpoints by filtering to `linear_inner` and `linear_outer`.
   [#6001](https://github.com/tracel-ai/burn/pull/6001),
   [#6029](https://github.com/tracel-ai/burn/pull/6029))
 
+- For samples with zero input length, the default CTC loss implementation returns zero for an
+  empty target and positive infinity for a nonempty target.
+  ([#6948](https://github.com/tracel-ai/burn/issues/6948))
+
 #### Dataloader prefetch
 
 A multi-threaded dataloader now queues at most two finished batches per worker ahead of the

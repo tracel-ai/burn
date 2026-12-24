@@ -363,8 +363,12 @@ impl<B: Backend> AlphaCtx<B> {
             float_dtype,
         );
 
-        // Initialize alpha[0, :, 0] = log_probs[0, :, blank]
-        // and alpha[0, :, 1] = log_probs[0, :, l'[1]].
+        // For zero-length inputs, the first frame is padding. Only the empty
+        // alignment is reachable, with log probability zero.
+        let empty_input = B::bool_reshape(
+            B::int_equal_elem(input_lengths.clone(), 0.into(), settings.bool_dtype),
+            Shape::new([batch_size, 1]),
+        );
         let log_probs_t0 = B::float_slice(
             log_probs.clone(),
             &[Slice::new(0, Some(1), 1), Slice::full(), Slice::full()],
@@ -376,6 +380,7 @@ impl<B: Backend> AlphaCtx<B> {
             &[Slice::full(), Slice::new(0, Some(1), 1)],
         );
         let log_prob_blank = B::float_gather(1, log_probs_t0.clone(), first_blank);
+        let log_prob_blank = B::float_mask_fill(log_prob_blank, empty_input.clone(), 0.0.into());
         // Broadcast to [1, N, 1] for slice_assign into alpha_full.
         let log_prob_blank_3d = B::float_reshape(log_prob_blank, Shape::new([1, batch_size, 1]));
         alpha_full = B::float_slice_assign(
@@ -394,6 +399,8 @@ impl<B: Backend> AlphaCtx<B> {
                 &[Slice::full(), Slice::new(1, Some(2), 1)],
             );
             let log_prob_first = B::float_gather(1, log_probs_t0, first_label);
+            let log_prob_first =
+                B::float_mask_fill(log_prob_first, empty_input, f32::NEG_INFINITY.into());
             let log_prob_first_3d =
                 B::float_reshape(log_prob_first, Shape::new([1, batch_size, 1]));
             alpha_full = B::float_slice_assign(
