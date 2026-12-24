@@ -81,11 +81,14 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    #[test]
-    fn always_keep_the_best_epoch() {
+    fn setup() -> (
+        MetricCheckpointingStrategy,
+        MinimalEventProcessor<f64, f64>,
+        Arc<EventStoreClient>,
+    ) {
         let loss = LossMetric::new();
         let mut store = LogEventStore::default();
-        let mut strategy = MetricCheckpointingStrategy::new(
+        let strategy = MetricCheckpointingStrategy::new(
             &loss,
             Aggregate::Mean,
             Direction::Lowest,
@@ -105,6 +108,13 @@ mod tests {
                 label: None,
             })
             .unwrap();
+
+        (strategy, processor, store)
+    }
+
+    #[test]
+    fn always_keep_the_best_epoch() {
+        let (mut strategy, mut processor, store) = setup();
 
         // Two points for the first epoch. Mean 0.75
         let mut epoch = 1;
@@ -142,5 +152,28 @@ mod tests {
         // Should not delete the previous record, since it's the best one, and should not save a
         // new one.
         assert!(strategy.checkpointing(epoch, &store).is_empty());
+    }
+
+    #[test]
+    fn keep_the_latest_epoch_until_the_metric_is_comparable() {
+        let (mut strategy, mut processor, store) = setup();
+
+        let mut actions = Vec::new();
+        for (epoch, loss) in [(1, f64::NAN), (2, f64::NAN), (3, 0.5), (4, f64::NAN)] {
+            start_epoch(&mut processor, epoch, 1);
+            process_train(&mut processor, loss, epoch);
+            end_epoch(&mut processor, epoch);
+            actions.push(strategy.checkpointing(epoch, &store));
+        }
+
+        assert_eq!(
+            actions,
+            vec![
+                vec![CheckpointingAction::Save],
+                vec![CheckpointingAction::Delete(1), CheckpointingAction::Save],
+                vec![CheckpointingAction::Delete(2), CheckpointingAction::Save],
+                vec![],
+            ]
+        );
     }
 }
