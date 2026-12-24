@@ -14,7 +14,7 @@ pub(crate) struct Share {
 impl Share {
     /// `part` of `whole`, from 0 to 1; `None` where there is no whole to take one of.
     pub(crate) fn fraction(self) -> Option<f64> {
-        (!self.whole.is_zero()).then(|| self.part.as_secs_f64() / self.whole.as_secs_f64())
+        (!self.whole.is_zero()).then_some(self.part.as_secs_f64() / self.whole.as_secs_f64())
     }
 }
 
