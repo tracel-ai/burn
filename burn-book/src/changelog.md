@@ -1455,6 +1455,8 @@ loading those checkpoints by filtering to `linear_inner` and `linear_outer`.
 
 - Reject invalid binary-cross-entropy inputs.
   ([#5969](https://github.com/tracel-ai/burn/pull/5969))
+- `BinaryCrossEntropyLoss` on probabilities gives a finite gradient for an input of exactly `0` or
+  `1`, such as a saturated `f32` sigmoid, as PyTorch does. It used to be `NaN`.
 
 #### Classification metrics
 
