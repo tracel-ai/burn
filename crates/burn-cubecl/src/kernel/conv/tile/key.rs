@@ -5,6 +5,7 @@ use crate::kernel::conv::ConvRaceKey;
 use burn_backend::ops::conv::calculate_conv_output_sizes;
 use cubek::{
     convolution::{
+        SpatialWindow,
         components::ConvolutionOperation,
         kernels::tiled::{ConvBias, CubeStagedConvTuneKey, SpatialDim},
     },
@@ -57,14 +58,7 @@ pub(crate) fn staged_key(
         group_count: key.groups,
         in_channel_count: channels,
         out_channel_count: key.out_channels / key.groups,
-        spatial: (0..windows.len())
-            .map(|dim| SpatialDim {
-                gathered_cells: gathered[dim],
-                tap_count: key.kernel_size[dim],
-                out_cells: written[dim],
-                window: windows[dim],
-            })
-            .collect(),
+        spatial: spatial_dims(gathered, &key.kernel_size, written, &windows),
         bias: match key.has_bias {
             true => ConvBias::PerChannel,
             false => ConvBias::Absent,
@@ -73,6 +67,24 @@ pub(crate) fn staged_key(
         rhs_width_elems: key.rhs_width,
         reading: MatmulReading::AsStored,
     })
+}
+
+/// Each spatial dim of a convolution that gathers `gathered` cells through `taps` over `windows` and
+/// writes `written`.
+pub(crate) fn spatial_dims(
+    gathered: &[usize],
+    taps: &[usize],
+    written: &[usize],
+    windows: &[SpatialWindow],
+) -> Vec<SpatialDim> {
+    (0..windows.len())
+        .map(|dim| SpatialDim {
+            gathered_cells: gathered[dim],
+            tap_count: taps[dim],
+            out_cells: written[dim],
+            window: windows[dim],
+        })
+        .collect()
 }
 
 #[cfg(test)]

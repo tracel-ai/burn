@@ -3,9 +3,13 @@ use crate::{
     kernel::conv::ConvRaceKey,
     tune::{Arithmetic, CandidatePriority, Predictor, TuneCandidate},
 };
+use cubecl::tune::Work;
 use cubek::convolution::{
     components::ConvolutionOperation,
-    kernels::tiled::{CubeStagedConvCandidate, CubeStagedConvPrepared, CubeStagedConvSettings},
+    kernels::tiled::{
+        CubeStagedConvCandidate, CubeStagedConvPrepared, CubeStagedConvSettings,
+        CubeStagedConvTuneKey,
+    },
 };
 use std::fmt::Debug;
 
@@ -32,6 +36,30 @@ impl TileCandidate {
 
     pub(crate) fn routine(&self) -> &CubeStagedConvCandidate {
         &self.candidate
+    }
+
+    /// Where this setting goes in a race when it launches the convolution of each of `keys` one after
+    /// the other: their estimates timed at the device's peaks and added up, against the demand they
+    /// add up to; last where it declines one of them.
+    pub(crate) fn priority_of_launches(&self, keys: &[CubeStagedConvTuneKey]) -> CandidatePriority {
+        let estimates = keys.iter().map(|key| self.candidate.estimate(key));
+        let (Some(first), Some(estimates)) = (keys.first(), estimates.collect::<Option<Vec<_>>>())
+        else {
+            return CandidatePriority::LAST;
+        };
+        let nothing = Work {
+            compute_ops: 0,
+            bytes: 0,
+        };
+        let demands = estimates.iter().filter_map(|estimate| estimate.demand);
+        let demand = demands.fold(nothing, |total, demand| Work {
+            compute_ops: total.compute_ops + demand.compute_ops,
+            bytes: total.bytes + demand.bytes,
+        });
+        let arithmetic =
+            Arithmetic::contraction(self.predictor.hardware(), first.lhs, first.rhs, first.sum);
+        self.predictor
+            .priority_of_launches(&estimates, demand, arithmetic)
     }
 
     /// The error of this setting declining a launch for `why`.
