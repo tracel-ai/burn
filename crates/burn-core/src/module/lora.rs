@@ -340,8 +340,8 @@ impl Reparameterizer for Dora {
                 };
                 let mag_raw = weight_norm(&dense_2d, norm_dim, eps);
                 let mag_raw = match dtype {
-                    Some(dt) => mag_raw.cast(dt),
-                    None => mag_raw,
+                    Some(FloatDType::F64) => mag_raw.cast(FloatDType::F64),
+                    _ => mag_raw,
                 };
                 let magnitude = mag_raw.detach();
 
@@ -969,7 +969,7 @@ mod tests {
 
         assert_eq!(adapter.a.val().dtype(), DType::F16);
         assert_eq!(adapter.b.val().dtype(), DType::F16);
-        assert_eq!(adapter.magnitude.val().dtype(), DType::F16);
+        assert_eq!(adapter.magnitude.val().dtype(), DType::F32);
         assert_eq!(model.weight.val().dtype(), DType::F16);
     }
 
@@ -1056,5 +1056,52 @@ mod tests {
     #[should_panic(expected = "DoRA eps must be positive and finite")]
     fn dora_rejects_invalid_eps() {
         let _ = Dora::new(Lora::new(2, 4.0)).set_eps(0.0);
+    }
+
+    #[test]
+    fn dora_large_f16_and_f32_columns_do_not_overflow() {
+        use crate as burn;
+        use burn_tensor::DType;
+
+        #[derive(Module, Debug)]
+        struct SingleWeight {
+            weight: Param<Tensor<2>>,
+        }
+
+        let device = test_device();
+
+        let large_f16 = SingleWeight {
+            weight: Param::from_tensor(Tensor::<2>::from_data(
+                [[49984.0], [49984.0]],
+                (&device, DType::F16),
+            )),
+        }
+        .apply_dora(Dora::new(Lora::new(1, 1.0)));
+        let vals_f16 = large_f16
+            .weight
+            .val()
+            .into_data()
+            .try_to_vec::<half::f16>()
+            .unwrap();
+        for v in vals_f16 {
+            let f = v.to_f32();
+            assert!(f.is_finite(), "expected finite F16 value, got {f}");
+            assert!((f - 49984.0).abs() <= 64.0, "expected ~49984.0, got {f}");
+        }
+
+        let large_f32 = SingleWeight {
+            weight: Param::from_tensor(Tensor::<2>::from_data([[1e20], [1e20]], &device)),
+        }
+        .apply_dora(Dora::new(Lora::new(1, 1.0)));
+        let vals_f32 = large_f32
+            .weight
+            .val()
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap();
+        for f in vals_f32 {
+            assert!(f.is_finite(), "expected finite F32 value, got {f}");
+            assert!((f - 1e20).abs() / 1e20 < 1e-5, "expected ~1e20, got {f}");
+        }
     }
 }

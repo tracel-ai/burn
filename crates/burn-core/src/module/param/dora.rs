@@ -19,7 +19,8 @@ pub struct DoraAdapter {
     pub a: Param<Tensor<2>>,
     /// Up-projection factor with shape `[rank, d_out]` (trainable).
     pub b: Param<Tensor<2>>,
-    /// Trainable magnitude vector along the output axis.
+    /// Trainable magnitude vector along the output axis. Stored in at least `F32` precision to
+    /// prevent L2-norm overflow for `F16`/`BF16` weights.
     pub magnitude: Param<Tensor<1>>,
     /// Scaling factor applied to the low-rank product, typically `alpha / rank` or
     /// `alpha / sqrt(rank)`.
