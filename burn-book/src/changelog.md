@@ -590,6 +590,11 @@ Existing `BackendIr` implementations and imports continue to work.
   and using GEMM settings tailored to CPU hardware.
   ([#6177](https://github.com/tracel-ai/burn/pull/6177),
   [#6245](https://github.com/tracel-ai/burn/pull/6245))
+
+- Speed up CubeCL matrix multiplication of many rows, float or quantized, on GPUs without matrix
+  instructions, by staging both inputs in shared memory. On a GTX 1060, products of 512 rows
+  against 8-bit weights run 2.1 to 2.3 times faster than the best kernel before.
+  ([CubeK #1512](https://github.com/tracel-ai/cubek/pull/1512))
   [@Charles23R](https://github.com/Charles23R)
 
 #### Matrix multiplication precision
