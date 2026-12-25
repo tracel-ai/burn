@@ -440,7 +440,8 @@ impl ModuleMapper for SoftUpdate {
 /// Move `target` a fraction `tau` of the way towards `online`.
 fn soft_update<M: Module>(target: M, online: &M, tau: f64) -> M {
     let mut collect = CollectParams::default();
-    online.visit(&mut collect);
+    // `valid()` applies pending updates of the running statistics and drops the autodiff graph.
+    online.valid().visit(&mut collect);
 
     let mut soft_update = SoftUpdate {
         online: collect.tensors.into_iter(),
