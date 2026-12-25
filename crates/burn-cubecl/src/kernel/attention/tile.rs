@@ -18,7 +18,8 @@ use cubecl::prelude::InputScalar;
 use cubecl::std::tensor::TensorHandle;
 use cubecl::tile::launch::Decline;
 use cubek::attention::{
-    AttentionScoring, AttentionTensors, AttentionVisibility, QueryPlacement, ScoreScale,
+    AllowedScoreRounding, AttentionScoring, AttentionTensors, AttentionVisibility, QueryPlacement,
+    ScoreScale,
 };
 use cubek::std::tensor::PlainTensor;
 
@@ -56,6 +57,7 @@ impl TileAttentionPreparer {
                 Some(scale) => ScoreScale::Custom(scale as f32),
                 None => ScoreScale::Standard,
             },
+            allowed_rounding: AllowedScoreRounding::None,
         }
     }
 

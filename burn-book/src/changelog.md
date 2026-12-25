@@ -240,6 +240,10 @@ and saved on any device that reaches its storage, a remote server's included.
   attended key depth for tuning. `execute` selects the race from `tensors` and writes to the output.
   For `groups.of(...)`, replace `QueryPositions::One` and `QueryPositions::Many` with
   `AttentionRace::OneQuery` and `AttentionRace::ManyQueries`, respectively. ([#6863](https://github.com/tracel-ai/burn/pull/6863), [#6869](https://github.com/tracel-ai/burn/pull/6869)) [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+- Speed up attention over many queries on GPUs without matrix instructions, by staging a cube's
+  queries, keys and values in shared memory. On a GTX 1060, 512 queries over 8192 cached keys run
+  2.8 times faster than the best kernel before.
+  ([CubeK #1536](https://github.com/tracel-ai/cubek/pull/1536))
 
 #### Device descriptions and measurements
 
