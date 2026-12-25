@@ -46,7 +46,9 @@ fn singleton_index_on_last_axis_survives_wide_allocation() {
         device.sync().unwrap();
 
         let inspector = FusionInspector::install(burn_tensor::StreamId::current());
-        let out = tensor.gather(1, indices).add_scalar(10).into_data();
+        let picked = tensor.gather(1, indices).add_scalar(10);
+        let _fill = TestTensor::<2>::full([1, 128], 0.0, &device);
+        let out = picked.into_data();
 
         out.assert_eq(&TensorData::from([[17.]]), false);
         assert_gather_and_add_fused(&inspector);
@@ -59,7 +61,7 @@ fn assert_gather_and_add_fused(inspector: &FusionInspector) {
         reports
             .iter()
             .flat_map(|report| report.fused_blocks())
-            .any(|block| block.operations.len() == 2),
-        "gather and add should share a fused block: {reports:#?}",
+            .any(|block| block.operations.len() >= 2),
+        "gather and its epilogue should share a fused block: {reports:#?}",
     );
 }
