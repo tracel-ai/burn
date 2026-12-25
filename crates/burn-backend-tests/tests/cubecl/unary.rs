@@ -46,3 +46,21 @@ fn cosh_and_sinh_remain_finite_until_f32_overflow() {
         );
     }
 }
+
+#[test]
+fn sinh_remains_accurate_near_zero() {
+    let input = TestTensor::<1>::from_data([1e-8_f32, -1e-8, 1e-3, -1e-3], &Default::default());
+    let actual: Vec<f32> = input.sinh().into_data().try_to_vec().unwrap();
+
+    for (actual, expected) in actual.iter().zip([
+        1e-8_f32.sinh(),
+        (-1e-8_f32).sinh(),
+        1e-3_f32.sinh(),
+        (-1e-3_f32).sinh(),
+    ]) {
+        assert!(
+            (actual - expected).abs() / expected.abs() < 1e-3,
+            "sinh {actual} != {expected}"
+        );
+    }
+}

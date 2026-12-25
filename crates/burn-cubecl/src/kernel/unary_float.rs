@@ -243,11 +243,10 @@ pub(crate) mod unary_basic {
             _ => ElemType::Float(cubecl::ir::FloatKind::F32),
         });
         let x = Vector::<C, N>::cast_from(Vector::abs(input));
-        let one = Vector::<C, N>::new(<C as Float>::new(1.0));
         let two_x = x * Vector::<C, N>::new(<C as Float>::new(-2.0));
         let scale =
             Vector::exp(x - Vector::<C, N>::new(<C as Float>::new(core::f64::consts::LN_2)));
-        let magnitude = scale * (one - Vector::exp(two_x));
+        let magnitude = scale * (-Vector::exp_m1(two_x));
         let zero = Vector::<C, N>::new(<C as Float>::new(0.0));
         let negative = Vector::<C, N>::cast_from(input).less_than(&zero);
         Vector::<F, N>::cast_from(select_many(negative, -magnitude, magnitude))
