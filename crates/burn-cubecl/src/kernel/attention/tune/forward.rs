@@ -314,6 +314,7 @@ fn many_queries_kernels(predictor: &Predictor) -> Vec<AttentionKernel> {
         vec![
             CubeStaged,
             CubeStagedRegisters,
+            CubeStagedInteger,
             CubeShuffle,
             HypercubeLastArrivalShuffle,
             HypercubeShufflePartial,
@@ -534,8 +535,8 @@ mod tests {
     use cubecl::features::MmaConfig;
     use cubecl::ir::{ElemType, FloatKind};
     use cubek::attention::{
-        AttentionKeyElements, AttentionVisibility, QueryDimension, QueryLayout, QueryPlacement,
-        ScoreScale,
+        AllowedScoreRounding, AttentionKeyElements, AttentionVisibility, QueryDimension,
+        QueryLayout, QueryPlacement, ScoreScale,
     };
     use cubek::std::{Hardware, devices};
 
@@ -572,6 +573,7 @@ mod tests {
             1,
             visibility,
             ScoreScale::Standard,
+            AllowedScoreRounding::None,
             None,
             false,
             false,

@@ -345,13 +345,21 @@ impl Peaks {
     }
 
     /// The rate the estimate's work computes at: its matrix instruction's, where it names one,
-    /// its packed dot products', where they were measured, else plain arithmetic's. `None` for a
-    /// matrix instruction these peaks hold no rate for.
+    /// its packed dot products', where they were measured, else plain arithmetic's, and for work
+    /// on both the time each takes at its own, one after the other. `None` for a matrix
+    /// instruction these peaks hold no rate for.
     fn rate_of(&self, estimate: &KernelEstimate) -> Option<f64> {
+        let packed_dot = self.packed_dot_ops_per_s.unwrap_or(self.vector_ops_per_s);
         match estimate.work.map(|work| work.instruction) {
             Some(ArithmeticInstruction::Matrix) => self.matrix_ops_per_s,
-            Some(ArithmeticInstruction::PackedDot) => {
-                self.packed_dot_ops_per_s.or(Some(self.vector_ops_per_s))
+            Some(ArithmeticInstruction::PackedDot) => Some(packed_dot),
+            Some(ArithmeticInstruction::PackedDotAndVector {
+                packed_dot_count,
+                vector_count,
+            }) => {
+                let (packed, vector) = (f64::from(packed_dot_count), f64::from(vector_count));
+                let seconds = packed / packed_dot + vector / self.vector_ops_per_s;
+                Some((packed + vector) / seconds)
             }
             _ => Some(self.vector_ops_per_s),
         }
@@ -1064,6 +1072,31 @@ mod tests {
                 .time()
         };
         assert_close(timed(&packed) * 4, timed(&plain));
+    }
+
+    /// Work that is part packed dot products takes the time each part takes at its own rate.
+    #[test]
+    fn packed_dots_beside_plain_arithmetic_are_each_timed_at_their_own_rate() {
+        let hw = devices::strix_halo();
+        let plain = computing(WAVE, 4096.0);
+        let mut mixed = plain.clone();
+        mixed.work.as_mut().unwrap().instruction = ArithmeticInstruction::PackedDotAndVector {
+            packed_dot_count: 1,
+            vector_count: 1,
+        };
+        assert_close(time(&mixed), time(&plain));
+
+        let measured = Peaks {
+            packed_dot_ops_per_s: Some(PEAKS.vector_ops_per_s * 4.0),
+            ..PEAKS
+        };
+        let timed = |kernel| {
+            measured
+                .predict(kernel, ANY_DEMAND, &hw, Some(LIMITS))
+                .expect("timed")
+                .time()
+        };
+        assert_close(timed(&mixed) * 8, timed(&plain) * 5);
     }
 
     /// The floor of a family that contracts in packed dot products is at their rate where they are
