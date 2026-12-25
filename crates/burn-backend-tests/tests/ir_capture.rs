@@ -62,6 +62,24 @@ fn test_capture_scope_inner_tensor_as_input_fails() {
     }
 }
 
+/// A capture device holds no data, so reading a tensor back while recording fails.
+#[test]
+fn one_hot_fill_records_without_reading_the_indices() {
+    let device = Device::capture();
+
+    device
+        .capture_scope(|scope| {
+            let floats = Tensor::<1>::zeros([4], &device);
+            let ints = Tensor::<1, Int>::zeros([4], &device);
+            let floats: Tensor<2> = floats.one_hot_fill(3, 5.0, 1.0, -1);
+            let ints: Tensor<2, Int> = ints.one_hot_fill(3, 5.0, 1.0, 0);
+            assert_eq!(floats.dims(), [4, 3]);
+            assert_eq!(ints.dims(), [3, 4]);
+            scope.complete_with((&floats, &ints))
+        })
+        .expect("Capture should succeed");
+}
+
 #[test]
 fn integer_sort_records_the_configured_dtype_at_its_index_limit() {
     let device = Device::capture();
