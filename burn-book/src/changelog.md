@@ -1087,6 +1087,9 @@ own a random generator.
 
 - Return off-value rows from `one_hot_fill` for out-of-range indices, including NaN and infinity.
   ([#6065](https://github.com/tracel-ai/burn/pull/6065))
+- `one_hot_fill` no longer reads the indices back to the host, so it works on WebGPU in browsers,
+  where the blocking read panicked. `one_hot` still blocks to reject out-of-range indices.
+  ([#7031](https://github.com/tracel-ai/burn/pull/7031))
 
 #### Tensor powers
 
