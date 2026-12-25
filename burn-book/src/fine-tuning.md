@@ -69,7 +69,7 @@ impl Classifier {
 
 let device = Device::default().autodiff();
 let record = ModuleRecord::load("pretrained.bpk").expect("Should load the weights");
-let model = Classifier::init(10, &device)
+let mut model = Classifier::init(10, &device)
     .load_record(record)
     .with_classes(3);
 ```
