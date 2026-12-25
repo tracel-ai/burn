@@ -4,9 +4,9 @@ use super::packed_candidate::MatmulPackedTuneCandidate;
 use super::{floor, roofline};
 use crate::tune::Predictor;
 use cubek::matmul::kernels::{
-    CubeStagedFillerMatmulRoutine, CubeStagedMatmulRoutine, CubeStagedRegistersMatmulRoutine,
-    CubeStagedTmaStoredMatmulRoutine, CubeStagedWgmmaMatmulRoutine,
-    HypercubeLastArrivalMatmulRoutine, UnitRegistersMatmulRoutine,
+    CubeStagedFillerMatmulRoutine, CubeStagedIntegerMatmulRoutine, CubeStagedMatmulRoutine,
+    CubeStagedRegistersMatmulRoutine, CubeStagedTmaStoredMatmulRoutine,
+    CubeStagedWgmmaMatmulRoutine, HypercubeLastArrivalMatmulRoutine, UnitRegistersMatmulRoutine,
 };
 
 /// The many-rows autotune's candidates on `hw`: the cube staged routine, the last-arrival hypercube
@@ -92,6 +92,16 @@ pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> 
             MatmulPackedTuneCandidate::of(
                 CubeStagedRegistersMatmulRoutine,
                 CubeStagedRegistersMatmulRoutine::packed_settings(&hw),
+                &predictor,
+            ),
+            RoutineIdentity::new,
+            MatmulPackedTuneCandidate::launch,
+        )
+        .identified(
+            &microkernel,
+            MatmulPackedTuneCandidate::of(
+                CubeStagedIntegerMatmulRoutine,
+                CubeStagedIntegerMatmulRoutine::packed_settings(&hw),
                 &predictor,
             ),
             RoutineIdentity::new,
