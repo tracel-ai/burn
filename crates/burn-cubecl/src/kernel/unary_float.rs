@@ -170,8 +170,12 @@ pub(crate) mod unary_basic {
                 BasicFloatUnaryKind::Cos => Vector::cos(input),
                 BasicFloatUnaryKind::Sin => Vector::sin(input),
                 BasicFloatUnaryKind::Tan => Vector::tan(input),
-                BasicFloatUnaryKind::Cosh => Vector::cosh(input),
-                BasicFloatUnaryKind::Sinh => Vector::sinh(input),
+                // The SPIR-V GLSL.std.450 implementations compute these through `exp(x)`.
+                // That overflows one `ln(2)` before the mathematically correct result does.
+                // Shift the exponent by `ln(2)` and evaluate in f32 so f16 intermediates do not
+                // overflow.
+                BasicFloatUnaryKind::Cosh => stable_cosh(input),
+                BasicFloatUnaryKind::Sinh => stable_sinh(input),
                 BasicFloatUnaryKind::Tanh => Vector::tanh(input),
                 BasicFloatUnaryKind::Round => Vector::round(input),
                 BasicFloatUnaryKind::Floor => Vector::floor(input),
@@ -214,6 +218,39 @@ pub(crate) mod unary_basic {
                 }
             }
         }
+    }
+
+    #[cube]
+    fn stable_cosh<F: Float, N: Size>(input: Vector<F, N>) -> Vector<F, N> {
+        let dtype = elem_type_of::<F>().comptime();
+        let define!(C) = comptime!(match dtype {
+            ElemType::Float(cubecl::ir::FloatKind::F64) => dtype,
+            _ => ElemType::Float(cubecl::ir::FloatKind::F32),
+        });
+        let x = Vector::<C, N>::cast_from(Vector::abs(input));
+        let one = Vector::<C, N>::new(<C as Float>::new(1.0));
+        let two_x = x * Vector::<C, N>::new(<C as Float>::new(-2.0));
+        let scale =
+            Vector::exp(x - Vector::<C, N>::new(<C as Float>::new(core::f64::consts::LN_2)));
+        Vector::<F, N>::cast_from(scale * (one + Vector::exp(two_x)))
+    }
+
+    #[cube]
+    fn stable_sinh<F: Float, N: Size>(input: Vector<F, N>) -> Vector<F, N> {
+        let dtype = elem_type_of::<F>().comptime();
+        let define!(C) = comptime!(match dtype {
+            ElemType::Float(cubecl::ir::FloatKind::F64) => dtype,
+            _ => ElemType::Float(cubecl::ir::FloatKind::F32),
+        });
+        let x = Vector::<C, N>::cast_from(Vector::abs(input));
+        let one = Vector::<C, N>::new(<C as Float>::new(1.0));
+        let two_x = x * Vector::<C, N>::new(<C as Float>::new(-2.0));
+        let scale =
+            Vector::exp(x - Vector::<C, N>::new(<C as Float>::new(core::f64::consts::LN_2)));
+        let magnitude = scale * (one - Vector::exp(two_x));
+        let zero = Vector::<C, N>::new(<C as Float>::new(0.0));
+        let negative = Vector::<C, N>::cast_from(input).less_than(&zero);
+        Vector::<F, N>::cast_from(select_many(negative, -magnitude, magnitude))
     }
 
     const F32_MAGNITUDE_MASK: u32 = 0x7fff_ffff;
