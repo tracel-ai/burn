@@ -28,6 +28,20 @@ fn int_topk_works_with_a_narrow_index_dtype() {
 }
 
 #[test]
+fn one_hot_fill_works_with_more_classes_than_the_index_dtype_holds() {
+    let Some(device) = narrow_index_device() else {
+        return;
+    };
+    let indices = Tensor::<1, Int>::from_data([199, -1, 200], (&device, DType::I32));
+    let last_class = indices
+        .one_hot_fill::<2>(200, 5.0, 1.0, 1)
+        .slice([0..3, 199..200]);
+    last_class
+        .into_data()
+        .assert_eq(&TensorData::from([[5i32], [5], [1]]), true);
+}
+
+#[test]
 fn max_dim_backward_works_with_a_narrow_index_dtype() {
     let Some(device) = narrow_index_device() else {
         return;

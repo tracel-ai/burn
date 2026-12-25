@@ -573,18 +573,24 @@ impl TensorCheck {
         check
     }
 
-    pub(crate) fn one_hot_tensor<const D: usize, K: Ordered>(
-        index_tensor: &Tensor<D, K>,
-        num_classes: usize,
-        classes: &[Option<usize>],
-    ) -> Self {
+    pub(crate) fn one_hot_num_classes(num_classes: usize) -> Self {
         let mut check = Self::Ok;
         if num_classes <= 1 {
             check = check.register(
                 "One Hot",
                 TensorError::new("Can't create a one hot tensor with less than 2 classes"),
             )
-        } else if classes.iter().any(Option::is_none) {
+        }
+        check
+    }
+
+    pub(crate) fn one_hot_indices<const D: usize, K: Ordered>(
+        index_tensor: &Tensor<D, K>,
+        num_classes: usize,
+        out_of_range: bool,
+    ) -> Self {
+        let mut check = Self::Ok;
+        if out_of_range {
             // `one_hot_fill` keeps an off_value row for out-of-range indices; `one_hot` rejects them
             check = check.register(
                 "One Hot",

@@ -147,3 +147,21 @@ fn one_hot_fill_truncates_fractional_indices_before_range_check() {
     ]);
     one_hot_tensor.into_data().assert_eq(&expected, false);
 }
+
+#[test]
+fn one_hot_fill_class_bound_is_not_rounded_to_the_index_dtype() {
+    let device = burn_tensor::Device::default();
+    if !device.supports_dtype(burn_tensor::DType::F16) {
+        return;
+    }
+    // 2049 rounds to 2048 in f16, which must stay a valid index
+    let tensor = TestTensor::<1>::from_data([2048.0], (&device, burn_tensor::DType::F16));
+
+    let one_hot_tensor: TestTensor<2> = tensor.one_hot_fill(2049, 1.0, 0.0, -1);
+
+    let expected = TensorData::from([[1.0]]);
+    one_hot_tensor
+        .slice([0..1, 2048..2049])
+        .into_data()
+        .assert_eq(&expected, false);
+}
