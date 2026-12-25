@@ -595,6 +595,11 @@ Existing `BackendIr` implementations and imports continue to work.
   instructions, by staging both inputs in shared memory. On a GTX 1060, products of 512 rows
   against 8-bit weights run 2.1 to 2.3 times faster than the best kernel before.
   ([CubeK #1512](https://github.com/tracel-ai/cubek/pull/1512))
+- Speed up CubeCL matrix multiplication of two inputs quantized to 8-bit integers, on GPUs without
+  matrix instructions, with the packed integer dot product. On a GTX 1060, 512 rows run about 3
+  times faster than the same product in floats.
+  ([CubeK #1541](https://github.com/tracel-ai/cubek/pull/1541),
+  [CubeCL #2627](https://github.com/tracel-ai/cubecl/pull/2627))
   [@Charles23R](https://github.com/Charles23R)
 
 #### Matrix multiplication precision
