@@ -64,3 +64,12 @@ fn sinh_remains_accurate_near_zero() {
         );
     }
 }
+
+#[test]
+fn sinh_preserves_signed_zero() {
+    let input = TestTensor::<1>::from_data([0.0_f32, -0.0], &Default::default());
+    let actual: Vec<f32> = input.sinh().into_data().try_to_vec().unwrap();
+
+    assert_eq!(actual[0].to_bits(), 0.0_f32.to_bits());
+    assert_eq!(actual[1].to_bits(), (-0.0_f32).to_bits());
+}

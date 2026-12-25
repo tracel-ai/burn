@@ -249,7 +249,9 @@ pub(crate) mod unary_basic {
         let magnitude = scale * (-Vector::exp_m1(two_x));
         let zero = Vector::<C, N>::new(<C as Float>::new(0.0));
         let negative = Vector::<C, N>::cast_from(input).less_than(&zero);
-        Vector::<F, N>::cast_from(select_many(negative, -magnitude, magnitude))
+        let result = Vector::<F, N>::cast_from(select_many(negative, -magnitude, magnitude));
+        let is_zero = input.equal(&Vector::new(F::new(0.0)));
+        select_many(is_zero, input, result)
     }
 
     const F32_MAGNITUDE_MASK: u32 = 0x7fff_ffff;
