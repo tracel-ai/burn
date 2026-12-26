@@ -30,6 +30,16 @@ fn rand_uniform() {
 }
 
 #[test]
+fn rand_uniform_equal_bounds() {
+    let tensor = TestTensor::<1>::random([20], Distribution::Uniform(3., 3.), &Default::default());
+
+    tensor.into_data().assert_eq(
+        &TensorData::new::<FloatElem, _>(vec![3.elem(); 20], [20]),
+        true,
+    );
+}
+
+#[test]
 fn rand_bernoulli() {
     let tensor = TestTensor::<1>::random([20], Distribution::Bernoulli(1.), &Default::default());
 

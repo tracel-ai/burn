@@ -14,7 +14,7 @@ pub enum Distribution {
     /// Bernoulli distribution with the given probability.
     Bernoulli(f64),
 
-    /// Uniform distribution `[low, high)`.
+    /// Uniform distribution `[low, high)`. Equal bounds always sample that value.
     Uniform(f64, f64),
 
     /// Normal distribution with the given mean and standard deviation.
@@ -96,9 +96,13 @@ impl Distribution {
             Distribution::Default => {
                 DistributionSamplerKind::Standard(rand::distr::StandardUniform {})
             }
-            Distribution::Uniform(low, high) => DistributionSamplerKind::Uniform(
-                rand::distr::Uniform::new(low.elem::<E>(), high.elem::<E>()).unwrap(),
-            ),
+            Distribution::Uniform(low, high) => {
+                let (low, high) = (low.elem::<E>(), high.elem::<E>());
+                // `[low, high)` is empty when the bounds are equal; sample that single value.
+                let uniform = rand::distr::Uniform::new(low, high)
+                    .or_else(|_| rand::distr::Uniform::new_inclusive(low, high));
+                DistributionSamplerKind::Uniform(uniform.unwrap())
+            }
             Distribution::Bernoulli(prob) => {
                 DistributionSamplerKind::Bernoulli(rand::distr::Bernoulli::new(prob).unwrap())
             }
@@ -114,6 +118,7 @@ impl Distribution {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand::SeedableRng;
 
     #[test]
     fn test_distribution_default() {
@@ -121,5 +126,14 @@ mod tests {
 
         assert_eq!(dist, Distribution::Default);
         assert_eq!(Distribution::default(), Distribution::Default);
+    }
+
+    #[test]
+    fn uniform_with_bounds_equal_after_conversion_samples_the_bound() {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(0);
+
+        // Distinct bounds that convert to the same integer.
+        let int: i32 = Distribution::Uniform(2.2, 2.7).sampler(&mut rng).sample();
+        assert_eq!(int, 2);
     }
 }
