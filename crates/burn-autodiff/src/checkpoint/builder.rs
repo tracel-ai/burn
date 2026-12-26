@@ -1,5 +1,5 @@
 use crate::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     graph::{ComputingProperty, NodeId},
     tensor::AutodiffTensor,
 };
@@ -115,7 +115,7 @@ impl CheckpointerBuilder {
         let mut retro_forwards_map = HashMap::new();
 
         // Find recursion stopping points
-        let stop_nodes: Vec<NodeId> = self.find_stop_nodes();
+        let stop_nodes = self.find_stop_nodes();
 
         // We start by identifying how many times each node will be required.
         let n_required_map = self.build_n_required_map(&node_tree, stop_nodes);
@@ -134,22 +134,19 @@ impl CheckpointerBuilder {
         )
     }
 
-    fn find_stop_nodes(&self) -> Vec<NodeId> {
-        let mut stop_nodes = Vec::default();
+    fn find_stop_nodes(&self) -> HashSet<NodeId> {
+        let mut stop_nodes = HashSet::default();
         for action in self
             .explicit_actions
             .iter()
             .chain(self.backup_actions.iter())
         {
-            match action {
-                CheckpointingAction::Computed {
-                    node_id: node_ref,
-                    state_content: _,
-                } => stop_nodes.push(*node_ref),
-                CheckpointingAction::Recompute {
-                    node_id: _,
-                    retro_forward: _,
-                } => {}
+            if let CheckpointingAction::Computed {
+                node_id: node_ref,
+                state_content: _,
+            } = action
+            {
+                stop_nodes.insert(*node_ref);
             }
         }
         stop_nodes
@@ -158,7 +155,7 @@ impl CheckpointerBuilder {
     fn build_n_required_map(
         &self,
         node_tree: &NodeTree,
-        stop_nodes: Vec<NodeId>,
+        stop_nodes: HashSet<NodeId>,
     ) -> HashMap<NodeId, usize> {
         let mut n_required_map = HashMap::<NodeId, usize>::default();
 
@@ -202,30 +199,23 @@ impl CheckpointerBuilder {
         retro_forward_map: &mut HashMap<NodeId, Arc<dyn RetroForward>>,
         n_required_map: HashMap<NodeId, usize>,
     ) {
+        let mut actions =
+            HashMap::with_capacity(self.explicit_actions.len() + self.backup_actions.len());
+        for action in self
+            .explicit_actions
+            .drain(..)
+            .chain(self.backup_actions.drain(..))
+        {
+            actions.entry(action.id()).or_insert(action);
+        }
+
         // We do not loop over checkpointing actions anymore because they can contain
         // duplicates or miss some that are in backup. We loop over the n_required_map
         // from which we use the ids to find them again in the checkpointing actions
         for (node_id, n_required) in n_required_map {
-            // We find the checkpointing action for node_id. It's likely in checkpointing_actions
-            // so we check there first, otherwise it will be in backup.
-            // Technically it can be there several times but can never be of both types, so we can assume the first we find is fine
-
-            let action = match self
-                .explicit_actions
-                .iter()
-                .position(|action| action.id() == node_id)
-            {
-                Some(pos) => self.explicit_actions.remove(pos),
-                None => {
-                    let pos = self
-                        .backup_actions
-                        .iter()
-                        .position(|action| action.id() == node_id);
-                    self.backup_actions.remove(pos.unwrap_or_else(|| {
-                        panic!("Node {:?} is needed but never checkpointed", node_id)
-                    }))
-                }
-            };
+            let action = actions
+                .remove(&node_id)
+                .unwrap_or_else(|| panic!("Node {:?} is needed but never checkpointed", node_id));
 
             match action {
                 CheckpointingAction::Computed {
@@ -252,7 +242,7 @@ impl CheckpointerBuilder {
         id: NodeId,
         n_required_map: &mut HashMap<NodeId, usize>,
         node_tree: &NodeTree,
-        stop_nodes: &Vec<NodeId>,
+        stop_nodes: &HashSet<NodeId>,
     ) {
         match n_required_map.remove(&id) {
             Some(n) => {
@@ -302,5 +292,63 @@ impl CheckpointerBuilder {
     ) {
         retro_forward_map.insert(node_id, retro_forward);
         backward_states_map.insert(node_id, State::Recompute { n_required });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    struct DropTracker(usize, Arc<AtomicUsize>);
+
+    impl Drop for DropTracker {
+        fn drop(&mut self) {
+            self.1.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn insert_checkpoints_prefers_first_explicit_and_drops_unused() {
+        let (target, backup_only, unused) = (NodeId::new(), NodeId::new(), NodeId::new());
+        let drops = Arc::new(AtomicUsize::new(0));
+        let computed = |node_id, val| CheckpointingAction::Computed {
+            node_id,
+            state_content: Box::new(DropTracker(val, drops.clone())),
+        };
+
+        let builder = CheckpointerBuilder::new(
+            vec![computed(target, 10), computed(target, 20)],
+            vec![
+                computed(target, 30),
+                computed(backup_only, 40),
+                computed(unused, 99),
+            ],
+        );
+
+        let mut states = HashMap::default();
+        let mut retro = HashMap::default();
+        let n_required = HashMap::from([(target, 2), (backup_only, 1)]);
+        builder.insert_checkpoints(&mut states, &mut retro, n_required);
+
+        assert_eq!(drops.load(Ordering::Relaxed), 3);
+        assert_eq!(
+            states[&target]
+                .to_state_content()
+                .downcast_ref::<DropTracker>()
+                .unwrap()
+                .0,
+            10
+        );
+        assert_eq!(
+            states[&backup_only]
+                .to_state_content()
+                .downcast_ref::<DropTracker>()
+                .unwrap()
+                .0,
+            40
+        );
+        assert!(!states.contains_key(&unused));
     }
 }
