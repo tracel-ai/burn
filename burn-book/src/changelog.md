@@ -40,6 +40,8 @@ See CONTRIBUTING.md#changelog for entry guidance. -->
 
 - Calling `backward()` on a tracked leaf after successive graph merges no longer fails with an
   incorrect "graph tape has already been consumed" error.
+  ([#7036](https://github.com/tracel-ai/burn/pull/7036))
+  [@ciuzhienki](https://github.com/ciuzhienki)
 
 #### Backend extensions
 
