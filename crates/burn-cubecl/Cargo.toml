@@ -110,6 +110,7 @@ serde = { workspace = true }
 text_placeholder = { workspace = true, features = ["struct_context"], optional = true }
 
 [dev-dependencies]
+bytemuck = { workspace = true }
 # The fusion inspector, for the tests that assert which operations ran fused.
 burn-fusion = { workspace = true, features = ["test-util"] }
 cubecl = { workspace = true, features = ["test-runtime"] }

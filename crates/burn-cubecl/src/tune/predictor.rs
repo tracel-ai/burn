@@ -1,7 +1,7 @@
 //! What a family places its routine candidates with ([`Predictor`]): their estimates timed at
 //! the device's peaks, against the problem's roofline.
 
-use super::{Arithmetic, CandidatePriority, Peaks};
+use super::{Arithmetic, CandidatePriority, Peaks, WorkerLimits};
 use core::time::Duration;
 use cubecl::client::Client;
 use cubecl::tune::Work;
@@ -120,6 +120,22 @@ impl Predictor {
         match (predicted, peaks(first).floor_of(demand)) {
             (Some(predicted), Some(floor)) => CandidatePriority::above_floor(predicted, floor),
             _ => CandidatePriority::UNPREDICTED,
+        }
+    }
+
+    /// `priority` for a candidate whose launch is the kernel `estimate` describes, lowered for the
+    /// registers it spills where the device's compiler reports none
+    /// ([`WorkerLimits::unreported_spill_slowdown`]).
+    pub fn lower_for_unreported_spill(
+        &self,
+        priority: CandidatePriority,
+        estimate: &KernelEstimate,
+    ) -> CandidatePriority {
+        match (&self.client, WorkerLimits::of(&self.hw), estimate.work) {
+            (Some(_), Some(limits), Some(work)) => {
+                priority.slowed(limits.unreported_spill_slowdown(work))
+            }
+            _ => priority,
         }
     }
 

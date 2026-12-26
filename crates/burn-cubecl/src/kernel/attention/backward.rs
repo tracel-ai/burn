@@ -69,7 +69,9 @@ pub fn attention_with_logsumexp(
     )
     .and_then(|tensors| tensors.with_logsumexp(logsumexp_view))
     .unwrap_or_else(|why| panic!("no tile-DSL attention routine serves these operands: {why:?}"));
-    AttentionAutotune::default().execute(&device, tensors, seq_kv);
+    AttentionAutotune::default()
+        .execute(&device, tensors, seq_kv)
+        .expect("a float cache should be served");
     let logsumexp = cube_tensor(logsumexp, &client, &device, DType::F32);
     (
         TileAttentionPreparer::into_bhqd(out, client, device, dtype),

@@ -684,6 +684,7 @@ mod tests {
         registers_count: 64 * 1024,
         shared_memory_bytes: 64 * 1024,
         lanes_count: 64,
+        unreported_spill_registers_count: None,
     };
 
     /// Cubes resident at once under [`LIMITS`]: eight on each of a strix halo's 20 multiprocessors.

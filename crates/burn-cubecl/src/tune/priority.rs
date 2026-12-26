@@ -68,6 +68,16 @@ impl CandidatePriority {
             .max(Self::SLOWEST_PREDICTED)
     }
 
+    /// This priority for a candidate that runs `slowdown` times longer than its prediction: a level
+    /// lower for each [`LEVEL_RATIO`](Self::LEVEL_RATIO), still above
+    /// [`UNPREDICTED`](Self::UNPREDICTED).
+    pub fn slowed(self, slowdown: f64) -> Self {
+        let levels = slowdown.max(1.0).ln() / Self::LEVEL_RATIO.ln();
+        // Below what a prediction reaches, a candidate keeps its place whatever slows it.
+        self.lowered(levels.round() as u32)
+            .max(Self::SLOWEST_PREDICTED.min(self))
+    }
+
     /// The priority as cubecl's tuner reads it: a group or candidate priority, never negative,
     /// since cubecl reads a negative one as out of the table.
     pub fn get(self) -> i8 {
@@ -282,6 +292,19 @@ mod tests {
         assert_eq!(at(1.0), CandidatePriority::FIRST);
         assert_eq!(at(1.1), CandidatePriority::FIRST.lowered(1));
         assert_eq!(at(1.1 * 1.1), CandidatePriority::FIRST.lowered(2));
+    }
+
+    /// A slowdown lowers a prediction by the levels it is worth, never below no prediction, and
+    /// leaves a candidate that was not predicted where it is.
+    #[test]
+    fn a_slowdown_lowers_a_prediction_alone() {
+        let first = CandidatePriority::FIRST;
+        assert_eq!(first.slowed(1.0), first);
+        assert_eq!(first.slowed(1.1 * 1.1), first.lowered(2));
+        assert!(first.slowed(1e6) > CandidatePriority::UNPREDICTED);
+        for unpredicted in [CandidatePriority::UNPREDICTED, CandidatePriority::LAST] {
+            assert_eq!(unpredicted.slowed(1e6), unpredicted);
+        }
     }
 
     /// A prediction however far above the floor is tried before a candidate whose time was not

@@ -2,6 +2,7 @@
 //! know how many cubes run side by side, which no runtime reports.
 
 use cubek::std::Hardware;
+use cubek::std::microkernel::{ArithmeticInstruction, UnitWork};
 
 /// What one worker holds at once — one of the `num_streaming_multiprocessors` its runtime
 /// reports, whatever the vendor calls it — and how many units issue arithmetic on it each cycle.
@@ -21,6 +22,10 @@ pub struct WorkerLimits {
     pub shared_memory_bytes: usize,
     /// Units that issue vector arithmetic each cycle.
     pub lanes_count: u32,
+    /// 32-bit registers a unit keeps its work in before the compiler spills the rest to memory,
+    /// where that compiler reports no spill: a race then has only its estimate to tell a spilling
+    /// kernel by. `None` where the compiler reports what it spills.
+    pub unreported_spill_registers_count: Option<u32>,
 }
 
 impl WorkerLimits {
@@ -28,6 +33,23 @@ impl WorkerLimits {
     /// `None` for an architecture this table has no numbers for.
     pub fn of(hw: &Hardware) -> Option<Self> {
         Self::of_target(&hw.properties.identity.fingerprint)
+    }
+
+    /// How many times longer than its estimate predicts a kernel of `work` runs for the registers
+    /// it spills unreported: as many as the registers it takes hold the ones a unit has, one where
+    /// they fit or where the compiler reports the spill. A kernel on a matrix instruction walks
+    /// shared memory, not the registers it holds beside it, and is left as predicted.
+    pub fn unreported_spill_slowdown(&self, work: UnitWork) -> f64 {
+        // Addresses and loop state the compiler keeps beside what a microkernel counts, measured
+        // on an M2 Pro.
+        const ADDRESSING_REGISTERS_COUNT: u32 = 40;
+        match (self.unreported_spill_registers_count, work.instruction) {
+            (Some(held), ArithmeticInstruction::Vector) => {
+                let taken = work.registers + ADDRESSING_REGISTERS_COUNT;
+                (f64::from(taken) / f64::from(held)).max(1.0)
+            }
+            _ => 1.0,
+        }
     }
 }
 
@@ -54,6 +76,7 @@ impl WorkerLimits {
 
     /// An Apple Silicon GPU core (`msl_Apple M*`): 1024 resident threads across 32-wide SIMD
     /// groups, 32 KiB of threadgroup memory, 256 KiB of 32-bit registers and 128 FP32 ALU lanes.
+    /// A thread addresses 128 of the registers, and Metal says nothing of what it spills past them.
     fn apple_silicon() -> Self {
         Self {
             units_count: 1024,
@@ -61,6 +84,7 @@ impl WorkerLimits {
             registers_count: 64 * 1024,
             shared_memory_bytes: 32 * 1024,
             lanes_count: 128,
+            unreported_spill_registers_count: Some(128),
         }
     }
 
@@ -91,6 +115,7 @@ impl WorkerLimits {
             registers_count: SIMDS * registers_per_lane * WAVE,
             shared_memory_bytes: 128 * 1024,
             lanes_count: SIMDS * WAVE,
+            unreported_spill_registers_count: None,
         }
     }
 
@@ -111,6 +136,7 @@ impl WorkerLimits {
             registers_count: 64 * 1024,
             shared_memory_bytes: shared_kb * 1024,
             lanes_count,
+            unreported_spill_registers_count: None,
         })
     }
 }
@@ -164,6 +190,31 @@ mod tests {
         assert_eq!(m2.units_count, 1024);
         assert_eq!(m2.shared_memory_bytes, 32 * 1024);
         assert_eq!(m2.lanes_count, 128);
+    }
+
+    /// Only a compiler that says nothing of its spills has them read off the estimate, and only
+    /// for a kernel whose arithmetic walks registers.
+    #[test]
+    fn a_spill_slows_a_kernel_only_where_its_compiler_reports_none() {
+        let work = |instruction, registers| UnitWork {
+            instruction,
+            registers,
+        };
+        let slowdown = |target, work| {
+            WorkerLimits::of_target(target)
+                .expect("a known architecture")
+                .unreported_spill_slowdown(work)
+        };
+        let spilling = work(ArithmeticInstruction::Vector, 216);
+
+        assert_eq!(slowdown("msl_Apple M2 Pro", spilling), 2.0);
+        assert_eq!(slowdown("ptx_sm90", spilling), 1.0);
+        assert_eq!(slowdown("hip-kernel_gfx1200", spilling), 1.0);
+
+        let fitting = work(ArithmeticInstruction::Vector, 80);
+        assert_eq!(slowdown("msl_Apple M2 Pro", fitting), 1.0);
+        let staged = work(ArithmeticInstruction::Matrix, 216);
+        assert_eq!(slowdown("msl_Apple M2 Pro", staged), 1.0);
     }
 
     #[test]
