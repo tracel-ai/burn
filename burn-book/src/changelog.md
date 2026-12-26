@@ -1008,7 +1008,7 @@ data from codes and scales already in their stored encoding, without decoding th
 
 - `Distribution::Uniform` with equal bounds samples that value on Flex instead of panicking with
   `EmptyRange`, matching the CubeCL backends.
-  ([#7038](https://github.com/tracel-ai/burn/issues/7038))
+  ([#7048](https://github.com/tracel-ai/burn/pull/7048))
   [@smaranz](https://github.com/smaranz)
 
 #### Random operation keys
