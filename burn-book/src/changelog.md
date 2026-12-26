@@ -38,6 +38,9 @@ See CONTRIBUTING.md#changelog for entry guidance. -->
   ([#6861](https://github.com/tracel-ai/burn/pull/6861))
   [@Ammar-S-Malik](https://github.com/Ammar-S-Malik)
 
+- Calling `backward()` on a tracked leaf after successive graph merges no longer fails with an
+  incorrect "graph tape has already been consumed" error.
+
 #### Backend extensions
 
 Backend extensions run on the remote backend without handwritten remote code: listing `Remote`

@@ -61,6 +61,16 @@ impl AutodiffServer {
         self.actions_builder.insert(node_id, actions);
     }
 
+    #[cold]
+    pub(super) fn consumed(missing: NodeId) -> ! {
+        panic!(
+            "Cannot run backward: graph tape has already been consumed at {missing}. \
+             Burn does not support retain_graph. Combine losses before backward or \
+             recompute the forward pass. Use detach() only to intentionally sever \
+             gradients through the previous computation."
+        );
+    }
+
     pub fn backward<NC: NodeCleaner, B: Backend>(
         &mut self,
         root_node: NodeRef,
@@ -91,14 +101,7 @@ impl AutodiffServer {
         let visit = |_, _: &StepBoxed| {};
         let nodes = GraphTraversal
             .collect_steps(node_id, &self.steps, visit)
-            .unwrap_or_else(|missing| {
-                panic!(
-                    "Cannot run backward: graph tape has already been consumed at {missing}. \
-                     Burn does not support retain_graph. Combine losses before backward or \
-                     recompute the forward pass. Use detach() only to intentionally sever \
-                     gradients through the previous computation."
-                );
-            });
+            .unwrap_or_else(|missing| Self::consumed(missing));
 
         let tape_result = self.build_tape(
             &nodes,

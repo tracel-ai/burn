@@ -288,3 +288,55 @@ fn cleanup_preserves_live_saved_buffers_and_releases_them_after_backward() {
         "consumed steps must release their saved buffers"
     );
 }
+
+/// Merges the graph of `c` into that of `b`, then both into that of `a`. No backward pass has
+/// used `c` before the direct one, and the product can still use every input as a leaf.
+fn assert_gradients_after_two_merges(between_merges: impl FnOnce(&TestTensor<1>, TestTensor<1>)) {
+    let device = AutodiffDevice::new();
+    let value = |v: f32| TestTensor::<1>::from_floats([v], &device);
+    let a = value(2.0).require_grad();
+    let input = value(3.0);
+    let b = input.clone().require_grad();
+    let c = value(5.0).require_grad();
+
+    let branch = b.clone() + c.clone();
+    between_merges(&b, input);
+    let product = a.clone() * branch;
+
+    let direct = c.backward();
+    c.grad(&direct)
+        .unwrap()
+        .into_data()
+        .assert_eq(&TensorData::from([1.0f32]), false);
+    let grads = product.backward();
+    for (tensor, expected) in [(a, 8.0f32), (b, 2.0), (c, 2.0)] {
+        tensor
+            .grad(&grads)
+            .unwrap()
+            .into_data()
+            .assert_eq(&TensorData::from([expected]), false);
+    }
+}
+
+#[test]
+fn leaf_backward_survives_two_graph_merges() {
+    assert_gradients_after_two_merges(|_, _| {});
+}
+
+#[test]
+fn rejected_leaf_backward_preserves_a_later_merge() {
+    assert_gradients_after_two_merges(|b, _| {
+        let _ = b.backward();
+        assert_consumed(|| {
+            let _ = b.backward();
+        });
+    });
+}
+
+#[test]
+fn tracking_a_consumed_leaf_again_preserves_a_later_merge() {
+    assert_gradients_after_two_merges(|b, input| {
+        let _ = b.backward();
+        assert!(input.require_grad().is_tracked());
+    });
+}
