@@ -115,7 +115,7 @@ impl Floor {
         };
         let wall_time = |ops: u64, peak: Option<f64>| {
             let peak = peak.filter(|peak| peak.is_finite() && *peak > 0.0)?;
-            (ops > 0).then(|| ops as f64 / peak)
+            (ops > 0).then_some(ops as f64 / peak)
         };
         let float_time = wall_time(bounds.flops, peaks.flops.map(|peak| peak.per_s));
         let fp4_time = wall_time(bounds.fp4_flops, peaks.block_scaled_fp4_flops_per_s);
