@@ -845,6 +845,10 @@ where
     ///
     /// A new tensor with the given shape and elements sampled from the given distribution.
     ///
+    /// # Panics
+    ///
+    /// Panics if the Bernoulli probability is NaN or outside `[0, 1]`.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -864,6 +868,7 @@ where
         distribution: Distribution,
         options: impl Into<TensorCreationOptions>,
     ) -> Self {
+        check!(TensorCheck::random_distribution("Random", distribution));
         // Use the given dtype when provided, otherwise default device dtype
         let opt = options.into();
         let dtype = opt.resolve_dtype::<K>();

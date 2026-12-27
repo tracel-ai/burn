@@ -1,6 +1,6 @@
 use crate::bridge::{BasicOps, Ordered};
 use crate::ops::{AttentionModuleOptions, CausalAlignment, Interpolate3dOptions, InterpolateMode};
-use crate::{Bool, DType, Device, Int, Shape, Slice, Tensor};
+use crate::{Bool, DType, Device, Distribution, Int, Shape, Slice, Tensor};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -1909,6 +1909,18 @@ impl TensorCheck {
         }
 
         check
+    }
+
+    pub(crate) fn random_distribution(op: &str, distribution: Distribution) -> Self {
+        if let Distribution::Bernoulli(p) = distribution
+            && !(0.0..=1.0).contains(&p)
+        {
+            return Self::Ok.register(
+                op,
+                TensorError::new(format!("Bernoulli probability must be in [0, 1], got {p}.")),
+            );
+        }
+        Self::Ok
     }
 
     pub(crate) fn arange_dtype(op: &str, range: &IntRange, dtype: IntDType) -> Self {

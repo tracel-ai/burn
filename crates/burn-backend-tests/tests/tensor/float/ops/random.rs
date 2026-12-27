@@ -31,12 +31,26 @@ fn rand_uniform() {
 
 #[test]
 fn rand_bernoulli() {
-    let tensor = TestTensor::<1>::random([20], Distribution::Bernoulli(1.), &Default::default());
+    for p in [0.0, 1.0] {
+        let tensor = TestTensor::<1>::random([20], Distribution::Bernoulli(p), &Default::default());
+        tensor.into_data().assert_eq(
+            &TensorData::new::<FloatElem, _>(vec![p.elem(); 20], [20]),
+            true,
+        );
+    }
+}
 
-    tensor.into_data().assert_eq(
-        &TensorData::new::<FloatElem, _>(vec![1.elem(); 20], [20]),
-        true,
-    );
+#[test]
+#[should_panic(expected = "Bernoulli probability must be in [0, 1]")]
+fn rand_bernoulli_above_one() {
+    let _ = TestTensor::<1>::random([2], Distribution::Bernoulli(1.5), &Default::default());
+}
+
+#[test]
+#[should_panic(expected = "Bernoulli probability must be in [0, 1]")]
+fn rand_bernoulli_nan_like() {
+    let tensor = TestTensor::<1>::zeros([2], &Default::default());
+    let _ = tensor.random_like(Distribution::Bernoulli(f64::NAN));
 }
 
 #[test]

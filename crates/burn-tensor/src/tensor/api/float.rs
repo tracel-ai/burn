@@ -195,12 +195,16 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     ///
     /// # Panics
     ///
-    /// If the tensor is quantized. This method preserves the input dtype,
-    /// but quantized tensor creation is not supported.
+    /// Panics if the tensor is quantized or if the Bernoulli probability is NaN or outside `[0, 1]`.
+    /// This method preserves the input dtype, but quantized tensor creation is not supported.
     pub fn random_like(&self, distribution: Distribution) -> Self {
         check!(TensorCheck::quantized_unsupported(
             "Random Like",
             self.dtype()
+        ));
+        check!(TensorCheck::random_distribution(
+            "Random Like",
+            distribution
         ));
         Self::new(random_like_impl(&self.primitive, distribution))
     }
