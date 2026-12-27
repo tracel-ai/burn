@@ -148,6 +148,20 @@ fn test_adaptive_avg_pool3d_backward_preserves_gradient_layout() {
         .assert_approx_eq::<FloatElem>(&expected, Tolerance::default());
 }
 
+#[test]
+fn test_adaptive_avg_pool3d_backward_zero_output_size() {
+    let device = AutodiffDevice::new();
+    let x = TestTensor::<5>::ones([1, 2, 4, 3, 2], &device).require_grad();
+
+    let grads = adaptive_avg_pool3d(x.clone(), [0, 2, 1]).backward();
+
+    let expected = TestTensor::<5>::zeros([1, 2, 4, 3, 2], &device).into_data();
+    x.grad(&grads)
+        .unwrap()
+        .into_data()
+        .assert_eq(&expected, false);
+}
+
 struct AdaptiveAvgPool3dTestCase {
     batch_size: usize,
     channels: usize,

@@ -3,7 +3,11 @@ use crate::{
         into_contiguous_aligned,
         reduce::{KernelReduceStrategy, reduce_dim},
     },
-    ops::{base::reshape, numeric::empty_device_dtype, permute_nchw_to_nhwc, permute_nhwc_to_nchw},
+    ops::{
+        base::reshape,
+        numeric::{empty_device_dtype, zeros_client},
+        permute_nchw_to_nhwc, permute_nhwc_to_nchw,
+    },
     tensor::CubeTensor,
 };
 use burn_backend::cubecl::dtype_to_storage_type;
@@ -379,7 +383,6 @@ pub(crate) fn adaptive_avg_pool2d_backward(x: CubeTensor, out_grad: CubeTensor) 
 
 pub(crate) fn adaptive_avg_pool3d(input: CubeTensor, output_size: [usize; 3]) -> CubeTensor {
     let [batch_size, channels, _, _, _] = input.meta.shape().dims();
-    let input = into_contiguous_aligned(permute_nchw_to_nhwc(input));
     let output_shape = Shape::new([
         batch_size,
         output_size[0],
@@ -393,6 +396,12 @@ pub(crate) fn adaptive_avg_pool3d(input: CubeTensor, output_size: [usize; 3]) ->
         output_shape,
         input.dtype,
     );
+    // CubeK rejects zero-sized outputs, for which there is nothing to compute.
+    if output.meta.num_elements() == 0 {
+        return permute_nhwc_to_nchw(output);
+    }
+
+    let input = into_contiguous_aligned(permute_nchw_to_nhwc(input));
     let mode = PoolMode::from(AdaptiveAvgPoolOptions::new(output_size));
 
     pool3d(
@@ -410,6 +419,16 @@ pub(crate) fn adaptive_avg_pool3d(input: CubeTensor, output_size: [usize; 3]) ->
 pub(crate) fn adaptive_avg_pool3d_backward(x: CubeTensor, out_grad: CubeTensor) -> CubeTensor {
     let [batches, channels, depth, height, width] = x.meta.shape().dims();
     let [_, _, out_depth, out_height, out_width] = out_grad.meta.shape().dims();
+    // No output element depends on the input, so its gradient is zero.
+    if out_grad.meta.num_elements() == 0 {
+        return zeros_client(
+            x.client.clone(),
+            x.device.clone(),
+            x.meta.shape().clone(),
+            x.dtype,
+        );
+    }
+
     // Cubek only reads the input binding's shape during adaptive average pool 3d backward.
     let input = permute_nchw_to_nhwc(x);
     let out_grad = into_contiguous_aligned(permute_nchw_to_nhwc(out_grad));
