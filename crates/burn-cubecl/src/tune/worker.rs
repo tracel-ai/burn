@@ -36,17 +36,19 @@ impl WorkerLimits {
     }
 
     /// How many times longer than its estimate predicts a kernel of `work` runs for the registers
-    /// it spills unreported: as many as the registers it takes hold the ones a unit has, one where
-    /// they fit or where the compiler reports the spill. A kernel on a matrix instruction walks
-    /// shared memory, not the registers it holds beside it, and is left as predicted.
+    /// it spills unreported: every spilled one goes through memory at every step, so its time grows
+    /// with them, and one where they fit or where the compiler reports the spill. A kernel on a
+    /// matrix instruction walks shared memory, not the registers it holds beside it, and is left as
+    /// predicted.
     pub fn unreported_spill_slowdown(&self, work: UnitWork) -> f64 {
-        // Addresses and loop state the compiler keeps beside what a microkernel counts, measured
-        // on an M2 Pro.
+        // Both measured on an M2 Pro: the addresses and loop state the compiler keeps beside what a
+        // microkernel counts, and the spilled registers that cost a kernel its own time again.
         const ADDRESSING_REGISTERS_COUNT: u32 = 40;
+        const SPILLED_REGISTERS_PER_SLOWDOWN: f64 = 12.0;
         match (self.unreported_spill_registers_count, work.instruction) {
             (Some(held), ArithmeticInstruction::Vector) => {
-                let taken = work.registers + ADDRESSING_REGISTERS_COUNT;
-                (f64::from(taken) / f64::from(held)).max(1.0)
+                let spilled = (work.registers + ADDRESSING_REGISTERS_COUNT).saturating_sub(held);
+                1.0 + f64::from(spilled) / SPILLED_REGISTERS_PER_SLOWDOWN
             }
             _ => 1.0,
         }
@@ -205,15 +207,15 @@ mod tests {
                 .expect("a known architecture")
                 .unreported_spill_slowdown(work)
         };
-        let spilling = work(ArithmeticInstruction::Vector, 216);
+        let spilling = work(ArithmeticInstruction::Vector, 100);
 
         assert_eq!(slowdown("msl_Apple M2 Pro", spilling), 2.0);
         assert_eq!(slowdown("ptx_sm90", spilling), 1.0);
         assert_eq!(slowdown("hip-kernel_gfx1200", spilling), 1.0);
 
-        let fitting = work(ArithmeticInstruction::Vector, 80);
+        let fitting = work(ArithmeticInstruction::Vector, 88);
         assert_eq!(slowdown("msl_Apple M2 Pro", fitting), 1.0);
-        let staged = work(ArithmeticInstruction::Matrix, 216);
+        let staged = work(ArithmeticInstruction::Matrix, 100);
         assert_eq!(slowdown("msl_Apple M2 Pro", staged), 1.0);
     }
 
