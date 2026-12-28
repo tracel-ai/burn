@@ -7,11 +7,15 @@ fn should_take_bool_tensor() {
     let device = Default::default();
     let tensor = TestTensorBool::<2>::from_data([[true, false], [false, true]], &device);
     let indices = TestTensorInt::<1>::from_data([1, 0], &device);
+    let dtype = tensor.dtype();
 
     let output = tensor.take::<1, 2>(0, indices);
     let expected = TensorData::from([[false, true], [true, false]]);
 
-    output.into_data().assert_eq(&expected, false);
+    assert_eq!(output.dtype(), dtype);
+    let data = output.into_data();
+    assert_eq!(data.dtype(), dtype);
+    data.assert_eq(&expected, false);
 }
 
 #[test]
