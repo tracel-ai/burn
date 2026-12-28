@@ -1,24 +1,22 @@
 use burn_backend::cubecl::dtype_to_storage_type;
 use burn_backend::ops::ConvOptions;
-use burn_std::Shape;
 use cubek::{
     convolution::{
         AcceleratedTileKind, ConvAlgorithm, ConvolutionArgs, ConvolutionInputs, Strategy,
         components::ConvSetupError, launch_ref,
     },
     matmul::definition::{MatmulElems, MatmulGlobalElems},
-    std::InputBinding,
 };
 
-use crate::{ops::numeric::empty_device_dtype, tensor::CubeTensor};
+use crate::tensor::CubeTensor;
 
 pub fn dgrad_gemm_simple_sync<const N: usize>(
     out_grad: CubeTensor,
     weights: CubeTensor,
-    input_shape: Shape,
+    in_grad: CubeTensor,
     options: ConvOptions<N>,
     tile_kind: AcceleratedTileKind,
-) -> Result<CubeTensor, ConvSetupError> {
+) -> Result<(), ConvSetupError> {
     let algorithm = match tile_kind {
         AcceleratedTileKind::Cmma => ConvAlgorithm::SimpleSyncCyclic,
         AcceleratedTileKind::Mma => ConvAlgorithm::SimpleSyncStrided,
@@ -30,7 +28,7 @@ pub fn dgrad_gemm_simple_sync<const N: usize>(
         },
         out_grad,
         weights,
-        input_shape,
+        in_grad,
         options,
     )
 }
@@ -38,10 +36,10 @@ pub fn dgrad_gemm_simple_sync<const N: usize>(
 pub fn dgrad_gemm_simple_async<const N: usize>(
     out_grad: CubeTensor,
     weights: CubeTensor,
-    input_shape: Shape,
+    in_grad: CubeTensor,
     options: ConvOptions<N>,
     tile_kind: AcceleratedTileKind,
-) -> Result<CubeTensor, ConvSetupError> {
+) -> Result<(), ConvSetupError> {
     let algorithm = match tile_kind {
         AcceleratedTileKind::Cmma => ConvAlgorithm::SimpleAsyncCyclic,
         AcceleratedTileKind::Mma => ConvAlgorithm::SimpleAsyncStrided,
@@ -53,56 +51,30 @@ pub fn dgrad_gemm_simple_async<const N: usize>(
         },
         out_grad,
         weights,
-        input_shape,
-        options,
-    )
-}
-
-pub fn dgrad_gemm_simple_tma<const N: usize>(
-    out_grad: CubeTensor,
-    weights: CubeTensor,
-    input_shape: Shape,
-    options: ConvOptions<N>,
-    tile_kind: AcceleratedTileKind,
-) -> Result<CubeTensor, ConvSetupError> {
-    launch_backwards_data::<N>(
-        &Strategy::Inferred {
-            algorithm: ConvAlgorithm::SimpleAsyncTma,
-            tile_kind,
-        },
-        out_grad,
-        weights,
-        input_shape,
+        in_grad,
         options,
     )
 }
 
 /// Perform a convolution backwards data pass using the implicit GEMM (im2col) algorithm, using
-/// cubecl tiling matmul components.
+/// cubecl tiling matmul components, writing into `in_grad`.
 ///
-/// * `input` - The input feature map
 /// * `out_grad` - The output gradients
-/// * `weight_shape` - The shape of the weights/weight gradients
+/// * `weights` - The weights (filter) applied to each kernel
+/// * `in_grad` - The input gradient to write, of the input's shape
 /// * `options` - The options to use for the convolution
 pub fn launch_backwards_data<const N: usize>(
     strategy: &Strategy,
     out_grad: CubeTensor,
     weights: CubeTensor,
-    input_shape: Shape,
+    in_grad: CubeTensor,
     options: ConvOptions<N>,
-) -> Result<CubeTensor, ConvSetupError> {
+) -> Result<(), ConvSetupError> {
     if options.groups != 1 || options.stride.iter().any(|&s| s != 1) {
         return Err(ConvSetupError::Groups(options.groups));
     }
 
     let out_dtype = out_grad.dtype;
-
-    let in_grad = empty_device_dtype(
-        out_grad.client.clone(),
-        out_grad.device.clone(),
-        input_shape,
-        out_dtype,
-    );
 
     let client = out_grad.client.clone();
     let dtypes = MatmulElems::from_globals(&MatmulGlobalElems {
@@ -110,18 +82,14 @@ pub fn launch_backwards_data<const N: usize>(
         rhs: dtype_to_storage_type(weights.dtype),
         out: dtype_to_storage_type(out_dtype),
     });
-    let out_grad_dtype = out_grad.dtype;
-    let weights_dtype = weights.dtype;
-    let out_grad = InputBinding::new(out_grad.binding(), dtype_to_storage_type(out_grad_dtype));
-    let weights = InputBinding::new(weights.binding(), dtype_to_storage_type(weights_dtype));
 
     launch_ref::<N>(
         strategy,
         &client,
         ConvolutionInputs::BackwardData {
-            out_grad,
-            weights,
-            in_grad: in_grad.clone().binding(),
+            out_grad: out_grad.input_binding(),
+            weights: weights.input_binding(),
+            in_grad: in_grad.binding(),
         },
         ConvolutionArgs {
             stride: options.stride,
@@ -131,5 +99,5 @@ pub fn launch_backwards_data<const N: usize>(
         dtypes,
     )?;
 
-    Ok(in_grad)
+    Ok(())
 }

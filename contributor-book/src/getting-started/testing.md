@@ -108,8 +108,8 @@ With `CUBECL_AUTOTUNE_RACE=0`, xtask runs the ignored `measure_device_peaks` tes
 harness starts, so CUDA can use LLVM. The suite reuses those measurements and, on CUDA,
 compiled kernels. The gather tuning and execution mode tests bypass the autotune cache.
 
-Metal nightlies share environments too, but keep autotune races enabled and skip upfront
-measurement.
+Metal nightlies also disable races and measure device peaks once per fusion mode.
+Manually dispatch the Metal workflow to run with normal autotuning.
 
 To reproduce a nightly GPU run locally, use a fresh environment prefix.
 

@@ -1,14 +1,12 @@
 //! The candidate the many-rows and few-rows autotunes race a float routine as
 //! ([`MatmulTuneCandidate`]).
 
-use super::base::{MatmulProduct, MatmulTuneCall, tensors_for_setting};
-use crate::tune::{CandidatePriority, Predictor, TuneCandidate};
+use super::base::{MatmulTuneCall, tensors_for_setting};
+use crate::tune::{CandidatePriority, CheckedOutput, Predictor, TuneCandidate};
 use cubek::matmul::kernels::{
-    CandidateGroup, MatmulCandidate, MatmulKey, MatmulPrepared, MatmulRoutine,
-    MatmulRoutineProblem, MatmulRoutineSettings,
+    CandidateGroup, MatmulCandidate, MatmulKey, MatmulPrepared, MatmulRoutineSettings,
 };
-use cubek::microkernel::matmul::MatmulMicrokernel;
-use cubek::std::routine::{EstimatedProblem, Routine};
+use cubek::std::routine::EstimatedProblem;
 
 /// One candidate of a matmul autotune: a float routine at one of its settings, prepared for the
 /// device the autotune is built for.
@@ -16,62 +14,54 @@ use cubek::std::routine::{EstimatedProblem, Routine};
 /// Its priority is its routine's estimate timed at the device's peaks, against the product's
 /// roofline ([`Predictor::priority_of`]).
 #[derive(Debug, Clone)]
-pub(super) struct MatmulTuneCandidate<R: Routine> {
-    settings: R::Settings,
+pub(super) struct MatmulTuneCandidate {
+    settings: MatmulRoutineSettings,
     candidate: MatmulCandidate,
     predictor: Predictor,
 }
 
-impl<R: Routine + Copy> MatmulTuneCandidate<R>
-where
-    R::Settings: Copy + Into<MatmulRoutineSettings>,
-{
-    /// Every setting `routine` lists on `predictor`'s device, its default first.
-    pub(super) fn list(_routine: R, predictor: &Predictor) -> Vec<Self> {
+impl MatmulTuneCandidate {
+    /// Every setting in `settings` on `predictor`'s device, in their order.
+    pub(super) fn list(
+        settings: impl IntoIterator<Item = impl Into<MatmulRoutineSettings>>,
+        predictor: &Predictor,
+    ) -> Vec<Self> {
         let hw = predictor.hardware();
-        R::settings(hw)
+        settings
             .into_iter()
-            .map(|settings| Self {
-                settings,
-                candidate: MatmulCandidate::from_settings(
-                    hw.clone(),
-                    settings.into(),
-                    CandidateGroup::Float,
-                ),
-                predictor: predictor.clone(),
+            .map(|settings| {
+                let settings = settings.into();
+                Self {
+                    settings,
+                    candidate: MatmulCandidate::from_settings(
+                        hw.clone(),
+                        settings,
+                        CandidateGroup::Float,
+                    ),
+                    predictor: predictor.clone(),
+                }
             })
             .collect()
     }
 
     /// `call`'s product by the routine at its setting ([`MatmulCandidate::launch`]).
-    pub(super) fn launch<M: MatmulMicrokernel, SM>(
-        &self,
-        call: MatmulTuneCall,
-    ) -> Result<MatmulProduct, String>
-    where
-        R: MatmulRoutine<M, SM>,
-    {
-        let tensors = tensors_for_setting(&call, R::ROWS_KIND, self.settings.into())
+    pub(super) fn launch(&self, call: MatmulTuneCall) -> Result<CheckedOutput, String> {
+        let (call, product) = CheckedOutput::swapped(call);
+        let tensors = tensors_for_setting(&call, self.settings.rows_kind(), self.settings)
             .map_err(|why| why.to_string())?;
         self.candidate
             .launch(&tensors)
             .map_err(|why| why.to_string())?;
-        Ok(MatmulProduct {
-            client: call.client,
-            handle: call.destination,
-        })
+        Ok(product)
     }
 }
 
-impl<R> TuneCandidate for MatmulTuneCandidate<R>
-where
-    R: Routine<Problem = MatmulRoutineProblem>,
-{
-    type Strategy = R::Settings;
+impl TuneCandidate for MatmulTuneCandidate {
+    type Strategy = MatmulRoutineSettings;
     type Key = MatmulKey;
     type Blueprint = MatmulPrepared;
 
-    fn strategy(&self) -> &R::Settings {
+    fn strategy(&self) -> &MatmulRoutineSettings {
         &self.settings
     }
 

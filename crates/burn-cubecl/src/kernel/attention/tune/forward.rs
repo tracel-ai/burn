@@ -690,7 +690,7 @@ mod tests {
     #[test]
     fn one_query_fragment_launchers_include_sixteen_decode_cube_staged_settings_on_manual_mma() {
         let mma_hw = devices::offering_mma(
-            devices::rtx_pro_6000(),
+            devices::without_matrix_instructions(devices::rtx_pro_6000()),
             [MmaConfig {
                 a_type: F16,
                 b_type: F16,
@@ -719,7 +719,7 @@ mod tests {
     #[test]
     fn one_query_fragment_launchers_exclude_cube_staged_settings_without_manual_mma() {
         for non_mma in [
-            offering(devices::m2_pro()),
+            offering(devices::without_matrix_instructions(devices::m2_pro())),
             devices::wgpu_no_subgroups(),
             devices::cpu_12(),
         ] {

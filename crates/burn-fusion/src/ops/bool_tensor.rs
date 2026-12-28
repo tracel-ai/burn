@@ -352,6 +352,7 @@ impl<B: FusionBackend> BoolTensorOps<Self> for Fusion<B> {
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
+        let read_only = tensor.is_read_only();
         let desc = ShapeOpIr::reshape(tensor.into_ir(), shape, || client.create_empty_handle());
 
         client
@@ -361,6 +362,7 @@ impl<B: FusionBackend> BoolTensorOps<Self> for Fusion<B> {
                 ReshapeDimsOps::<B>::new(desc),
             )
             .output()
+            .with_read_only_flag(read_only)
     }
 
     fn bool_slice(tensor: BoolTensor<Self>, slices: &[Slice]) -> BoolTensor<Self> {
@@ -388,6 +390,7 @@ impl<B: FusionBackend> BoolTensorOps<Self> for Fusion<B> {
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
+        let read_only = tensor.is_read_only();
         let desc = SliceOpIr::create(tensor.into_ir(), slices.into(), || {
             client.create_empty_handle()
         });
@@ -399,6 +402,7 @@ impl<B: FusionBackend> BoolTensorOps<Self> for Fusion<B> {
                 SliceOps::<B>::new(desc),
             )
             .output()
+            .with_read_only_flag(read_only)
     }
 
     fn bool_slice_assign(
@@ -654,6 +658,7 @@ impl<B: FusionBackend> BoolTensorOps<Self> for Fusion<B> {
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
+        let read_only = tensor.is_read_only();
         let desc = SwapDimsOpIr::create(tensor.into_ir(), dim1, dim2, || {
             client.create_empty_handle()
         });
@@ -665,6 +670,7 @@ impl<B: FusionBackend> BoolTensorOps<Self> for Fusion<B> {
                 SwapDimsOps::<B>::new(desc),
             )
             .output()
+            .with_read_only_flag(read_only)
     }
 
     fn bool_permute(tensor: BoolTensor<Self>, axes: &[usize]) -> BoolTensor<Self> {
@@ -690,6 +696,7 @@ impl<B: FusionBackend> BoolTensorOps<Self> for Fusion<B> {
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
+        let read_only = tensor.is_read_only();
         let desc = PermuteOpIr::create(tensor.into_ir(), axes.into(), || {
             client.create_empty_handle()
         });
@@ -701,6 +708,7 @@ impl<B: FusionBackend> BoolTensorOps<Self> for Fusion<B> {
                 PermuteDimsOps::<B>::new(desc),
             )
             .output()
+            .with_read_only_flag(read_only)
     }
 
     fn bool_expand(tensor: BoolTensor<Self>, shape: Shape) -> BoolTensor<Self> {
@@ -727,6 +735,7 @@ impl<B: FusionBackend> BoolTensorOps<Self> for Fusion<B> {
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
+        let read_only = tensor.is_read_only();
         let desc = ShapeOpIr::expand(tensor.into_ir(), shape, || client.create_empty_handle());
 
         client
@@ -736,6 +745,7 @@ impl<B: FusionBackend> BoolTensorOps<Self> for Fusion<B> {
                 ExpandOps::<B>::new(desc),
             )
             .output()
+            .with_read_only_flag(read_only)
     }
 
     fn bool_flip(tensor: BoolTensor<Self>, axes: &[usize]) -> BoolTensor<Self> {
@@ -841,6 +851,7 @@ impl<B: FusionBackend> BoolTensorOps<Self> for Fusion<B> {
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
+        let read_only = tensor.is_read_only();
         let desc = UnfoldOpIr::create(tensor.into_ir(), dim, size, step, || {
             client.create_empty_handle()
         });
@@ -852,6 +863,7 @@ impl<B: FusionBackend> BoolTensorOps<Self> for Fusion<B> {
                 UnfoldOps::<B>::new(desc),
             )
             .output()
+            .with_read_only_flag(read_only)
     }
 
     fn bool_mask_where(

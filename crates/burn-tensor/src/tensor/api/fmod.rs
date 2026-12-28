@@ -22,11 +22,16 @@ impl<const D: usize> Tensor<D, Float> {
     ///
     /// # Arguments
     ///
-    /// * `other` - The divisor tensor. Must have the same shape as `self`.
+    /// * `other` - The divisor tensor. Its shape must be broadcastable with `self`.
     ///
     /// # Returns
     ///
-    /// A tensor with the same shape where each element is the floating-point remainder.
+    /// A tensor with the broadcast shape where each element is the floating-point remainder.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the devices differ, the shapes cannot broadcast, or the dtypes differ
+    /// after dequantizing any quantized operands to the device's default float dtype.
     ///
     /// # Example
     ///

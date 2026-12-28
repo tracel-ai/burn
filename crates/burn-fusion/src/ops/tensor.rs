@@ -669,6 +669,7 @@ impl<B: FusionBackend> FloatTensorOps<Self> for Fusion<B> {
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
+        let read_only = tensor.is_read_only();
         let desc = SwapDimsOpIr::create(tensor.into_ir(), dim1, dim2, || {
             client.create_empty_handle()
         });
@@ -680,6 +681,7 @@ impl<B: FusionBackend> FloatTensorOps<Self> for Fusion<B> {
                 SwapDimsOps::<B>::new(desc),
             )
             .output()
+            .with_read_only_flag(read_only)
     }
 
     fn float_reshape(tensor: FloatTensor<Self>, shape: Shape) -> FloatTensor<Self> {
@@ -709,6 +711,7 @@ impl<B: FusionBackend> FloatTensorOps<Self> for Fusion<B> {
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
+        let read_only = tensor.is_read_only();
         let desc = ShapeOpIr::reshape(tensor.into_ir(), shape, || client.create_empty_handle());
 
         client
@@ -718,6 +721,7 @@ impl<B: FusionBackend> FloatTensorOps<Self> for Fusion<B> {
                 ReshapeDimsOps::<B>::new(desc),
             )
             .output()
+            .with_read_only_flag(read_only)
     }
 
     fn float_gather(
@@ -1021,6 +1025,7 @@ impl<B: FusionBackend> FloatTensorOps<Self> for Fusion<B> {
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
+        let read_only = tensor.is_read_only();
         let desc = SliceOpIr::create(tensor.into_ir(), slices.into(), || {
             client.create_empty_handle()
         });
@@ -1032,6 +1037,7 @@ impl<B: FusionBackend> FloatTensorOps<Self> for Fusion<B> {
                 SliceOps::<B>::new(desc),
             )
             .output()
+            .with_read_only_flag(read_only)
     }
 
     fn float_slice_assign(
@@ -2698,6 +2704,7 @@ impl<B: FusionBackend> FloatTensorOps<Self> for Fusion<B> {
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
+        let read_only = tensor.is_read_only();
         let desc = PermuteOpIr::create(tensor.into_ir(), axes.into(), || {
             client.create_empty_handle()
         });
@@ -2709,6 +2716,7 @@ impl<B: FusionBackend> FloatTensorOps<Self> for Fusion<B> {
                 PermuteDimsOps::<B>::new(desc),
             )
             .output()
+            .with_read_only_flag(read_only)
     }
 
     fn float_expand(tensor: FloatTensor<Self>, shape: Shape) -> FloatTensor<Self> {
@@ -2735,6 +2743,7 @@ impl<B: FusionBackend> FloatTensorOps<Self> for Fusion<B> {
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
+        let read_only = tensor.is_read_only();
         let desc = ShapeOpIr::expand(tensor.into_ir(), shape, || client.create_empty_handle());
 
         client
@@ -2744,6 +2753,7 @@ impl<B: FusionBackend> FloatTensorOps<Self> for Fusion<B> {
                 ExpandOps::<B>::new(desc),
             )
             .output()
+            .with_read_only_flag(read_only)
     }
 
     fn float_flip(tensor: FloatTensor<Self>, axes: &[usize]) -> FloatTensor<Self> {
@@ -2916,6 +2926,7 @@ impl<B: FusionBackend> FloatTensorOps<Self> for Fusion<B> {
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
+        let read_only = tensor.is_read_only();
         let desc = UnfoldOpIr::create(tensor.into_ir(), dim, size, step, || {
             client.create_empty_handle()
         });
@@ -2927,6 +2938,7 @@ impl<B: FusionBackend> FloatTensorOps<Self> for Fusion<B> {
                 UnfoldOps::<B>::new(desc),
             )
             .output()
+            .with_read_only_flag(read_only)
     }
 
     fn float_is_nan(tensor: FloatTensor<Self>, out_dtype: BoolDType) -> BoolTensor<Self> {

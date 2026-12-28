@@ -842,6 +842,31 @@ impl Conv2dTestCase {
     }
 
 #[test]
+fn test_conv2d_depthwise_reads_a_column_as_its_bias() {
+    let device = Default::default();
+    // Nine columns, so every backend slices without copying.
+    let table = TestTensorInt::<1>::arange(0..72, &device)
+        .float()
+        .reshape([8, 9]);
+    let column = table.slice([0..8, 0..1]).squeeze_dim::<1>(1);
+    let x = TestTensor::<4>::ones([1, 8, 4, 4], &device);
+    let weight = TestTensor::<4>::zeros([8, 1, 3, 3], &device);
+
+    let output = conv2d(
+        x,
+        weight,
+        Some(column),
+        ConvOptions::new([1, 1], [0, 0], [1, 1], 8),
+    );
+
+    let expected: Vec<f32> = (0..8).flat_map(|row| [row as f32 * 9.0; 4]).collect();
+    output.into_data().assert_approx_eq::<FloatElem>(
+        &TensorData::new(expected, [1, 8, 2, 2]),
+        Tolerance::default(),
+    );
+}
+
+#[test]
 fn test_conv2d_binary_broadcasted() {
     let device = Default::default();
     let x = TestTensor::<4>::full([1, 1, 28, 28], -0.42421296, &device);

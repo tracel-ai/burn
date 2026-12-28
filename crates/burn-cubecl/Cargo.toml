@@ -113,6 +113,8 @@ text_placeholder = { workspace = true, features = ["struct_context"], optional =
 # The fusion inspector, for the tests that assert which operations ran fused.
 burn-fusion = { workspace = true, features = ["test-util"] }
 cubecl = { workspace = true, features = ["test-runtime"] }
+# The cards the tests plan kernels for without having them.
+cubek = { workspace = true, features = ["devices"] }
 
 [package.metadata.docs.rs]
 features = ["doc"]

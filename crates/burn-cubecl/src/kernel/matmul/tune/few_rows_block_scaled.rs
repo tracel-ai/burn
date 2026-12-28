@@ -31,3 +31,21 @@ pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> 
         .floor(floor::decoded(&hw))
         .finish()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cubek::std::devices;
+
+    #[test]
+    fn combines_few_rows_and_block_scaled_candidates() {
+        let predictor = Predictor::described(devices::offering_nvfp4(devices::h100()));
+        let groups = MatmulAutotuneGroups::default();
+        let few_rows = few_rows::candidates(predictor.clone(), groups);
+        let block_scaled = block_scaled::candidates(predictor.clone(), groups);
+        let combined = candidates(predictor, groups);
+
+        // The combined table needs only one decoded fallback and one group layout marker.
+        assert_eq!(combined.len(), few_rows.len() + block_scaled.len() - 2);
+    }
+}

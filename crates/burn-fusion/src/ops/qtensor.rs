@@ -172,6 +172,7 @@ impl<B: FusionBackend> QTensorOps<Self> for Fusion<B> {
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
+        let read_only = tensor.is_read_only();
         let desc = ShapeOpIr::reshape(tensor.into_ir(), shape, || client.create_empty_handle());
 
         client
@@ -181,6 +182,7 @@ impl<B: FusionBackend> QTensorOps<Self> for Fusion<B> {
                 ReshapeDimsOps::<B>::new(desc),
             )
             .output()
+            .with_read_only_flag(read_only)
     }
 
     fn q_into_data(tensor: QuantizedTensor<Self>) -> impl ReadFuture<TensorData> {
@@ -214,6 +216,7 @@ impl<B: FusionBackend> QTensorOps<Self> for Fusion<B> {
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
+        let read_only = tensor.is_read_only();
         let desc = SwapDimsOpIr::create(tensor.into_ir(), dim1, dim2, || {
             client.create_empty_handle()
         });
@@ -225,6 +228,7 @@ impl<B: FusionBackend> QTensorOps<Self> for Fusion<B> {
                 SwapDimsOps::<B>::new(desc),
             )
             .output()
+            .with_read_only_flag(read_only)
     }
 
     fn q_permute(tensor: QuantizedTensor<Self>, axes: &[usize]) -> QuantizedTensor<Self> {
@@ -250,6 +254,7 @@ impl<B: FusionBackend> QTensorOps<Self> for Fusion<B> {
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
+        let read_only = tensor.is_read_only();
         let desc = PermuteOpIr::create(tensor.into_ir(), axes.into(), || {
             client.create_empty_handle()
         });
@@ -261,6 +266,7 @@ impl<B: FusionBackend> QTensorOps<Self> for Fusion<B> {
                 PermuteDimsOps::<B>::new(desc),
             )
             .output()
+            .with_read_only_flag(read_only)
     }
 
     fn q_flip(tensor: QuantizedTensor<Self>, axes: &[usize]) -> QuantizedTensor<Self> {
@@ -409,6 +415,7 @@ impl<B: FusionBackend> QTensorOps<Self> for Fusion<B> {
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
+        let read_only = tensor.is_read_only();
         let desc = SliceOpIr::create(tensor.into_ir(), slices.into(), || {
             client.create_empty_handle()
         });
@@ -420,6 +427,7 @@ impl<B: FusionBackend> QTensorOps<Self> for Fusion<B> {
                 SliceOps::<B>::new(desc),
             )
             .output()
+            .with_read_only_flag(read_only)
     }
 
     fn q_expand(tensor: QuantizedTensor<Self>, shape: Shape) -> QuantizedTensor<Self> {
@@ -446,6 +454,7 @@ impl<B: FusionBackend> QTensorOps<Self> for Fusion<B> {
         let streams = StreamId::current();
 
         let client = tensor.client.clone();
+        let read_only = tensor.is_read_only();
         let desc = ShapeOpIr::expand(tensor.into_ir(), shape, || client.create_empty_handle());
 
         client
@@ -455,6 +464,7 @@ impl<B: FusionBackend> QTensorOps<Self> for Fusion<B> {
                 ExpandOps::<B>::new(desc),
             )
             .output()
+            .with_read_only_flag(read_only)
     }
 
     fn q_matmul(

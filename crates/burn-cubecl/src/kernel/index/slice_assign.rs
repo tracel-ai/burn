@@ -108,11 +108,25 @@ pub(crate) fn slice_assign(
         return slice_assign_with_steps(tensor, indices, value);
     }
 
-    let client = tensor.client.clone();
     let tensor = match tensor.can_mut() && tensor.is_nonoverlapping() {
         true => tensor,
         false => tensor.copy(),
     };
+    slice_assign_into(tensor.clone(), indices, value);
+    tensor
+}
+
+/// Writes `value` over the slice of `tensor`'s own buffer, whoever else holds a handle to it.
+///
+/// # Assumptions
+///
+/// `indices` take unit steps, `tensor` is laid out in rows and `value` has the region's shape.
+pub(crate) fn slice_assign_into(
+    tensor: CubeTensor,
+    indices: &[burn_backend::Slice],
+    value: CubeTensor,
+) {
+    let client = tensor.client.clone();
     let ndims = tensor.meta.num_dims();
 
     let vector_size =
@@ -177,8 +191,6 @@ pub(crate) fn slice_assign(
             dtype_to_storage_type(tensor.dtype),
         )
     };
-
-    tensor
 }
 
 /// Slice assign with steps support

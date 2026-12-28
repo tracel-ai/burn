@@ -86,6 +86,19 @@ enum Recursive<M> {
     Branch(Box<Self>),
 }
 
+// Recursive through another type: proving `Step: Module` needs `Sequence: Module`, which needs
+// `Step: Module` again, unless concrete fields carry no bounds.
+#[derive(Module, Debug)]
+enum Step {
+    Scale(Scale),
+    Nested(Sequence),
+}
+
+#[derive(Module, Debug)]
+struct Sequence {
+    steps: Vec<Step>,
+}
+
 fn scale(device: &Device) -> Scale {
     Scale {
         weight: Param::from_tensor(Tensor::ones([2], device)),
@@ -131,6 +144,23 @@ fn module_bounds_apply_to_fields_instead_of_all_type_arguments() {
         inner: scale(&device),
     };
     assert_eq!(associated.num_params(), 2);
+}
+
+#[test]
+fn module_bounds_follow_projections_through_self() {
+    #[derive(Module, Debug)]
+    struct Projected<T> {
+        inner: <Self as HasLayer>::Layer,
+    }
+
+    impl<T> HasLayer for Projected<T> {
+        type Layer = T;
+    }
+
+    let module = Projected::<Scale> {
+        inner: scale(&Device::flex()),
+    };
+    assert_eq!(module.num_params(), 2);
 }
 
 #[test]
@@ -192,6 +222,19 @@ fn recursive_children_are_visited_and_mapped() {
             vec![2.0, 2.0]
         );
     }
+}
+
+#[test]
+fn mutually_recursive_modules_are_visited() {
+    let device = Device::flex();
+    let inner = Sequence {
+        steps: vec![Step::Scale(scale(&device))],
+    };
+    let module = Sequence {
+        steps: vec![Step::Scale(scale(&device)), Step::Nested(inner)],
+    };
+    assert_eq!(module.num_params(), 4);
+    assert!(module.to_string().contains("Nested"));
 }
 
 #[test]

@@ -49,6 +49,6 @@ pub fn matmul(
         action.apply(&mut out_launch.meta);
     }
 
-    tile::launch(lhs, rhs, out_launch, out_dtype, strategy)?;
+    tile::matmul_into(lhs, rhs, out_launch, out_dtype, strategy)?;
     Ok(out)
 }

@@ -165,6 +165,9 @@ impl Optimization<TestRuntime> for TestOptimization {
     }
 }
 
+/// Tensors whose `OperationIr::Drop` was fused into a [`NeverReadyFuser`] queue.
+static QUEUED_DROPS: std::sync::Mutex<Vec<TensorId>> = std::sync::Mutex::new(Vec::new());
+
 /// Stays open and never ready, so registered operations accumulate until
 /// an explicit drain.
 #[derive(Clone, Debug, Default)]
@@ -173,7 +176,10 @@ struct NeverReadyFuser {
 }
 
 impl OperationFuser<TestOptimization> for NeverReadyFuser {
-    fn fuse(&mut self, _operation: &OperationIr) {
+    fn fuse(&mut self, operation: &OperationIr) {
+        if let OperationIr::Drop(tensor) = operation {
+            QUEUED_DROPS.lock().unwrap().push(tensor.id);
+        }
         self.count += 1;
     }
 
@@ -2358,4 +2364,254 @@ fn a_stall_consumes_the_block_it_was_going_to_run() {
     let mut over = execution(1);
     over.consume_stalled(4);
     assert_eq!(over.finish().num_executed, 1, "clamped to what is held");
+}
+
+fn read_only_tensor(
+    client: &Client<TestRuntime>,
+    stream: StreamId,
+) -> (TensorId, FusionTensor<TestRuntime>) {
+    let id = client.register_tensor_handle(TestHandle);
+    let tensor = FusionTensor::with_read_only(
+        id,
+        Shape::new([32, 32]),
+        DType::F32,
+        client.clone(),
+        stream,
+        true,
+    );
+    (id, tensor)
+}
+
+fn handle_is_present(client: &Client<TestRuntime>, stream: StreamId, id: TensorId) -> bool {
+    let seen = Arc::new(AtomicBool::new(false));
+    let out = client.create_empty_handle();
+    let outputs = client.register(
+        stream,
+        exp_op(id, out),
+        SeeInputOp {
+            input: id,
+            seen: seen.clone(),
+        },
+    );
+    client.sync(|| ());
+    drop(outputs);
+    seen.load(Ordering::Relaxed)
+}
+
+#[test]
+fn read_only_tensor_is_not_mutable_when_sole_owner() {
+    let client = Client::<TestRuntime>::new(TestDevice::default());
+    let (_id, tensor) = read_only_tensor(&client, StreamId::current());
+
+    assert!(!burn_backend::TensorMetadata::can_mut(&tensor));
+}
+
+#[test]
+fn read_only_tensor_stays_read_only_on_into_ir_and_frees_after_use() {
+    let client = Client::<TestRuntime>::new(TestDevice::default());
+    let stream = StreamId::current();
+    let (id, tensor) = read_only_tensor(&client, stream);
+
+    let input = tensor.into_ir();
+    assert_eq!(input.status, TensorStatus::ReadOnly);
+
+    let seen = Arc::new(AtomicBool::new(false));
+    let out = client.create_empty_handle();
+    let outputs = client.register(
+        stream,
+        OperationIr::Float(
+            DType::F32,
+            FloatOperationIr::Exp(UnaryOpIr {
+                input,
+                out: tensor_ir(out, TensorStatus::NotInit),
+            }),
+        ),
+        SeeInputOp {
+            input: id,
+            seen: seen.clone(),
+        },
+    );
+    client.sync(|| ());
+    drop(outputs);
+
+    assert!(
+        seen.load(Ordering::Relaxed),
+        "operation saw read-only input"
+    );
+    assert!(
+        !handle_is_present(&client, stream, id),
+        "read-only input was freed once its sole owner was consumed"
+    );
+}
+
+#[test]
+fn read_only_tensor_frees_handle_when_dropped_unused() {
+    let client = Client::<TestRuntime>::new(TestDevice::default());
+    let stream = StreamId::current();
+    let (id, tensor) = read_only_tensor(&client, stream);
+    drop(tensor);
+    client.sync(|| ());
+
+    assert!(
+        !handle_is_present(&client, stream, id),
+        "unused read-only tensor was freed on drop"
+    );
+}
+
+#[test]
+fn read_only_same_stream_clone_keeps_handle_alive_until_last_clone_drops() {
+    let client = Client::<TestRuntime>::new(TestDevice::default());
+    let stream = StreamId::current();
+    let (id, tensor) = read_only_tensor(&client, stream);
+    let clone = tensor.clone();
+
+    drop(tensor);
+    assert!(
+        !burn_backend::TensorMetadata::can_mut(&clone),
+        "remaining clone stays read-only as sole owner"
+    );
+    assert!(
+        handle_is_present(&client, stream, id),
+        "handle stays alive while another clone exists"
+    );
+
+    drop(clone);
+    client.sync(|| ());
+    assert!(
+        !handle_is_present(&client, stream, id),
+        "handle is freed once the last clone drops"
+    );
+}
+
+#[test]
+fn read_only_clone_dropped_on_home_stream_does_not_enqueue_drop_and_frees_after_sync() {
+    let client = Client::<TestRuntime>::new(TestDevice::default());
+    let stream = StreamId::current();
+    let (id, tensor) = read_only_tensor(&client, stream);
+    let kept = tensor.clone();
+
+    let input = tensor.into_ir();
+    assert_eq!(input.status, TensorStatus::ReadOnly);
+
+    let seen = Arc::new(AtomicBool::new(false));
+    let out = client.create_empty_handle();
+    let outputs = client.register(
+        stream,
+        OperationIr::Float(
+            DType::F32,
+            FloatOperationIr::Exp(UnaryOpIr {
+                input,
+                out: tensor_ir(out, TensorStatus::NotInit),
+            }),
+        ),
+        SeeInputOp {
+            input: id,
+            seen: seen.clone(),
+        },
+    );
+
+    drop(kept);
+    client.sync(|| ());
+    drop(outputs);
+
+    assert!(
+        seen.load(Ordering::Relaxed),
+        "operation saw read-only input"
+    );
+    assert!(
+        !QUEUED_DROPS.lock().unwrap().contains(&id),
+        "dropping a read-only tensor must not enqueue OperationIr::Drop"
+    );
+    assert!(
+        !handle_is_present(&client, stream, id),
+        "read-only input was freed after the pending operation drained"
+    );
+}
+
+#[test]
+fn read_only_cross_stream_shared_view_preserves_read_only() {
+    let client = Client::<TestRuntime>::new(TestDevice::default());
+    let stream = StreamId::current();
+    let (_id, tensor) = read_only_tensor(&client, stream);
+
+    let (can_mut, status) = std::thread::spawn(move || {
+        let other_stream = StreamId::current();
+        let view = tensor.clone();
+        let can_mut = burn_backend::TensorMetadata::can_mut(&view);
+        let ir = view.into_ir();
+        let status = ir.status;
+        let out = client.create_empty_handle();
+        let outputs = client.register(
+            other_stream,
+            OperationIr::Float(
+                DType::F32,
+                FloatOperationIr::Exp(UnaryOpIr {
+                    input: ir,
+                    out: tensor_ir(out, TensorStatus::NotInit),
+                }),
+            ),
+            SeeInputOp {
+                input: out,
+                seen: Arc::new(AtomicBool::new(false)),
+            },
+        );
+        client.sync(|| ());
+        drop(outputs);
+        drop(tensor);
+        (can_mut, status)
+    })
+    .join()
+    .unwrap();
+
+    assert!(!can_mut, "cross-stream shared view stays non-mutable");
+    assert_eq!(status, TensorStatus::ReadOnly);
+}
+
+#[test]
+fn with_read_only_flag_preserves_read_only_on_registered_view_output() {
+    let client = Client::<TestRuntime>::new(TestDevice::default());
+    let stream = StreamId::current();
+    let (id, tensor) = read_only_tensor(&client, stream);
+
+    let read_only = tensor.is_read_only();
+    let input = tensor.into_ir();
+    let out = client.create_empty_handle();
+    let view = client
+        .register(
+            stream,
+            OperationIr::Float(
+                DType::F32,
+                FloatOperationIr::Exp(UnaryOpIr {
+                    input,
+                    out: tensor_ir(out, TensorStatus::NotInit),
+                }),
+            ),
+            ProduceOp { out },
+        )
+        .pop()
+        .unwrap()
+        .with_read_only_flag(read_only);
+
+    assert!(!burn_backend::TensorMetadata::can_mut(&view));
+    let view_ir = view.into_ir();
+    assert_eq!(view_ir.status, TensorStatus::ReadOnly);
+
+    let sink = client.create_empty_handle();
+    let outputs = client.register(
+        stream,
+        OperationIr::Float(
+            DType::F32,
+            FloatOperationIr::Exp(UnaryOpIr {
+                input: view_ir,
+                out: tensor_ir(sink, TensorStatus::NotInit),
+            }),
+        ),
+        SeeInputOp {
+            input: out,
+            seen: Arc::new(AtomicBool::new(false)),
+        },
+    );
+    client.sync(|| ());
+    drop(outputs);
+    assert!(!handle_is_present(&client, stream, id));
 }

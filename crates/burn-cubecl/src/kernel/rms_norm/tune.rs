@@ -4,23 +4,18 @@
 //! meets it warm, and a round read cold would time a kernel nobody runs.
 
 use crate::tune::{
-    Arithmetic, Autotune, CandidateIdentity, CandidatePriority, GroupPriority, Identity, Predictor,
-    TuneCandidate,
+    Arithmetic, Autotune, CandidateIdentity, CandidatePriority, CheckedOutput, GroupPriority,
+    HasDestination, Identity, Predictor, TuneCandidate,
 };
 use cubecl::client::Client;
 use cubecl::ir::{ElemType, FloatKind};
 use cubecl::std::tensor::TensorHandle;
 use cubecl::tile::launch::Decline;
-use cubecl::tune::{AutotuneOutput, LocalTuner, TunableSet, local_tuner};
+use cubecl::tune::{LocalTuner, TunableSet, local_tuner};
 use cubecl::{CubeTuneId, Device};
 use cubek::matmul::kernels::tensor::{PlainTensor, StoredTensor};
-use cubek::rms_norm::kernels::{
-    CubeGroupsRmsNormRoutine, CubeRmsNormRoutine, PlaneRmsNormRoutine, RmsNormBlueprint,
-    RmsNormCall, RmsNormCandidate, RmsNormKey, RmsNormRoutine, RmsNormRoutineCandidate,
-    RmsNormRoutinePrepared, RmsNormRoutineProblem,
-};
+use cubek::rms_norm::kernels::{RmsNormCall, RmsNormCandidate, RmsNormKey, RmsNormPrepared};
 use cubek::std::Hardware;
-use cubek::std::routine::Routine;
 use std::sync::Arc;
 
 /// What an autotune's candidates run on: the call, and the output every one of them writes into,
@@ -31,20 +26,17 @@ struct RmsNormRace {
     pub out: TensorHandle,
 }
 
-/// What an autotune's candidate hands back: the norm, and the client it lives on, which the
-/// autotune checks read two candidates' outputs through.
-#[derive(Clone)]
-struct RmsNormOutput {
-    /// Read only by the autotune checks.
-    #[cfg_attr(not(feature = "autotune-checks"), allow(dead_code))]
-    pub client: Client,
-    pub handle: TensorHandle,
-}
+impl HasDestination for RmsNormRace {
+    fn client(&self) -> Client {
+        self.call.client.clone()
+    }
 
-impl AutotuneOutput for RmsNormOutput {
-    #[cfg(feature = "autotune-checks")]
-    fn check_equivalence(&self, other: Self) -> Result<(), String> {
-        crate::tune::check_equivalent(&self.client, self.handle.clone(), other.handle)
+    fn destination(&self) -> TensorHandle {
+        self.out.clone()
+    }
+
+    fn with_destination(self, out: TensorHandle) -> Self {
+        Self { out, ..self }
     }
 }
 
@@ -52,11 +44,19 @@ impl AutotuneOutput for RmsNormOutput {
 type RmsNormIdentity = CandidateIdentity<RmsNormCandidate>;
 
 /// The autotune's candidates, as the tuner holds them.
-type RmsNormTunables = Arc<TunableSet<RmsNormKey, RmsNormRace, RmsNormOutput, RmsNormIdentity>>;
+type RmsNormTunables = Arc<TunableSet<RmsNormKey, RmsNormRace, CheckedOutput, RmsNormIdentity>>;
 
 static TUNER: LocalTuner<RmsNormKey, CubeTuneId> = local_tuner!("norm");
 
 /// The norm of `call` through the autotune, its candidates grouped at priority `tile` on `device`.
+///
+/// # Assumptions
+///
+/// - `call.client` belongs to `device`, and every call for `device` passes the same `tile`.
+/// - `call.input` is untiled, has at least one dimension, and holds float elements supported on
+///   `call.client`.
+/// - `call.weight` holds the same element type as `call.input`, spans the last dimension of
+///   `call.input`, and has a row count dividing `call.input`'s row count.
 ///
 /// # Guarantees
 ///
@@ -64,28 +64,45 @@ static TUNER: LocalTuner<RmsNormKey, CubeTuneId> = local_tuner!("norm");
 ///   and so does the winner's run on the call.
 /// - An input with no elements launches nothing and is not tuned: it hands back an empty output of
 ///   the input's shape.
+///
+/// # Panics
+///
+/// Panics if a non-empty `call` violates the input or weight assumptions.
 pub fn launch_tuned(call: RmsNormCall, device: &Device, tile: GroupPriority) -> TensorHandle {
-    let (out, _) = PlainTensor::empty_contiguous(
-        &call.client,
-        call.input.binding().shape.clone(),
-        call.input.elem(),
-    );
+    let shape = call.input.shape();
+    let (out, _) = PlainTensor::empty_contiguous(&call.client, shape, call.input.elem());
     // Nothing to normalize is nothing to tune: an empty input shares the key of a single row,
     // and a round measured on it would time no launch and keep a winner for the decode bucket.
-    if call.input.binding().shape.contains(&0) {
+    if out.shape().contains(&0) {
         return out;
     }
     let client = call.client.clone();
     // Keyed by the device: the set is built from what this device supports.
     let id = CubeTuneId::new(&client, device);
     let tunables = tunables(&id, &client, tile);
+    race_into(&id, &client, tunables, RmsNormRace { call, out })
+}
+
+/// `race`'s call through the autotune, its output left in `race.out`.
+fn race_into(
+    id: &CubeTuneId,
+    client: &Client,
+    tunables: RmsNormTunables,
+    race: RmsNormRace,
+) -> TensorHandle {
+    let destination = race.out.clone();
     TUNER
-        .execute(&id, &client, tunables, RmsNormRace { call, out })
-        .handle
+        .execute(id, client, tunables, race)
+        .deliver(&destination);
+    destination
 }
 
 /// The norm of `call` written into `out`, a matrix of its rows as a product reads its lhs
-/// ([`RmsNormRoutineCandidate::launch_into`]).
+/// ([`RmsNormCandidate::launch_into`]).
+///
+/// # Assumptions
+///
+/// - `call.client` belongs to `device`, and every call for `device` passes the same `tile`.
 ///
 /// # Guarantees
 ///
@@ -112,100 +129,85 @@ pub fn launch_into_tuned(
         return Ok(());
     }
     let hw = Hardware::from_client(&call.client);
-    RmsNormRoutineCandidate::floor(&hw).launch_into(call, out)
+    RmsNormCandidate::floor(&hw).launch_into(call, out)
 }
 
 /// The routine, at its setting, that the autotune found fastest for the norm of `input`'s rows on
 /// `client`'s `device`, its candidates grouped at priority `tile`: what a fused tail runs the norm
 /// on, so it inherits the kernel the unfused round chose.
 ///
+/// # Assumptions
+///
+/// - `client` belongs to `device`, and every call for `device` passes the same `tile`.
+///
 /// # Guarantees
 ///
-/// `None` where no round in this process has settled the key, or the floor named apart won it.
+/// `None` where `input` has no dimensions or no elements, no round in this process has settled
+/// the key, or the floor named apart won it.
 pub fn fastest_rms_norm_routine(
     client: &Client,
     device: &Device,
     input: &PlainTensor,
     tile: GroupPriority,
 ) -> Option<RmsNormCandidate> {
+    let shape = input.shape();
+    if shape.is_empty() || shape.contains(&0) {
+        return None;
+    }
     let id = CubeTuneId::new(client, device);
     let tunables = tunables(&id, client, tile);
     let key = RmsNormKey::from(input);
-    TUNER.winner_identity(&id, &tunables, &key)?.routine()
+    TUNER
+        .winner_identity(&id, &tunables, &key)
+        .and_then(CandidateIdentity::routine)
 }
 
-/// The autotune for the device `id` names, built on first touch, its candidates grouped at
-/// priority `tile`. The one place it is built: a tuner caches a set per initializer *type*, so a
-/// second `init` site would build a second set.
+/// The autotune for the device `id` names, built on first touch with every routine's candidates
+/// grouped at priority `tile` over the cube groups' lead as the floor. The one place it is built:
+/// a tuner caches a set per initializer *type*, so a second `init` site would build a second set.
 fn tunables(id: &CubeTuneId, client: &Client, tile: GroupPriority) -> RmsNormTunables {
-    let predictor = Predictor::on_device(client);
-    TUNER.init(id, move || candidates(predictor.clone(), tile))
+    let client = client.clone();
+    TUNER.init(id, move || {
+        build_tunables(Predictor::on_device(&client), tile)
+    })
 }
 
-/// Every routine's candidates on `hw`, identified by their routine and setting, over the cube
-/// groups' lead as the floor.
-fn candidates(
+/// Builds a fresh RMS-norm tunable set for `predictor`'s device at priority `tile`.
+fn build_tunables(
     predictor: Predictor,
-    priority: GroupPriority,
-) -> TunableSet<RmsNormKey, RmsNormRace, RmsNormOutput, RmsNormIdentity> {
-    let mut autotune = Autotune::<RmsNormKey, RmsNormRace, RmsNormOutput, RmsNormIdentity>::new(
-        |race: &RmsNormRace| RmsNormKey::from(&race.call.input),
-    );
-    let tile = autotune.group("tile", priority);
+    tile: GroupPriority,
+) -> TunableSet<RmsNormKey, RmsNormRace, CheckedOutput, RmsNormIdentity> {
+    let mut autotune = Autotune::new(|race: &RmsNormRace| RmsNormKey::from(&race.call.input));
+    let group = autotune.group("tile", tile);
+    let raced = RmsNormTuneCandidate::list(&predictor);
     let floor = RmsNormTuneCandidate::floor(&predictor);
-    autotune
-        .identified(
-            &tile,
-            RmsNormTuneCandidate::list(CubeRmsNormRoutine, &predictor),
-            RmsNormTuneCandidate::identity,
-            RmsNormTuneCandidate::run,
-        )
-        .identified(
-            &tile,
-            RmsNormTuneCandidate::list(PlaneRmsNormRoutine, &predictor),
-            RmsNormTuneCandidate::identity,
-            RmsNormTuneCandidate::run,
-        )
-        .identified(
-            &tile,
-            RmsNormTuneCandidate::list(CubeGroupsRmsNormRoutine, &predictor),
-            RmsNormTuneCandidate::identity,
-            RmsNormTuneCandidate::run,
-        )
-        // The cube groups' lead, which runs everywhere: taking `tile` out of the autotune stops
-        // the family being measured, not being served.
-        .floor(RmsNormIdentity::named(
-            "cube-groups-rms-norm-floor",
-            move |race: RmsNormRace| floor.run(race),
-        ))
-        .finish()
+    // The cube groups' lead, which runs everywhere: taking `tile` out of the autotune stops
+    // the family being measured, not being served.
+    let floor = RmsNormIdentity::named("cube-groups-rms-norm-floor", move |race: RmsNormRace| {
+        floor.run(race)
+    });
+    let autotune = autotune.identified(
+        &group,
+        raced,
+        |raced: &RmsNormTuneCandidate| RmsNormIdentity::Routine(raced.candidate.clone()),
+        RmsNormTuneCandidate::run,
+    );
+    autotune.floor(floor).finish()
 }
 
-/// One routine at one of its settings, as the RMS-norm autotune races it, on the device it was
-/// listed for.
+/// One candidate setting as the RMS-norm autotune races it, on the device it was listed for.
 ///
-/// Its priority is its routine's estimate timed at the device's peaks, against the norm's
-/// roofline ([`Predictor::predict_priority`]).
-#[derive(Debug, Clone)]
-struct RmsNormTuneCandidate<R: Routine> {
-    candidate: RmsNormRoutineCandidate<R>,
+/// Its priority is its prepared estimate timed at the device's peaks, against the norm's roofline
+/// ([`Predictor::priority_of`]).
+struct RmsNormTuneCandidate {
+    candidate: RmsNormCandidate,
     predictor: Predictor,
 }
 
-impl RmsNormTuneCandidate<CubeGroupsRmsNormRoutine> {
-    /// The cube groups at their default: the autotune's floor.
-    fn floor(predictor: &Predictor) -> Self {
-        Self {
-            candidate: RmsNormRoutineCandidate::floor(predictor.hardware()),
-            predictor: predictor.clone(),
-        }
-    }
-}
-
-impl<R: Routine + Copy> RmsNormTuneCandidate<R> {
-    /// Every setting `routine` lists on `predictor`'s device, its default first.
-    fn list(routine: R, predictor: &Predictor) -> Vec<Self> {
-        RmsNormRoutineCandidate::list(routine, predictor.hardware())
+impl RmsNormTuneCandidate {
+    /// Every setting listed on `predictor`'s device, the floor first.
+    fn list(predictor: &Predictor) -> Vec<Self> {
+        RmsNormCandidate::list(predictor.hardware())
             .into_iter()
             .map(|candidate| Self {
                 candidate,
@@ -214,59 +216,50 @@ impl<R: Routine + Copy> RmsNormTuneCandidate<R> {
             .collect()
     }
 
-    /// What the autotune identifies this candidate by: its routine and setting.
-    fn identity(&self) -> RmsNormIdentity
-    where
-        RmsNormRoutineCandidate<R>: Into<RmsNormCandidate>,
-    {
-        RmsNormIdentity::Routine(self.candidate.clone().into())
+    /// The cube groups at their default: the autotune's floor.
+    fn floor(predictor: &Predictor) -> Self {
+        let candidate = RmsNormCandidate::floor(predictor.hardware());
+        Self {
+            candidate,
+            predictor: predictor.clone(),
+        }
     }
-}
 
-impl<R, M> RmsNormTuneCandidate<R>
-where
-    R: RmsNormRoutine<M> + Routine<Microkernel = M, Blueprint = RmsNormBlueprint<M>>,
-{
     /// The norm of `race`'s call at this candidate's setting, written into the race's output.
-    fn run(&self, race: RmsNormRace) -> Result<RmsNormOutput, String> {
-        let RmsNormRace { call, out } = race;
+    fn run(&self, race: RmsNormRace) -> Result<CheckedOutput, String> {
+        let (RmsNormRace { call, out }, output) = CheckedOutput::swapped(race);
         self.candidate
             .launch_contiguous(&call, out)
-            .map(|handle| RmsNormOutput {
-                client: call.client.clone(),
-                handle,
-            })
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(output)
     }
 }
 
-impl<R, M: PartialEq> TuneCandidate for RmsNormTuneCandidate<R>
-where
-    R: RmsNormRoutine<M>
-        + Routine<Problem = RmsNormRoutineProblem, Microkernel = M, Blueprint = RmsNormBlueprint<M>>,
-{
-    type Strategy = R::Settings;
+impl TuneCandidate for RmsNormTuneCandidate {
+    type Strategy = RmsNormCandidate;
     type Key = RmsNormKey;
-    type Blueprint = RmsNormRoutinePrepared<M>;
+    type Blueprint = RmsNormPrepared;
 
-    fn strategy(&self) -> &R::Settings {
-        self.candidate.settings()
+    fn strategy(&self) -> &RmsNormCandidate {
+        &self.candidate
     }
 
-    /// The routine's estimate at this setting, timed at the device's peaks, against the norm's
-    /// roofline, the arithmetic counted in `f32`, which the norm computes in.
+    /// Counts arithmetic in `f32`, which the norm computes in.
     fn priority(&self, key: &RmsNormKey) -> CandidatePriority {
-        self.predictor.predict_priority::<R>(
-            &RmsNormRoutineProblem::from(key),
-            self.candidate.settings(),
-            Arithmetic::plain(ElemType::Float(FloatKind::F32)),
-        )
+        let estimate = self
+            .candidate
+            .prepared(key)
+            .map(|prepared| prepared.estimate().clone());
+        let arithmetic = Arithmetic::plain(ElemType::Float(FloatKind::F32));
+        self.predictor.priority_of(estimate, arithmetic)
     }
 
-    fn blueprint(&self, key: &RmsNormKey) -> Option<RmsNormRoutinePrepared<M>> {
+    fn blueprint(&self, key: &RmsNormKey) -> Option<RmsNormPrepared> {
         self.candidate.prepared(key)
     }
 }
+
+crate::tune::checks_tests_mod!(race_checks);
 
 #[cfg(test)]
 mod tests {
@@ -307,7 +300,7 @@ mod tests {
     #[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
     fn a_race_runs_on_the_calls_rows() {
         let race = race_of_three_rows();
-        let tunables = candidates(
+        let tunables = build_tunables(
             Predictor::on_device(&race.call.client),
             GroupPriority::DEFAULT,
         );
@@ -318,36 +311,58 @@ mod tests {
         assert_eq!(output_memory(&raced.out), output_memory(&race.out));
     }
 
-    /// **A race allocates no output.** Every candidate that runs writes the norm into the race's
-    /// one output.
+    /// **A race writes the call's output only without the checks.** Every candidate that runs
+    /// writes the norm into the race's one output, and under the checks into a buffer of its own.
     #[test]
     #[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
     fn every_candidate_writes_the_races_output() {
         let race = race_of_three_rows();
         let hw = Predictor::on_device(&race.call.client);
-        let outputs = (RmsNormTuneCandidate::list(CubeGroupsRmsNormRoutine, &hw).iter())
-            .map(|candidate| candidate.run(race.clone()))
-            .chain(
-                RmsNormTuneCandidate::list(PlaneRmsNormRoutine, &hw)
-                    .iter()
-                    .map(|candidate| candidate.run(race.clone())),
-            )
-            .chain(
-                RmsNormTuneCandidate::list(CubeRmsNormRoutine, &hw)
-                    .iter()
-                    .map(|candidate| candidate.run(race.clone())),
-            )
-            .filter_map(Result::ok)
-            .map(|output| output_memory(&output.handle))
+        let outputs = RmsNormTuneCandidate::list(&hw)
+            .into_iter()
+            .filter_map(|candidate| candidate.run(race.clone()).ok())
             .collect::<Vec<_>>();
         assert!(!outputs.is_empty(), "the floor runs everywhere");
         for output in outputs {
-            assert_eq!(output, output_memory(&race.out));
+            assert_eq!(
+                output.is_buffer_of(&race.out),
+                cfg!(not(feature = "autotune-checks"))
+            );
         }
     }
 
-    /// On devices a dev machine cannot show: a plane or cube setting is tried last exactly where
-    /// it claims no launch.
+    /// Empty and zero-dim inputs return cleanly without tuning or panicking.
+    #[test]
+    #[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
+    fn empty_inputs_bypass_tuning_without_panicking() {
+        let device = crate::CubeDevice::default();
+        let client = device.client();
+        let f32 = ElemType::Float(FloatKind::F32);
+        let zero_rows = PlainTensor::zeros(&client, &[0, 64], [64, 1], f32);
+        let zero_dim = PlainTensor::zeros(&client, &[4, 0], [1, 1], f32);
+        let weight = PlainTensor::zeros(&client, &[64], [1], f32);
+        assert!(
+            fastest_rms_norm_routine(&client, &device, &zero_rows, GroupPriority::DEFAULT)
+                .is_none()
+        );
+        assert!(
+            fastest_rms_norm_routine(&client, &device, &zero_dim, GroupPriority::DEFAULT).is_none()
+        );
+        let out = launch_tuned(
+            RmsNormCall {
+                client,
+                input: zero_rows,
+                weight,
+                epsilon: 1e-6,
+            },
+            &device,
+            GroupPriority::DEFAULT,
+        );
+        assert_eq!(out.shape().as_slice(), &[0, 64]);
+    }
+
+    /// On devices a dev machine cannot show: every setting is tried last exactly where it claims
+    /// no launch.
     #[test]
     fn a_decline_is_tried_last_and_claims_nothing() {
         for key in [
@@ -363,15 +378,10 @@ mod tests {
                 devices::cpu_12(),
             ] {
                 let hw = Predictor::described(hw);
-                for plane in RmsNormTuneCandidate::list(PlaneRmsNormRoutine, &hw) {
-                    let declined = plane.blueprint(&key).is_none();
-                    let last = plane.priority(&key) == CandidatePriority::LAST;
-                    assert_eq!(declined, last, "{}", plane.strategy());
-                }
-                for cube in RmsNormTuneCandidate::list(CubeRmsNormRoutine, &hw) {
-                    let declined = cube.blueprint(&key).is_none();
-                    let last = cube.priority(&key) == CandidatePriority::LAST;
-                    assert_eq!(declined, last, "{}", cube.strategy());
+                for candidate in RmsNormTuneCandidate::list(&hw) {
+                    let declined = candidate.blueprint(&key).is_none();
+                    let last = candidate.priority(&key) == CandidatePriority::LAST;
+                    assert_eq!(declined, last, "{}", candidate.strategy());
                 }
             }
         }

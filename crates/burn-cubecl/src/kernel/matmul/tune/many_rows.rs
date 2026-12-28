@@ -4,8 +4,9 @@ use super::packed_candidate::MatmulPackedTuneCandidate;
 use super::{floor, roofline};
 use crate::tune::Predictor;
 use cubek::matmul::kernels::{
-    CubeStagedFillerMatmulRoutine, CubeStagedMatmulRoutine, CubeStagedTmaStoredMatmulRoutine,
-    CubeStagedWgmmaMatmulRoutine, HypercubeLastArrivalMatmulRoutine, UnitRegistersMatmulRoutine,
+    CubeStagedFillerMatmulRoutineSettings, CubeStagedMatmulRoutineSettings,
+    CubeStagedTmaStoredMatmulRoutineSettings, CubeStagedWgmmaMatmulRoutineSettings,
+    HypercubeLastArrivalMatmulRoutineSettings, UnitRegistersMatmulRoutineSettings,
 };
 
 /// The many-rows autotune's candidates on `hw`: the cube staged routine, the last-arrival hypercube
@@ -26,45 +27,50 @@ pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> 
         .bounded(roofline::many_rows)
         .identified(
             &microkernel,
-            MatmulTuneCandidate::list(CubeStagedMatmulRoutine, &predictor),
+            MatmulTuneCandidate::list(CubeStagedMatmulRoutineSettings::list(&hw), &predictor),
             RoutineIdentity::new,
             MatmulTuneCandidate::launch,
         )
         .identified(
             &microkernel,
-            MatmulTuneCandidate::list(CubeStagedFillerMatmulRoutine, &predictor),
+            MatmulTuneCandidate::list(CubeStagedFillerMatmulRoutineSettings::list(&hw), &predictor),
             RoutineIdentity::new,
             MatmulTuneCandidate::launch,
         )
         .identified(
             &microkernel,
-            MatmulTuneCandidate::list(CubeStagedTmaStoredMatmulRoutine, &predictor),
+            MatmulTuneCandidate::list(
+                CubeStagedTmaStoredMatmulRoutineSettings::list(&hw),
+                &predictor,
+            ),
             RoutineIdentity::new,
             MatmulTuneCandidate::launch,
         )
         .identified(
             &microkernel,
-            MatmulTuneCandidate::list(CubeStagedWgmmaMatmulRoutine, &predictor),
+            MatmulTuneCandidate::list(CubeStagedWgmmaMatmulRoutineSettings::list(&hw), &predictor),
             RoutineIdentity::new,
             MatmulTuneCandidate::launch,
         )
         .identified(
             &microkernel,
-            MatmulTuneCandidate::list(HypercubeLastArrivalMatmulRoutine, &predictor),
+            MatmulTuneCandidate::list(
+                HypercubeLastArrivalMatmulRoutineSettings::list(&hw),
+                &predictor,
+            ),
             RoutineIdentity::new,
             MatmulTuneCandidate::launch,
         )
         .identified(
             &microkernel,
-            MatmulTuneCandidate::list(UnitRegistersMatmulRoutine, &predictor),
+            MatmulTuneCandidate::list(UnitRegistersMatmulRoutineSettings::list(&hw), &predictor),
             RoutineIdentity::new,
             MatmulTuneCandidate::launch,
         )
         .identified(
             &microkernel,
             MatmulPackedTuneCandidate::of(
-                CubeStagedMatmulRoutine,
-                CubeStagedMatmulRoutine::packed_settings(&hw),
+                CubeStagedMatmulRoutineSettings::packed_list(&hw),
                 &predictor,
             ),
             RoutineIdentity::new,
@@ -73,8 +79,7 @@ pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> 
         .identified(
             &microkernel,
             MatmulPackedTuneCandidate::of(
-                CubeStagedFillerMatmulRoutine,
-                CubeStagedFillerMatmulRoutine::packed_settings(&hw),
+                CubeStagedFillerMatmulRoutineSettings::packed_list(&hw),
                 &predictor,
             ),
             RoutineIdentity::new,
@@ -84,8 +89,7 @@ pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> 
         .identified(
             &microkernel,
             MatmulPackedTuneCandidate::of_activation_decoded(
-                CubeStagedMatmulRoutine,
-                CubeStagedMatmulRoutine::packed_settings(&hw),
+                CubeStagedMatmulRoutineSettings::packed_list(&hw),
                 &predictor,
             ),
             MatmulPackedTuneCandidate::activation_decoded_identity,
@@ -94,8 +98,7 @@ pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> 
         .identified(
             &microkernel,
             MatmulPackedTuneCandidate::of_activation_decoded(
-                CubeStagedFillerMatmulRoutine,
-                CubeStagedFillerMatmulRoutine::packed_settings(&hw),
+                CubeStagedFillerMatmulRoutineSettings::packed_list(&hw),
                 &predictor,
             ),
             MatmulPackedTuneCandidate::activation_decoded_identity,
@@ -106,8 +109,7 @@ pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> 
         .identified(
             &microkernel,
             MatmulPackedTuneCandidate::of(
-                HypercubeLastArrivalMatmulRoutine,
-                HypercubeLastArrivalMatmulRoutine::packed_settings(&hw),
+                HypercubeLastArrivalMatmulRoutineSettings::packed_list(&hw),
                 &predictor,
             ),
             RoutineIdentity::new,

@@ -45,6 +45,11 @@ impl<B: FusionBackend> Fusion<B> {
     /// - No clone of `tensor` outlives the call: fusion may consume the storage of a tensor it
     ///   holds alone, and a backend whose handles are ids, such as a router, shares that id.
     ///
+    /// # Guarantees
+    ///
+    /// - When `tensor.can_mut()` is `false`, the returned tensor is registered read-only
+    ///   (`can_mut() == false`) so fused operations never mutate its storage in place.
+    ///
     /// # Panics
     ///
     /// When `tensor` holds no floats, before anything is registered.
@@ -63,6 +68,10 @@ impl<B: FusionBackend> Fusion<B> {
     ///
     /// - `tensor` holds integers.
     /// - Those of [`float_from_backend`](Self::float_from_backend) on its clones.
+    ///
+    /// # Guarantees
+    ///
+    /// - Those of [`float_from_backend`](Self::float_from_backend).
     ///
     /// # Panics
     ///
@@ -83,6 +92,10 @@ impl<B: FusionBackend> Fusion<B> {
     /// - `tensor` holds booleans.
     /// - Those of [`float_from_backend`](Self::float_from_backend) on its clones.
     ///
+    /// # Guarantees
+    ///
+    /// - Those of [`float_from_backend`](Self::float_from_backend).
+    ///
     /// # Panics
     ///
     /// When `tensor` holds no booleans, before anything is registered.
@@ -94,10 +107,35 @@ impl<B: FusionBackend> Fusion<B> {
         );
         registered::<B, _>(tensor, B::bool_tensor_handle)
     }
+
+    /// [`float_from_backend`](Self::float_from_backend) for a quantized tensor.
+    ///
+    /// # Assumptions
+    ///
+    /// - `tensor` holds quantized floats (`DType::QFloat`).
+    /// - Those of [`float_from_backend`](Self::float_from_backend) on its clones.
+    ///
+    /// # Guarantees
+    ///
+    /// - Those of [`float_from_backend`](Self::float_from_backend).
+    ///
+    /// # Panics
+    ///
+    /// When `tensor` is not quantized, before anything is registered.
+    pub fn quantized_from_backend(tensor: QuantizedTensor<B>) -> QuantizedTensor<Self> {
+        let dtype = tensor.dtype();
+        assert!(
+            matches!(dtype, DType::QFloat(_)),
+            "a quantized tensor holds QFloat, not {dtype:?}"
+        );
+        registered::<B, _>(tensor, B::quantized_tensor_handle)
+    }
 }
 
 /// `tensor` of the backend fusion runs on, its handle taken by `handle`, as a tensor of its
-/// device's fusion client on the current stream.
+/// device's fusion client on the current stream. Storage that reports `can_mut() == false`
+/// (such as imported host memory) is registered read-only so fused kernels never mutate it
+/// in place.
 pub(crate) fn registered<B: FusionBackend, T>(
     tensor: T,
     handle: impl FnOnce(T) -> B::Handle,
@@ -106,9 +144,16 @@ where
     T: TensorMetadata<Device = Device<B>>,
 {
     let client = get_client::<B>(&tensor.device());
-    let (shape, dtype) = (tensor.shape(), tensor.dtype());
+    let (shape, dtype, read_only) = (tensor.shape(), tensor.dtype(), !tensor.can_mut());
     let id = client.register_tensor_handle(handle(tensor));
-    FusionTensor::new(id, shape, dtype, client, crate::stream::StreamId::current())
+    FusionTensor::with_read_only(
+        id,
+        shape,
+        dtype,
+        client,
+        crate::stream::StreamId::current(),
+        read_only,
+    )
 }
 
 impl<B: FusionBackend> BackendTypes for Fusion<B> {

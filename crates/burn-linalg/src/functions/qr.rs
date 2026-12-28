@@ -107,7 +107,7 @@ pub fn qr<const D: usize>(tensor: Tensor<D>, reduced: bool) -> (Tensor<D>, Tenso
         let f = |a: Tensor<D>| -> Tensor<D> {
             let aw = a.matmul(w.clone()).mul(tau.clone());
 
-            w.clone().matmul(aw.transpose())
+            w.clone() * aw.transpose()
         };
 
         slices[D - 2] = s![i..];

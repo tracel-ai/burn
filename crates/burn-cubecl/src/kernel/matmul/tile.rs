@@ -66,7 +66,7 @@ impl TensorDequantizer for BurnDequantizer {
 /// # Errors
 ///
 /// A product cubek refuses or no routine serves.
-pub(crate) fn launch(
+pub(crate) fn matmul_into(
     lhs: CubeTensor,
     rhs: CubeTensor,
     out: CubeTensor,
@@ -163,6 +163,16 @@ pub(crate) fn launch(
                 .map_err(invalid)
         }
     }
+}
+
+/// Whether [`matmul_into`] can read `rhs` as it is stored: a metadata check a caller makes before it
+/// spends any work on the product.
+///
+/// # Errors
+///
+/// A float operand stored in a way the routines cannot state.
+pub(crate) fn accepts_rhs(rhs: &CubeTensor) -> Result<(), MatmulSetupError> {
+    rhs.clone().stored([K, N]).map(drop).map_err(invalid)
 }
 
 /// What cubek answered, as the error burn's matmul reports.

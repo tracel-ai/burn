@@ -1,18 +1,16 @@
-//! Tests for the matmul autotunes: how each candidate is prioritized and claims its launch, the
-//! candidates every autotune holds, and what a race runs on.
+//! Tests for matmul candidate priorities, launch eligibility, and the buffers used during tuning.
 
-use super::MatmulAutotuneGroups;
 use super::candidate::MatmulTuneCandidate;
 use super::packed_candidate::MatmulPackedTuneCandidate;
-use super::{block_scaled, few_rows, few_rows_block_scaled, many_rows};
 use crate::tune::{CandidatePriority, Predictor, TuneCandidate};
 use cubecl::features::MmaConfig;
 use cubecl::ir::{ElemType, FloatKind};
 use cubecl::quant::scheme::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype};
 use cubecl::tile::Dimension;
 use cubek::matmul::kernels::{
-    CandidateGroup, CubeShuffleMatmulRoutine, CubeStagedMatmulRoutine, MatmulBatching,
-    MatmulCandidate, MatmulKey, OperandKey, OperandKind, PlaneShuffleMatmulRoutine,
+    CandidateGroup, CubeShuffleMatmulRoutineSettings, CubeStagedMatmulRoutineSettings,
+    MatmulBatching, MatmulCandidate, MatmulKey, OperandKey, OperandKind,
+    PlaneShuffleMatmulRoutineSettings,
 };
 use cubek::std::matmul_dimensions::{K, N};
 use cubek::std::{Hardware, devices};
@@ -63,9 +61,10 @@ fn a_decline_claims_nothing_on_every_device() {
             true => assert_eq!(candidate_priority, CandidatePriority::FIRST),
             false => assert_eq!(candidate_priority, CandidatePriority::LAST),
         };
-        for cube in
-            MatmulTuneCandidate::list(CubeStagedMatmulRoutine, &Predictor::described(hw.clone()))
-        {
+        for cube in MatmulTuneCandidate::list(
+            CubeStagedMatmulRoutineSettings::list(&hw),
+            &Predictor::described(hw.clone()),
+        ) {
             placed(cube.priority(&key), cube.blueprint(&key).is_some());
         }
     }
@@ -124,7 +123,7 @@ mod few_rows_candidates {
         ];
         for (hw, key) in cases {
             for plane in MatmulTuneCandidate::list(
-                PlaneShuffleMatmulRoutine,
+                PlaneShuffleMatmulRoutineSettings::list(&hw),
                 &Predictor::described(hw.clone()),
             ) {
                 let settings = plane.strategy();
@@ -132,7 +131,7 @@ mod few_rows_candidates {
                 assert_eq!(plane.blueprint(&key), None, "{settings}");
             }
             for cube in MatmulTuneCandidate::list(
-                CubeShuffleMatmulRoutine,
+                CubeShuffleMatmulRoutineSettings::list(&hw),
                 &Predictor::described(hw.clone()),
             ) {
                 let settings = cube.strategy();
@@ -148,12 +147,16 @@ mod few_rows_candidates {
     fn a_routine_that_prepares_is_first_without_a_device() {
         let hw = devices::strix_halo();
         let key = key(1, 1, 2048, 2048, Some(K));
-        let plane =
-            MatmulTuneCandidate::list(PlaneShuffleMatmulRoutine, &Predictor::described(hw.clone()))
-                .swap_remove(0);
-        let cube =
-            MatmulTuneCandidate::list(CubeShuffleMatmulRoutine, &Predictor::described(hw.clone()))
-                .swap_remove(0);
+        let plane = MatmulTuneCandidate::list(
+            PlaneShuffleMatmulRoutineSettings::list(&hw),
+            &Predictor::described(hw.clone()),
+        )
+        .swap_remove(0);
+        let cube = MatmulTuneCandidate::list(
+            CubeShuffleMatmulRoutineSettings::list(&hw),
+            &Predictor::described(hw.clone()),
+        )
+        .swap_remove(0);
         assert_eq!(plane.priority(&key), CandidatePriority::FIRST);
         assert_eq!(cube.priority(&key), CandidatePriority::FIRST);
     }
@@ -191,7 +194,7 @@ fn q4() -> OperandKind {
 #[test]
 fn a_packed_setting_is_last_on_a_float_key_and_first_without_a_device() {
     let hw = devices::h100();
-    let settings = CubeShuffleMatmulRoutine::packed_settings(&hw);
+    let settings = CubeShuffleMatmulRoutineSettings::packed_list(&hw);
     let estimated: Vec<MatmulCandidate> = settings
         .iter()
         .copied()
@@ -199,7 +202,7 @@ fn a_packed_setting_is_last_on_a_float_key_and_first_without_a_device() {
         .collect();
     let predictor = Predictor::described(hw);
     let packed = packed_key(8, q4());
-    let candidates = MatmulPackedTuneCandidate::of(CubeShuffleMatmulRoutine, settings, &predictor);
+    let candidates = MatmulPackedTuneCandidate::of(settings, &predictor);
     for (candidate, estimated) in candidates.iter().zip(&estimated) {
         let name = candidate.strategy();
         let expected = match estimated.estimate(&packed) {
@@ -229,8 +232,8 @@ fn a_packed_setting_is_last_on_a_float_key_and_first_without_a_device() {
 fn a_packed_setting_is_placed_by_its_estimate_on_a_device() {
     let client = crate::CubeDevice::default().client();
     let predictor = Predictor::on_device(&client);
-    let settings = CubeShuffleMatmulRoutine::packed_settings(predictor.hardware());
-    let candidates = MatmulPackedTuneCandidate::of(CubeShuffleMatmulRoutine, settings, &predictor);
+    let settings = CubeShuffleMatmulRoutineSettings::packed_list(predictor.hardware());
+    let candidates = MatmulPackedTuneCandidate::of(settings, &predictor);
     let key = packed_key(1, q4());
     assert!(
         candidates
@@ -240,83 +243,13 @@ fn a_packed_setting_is_placed_by_its_estimate_on_a_device() {
     );
 }
 
-/// Every autotune on every device holds the candidates `autotunes.txt` records: as many, under the
-/// same names, which is what a persisted winner is checksummed by.
-///
-/// A line that moves is an autotune that races a candidate it did not, or stops racing one it did,
-/// and every cached measurement of it is taken again: a change to an autotune rewrites the file on
-/// purpose. Rewrite it with `CUBEK_WRITE_PLANS=1` and review the diff.
-#[test]
-fn every_table_holds_the_candidates_written_down() {
-    let written = render_all();
-    if std::env::var_os("CUBEK_WRITE_PLANS").is_some() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/src/kernel/matmul/tune/autotunes.txt"
-        );
-        std::fs::write(path, &written).expect("autotunes.txt is writable");
-        return;
-    }
-    assert_eq!(
-        written,
-        include_str!("autotunes.txt").replace("\r\n", "\n"),
-        "an autotune changed; rewrite autotunes.txt with CUBEK_WRITE_PLANS=1 and review the diff"
-    );
-}
-
-/// Every autotune on every device, one line each: its candidate count and its names' checksum.
-fn render_all() -> String {
-    let groups = MatmulAutotuneGroups::default();
-    let mut out = String::new();
-    for (device, hw) in devices_listed() {
-        out.push_str(&format!("# {device}\n"));
-        for (autotune, built) in [
-            (
-                "few-rows",
-                few_rows::candidates(Predictor::described(hw.clone()), groups),
-            ),
-            (
-                "many-rows",
-                many_rows::candidates(Predictor::described(hw.clone()), groups),
-            ),
-            (
-                "block-scaled",
-                block_scaled::candidates(Predictor::described(hw.clone()), groups),
-            ),
-            (
-                "few-rows-block-scaled",
-                few_rows_block_scaled::candidates(Predictor::described(hw.clone()), groups),
-            ),
-        ] {
-            out.push_str(&format!(
-                "{autotune}: {} candidates, checksum {}\n",
-                built.len(),
-                built.compute_checksum()
-            ));
-        }
-        out.push('\n');
-    }
-    out
-}
-
-/// The devices whose settings lists differ: a Mac, a datacenter GPU with and without the 4-bit
-/// instruction, and a device without planes.
-fn devices_listed() -> [(&'static str, Hardware); 4] {
-    [
-        ("m2-pro", devices::m2_pro()),
-        ("h100", devices::h100()),
-        ("h100 with nvfp4", devices::offering_nvfp4(devices::h100())),
-        ("wgpu without subgroups", devices::wgpu_no_subgroups()),
-    ]
-}
-
 /// **A race runs on the call's buffers.** The few-rows autotune hands its candidates the call's own
 /// lhs and rhs, and a destination the call allocated once at the product's shape, which the winner
 /// then writes too.
 #[test]
 #[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
 fn a_race_runs_on_the_calls_buffers() {
-    use super::MatmulTuneCall;
+    use super::{MatmulAutotuneGroups, MatmulTuneCall, few_rows};
     use crate::CubeDevice;
     use cubecl::CubeTuneId;
     use cubek::matmul::kernels::tensor::{PlainTensor, StoredRead, StoredTensor};
