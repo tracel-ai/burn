@@ -18,8 +18,10 @@ use std::{sync::Arc, time::Instant};
 const ROUNDS: usize = 3;
 const ROUND_S: f64 = 0.04;
 const WARM_S: f64 = 0.25;
-/// The tiled settings the race would try first.
-const TILED: usize = 8;
+/// How many tiled settings are timed, those the race would try first: `PROBE_TILED`, or 8.
+fn tiled_count() -> usize {
+    std::env::var("PROBE_TILED").map_or(8, |count| count.parse().unwrap())
+}
 
 pub struct Case {
     pub name: &'static str,
@@ -178,8 +180,15 @@ pub fn time_all<I: HasDestination + Clone, K: ConvKernel>(
     }
     let mut tiles = TileCandidate::list(&predictor, pass);
     tiles.sort_by_key(|tile| core::cmp::Reverse(tile.priority(&key)));
-    for tile in tiles.iter().take(TILED) {
-        for (label, launch_tile) in launch_tile {
+    println!("{row}|note|{} tiled settings", tiles.len());
+    let splits = case.stride > 1;
+    for (label, launch_tile) in launch_tile {
+        let count = match *label {
+            "tiled split" if splits => tiles.len(),
+            "tiled split" => 0,
+            _ => tiled_count(),
+        };
+        for tile in tiles.iter().take(count) {
             let launch = || launch_tile(tile, call.clone()).map(|_| ());
             ran |= time(label, tile.strategy().to_string(), Box::new(launch));
         }
