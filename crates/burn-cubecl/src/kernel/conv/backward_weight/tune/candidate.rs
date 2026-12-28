@@ -176,3 +176,39 @@ fn launch_kernel<const N: usize>(
         .map_err(|why| candidate.refusal(why))
     })
 }
+
+#[cfg(test)]
+mod probe {
+    use super::*;
+    use crate::kernel::conv::probe::{STEM, STRIDED, UNIT_STRIDE, blank, time_all};
+    use burn_backend::DType;
+
+    #[test]
+    #[ignore]
+    fn old_against_tiled() {
+        println!("device {:?}", crate::CubeDevice::default());
+        for dtype in [DType::F16, DType::F32] {
+            for case in UNIT_STRIDE.iter().chain([&STEM]) {
+                let operands = case.operands(dtype);
+                let call = ConvWeightCall::<2> {
+                    weight_grad: blank(&operands.weight),
+                    input: operands.input,
+                    out_grad: operands.out,
+                    options: operands.options,
+                };
+                let key = super::super::key::create_key(&call);
+                time_all(
+                    ConvolutionOperation::BackwardWeight,
+                    case,
+                    dtype,
+                    key,
+                    kernels,
+                    &[("tiled", &launch_tile::<2>)],
+                    launch_kernel::<2>,
+                    call,
+                );
+            }
+        }
+        let _ = (&STEM, &STRIDED);
+    }
+}

@@ -6,7 +6,7 @@ mod launch;
 crate::tune::checks_tests_mod!(tests);
 
 pub(crate) use candidate::TileCandidate;
-use launch::is_depthwise_channels;
+use launch::{is_depthwise_channels, reading};
 
 pub(crate) use key::{spatial_dims, staged_key};
 

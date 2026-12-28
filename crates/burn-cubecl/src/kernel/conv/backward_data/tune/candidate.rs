@@ -185,3 +185,56 @@ fn launch_kernel<const N: usize>(
         .map_err(|why| candidate.refusal(cause(why)))
     })
 }
+
+#[cfg(test)]
+mod probe {
+    use super::*;
+    use crate::kernel::conv::probe::{STEM, STRIDED, UNIT_STRIDE, blank, time_all};
+    use burn_backend::DType;
+
+    #[test]
+    #[ignore]
+    fn old_against_tiled() {
+        println!("device {:?}", crate::CubeDevice::default());
+        for dtype in [DType::F16, DType::F32] {
+            for case in UNIT_STRIDE.iter().chain([&STRIDED]) {
+                let operands = case.operands(dtype);
+                let call = ConvDataCall::<2> {
+                    in_grad: blank(&operands.input),
+                    weights: operands.weight,
+                    out_grad: operands.out,
+                    options: operands.options,
+                };
+                let key = super::super::key::create_key(&call);
+                time_all(
+                    ConvolutionOperation::BackwardData,
+                    case,
+                    dtype,
+                    key,
+                    kernels,
+                    &[
+                        ("tiled", &launch_tile::<2>),
+                        (
+                            "tiled split",
+                            &|tile: &TileCandidate, call: ConvDataCall<2>| {
+                                call.produce(|call| {
+                                    dgrad_tile_phases::<2>(
+                                        tile.routine(),
+                                        &call.out_grad,
+                                        &call.weights,
+                                        &call.in_grad,
+                                        &call.options,
+                                    )
+                                    .map_err(|why| format!("{why:?}"))
+                                })
+                            },
+                        ),
+                    ],
+                    launch_kernel::<2>,
+                    call,
+                );
+            }
+        }
+        let _ = (&STEM, &STRIDED);
+    }
+}

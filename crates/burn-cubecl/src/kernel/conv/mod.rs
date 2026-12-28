@@ -8,6 +8,8 @@ mod deform_conv_transpose2d;
 mod direct;
 mod forward;
 mod im2col;
+#[cfg(all(test, feature = "autotune"))]
+mod probe;
 mod race;
 #[cfg(feature = "autotune")]
 mod tile;

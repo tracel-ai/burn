@@ -1,15 +1,12 @@
 //! The tile path's reading of a race key.
 
-use super::{elems, is_depthwise_channels, windows};
+use super::{elems, is_depthwise_channels, reading, windows};
 use crate::kernel::conv::ConvRaceKey;
 use burn_backend::ops::conv::calculate_conv_output_sizes;
-use cubek::{
-    convolution::{
-        SpatialWindow,
-        components::ConvolutionOperation,
-        kernels::tiled::{ConvBias, CubeStagedConvTuneKey, SpatialDim},
-    },
-    matmul::kernels::MatmulReading,
+use cubek::convolution::{
+    SpatialWindow,
+    components::ConvolutionOperation,
+    kernels::tiled::{ConvBias, CubeStagedConvTuneKey, SpatialDim},
 };
 
 /// The convolution `key` states as the tile path keys `operation`, or `None` where the tile path
@@ -65,7 +62,7 @@ pub(crate) fn staged_key(
         },
         lhs_width_elems: key.lhs_width,
         rhs_width_elems: key.rhs_width,
-        reading: MatmulReading::AsStored,
+        reading: reading(&dtypes, key.groups),
     })
 }
 
@@ -91,6 +88,15 @@ pub(crate) fn spatial_dims(
 mod unit_tests {
     use super::*;
     use crate::kernel::conv::dense_key;
+    use cubecl::{
+        features::MmaConfig,
+        ir::{ElemType, FloatKind},
+    };
+    use cubek::{
+        convolution::kernels::tiled::CubeStagedConvCandidate,
+        matmul::kernels::MatmulReading,
+        std::{Hardware, devices},
+    };
 
     #[test]
     fn a_dense_key_states_the_tile_problem_with_its_exact_extents() {
@@ -105,6 +111,48 @@ mod unit_tests {
             assert_eq!(staged.spatial[0].gathered_cells, 17);
             assert_eq!(staged.spatial[0].out_cells, 17);
         }
+    }
+
+    /// An NVIDIA GPU of the generation that multiplies `f32` only rounded to tf32.
+    fn nvidia_tf32() -> Hardware {
+        let tf32 = ElemType::Float(FloatKind::TF32);
+        let shape = MmaConfig {
+            a_type: tf32,
+            b_type: tf32,
+            cd_type: ElemType::Float(FloatKind::F32),
+            m: 16,
+            n: 16,
+            k: 8,
+        };
+        devices::offering_cmma(devices::h100(), [shape])
+    }
+
+    #[test]
+    fn an_f32_key_is_prepared_on_a_tf32_instruction_in_every_pass() {
+        let hw = nvidia_tf32();
+        for operation in [
+            ConvolutionOperation::Forward,
+            ConvolutionOperation::BackwardData,
+            ConvolutionOperation::BackwardWeight,
+        ] {
+            let staged =
+                staged_key(&dense_key(1, 64, 3), operation).expect("a dense convolution is staged");
+            let serves = |setting: &CubeStagedConvCandidate| setting.prepared(&staged).is_some();
+            assert!(
+                CubeStagedConvCandidate::list(&hw).iter().any(serves),
+                "{operation:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_grouped_f32_key_is_read_as_stored() {
+        let staged = |groups| {
+            staged_key(&dense_key(groups, 64, 3), ConvolutionOperation::Forward)
+                .expect("a dense convolution is staged")
+        };
+        assert_eq!(staged(1).reading, MatmulReading::RoundedTf32);
+        assert_eq!(staged(2).reading, MatmulReading::AsStored);
     }
 
     #[test]

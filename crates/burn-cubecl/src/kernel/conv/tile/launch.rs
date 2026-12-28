@@ -14,7 +14,10 @@ use cubek::{
         components::ConvSetupError,
         kernels::tiled::{ConvTensors, CubeStagedConvCandidate},
     },
-    matmul::definition::{MatmulElems, MatmulGlobalElems},
+    matmul::{
+        definition::{MatmulElems, MatmulGlobalElems},
+        kernels::MatmulReading,
+    },
 };
 
 /// The window of each spatial dim.
@@ -42,6 +45,17 @@ pub(crate) fn elems(lhs: DType, rhs: DType, out: DType) -> MatmulElems {
         rhs: dtype_to_storage_type(rhs),
         out: dtype_to_storage_type(out),
     })
+}
+
+/// How a staged convolution of `dtypes` in `groups` groups reads its inputs. Two `f32` ones may be
+/// rounded to tf32 where there is one group, as the implicit gemm rounds them; a grouped
+/// convolution has only exact kernels beside this one, so it stays exact.
+pub(crate) fn reading(dtypes: &MatmulElems, groups: usize) -> MatmulReading {
+    let f32 = ElemType::Float(FloatKind::F32);
+    match groups == 1 && [dtypes.lhs_global, dtypes.rhs_global] == [f32; 2] {
+        true => MatmulReading::RoundedTf32,
+        false => MatmulReading::AsStored,
+    }
 }
 
 /// Whether the channel counts describe a depthwise convolution (one input and one output channel
@@ -148,14 +162,15 @@ fn launch_staged(
         }
         .into());
     }
-    if !features_support_elements(&input.client.properties().features, &dtypes) {
+    let reading = reading(&dtypes, options.groups);
+    if !features_support_elements(&input.client.properties().features, &dtypes, reading) {
         return Err(Decline::Unserved {
             why: "the device offers no matrix instruction for these convolution elements",
         }
         .into());
     }
     let tensors = tensors(&input.client, windows, dtypes)?;
-    candidate.launch(tensors)?;
+    candidate.launch(tensors.with_reading(reading))?;
     Ok(())
 }
 
@@ -198,20 +213,26 @@ pub(crate) fn dgrad_tile(
     )
 }
 
-/// Whether `features` advertise a plane matrix instruction multiplying `dtypes`'s global inputs
-/// into its register accumulator, which every staged convolution setting requires.
-pub(crate) fn features_support_elements(features: &Features, dtypes: &MatmulElems) -> bool {
+/// Whether `features` advertise a plane matrix instruction multiplying `dtypes`'s global inputs,
+/// as stored or as `reading` rounds them, into its register accumulator, which every staged
+/// convolution setting requires.
+pub(crate) fn features_support_elements(
+    features: &Features,
+    dtypes: &MatmulElems,
+    reading: MatmulReading,
+) -> bool {
     let e2m1 = ElemType::Float(FloatKind::E2M1);
     let (lhs, rhs, sum) = (dtypes.lhs_global, dtypes.rhs_global, dtypes.acc_register);
     if lhs == e2m1 || rhs == e2m1 {
         return false;
     }
     let matmul = &features.matmul;
-    matmul
-        .cmma
-        .iter()
-        .chain(matmul.mma.iter())
-        .any(|config| config.a_type == lhs && config.b_type == rhs && config.cd_type == sum)
+    let offers = |lhs, rhs| {
+        (matmul.cmma.iter().chain(matmul.mma.iter()))
+            .any(|config| config.a_type == lhs && config.b_type == rhs && config.cd_type == sum)
+    };
+    let tf32 = ElemType::Float(FloatKind::TF32);
+    offers(lhs, rhs) || (reading == MatmulReading::RoundedTf32 && offers(tf32, tf32))
 }
 
 #[cfg(test)]
@@ -261,17 +282,39 @@ mod unit_tests {
         let nvidia_hw = nvidia();
         assert!(features_support_elements(
             &nvidia_hw.properties.features,
-            &f16_elems
+            &f16_elems,
+            MatmulReading::AsStored
         ));
         assert!(!features_support_elements(
             &nvidia_hw.properties.features,
-            &f32_elems
+            &f32_elems,
+            MatmulReading::AsStored
         ));
+
+        let tf32 = ElemType::Float(FloatKind::TF32);
+        let tf32_hw = devices::offering_cmma(
+            devices::h100(),
+            [MmaConfig {
+                a_type: tf32,
+                b_type: tf32,
+                cd_type: f32,
+                m: 16,
+                n: 16,
+                k: 8,
+            }],
+        );
+        let tf32_features = &tf32_hw.properties.features;
+        let serves = |groups| {
+            features_support_elements(tf32_features, &f32_elems, reading(&f32_elems, groups))
+        };
+        assert!(serves(1));
+        assert!(!serves(2), "a grouped convolution is not rounded");
 
         let no_mma_hw = devices::without_matrix_instructions(devices::m2_pro());
         assert!(!features_support_elements(
             &no_mma_hw.properties.features,
-            &f32_elems
+            &f32_elems,
+            MatmulReading::AsStored
         ));
 
         let f32_cmma_hw = devices::offering_cmma(
@@ -287,7 +330,8 @@ mod unit_tests {
         );
         assert!(features_support_elements(
             &f32_cmma_hw.properties.features,
-            &f32_elems
+            &f32_elems,
+            MatmulReading::AsStored
         ));
 
         let bf16 = ElemType::Float(FloatKind::BF16);
@@ -309,7 +353,8 @@ mod unit_tests {
         );
         assert!(features_support_elements(
             &manual_mma_hw.properties.features,
-            &bf16_elems
+            &bf16_elems,
+            MatmulReading::AsStored
         ));
     }
 }
@@ -337,7 +382,8 @@ mod tests {
         let grad = from_data(TensorData::new(vec![1.0_f32; 18], [1, 3, 3, 2]), &device);
         let options = ConvOptions::new([1; 2], [0; 2], [1; 2], 1);
         let f32_elems = elems(DType::F32, DType::F32, DType::F32);
-        if features_support_elements(&input.client.properties().features, &f32_elems) {
+        let features = &input.client.properties().features;
+        if features_support_elements(features, &f32_elems, reading(&f32_elems, 1)) {
             eprintln!("skipped: the device serves f32 staged convolutions");
             return;
         }
