@@ -133,7 +133,7 @@ impl AurocMetric {
                         count += 1;
                     }
                 }
-                (count > 0).then(|| sum / count as f64)
+                (count > 0).then_some(sum / count as f64)
             }
             ClassReduction::Micro => {
                 let mut samples = scores.into_iter().zip(targets).collect();
