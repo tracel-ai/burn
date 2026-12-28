@@ -1027,6 +1027,8 @@ own a random generator.
 
 - Tensor slicing and the `s!` macro accept copyable `core::range` types directly, including
   `Range`, `RangeFrom`, `RangeInclusive`, and `RangeToInclusive`.
+- Parse `"-1"` and inclusive ranges ending in `-1`, such as `"2..=-1"`, as slices that include the
+  last element. They were empty before.
 
 #### Sorting
 
