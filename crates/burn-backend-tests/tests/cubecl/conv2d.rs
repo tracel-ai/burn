@@ -147,7 +147,7 @@ fn conv2d_should_match_reference_backend_implicit() {
         .assert_approx_eq::<FloatElem>(&output_ref.into_data(), tolerance);
 }
 
-/// Regression test for bias loader in new implicit GEMM
+/// Regression test for the bias of a one pixel input
 #[test]
 fn conv2d_should_match_reference_backend_bias_regression() {
     let device = Default::default();

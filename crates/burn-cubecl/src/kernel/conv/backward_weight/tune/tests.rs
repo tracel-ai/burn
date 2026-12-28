@@ -1,9 +1,7 @@
 use super::candidate::Kernel;
-use crate::kernel::conv::{ConvKernel, GemmKind, dense_key};
+use crate::kernel::conv::{ConvKernel, dense_key};
 use burn_backend::DType;
-use cubek::convolution::{
-    AcceleratedTileKind, UnitStrategy, UnitTiling, backward_weight::split::PartialColumnOrder,
-};
+use cubek::convolution::{UnitStrategy, UnitTiling, backward_weight::split::PartialColumnOrder};
 use cubek::std::devices;
 
 #[test]
@@ -48,7 +46,6 @@ fn a_grouped_key_is_served_by_no_dense_kernel() {
     assert!(!unit.serves(&grouped, &hw));
     assert!(!Kernel::Im2col.serves(&grouped, &hw));
     assert!(!Kernel::Split(PartialColumnOrder::ChannelsLast).serves(&grouped, &hw));
-    assert!(!Kernel::Gemm(GemmKind::Sync, AcceleratedTileKind::Cmma).serves(&grouped, &hw));
 }
 
 #[test]
@@ -56,7 +53,6 @@ fn an_integer_key_is_served_by_no_matrix_kernel() {
     let hw = devices::h100();
     let mut integer = dense_key(1, 64, 3);
     integer.dtype = DType::I32;
-    assert!(!Kernel::Gemm(GemmKind::Sync, AcceleratedTileKind::Cmma).serves(&integer, &hw));
     assert!(!Kernel::Split(PartialColumnOrder::ChannelsLast).serves(&integer, &hw));
 }
 
@@ -67,6 +63,5 @@ fn a_device_without_matrix_instructions_refuses_the_matrix_kernels_from_the_key(
     devices::features(&mut hw).matmul.cmma.clear();
     let dense = dense_key(1, 64, 3);
     assert!(!Kernel::Split(PartialColumnOrder::ChannelsLast).serves(&dense, &hw));
-    assert!(!Kernel::Gemm(GemmKind::Sync, AcceleratedTileKind::Mma).serves(&dense, &hw));
     assert!(Kernel::Im2col.serves(&dense, &hw));
 }

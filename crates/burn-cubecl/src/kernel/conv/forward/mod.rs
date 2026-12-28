@@ -1,5 +1,4 @@
 pub mod depthwise;
-pub mod implicit_gemm;
 
 #[cfg(feature = "autotune")]
 mod tune;

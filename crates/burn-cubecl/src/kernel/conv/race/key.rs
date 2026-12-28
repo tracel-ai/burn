@@ -1,11 +1,9 @@
-use super::GemmKind;
 use crate::{
     kernel::conv::{MOST_LOWERED_TAPS, channel_alignment},
     tensor::CubeTensor,
 };
 use burn_backend::{DType, ops::ConvOptions};
-use cubecl::{AutotuneKey, features::Tma, tile::layout::ElemAlignment};
-use cubek::convolution::AcceleratedTileKind;
+use cubecl::{AutotuneKey, tile::layout::ElemAlignment};
 use cubek::std::Hardware;
 use serde::{Deserialize, Serialize};
 
@@ -92,18 +90,6 @@ impl ConvRaceKey {
             && self.lowers_f32()
             && (1..=3).contains(&self.kernel_size.len())
             && hw.properties.hardware.num_cpu_cores.is_none()
-    }
-
-    /// Whether the implicit gemm read `kind` at matrix tile `tile` serves this convolution on
-    /// `hw`.
-    pub(crate) fn served_by_gemm(
-        &self,
-        hw: &Hardware,
-        kind: GemmKind,
-        tile: AcceleratedTileKind,
-    ) -> bool {
-        let tma = !matches!(kind, GemmKind::Tma) || hw.properties.features.tma.contains(Tma::Base);
-        self.is_ungrouped() && self.is_half_or_f32() && tma && GemmKind::offers_tile(hw, tile)
     }
 }
 
@@ -217,18 +203,6 @@ mod unit_tests {
     use super::*;
     use crate::kernel::conv::dense_key;
     use cubek::std::devices;
-
-    #[test]
-    fn a_device_without_tma_refuses_the_tma_kernels_from_the_key() {
-        let mut hw = devices::h100();
-        let dense = dense_key(1, 64, 3);
-        let serves =
-            |hw: &Hardware, kind| dense.served_by_gemm(hw, kind, AcceleratedTileKind::Cmma);
-        devices::features(&mut hw).tma.insert(Tma::Base);
-        assert_eq!(serves(&hw, GemmKind::Tma), serves(&hw, GemmKind::Sync));
-        devices::features(&mut hw).tma.clear();
-        assert!(!serves(&hw, GemmKind::Tma));
-    }
 
     #[test]
     fn a_filter_of_many_taps_is_refused_by_the_unit_lowerings() {

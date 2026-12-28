@@ -76,6 +76,9 @@ pub(crate) fn split_supports(features: &Features, dtype: DType) -> bool {
                 ElemType::Float(FloatKind::F32 | FloatKind::TF32)
             )
         }),
-        _ => features_support_elements(features, &elems(dtype, dtype, dtype)),
+        _ => {
+            features.matmul.mma.iter().next().is_some()
+                && features_support_elements(features, &elems(dtype, dtype, dtype))
+        }
     }
 }
