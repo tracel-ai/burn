@@ -56,10 +56,18 @@ impl TileCandidate {
             compute_ops: total.compute_ops + demand.compute_ops,
             bytes: total.bytes + demand.bytes,
         });
-        let arithmetic =
-            Arithmetic::contraction(self.predictor.hardware(), first.lhs, first.rhs, first.sum);
         self.predictor
-            .priority_of_launches(&estimates, demand, arithmetic)
+            .priority_of_launches(&estimates, demand, self.arithmetic(first))
+    }
+
+    /// The arithmetic the convolution `key` states is timed at, its inputs read as it asks.
+    fn arithmetic(&self, key: &CubeStagedConvTuneKey) -> Arithmetic {
+        let hw = self.predictor.hardware();
+        let exact = Arithmetic::contraction(hw, key.lhs, key.rhs, key.sum);
+        match key.reading {
+            MatmulReading::AsStored => exact,
+            MatmulReading::RoundedTf32 => exact.rounded_to_tf32(hw),
+        }
     }
 
     /// The error of this setting declining a launch for `why`.
@@ -83,14 +91,8 @@ impl TuneCandidate for TileCandidate {
         let Some(staged) = staged_key(key, self.operation) else {
             return CandidatePriority::LAST;
         };
-        let hw = self.predictor.hardware();
-        let exact = Arithmetic::contraction(hw, staged.lhs, staged.rhs, staged.sum);
-        let arithmetic = match staged.reading {
-            MatmulReading::AsStored => exact,
-            MatmulReading::RoundedTf32 => exact.rounded_to_tf32(hw),
-        };
         self.predictor
-            .priority_of(self.candidate.estimate(&staged), arithmetic)
+            .priority_of(self.candidate.estimate(&staged), self.arithmetic(&staged))
     }
 
     fn blueprint(&self, key: &ConvRaceKey) -> Option<CubeStagedConvPrepared> {
