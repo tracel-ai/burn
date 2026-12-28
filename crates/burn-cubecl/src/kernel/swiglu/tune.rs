@@ -13,7 +13,7 @@ use cubecl::std::tensor::TensorHandle;
 use cubecl::tile::launch::Decline;
 use cubecl::tune::{LocalTuner, TunableSet, local_tuner};
 use cubecl::{CubeTuneId, Device};
-use cubek::matmul::kernels::tensor::StoredTensor;
+use cubek::matmul::StoredTensor;
 use cubek::std::Hardware;
 use cubek::swiglu::kernels::{
     SwigluCall, SwigluCandidate, SwigluKey, SwigluPrepared, SwigluTensors,
@@ -239,7 +239,7 @@ crate::tune::checks_tests_mod!(race_checks);
 mod tests {
     use super::*;
     use cubecl::ir::{ElemType, FloatKind};
-    use cubek::matmul::kernels::tensor::PlainTensor;
+    use cubek::std::tensor::PlainTensor;
 
     /// The memory `output`'s buffer lies in.
     fn output_memory(output: &TensorHandle) -> impl PartialEq + core::fmt::Debug + use<> {
