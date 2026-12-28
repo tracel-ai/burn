@@ -212,12 +212,11 @@ fn block_scaled_compute_key(
 /// A rounded product can use TF32 matrix instructions while its register candidates still
 /// compute in F32. Keep the two rates separate when ranking the candidates.
 pub(super) fn float_arithmetic(hw: &Hardware, key: &MatmulKey) -> Arithmetic {
-    let mut arithmetic = Arithmetic::product(hw, key.elements.out);
-    if key.reading == MatmulReading::RoundedTf32 && key.index.is_none() {
-        let tf32 = ElemType::Float(FloatKind::TF32);
-        arithmetic.matrix = Arithmetic::product(hw, tf32).matrix.or(arithmetic.matrix);
+    let arithmetic = Arithmetic::product(hw, key.elements.out);
+    match key.reading == MatmulReading::RoundedTf32 && key.index.is_none() {
+        true => arithmetic.rounded_to_tf32(hw),
+        false => arithmetic,
     }
-    arithmetic
 }
 
 /// Price a rounded product at the cooperative TF32 rate only when the device offers it.
