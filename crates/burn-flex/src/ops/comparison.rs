@@ -123,7 +123,7 @@ fn try_zip_cmp_f32(lhs: &FlexTensor, rhs: &FlexTensor, op: simd::CmpOp) -> Optio
     let mut out = FlexBuf::from_elem(0u8, numel);
     let mut pos = 0usize;
     match (l_st, r_st) {
-        (1, 1) => nest.for_each_run(|lb, rb| {
+        (1, 1) => nest.for_each_run(&mut |lb, rb| {
             simd::cmp_f32(
                 &lhs_storage[lb..lb + len],
                 &rhs_storage[rb..rb + len],
@@ -132,7 +132,7 @@ fn try_zip_cmp_f32(lhs: &FlexTensor, rhs: &FlexTensor, op: simd::CmpOp) -> Optio
             );
             pos += len;
         }),
-        (1, 0) => nest.for_each_run(|lb, rb| {
+        (1, 0) => nest.for_each_run(&mut |lb, rb| {
             simd::cmp_scalar_f32(
                 &lhs_storage[lb..lb + len],
                 rhs_storage[rb],
@@ -141,7 +141,7 @@ fn try_zip_cmp_f32(lhs: &FlexTensor, rhs: &FlexTensor, op: simd::CmpOp) -> Optio
             );
             pos += len;
         }),
-        (0, 1) => nest.for_each_run(|lb, rb| {
+        (0, 1) => nest.for_each_run(&mut |lb, rb| {
             simd::cmp_scalar_f32(
                 &rhs_storage[rb..rb + len],
                 lhs_storage[lb],

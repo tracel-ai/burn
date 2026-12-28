@@ -83,7 +83,11 @@ impl ZipNest {
     /// first element of the run; offsets advance by stride addition,
     /// never per-element index math. Must not be called when
     /// `ndim == 0` or when any dim is empty.
-    pub fn for_each_run(&self, mut f: impl FnMut(usize, usize)) {
+    ///
+    /// `f` is a `dyn` call, once per run and not per element, so that the walk is compiled once
+    /// and not for every operation, data type and inner loop.
+    #[inline(never)]
+    pub fn for_each_run(&self, f: &mut dyn FnMut(usize, usize)) {
         debug_assert!(self.ndim >= 1);
         let outer = self.ndim - 1;
         let mut idx = [0usize; ZIP_MAX_RANK];
@@ -221,7 +225,7 @@ where
 
     let (len, l_st, r_st) = nest.inner();
     match (l_st, r_st) {
-        (1, 1) => nest.for_each_run(|lb, rb| {
+        (1, 1) => nest.for_each_run(&mut |lb, rb| {
             out.extend(
                 lhs[lb..lb + len]
                     .iter()
@@ -229,27 +233,27 @@ where
                     .map(|(&a, &b)| op(a, b)),
             );
         }),
-        (-1, 1) => nest.for_each_run(|lb, rb| {
+        (-1, 1) => nest.for_each_run(&mut |lb, rb| {
             let pairs = reversed_run(lhs, lb, len).zip(&rhs[rb..rb + len]);
             out.extend(pairs.map(|(&a, &b)| op(a, b)));
         }),
-        (1, -1) => nest.for_each_run(|lb, rb| {
+        (1, -1) => nest.for_each_run(&mut |lb, rb| {
             let pairs = lhs[lb..lb + len].iter().zip(reversed_run(rhs, rb, len));
             out.extend(pairs.map(|(&a, &b)| op(a, b)));
         }),
-        (-1, -1) => nest.for_each_run(|lb, rb| {
+        (-1, -1) => nest.for_each_run(&mut |lb, rb| {
             let pairs = reversed_run(lhs, lb, len).zip(reversed_run(rhs, rb, len));
             out.extend(pairs.map(|(&a, &b)| op(a, b)));
         }),
-        (1, 0) => nest.for_each_run(|lb, rb| {
+        (1, 0) => nest.for_each_run(&mut |lb, rb| {
             let b = rhs[rb];
             out.extend(lhs[lb..lb + len].iter().map(|&a| op(a, b)));
         }),
-        (0, 1) => nest.for_each_run(|lb, rb| {
+        (0, 1) => nest.for_each_run(&mut |lb, rb| {
             let a = lhs[lb];
             out.extend(rhs[rb..rb + len].iter().map(|&b| op(a, b)));
         }),
-        _ => nest.for_each_run(|lb, rb| {
+        _ => nest.for_each_run(&mut |lb, rb| {
             let at = |base, stride, i| (base as isize + i as isize * stride) as usize;
             out.extend((0..len).map(|i| op(lhs[at(lb, l_st, i)], rhs[at(rb, r_st, i)])));
         }),
@@ -296,23 +300,23 @@ where
     let (len, l_st, r_st) = nest.inner();
     debug_assert_eq!(l_st, 1, "dense destination implies a contiguous inner run");
     match r_st {
-        1 => nest.for_each_run(|lb, rb| {
+        1 => nest.for_each_run(&mut |lb, rb| {
             for (d, &s) in dst[lb..lb + len].iter_mut().zip(&src[rb..rb + len]) {
                 *d = op(*d, s);
             }
         }),
-        -1 => nest.for_each_run(|lb, rb| {
+        -1 => nest.for_each_run(&mut |lb, rb| {
             for (d, &s) in dst[lb..lb + len].iter_mut().zip(reversed_run(src, rb, len)) {
                 *d = op(*d, s);
             }
         }),
-        0 => nest.for_each_run(|lb, rb| {
+        0 => nest.for_each_run(&mut |lb, rb| {
             let s = src[rb];
             for d in dst[lb..lb + len].iter_mut() {
                 *d = op(*d, s);
             }
         }),
-        _ => nest.for_each_run(|lb, rb| {
+        _ => nest.for_each_run(&mut |lb, rb| {
             for (i, d) in dst[lb..lb + len].iter_mut().enumerate() {
                 *d = op(*d, src[(rb as isize + i as isize * r_st) as usize]);
             }
@@ -367,7 +371,9 @@ impl Zip3Nest {
         true
     }
 
-    pub fn for_each_run(&self, mut f: impl FnMut(usize, usize, usize)) {
+    /// Call `f` with the three bases of each innermost run, as [`ZipNest::for_each_run`] does.
+    #[inline(never)]
+    pub fn for_each_run(&self, f: &mut dyn FnMut(usize, usize, usize)) {
         debug_assert!(self.ndim >= 1);
         let outer = self.ndim - 1;
         let mut idx = [0usize; ZIP_MAX_RANK];
@@ -507,7 +513,7 @@ where
 
     let (len, a_st, b_st, c_st) = nest.inner();
     match (a_st, b_st, c_st) {
-        (1, 1, 1) => nest.for_each_run(|ab, bb, cb| {
+        (1, 1, 1) => nest.for_each_run(&mut |ab, bb, cb| {
             let a_slice = &a[ab..ab + len];
             let b_slice = &b[bb..bb + len];
             let c_slice = &c[cb..cb + len];
@@ -515,7 +521,7 @@ where
                 out.push(op(a_slice[i], b_slice[i], c_slice[i]));
             }
         }),
-        _ => nest.for_each_run(|ab, bb, cb| {
+        _ => nest.for_each_run(&mut |ab, bb, cb| {
             for i in 0..len {
                 let av = a[ab + i * a_st as usize];
                 let bv = b[bb + i * b_st as usize];
@@ -556,7 +562,7 @@ pub(crate) fn zip3_apply_inplace<D, B, C, F>(
 
     let (len, d_st, b_st, c_st) = nest.inner();
     match (d_st, b_st, c_st) {
-        (1, 1, 1) => nest.for_each_run(|db, bb, cb| {
+        (1, 1, 1) => nest.for_each_run(&mut |db, bb, cb| {
             let b_slice = &b[bb..bb + len];
             let c_slice = &c[cb..cb + len];
             let d_slice = &mut dst[db..db + len];
@@ -564,7 +570,7 @@ pub(crate) fn zip3_apply_inplace<D, B, C, F>(
                 d_slice[i] = op(d_slice[i], b_slice[i], c_slice[i]);
             }
         }),
-        _ => nest.for_each_run(|db, bb, cb| {
+        _ => nest.for_each_run(&mut |db, bb, cb| {
             for i in 0..len {
                 let d_idx = db + i * d_st as usize;
                 let b_idx = bb + i * b_st as usize;
@@ -642,7 +648,7 @@ mod tests {
         let nest = collapse_for_zip(&dense, &flipped).unwrap();
 
         let mut runs = Vec::new();
-        nest.for_each_run(|lhs, rhs| runs.push((lhs, rhs)));
+        nest.for_each_run(&mut |lhs, rhs| runs.push((lhs, rhs)));
         assert_eq!(runs, [(0, stride as usize), (2, 0)]);
     }
 

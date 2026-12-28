@@ -42,26 +42,23 @@ impl<'a> StridedIter<'a> {
         }
     }
 
-    /// Map each constant-stride run in logical order, advancing the iterator
-    /// only between runs. Singleton axes never change the storage index.
-    #[inline]
-    pub(crate) fn map_view<E: Copy, R: bytemuck::Pod + Send + Sync>(
-        layout: &'a Layout,
-        src: &[E],
-        op: impl Fn(E) -> R,
-    ) -> FlexBuf<R> {
+    /// The base of each constant-stride run in logical order, with the length and stride that the
+    /// runs share. Singleton axes never change the storage index.
+    ///
+    /// Apart from [`map_view`](Self::map_view), which is compiled for every operation, so that
+    /// this is compiled once.
+    #[inline(never)]
+    fn runs(layout: &'a Layout) -> (Self, usize, isize) {
         let mut bases = Self::new(layout);
+        let (mut len, mut stride) = (1, 1isize);
         if bases.remaining == 0 {
-            return FlexBuf::with_capacity(0);
+            return (bases, len, stride);
         }
-        let mut out = FlexBuf::with_capacity(bases.remaining);
-        let mut len = 1;
-        let mut stride = 1isize;
         for d in (0..bases.shape.len()).rev() {
             let size = bases.shape[d];
             if len == 1 {
                 stride = bases.strides[d];
-            } else if size > 1 && stride.checked_mul(len as isize) != Some(bases.strides[d]) {
+            } else if size > 1 && stride.checked_mul(len.cast_signed()) != Some(bases.strides[d]) {
                 break;
             }
             len *= size;
@@ -69,16 +66,35 @@ impl<'a> StridedIter<'a> {
             bases.strides = &bases.strides[..d];
         }
         bases.remaining /= len;
-        for base in bases {
-            match stride {
-                1 => out.extend(src[base..base + len].iter().copied().map(&op)),
-                -1 => out.extend(src[base + 1 - len..=base].iter().rev().copied().map(&op)),
-                0 => out.extend((0..len).map(|_| op(src[base]))),
-                _ => out.extend(
-                    (0..len).map(|i| op(src[(base as isize + i as isize * stride) as usize])),
-                ),
+        (bases, len, stride)
+    }
+
+    /// Map each constant-stride run in logical order, advancing the iterator
+    /// only between runs.
+    #[inline]
+    pub(crate) fn map_view<E: Copy, R: bytemuck::Pod + Send + Sync>(
+        layout: &'a Layout,
+        src: &[E],
+        op: impl Fn(E) -> R,
+    ) -> FlexBuf<R> {
+        let (bases, len, stride) = Self::runs(layout);
+        let numel = bases.remaining * len;
+        let mut out = FlexBuf::with_capacity(numel);
+        let runs = out.spare_capacity_mut()[..numel].chunks_exact_mut(len);
+        for (base, slots) in bases.zip(runs) {
+            if stride == 1 {
+                for (slot, &x) in slots.iter_mut().zip(&src[base..base + len]) {
+                    slot.write(op(x));
+                }
+            } else {
+                for (i, slot) in slots.iter_mut().enumerate() {
+                    let at = base.cast_signed() + i.cast_signed() * stride;
+                    slot.write(op(src[at.cast_unsigned()]));
+                }
             }
         }
+        // SAFETY: the runs cover the view, so each of the `numel` slots was written.
+        unsafe { out.set_len(numel) };
         out
     }
 }
