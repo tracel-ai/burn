@@ -1,7 +1,7 @@
 //! Autotune input wrapper threading `&mut Context<CubeFusionHandle>` through CubeCL's tuner.
 
+use super::{FusedCandidate, LaunchTarget};
 use crate::CubeFusionHandle;
-use crate::engine::trace::FuseTrace;
 use burn_fusion::stream::Context;
 use burn_ir::{HandleContainer, TensorId};
 use cubecl::execution::ProcessMode;
@@ -10,224 +10,195 @@ use hashbrown::HashMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-/// [`TuneInputs`] marker for [`TuneInput`]. This is the indirection that lets a
-/// `TunableSet<_, FusionTuneInputs<O>, _>` live `'static` inside `LocalTuner::init`'s
-/// cache while still accepting a borrowing `TuneInput<'a, …>` at `execute` time, via HRTB
-/// over `'a`.
-#[allow(clippy::type_complexity)]
-pub(crate) struct FusionTuneInputs<O>(PhantomData<fn() -> O>);
+/// [`TuneInputs`] and [`InputGenerator`] marker for [`TuneInput`].
+///
+/// Lets a `TunableSet<_, FusionTuneInputs<C>, _>` live `'static` inside `LocalTuner::init`'s
+/// cache while still accepting a borrowing `TuneInput<'a, C>` at `execute` time, via HRTB over
+/// `'a`, and produces non-tracking benchmark sandboxes via [`TuneInput::for_benchmark`].
+pub struct FusionTuneInputs<C>(PhantomData<fn() -> C>);
 
-impl<O: Send + Sync + 'static> TuneInputs for FusionTuneInputs<O> {
-    type At<'a> = TuneInput<'a, O>;
+impl<C> FusionTuneInputs<C> {
+    pub const fn new() -> Self {
+        Self(PhantomData)
+    }
 }
 
-/// An optimization argument whose candidates run a [`FuseTrace`].
-pub(crate) trait TunedTrace {
-    fn trace(&self) -> &FuseTrace;
+impl<C: FusedCandidate> TuneInputs for FusionTuneInputs<C> {
+    type At<'a> = TuneInput<'a, C>;
 }
 
-/// [`InputGenerator`] for [`TuneInput`]: produces a benchmark-only [`TuneState::Fork`]
-/// (i.e. with `new_handles = None`). Benchmarks discard their outputs, so the returned
-/// input skips the handle-tracking machinery that a wasm-fallback fork carries.
-pub(crate) struct FusionInputGen;
-
-impl<K, O> InputGenerator<K, FusionTuneInputs<O>> for FusionInputGen
-where
-    K: 'static,
-    O: TunedTrace + Send + Sync + 'static,
-{
+impl<C: FusedCandidate> InputGenerator<C::Key, Self> for FusionTuneInputs<C> {
     fn generate<'a>(
         &self,
-        _key: &K,
-        inputs: &<FusionTuneInputs<O> as TuneInputs>::At<'a>,
-    ) -> <FusionTuneInputs<O> as TuneInputs>::At<'a> {
+        _key: &C::Key,
+        inputs: &<Self as TuneInputs>::At<'a>,
+    ) -> <Self as TuneInputs>::At<'a> {
         inputs.for_benchmark()
     }
 }
 
 /// Shared staging area for handles produced by a wasm try-all fork.
 ///
-/// [`Fork`](TuneState::Fork)'s `Drop` dumps all of the fork's handles here (replacing any
-/// previous contents), and [`Original`](TuneState::Original)'s `Drop` drains this and
-/// filters each entry against the real context's current handles — anything the real
-/// context doesn't already have is a genuinely new output and gets registered.
+/// A tracking fork's `Drop` captures all of the fork's handles here, and an unexecuted original's
+/// `Drop` drains this and registers any genuinely new outputs back into the real context.
 ///
-/// The pipeline is strictly serial, so the lock is always uncontended; `spin::Mutex` is
-/// there purely to give `Arc<HandleCollector>` `Send + Sync`.
-pub(crate) struct HandleCollector(spin::Mutex<HashMap<TensorId, CubeFusionHandle>>);
+/// The pipeline is strictly serial, so the lock is always uncontended; `spin::Mutex` is there
+/// purely to give `Arc<HandleCollector>` `Send + Sync`.
+struct HandleCollector {
+    /// Keyed Usage and Scratch Usage: cleared and repopulated by each tracked fork on drop, then
+    /// drained in place into the caller's context when it drops unexecuted.
+    handles: spin::Mutex<HashMap<TensorId, CubeFusionHandle>>,
+}
 
 impl HandleCollector {
-    fn new() -> Self {
-        Self(spin::Mutex::new(HashMap::new()))
-    }
-
     fn capture(&self, handles: &HandleContainer<CubeFusionHandle>) {
-        let mut bag = self.0.lock();
+        let mut bag = self.handles.lock();
         bag.clear();
-        for id in handles.handle_ids() {
-            if let Some(h) = handles.get_handle_ref(id) {
-                bag.insert(*id, h.clone());
+        bag.extend(
+            handles
+                .handle_ids()
+                .filter_map(|id| handles.get_handle_ref(id).map(|h| (*id, h.clone()))),
+        );
+    }
+
+    fn flush_missing(&self, handles: &mut HandleContainer<CubeFusionHandle>) {
+        let mut bag = self.handles.lock();
+        for (id, handle) in bag.drain() {
+            if handles.get_handle_ref(&id).is_some() {
+                continue;
             }
+            handles.register_handle(id, handle);
         }
     }
-
-    fn take(&self) -> HashMap<TensorId, CubeFusionHandle> {
-        core::mem::take(&mut *self.0.lock())
-    }
 }
 
-/// Fusion input for autotuning. Thread the caller's `&mut Context` through the tuning
-/// pipeline without `unsafe` by riding cubecl's `'a` lifetime parameter.
-pub(crate) struct TuneInput<'a, O> {
-    optimization: Arc<O>,
-    state: TuneState<'a>,
+/// Fusion input for autotuning. Threads the caller's `&mut Context` through the tuning pipeline
+/// without `unsafe` by riding cubecl's `'a` lifetime parameter.
+pub struct TuneInput<'a, C> {
+    candidate: Arc<C>,
+    context: TuneContext<'a>,
+    /// Shared with any wasm try-all fork spawned from an `Original`. Cleared when `Original`
+    /// executes directly, and `None` on benchmark-only forks whose outputs are discarded.
+    new_handles: Option<Arc<HandleCollector>>,
 }
 
-enum TuneState<'a> {
-    Original {
-        context: &'a mut Context<CubeFusionHandle>,
-        /// Shared with any `Fork` spawned from this `Original`. `Drop` drains from here
-        /// if the cache-hit path never ran (e.g. wasm fallback succeeded on a fork).
-        new_handles: Arc<HandleCollector>,
-        /// Set by [`TuneInput::execute`] when the winner ran on this context, which
-        /// suppresses the drain above.
-        executed: bool,
-    },
-    /// Owned fork. `new_handles = None` is a benchmark-only sandbox (outputs discarded);
-    /// `Some(…)` is the wasm try-all path that promotes outputs back into the paired
-    /// `Original` on drop.
-    Fork {
-        context: Box<Context<CubeFusionHandle>>,
-        new_handles: Option<Arc<HandleCollector>>,
-    },
+enum TuneContext<'a> {
+    Original(&'a mut Context<CubeFusionHandle>),
+    Fork(Box<Context<CubeFusionHandle>>),
 }
 
-impl<'a, O> TuneInput<'a, O> {
-    pub(crate) fn new(context: &'a mut Context<CubeFusionHandle>, optimization: O) -> Self {
+impl<'a, C> TuneInput<'a, C> {
+    pub fn new(context: &'a mut Context<CubeFusionHandle>, candidate: C) -> Self {
         Self {
-            optimization: Arc::new(optimization),
-            state: TuneState::Original {
-                context,
-                new_handles: Arc::new(HandleCollector::new()),
-                executed: false,
-            },
+            candidate: Arc::new(candidate),
+            context: TuneContext::Original(context),
+            new_handles: Some(Arc::new(HandleCollector {
+                handles: spin::Mutex::new(HashMap::new()),
+            })),
         }
     }
 
-    /// Fork the context into a non-tracking `Fork` for a benchmark trial. See
-    /// [`FusionInputGen`].
-    pub(crate) fn for_benchmark(&self) -> Self
+    /// Builds the autotune key from the original (unforked) context.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called on a forked context.
+    pub fn key(&self) -> C::Key
     where
-        O: TunedTrace,
+        C: FusedCandidate,
+    {
+        let TuneContext::Original(context) = &self.context else {
+            panic!("Forked context not supported for key generation");
+        };
+        self.candidate.key(context)
+    }
+
+    /// Forks the context into a non-tracking sandbox for a benchmark trial.
+    pub fn for_benchmark(&self) -> Self
+    where
+        C: FusedCandidate,
     {
         let mut context = self.context().fork_tensors();
+        if ProcessMode::current() != ProcessMode::CompileAndAutotune {
+            return Self::fork(self.candidate.clone(), context, None);
+        }
         // The launches that wrote the call's inputs were discarded, so the indices a gather or a
         // select reads hold whatever their memory held. Zeros are in range for any indexed dim.
-        if ProcessMode::current() == ProcessMode::CompileAndAutotune {
-            for relative in self.optimization.trace().index_inputs() {
-                let id = context.tensors[&relative].id;
-                let Some(handle) = context.handles.get_handle_ref(&id) else {
-                    continue;
-                };
-                let zeros = vec![0u8; handle.handle.size() as usize];
-                let handle = CubeFusionHandle {
-                    handle: handle.client.create_from_slice(&zeros),
-                    ..handle.clone()
-                };
-                context.handles.register_handle(id, handle);
-            }
+        for relative in self.candidate.trace().index_inputs() {
+            let id = context.tensors[&relative].id;
+            let Some(handle) = context.handles.get_handle_ref(&id) else {
+                continue;
+            };
+            let zeros = vec![0u8; handle.handle.size() as usize];
+            let handle = CubeFusionHandle {
+                handle: handle.client.create_from_slice(&zeros),
+                ..handle.clone()
+            };
+            context.handles.register_handle(id, handle);
         }
-        Self {
-            optimization: self.optimization.clone(),
-            state: TuneState::Fork {
-                context: Box::new(context),
-                new_handles: None,
-            },
-        }
+        Self::fork(self.candidate.clone(), context, None)
     }
 
-    pub(crate) fn is_original(&self) -> bool {
-        matches!(self.state, TuneState::Original { .. })
-    }
-
-    /// Read-only access to the wrapped context.
-    pub(crate) fn context(&self) -> &Context<CubeFusionHandle> {
-        match &self.state {
-            TuneState::Original { context, .. } => context,
-            TuneState::Fork { context, .. } => context,
-        }
-    }
-
-    pub(crate) fn optimization(&self) -> &O {
-        &self.optimization
-    }
-
-    /// Consume the input and run `f` with mutable access to the context and
-    /// optimization.
-    pub(crate) fn execute<F, T>(mut self, f: F) -> T
+    /// Consumes the input and runs `f` with mutable access to the context, candidate, and target.
+    pub fn execute<F, T>(mut self, f: F) -> T
     where
-        F: FnOnce(&mut Context<CubeFusionHandle>, &O) -> T,
+        F: FnOnce(&mut Context<CubeFusionHandle>, &C, LaunchTarget) -> T,
     {
-        match &mut self.state {
-            TuneState::Original {
-                context, executed, ..
-            } => {
-                // Suppresses drop-time persistence; the real context was written directly.
-                *executed = true;
-                f(context, &self.optimization)
-            }
-            TuneState::Fork { context, .. } => f(context, &self.optimization),
-        }
-    }
-}
-
-impl<'a, O> Clone for TuneInput<'a, O> {
-    fn clone(&self) -> Self {
-        // `Original` clones come from the wasm fallback path (`operations.fastest(i)
-        // .execute(inputs.clone())`) and must track outputs. `Fork` clones inherit the
-        // source's tracking (benchmark forks stay non-tracking).
-        let new_handles = match &self.state {
-            TuneState::Original { new_handles, .. } => Some(new_handles.clone()),
-            TuneState::Fork { new_handles, .. } => new_handles.clone(),
+        let (context, target, handles) = match &mut self.context {
+            TuneContext::Original(context) => (&mut **context, LaunchTarget::Original, None),
+            TuneContext::Fork(context) => (
+                &mut **context,
+                LaunchTarget::Benchmark,
+                self.new_handles.take(),
+            ),
         };
+        // Suppresses drop-time persistence when running directly on the original context.
+        self.new_handles = handles;
+        f(context, &self.candidate, target)
+    }
+}
+
+impl<'a, C> TuneInput<'a, C> {
+    fn context(&self) -> &Context<CubeFusionHandle> {
+        match &self.context {
+            TuneContext::Original(context) => context,
+            TuneContext::Fork(context) => context,
+        }
+    }
+
+    fn fork(
+        candidate: Arc<C>,
+        context: Context<CubeFusionHandle>,
+        new_handles: Option<Arc<HandleCollector>>,
+    ) -> Self {
         Self {
-            optimization: self.optimization.clone(),
-            state: TuneState::Fork {
-                context: Box::new(self.context().fork_tensors()),
-                new_handles,
-            },
+            candidate,
+            context: TuneContext::Fork(Box::new(context)),
+            new_handles,
         }
     }
 }
 
-impl<'a, O> Drop for TuneInput<'a, O> {
+impl<'a, C> Clone for TuneInput<'a, C> {
+    fn clone(&self) -> Self {
+        // `Original` clones come from the wasm fallback path and inherit its collector;
+        // benchmark `Fork` clones carry `None` and stay non-tracking.
+        Self::fork(
+            self.candidate.clone(),
+            self.context().fork_tensors(),
+            self.new_handles.clone(),
+        )
+    }
+}
+
+impl<'a, C> Drop for TuneInput<'a, C> {
     fn drop(&mut self) {
-        match &mut self.state {
-            TuneState::Original {
-                context,
-                new_handles,
-                executed,
-            } => {
-                if *executed {
-                    return;
-                }
-                // Cache-hit path never ran. Drain anything the most recent `Fork`
-                // deposited and register entries the real context doesn't already have
-                // (those are genuine new outputs, not inputs inherited via `fork`).
-                for (id, handle) in new_handles.take() {
-                    if context.handles.get_handle_ref(&id).is_none() {
-                        context.handles.register_handle(id, handle);
-                    }
-                }
-            }
-            TuneState::Fork {
-                context,
-                new_handles,
-            } => {
-                if let Some(collector) = new_handles {
-                    collector.capture(&context.handles);
-                }
-            }
+        let Some(collector) = self.new_handles.take() else {
+            return;
+        };
+        match &mut self.context {
+            TuneContext::Original(context) => collector.flush_missing(&mut context.handles),
+            TuneContext::Fork(context) => collector.capture(&context.handles),
         }
     }
 }

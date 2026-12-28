@@ -47,7 +47,10 @@ impl Predictor {
     /// Probes device peaks on `client` for subsequent priority queries.
     pub fn on_device(client: &Client) -> Self {
         Self {
-            inner: LaunchPredictor::on_device(client),
+            inner: LaunchPredictor {
+                hw: Hardware::from_client(client),
+                client: Some(client.clone()),
+            },
         }
     }
 
@@ -59,7 +62,7 @@ impl Predictor {
     /// Holds no client; priority queries never probe a device.
     pub fn described(hw: Hardware) -> Self {
         Self {
-            inner: LaunchPredictor::described(hw),
+            inner: LaunchPredictor { hw, client: None },
         }
     }
 
@@ -69,7 +72,7 @@ impl Predictor {
     ///
     /// Returns the hardware description this predictor evaluates candidates against.
     pub fn hardware(&self) -> &Hardware {
-        self.inner.hardware()
+        &self.inner.hw
     }
 
     /// Where a candidate whose launch `estimate` describes goes in a round, computing on
@@ -86,7 +89,8 @@ impl Predictor {
         estimate: Option<KernelEstimate>,
         arithmetic: Arithmetic,
     ) -> CandidatePriority {
-        self.inner.predict_estimate_priority(estimate, arithmetic)
+        self.inner
+            .predict_optional_priority(estimate.as_ref(), CandidatePriority::LAST, arithmetic)
     }
 
     /// Where a candidate that runs the launches `estimates` describe one after the other goes in
@@ -122,7 +126,11 @@ impl Predictor {
         prepared: &PreparedLaunch,
         arithmetic: Arithmetic,
     ) -> CandidatePriority {
-        self.inner.predict_prepared_priority(prepared, arithmetic)
+        self.inner.predict_optional_priority(
+            prepared.estimate(),
+            CandidatePriority::UNPREDICTED,
+            arithmetic,
+        )
     }
 
     /// Where a composition `candidate` goes in a round for `stage`, computing on `arithmetic`.
@@ -155,21 +163,6 @@ struct LaunchPredictor {
 }
 
 impl LaunchPredictor {
-    fn on_device(client: &Client) -> Self {
-        Self {
-            hw: Hardware::from_client(client),
-            client: Some(client.clone()),
-        }
-    }
-
-    fn described(hw: Hardware) -> Self {
-        Self { hw, client: None }
-    }
-
-    fn hardware(&self) -> &Hardware {
-        &self.hw
-    }
-
     fn format_debug(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Predictor")
             .field("hw", &self.hw)
@@ -177,18 +170,19 @@ impl LaunchPredictor {
             .finish()
     }
 
-    fn predict_estimate_priority(
+    fn predict_optional_priority(
         &self,
-        estimate: Option<KernelEstimate>,
+        estimate: Option<&KernelEstimate>,
+        missing: CandidatePriority,
         arithmetic: Arithmetic,
     ) -> CandidatePriority {
         let Some(estimate) = estimate else {
-            return CandidatePriority::LAST;
+            return missing;
         };
         let Some(demand) = estimate.demand else {
             return CandidatePriority::UNPREDICTED;
         };
-        self.predict_launches_priority(&[estimate], demand, arithmetic)
+        self.predict_launches_priority(core::slice::from_ref(estimate), demand, arithmetic)
     }
 
     fn predict_launches_priority(
@@ -212,24 +206,10 @@ impl LaunchPredictor {
                 let launch = estimate.demand.unwrap_or(demand);
                 Some(total + peaks(estimate).time_of(estimate, launch, &self.hw)?)
             });
-        match (predicted, peaks(first).floor_of(demand)) {
-            (Some(predicted), Some(floor)) => CandidatePriority::above_floor(predicted, floor),
-            _ => CandidatePriority::UNPREDICTED,
-        }
-    }
-
-    fn predict_prepared_priority(
-        &self,
-        prepared: &PreparedLaunch,
-        arithmetic: Arithmetic,
-    ) -> CandidatePriority {
-        let Some(estimate) = prepared.estimate() else {
+        let (Some(predicted), Some(floor)) = (predicted, peaks(first).floor_of(demand)) else {
             return CandidatePriority::UNPREDICTED;
         };
-        let Some(demand) = estimate.demand else {
-            return CandidatePriority::UNPREDICTED;
-        };
-        self.predict_launches_priority(core::slice::from_ref(estimate), demand, arithmetic)
+        CandidatePriority::above_floor(predicted, floor)
     }
 
     fn predict_candidate_priority(
@@ -241,7 +221,11 @@ impl LaunchPredictor {
         let Ok(prepared) = candidate.prepare(stage) else {
             return CandidatePriority::LAST;
         };
-        self.predict_prepared_priority(&prepared, arithmetic)
+        self.predict_optional_priority(
+            prepared.estimate(),
+            CandidatePriority::UNPREDICTED,
+            arithmetic,
+        )
     }
 }
 

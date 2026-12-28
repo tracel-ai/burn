@@ -16,7 +16,7 @@ use crate::{
 };
 use burn_fusion::stream::Context;
 use burn_ir::{TensorId, TensorIr};
-use core::cell::{Cell, RefCell};
+use core::cell::{Ref, RefCell};
 use cubecl::{
     Device,
     client::Client,
@@ -108,8 +108,7 @@ impl core::error::Error for ComposedSinkError {}
 ///   kernel.
 pub struct ComposedSink<L = PreparedSink> {
     runner: SinkTraceRunner<L>,
-    output_shape: Option<SinkOutputShape>,
-    contract: Option<SinkContract>,
+    prepared: Option<(SinkOutputShape, SinkContract)>,
 }
 
 impl<L: SinkLaunch> ComposedSink<L> {
@@ -122,8 +121,7 @@ impl<L: SinkLaunch> ComposedSink<L> {
     pub fn from_sink_launch(launch: L, product: FuseArg) -> Self {
         Self {
             runner: SinkTraceRunner::new(launch, product),
-            output_shape: None,
-            contract: None,
+            prepared: None,
         }
     }
 
@@ -133,7 +131,7 @@ impl<L: SinkLaunch> ComposedSink<L> {
     ///
     /// Remains inspectable both before and after [`launch_into_trace`](Self::launch_into_trace).
     pub fn width_count(&self) -> usize {
-        self.runner.width_count()
+        self.runner.width_count
     }
 
     /// Returns the producer's logical output element count.
@@ -142,7 +140,7 @@ impl<L: SinkLaunch> ComposedSink<L> {
     ///
     /// Remains inspectable both before and after [`launch_into_trace`](Self::launch_into_trace).
     pub fn element_count(&self) -> usize {
-        self.runner.element_count()
+        self.runner.element_count
     }
 
     /// Launches this sink through [`FuseTraceLauncher`] on `trace`.
@@ -166,7 +164,7 @@ impl<L: SinkLaunch> ComposedSink<L> {
         device: &Device,
         context: &mut Context<CubeFusionHandle>,
     ) -> Result<TuneOutput, TraceError<ComposedSinkError>> {
-        self.runner.run_into_trace(trace, client, device, context)
+        FuseTraceLauncher::new(trace, self).launch(client, device, context)
     }
 }
 
@@ -239,12 +237,10 @@ impl ComposedSink<PreparedSink> {
     /// Preserves `sink.output_shape()` and `sink.contract()` on the returned facade both before
     /// and after launch.
     pub fn from_prepared_sink(sink: PreparedSink, product: FuseArg) -> Self {
-        let output_shape = sink.output_shape();
-        let contract = sink.contract();
+        let prepared = (sink.output_shape(), sink.contract());
         Self {
             runner: SinkTraceRunner::new(sink, product),
-            output_shape: Some(output_shape),
-            contract: Some(contract),
+            prepared: Some(prepared),
         }
     }
 
@@ -257,7 +253,7 @@ impl ComposedSink<PreparedSink> {
     /// [`from_stage_candidate`](Self::from_stage_candidate), or
     /// [`from_prepared_sink`](Self::from_prepared_sink).
     pub fn output_shape(&self) -> Option<&SinkOutputShape> {
-        self.output_shape.as_ref()
+        self.prepared.as_ref().map(|(shape, _)| shape)
     }
 
     /// Returns the stored [`SinkContract`] when constructed from a [`PreparedSink`].
@@ -269,7 +265,7 @@ impl ComposedSink<PreparedSink> {
     /// [`from_stage_candidate`](Self::from_stage_candidate), or
     /// [`from_prepared_sink`](Self::from_prepared_sink).
     pub fn contract(&self) -> Option<SinkContract> {
-        self.contract
+        self.prepared.as_ref().map(|(_, contract)| *contract)
     }
 
     /// Verifies that every peer sink agrees on output shape, static grid, cube order, and
@@ -292,7 +288,7 @@ impl ComposedSink<PreparedSink> {
 impl<L> Vectorization for ComposedSink<L> {
     fn vectorization<'a>(
         &self,
-        context: &Context<CubeFusionHandle>,
+        _context: &Context<CubeFusionHandle>,
         vectorizations: &mut BTreeMap<TensorId, Vect>,
         inputs: impl Iterator<Item = VectorizationHandle<'a>>,
         outputs: impl Iterator<Item = &'a TensorIr>,
@@ -302,8 +298,7 @@ impl<L> Vectorization for ComposedSink<L> {
         max: VectorSize,
         axis: VectorizationAxis,
     ) {
-        self.runner.vectorization(
-            context,
+        self.runner.vectorize(
             vectorizations,
             inputs,
             outputs,
@@ -321,12 +316,12 @@ impl<L: SinkLaunch> TraceRunner for ComposedSink<L> {
 
     fn run<'a>(
         &'a self,
-        client: &'a Client,
+        _client: &'a Client,
         inputs: GlobalArgsLaunch,
         outputs: GlobalArgsLaunch,
         configs: &'a [FuseBlockConfig],
     ) -> Result<(), ComposedSinkError> {
-        self.runner.run(client, inputs, outputs, configs)
+        self.runner.run(inputs, outputs, configs)
     }
 }
 
@@ -334,73 +329,18 @@ impl<L: SinkLaunch> TraceRunner for ComposedSink<L> {
 /// [`Vectorization`].
 struct SinkTraceRunner<L> {
     launch: RefCell<Option<L>>,
-    launched: Cell<bool>,
     product: FuseArg,
     width_count: usize,
     element_count: usize,
-    /// Scratch Usage: populated and emptied in place within [`Vectorization::vectorization`] to
-    /// retain vector-size filter capacity across calls.
+    /// Scratch Usage: populated and emptied in place within [`Self::vectorize`] to retain
+    /// vector-size filter capacity across calls.
     fitting_sizes: RefCell<Vec<VectorSize>>,
 }
 
-impl<L: SinkLaunch> SinkTraceRunner<L> {
-    fn new(launch: L, product: FuseArg) -> Self {
-        let width_count = launch.width();
-        let element_count = launch.elements();
-        Self {
-            launch: RefCell::new(Some(launch)),
-            launched: Cell::new(false),
-            product,
-            width_count,
-            element_count,
-            fitting_sizes: RefCell::new(Vec::new()),
-        }
-    }
-
-    fn width_count(&self) -> usize {
-        self.width_count
-    }
-
-    fn element_count(&self) -> usize {
-        self.element_count
-    }
-
-    fn run_into_trace(
+impl<L> SinkTraceRunner<L> {
+    #[allow(clippy::too_many_arguments)]
+    fn vectorize<'a>(
         &self,
-        trace: &FuseTrace,
-        client: &Client,
-        device: &Device,
-        context: &mut Context<CubeFusionHandle>,
-    ) -> Result<TuneOutput, TraceError<ComposedSinkError>> {
-        FuseTraceLauncher::new(trace, self).launch(client, device, context)
-    }
-}
-
-impl SinkTraceRunner<PreparedSink> {
-    fn validate_peer_agreement(
-        peers: &[&ComposedSink<PreparedSink>],
-    ) -> Result<(), ComposedSinkError> {
-        let mut guards = Vec::with_capacity(peers.len());
-        for peer in peers {
-            let guard = peer
-                .runner
-                .launch
-                .try_borrow()
-                .map_err(|_| ComposedSinkError::RanTwice)?;
-            if guard.is_none() {
-                return Err(ComposedSinkError::RanTwice);
-            }
-            guards.push(guard);
-        }
-        let refs: Vec<&PreparedSink> = guards.iter().filter_map(|guard| guard.as_ref()).collect();
-        PreparedSink::validate_peer_agreement(&refs).map_err(ComposedSinkError::Declined)
-    }
-}
-
-impl<L> Vectorization for SinkTraceRunner<L> {
-    fn vectorization<'a>(
-        &self,
-        _context: &Context<CubeFusionHandle>,
         vectorizations: &mut BTreeMap<TensorId, Vect>,
         inputs: impl Iterator<Item = VectorizationHandle<'a>>,
         outputs: impl Iterator<Item = &'a TensorIr>,
@@ -412,12 +352,8 @@ impl<L> Vectorization for SinkTraceRunner<L> {
     ) {
         let mut fitting = self.fitting_sizes.borrow_mut();
         fitting.clear();
-        fitting.extend(
-            vector_sizes
-                .iter()
-                .copied()
-                .filter(|&size| size <= self.width_count),
-        );
+        fitting.extend_from_slice(vector_sizes);
+        fitting.retain(|&size| size <= self.width_count);
         vectorization_default(
             vectorizations,
             inputs,
@@ -432,17 +368,29 @@ impl<L> Vectorization for SinkTraceRunner<L> {
     }
 }
 
-impl<L: SinkLaunch> TraceRunner for SinkTraceRunner<L> {
-    type Error = ComposedSinkError;
+impl<L: SinkLaunch> SinkTraceRunner<L> {
+    fn new(launch: L, product: FuseArg) -> Self {
+        let width_count = launch.width();
+        let element_count = launch.elements();
+        Self {
+            launch: RefCell::new(Some(launch)),
+            product,
+            width_count,
+            element_count,
+            fitting_sizes: RefCell::new(Vec::new()),
+        }
+    }
 
-    fn run<'a>(
-        &'a self,
-        _client: &'a Client,
+    fn run(
+        &self,
         inputs: GlobalArgsLaunch,
         outputs: GlobalArgsLaunch,
-        configs: &'a [FuseBlockConfig],
+        configs: &[FuseBlockConfig],
     ) -> Result<(), ComposedSinkError> {
-        if self.launched.get() {
+        let Ok(mut slot) = self.launch.try_borrow_mut() else {
+            return Err(ComposedSinkError::RanTwice);
+        };
+        if slot.is_none() {
             return Err(ComposedSinkError::RanTwice);
         }
         let [config] = configs else {
@@ -463,13 +411,9 @@ impl<L: SinkLaunch> TraceRunner for SinkTraceRunner<L> {
                 store_element_count: self.element_count,
             });
         }
-        let Ok(mut slot) = self.launch.try_borrow_mut() else {
-            return Err(ComposedSinkError::RanTwice);
-        };
         let Some(launch) = slot.take() else {
             return Err(ComposedSinkError::RanTwice);
         };
-        self.launched.set(true);
         drop(slot);
         let (product, config) = (self.product.clone(), config.clone());
         launch.launch::<TraceSink>(|sink| {
@@ -479,18 +423,36 @@ impl<L: SinkLaunch> TraceRunner for SinkTraceRunner<L> {
     }
 }
 
+impl SinkTraceRunner<PreparedSink> {
+    fn validate_peer_agreement(
+        peers: &[&ComposedSink<PreparedSink>],
+    ) -> Result<(), ComposedSinkError> {
+        let mut guards = Vec::with_capacity(peers.len());
+        for peer in peers {
+            let Ok(guard) = peer.runner.launch.try_borrow() else {
+                return Err(ComposedSinkError::RanTwice);
+            };
+            let Ok(sink) = Ref::filter_map(guard, Option::as_ref) else {
+                return Err(ComposedSinkError::RanTwice);
+            };
+            guards.push(sink);
+        }
+        let refs: Vec<&PreparedSink> = guards.iter().map(|sink| &**sink).collect();
+        PreparedSink::validate_peer_agreement(&refs).map_err(ComposedSinkError::Declined)
+    }
+}
+
 fn reference_element_count(
     inputs: &GlobalArgsLaunch,
     outputs: &GlobalArgsLaunch,
     config: &FuseBlockConfig,
 ) -> usize {
-    let reference = match &config.ref_layout {
-        RefLayout::Concrete(FuseArg::Output(..)) => {
-            outputs.shape_ref(&config.ref_layout, config.rank)
-        }
-        _ => inputs.shape_ref(&config.ref_layout, config.rank),
+    let args = match &config.ref_layout {
+        RefLayout::Concrete(FuseArg::Output(..)) => outputs,
+        _ => inputs,
     };
-    reference.iter().product()
+    let shape = args.shape_ref(&config.ref_layout, config.rank);
+    shape.iter().product()
 }
 
 #[cfg(test)]
@@ -499,6 +461,7 @@ mod tests {
     use crate::engine::codegen::ir::{FuseType, LayoutInfo, VirtualLayout};
     use burn_ir::{HandleContainer, TensorStatus};
     use burn_std::{DType, Shape};
+    use core::cell::Cell;
     use cubecl::ir::{ElemType, FloatKind};
     use cubecl::tile::launch::{DestinationLaunch, Unbound};
     use cubecl::tile::{Dimension, Geometry, Launcher, Monoid, Space};
@@ -877,7 +840,6 @@ mod tests {
         ));
 
         let _ = peer_a.runner.launch.borrow_mut().take();
-        peer_a.runner.launched.set(true);
         let consumed = ComposedSink::validate_peer_agreement(&[&peer_a, &peer_b]);
         assert!(matches!(consumed, Err(ComposedSinkError::RanTwice)));
         assert!(peer_a.output_shape().is_some());

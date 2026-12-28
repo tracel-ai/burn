@@ -60,13 +60,14 @@ pub fn fused_reduce_autotune(
         &client,
         &device,
         context,
-        ReduceFusedCandidate { arg },
+        ReduceFusedCandidate { arg, reduce_key },
     );
 }
 
 /// [`FusedCandidate`] adapter racing a fused tile reduce against its unfused fallback.
 struct ReduceFusedCandidate {
     arg: ReduceOptimizationTuneArg,
+    reduce_key: ReduceKey,
 }
 
 impl FusedCandidate for ReduceFusedCandidate {
@@ -76,13 +77,13 @@ impl FusedCandidate for ReduceFusedCandidate {
         &self.arg.info.trace
     }
 
-    fn key(&self, context: &Context<CubeFusionHandle>) -> FusedReduceAutotuneKey {
+    fn key(&self, _context: &Context<CubeFusionHandle>) -> FusedReduceAutotuneKey {
         // Assume the fusion contains at least a read and a write block.
         let read_block = &self.arg.info.trace.blocks[0];
         let write_block = &self.arg.info.trace.blocks[1];
 
         FusedReduceAutotuneKey::new(
-            reduce_key(&self.arg.info, &context.tensors),
+            self.reduce_key.clone(),
             read_block.reads.len() + write_block.reads.len(),
             read_block.writes.len() + write_block.writes.len(),
             read_block.ops.len() + write_block.ops.len(),
@@ -104,12 +105,14 @@ impl FusedCandidate for ReduceFusedCandidate {
     }
 }
 
-/// The unfused reduce's key, as the backend's reduce autotune states it: the problem the operands state,
-/// not the widths they are read at.
+/// The unfused reduce's key, as the backend's reduce autotune states it: the problem the operands
+/// state, not the widths they are read at.
+///
+/// Assumes both the reduce input and output tensors are registered in `tensors`.
 fn reduce_key(info: &ReduceOptimizationInfo, tensors: &HashMap<TensorId, TensorIr>) -> ReduceKey {
     let reduce = &info.reduce;
-    let input = tensors.get(&reduce.op.input.id).unwrap();
-    let out = tensors.get(&reduce.op.out.id).unwrap();
+    let input = &tensors[&reduce.op.input.id];
+    let out = &tensors[&reduce.op.out.id];
     let key = ReduceKey::stated(
         &Geometry::row_major(&input.shape),
         &Geometry::row_major(&out.shape),

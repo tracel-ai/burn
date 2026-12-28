@@ -3,10 +3,10 @@
 
 use super::{
     FusedCandidate, LaunchTarget,
-    input::{FusionInputGen, TuneInput, TunedTrace},
+    input::{FusionTuneInputs, TuneInput},
 };
 use crate::CubeFusionHandle;
-use crate::engine::trace::{FuseTrace, TuneOutput};
+use crate::engine::trace::TuneOutput;
 use burn_backend::cubecl::autotune::{RACED_PRIORITY, raced_group};
 use burn_fusion::stream::Context;
 use cubecl::{
@@ -47,7 +47,10 @@ impl ComposedCandidate {
     /// Preserves the given candidate names verbatim when initializing the tunable set.
     pub const fn new(fallback_name: &'static str, fused_name: &'static str) -> Self {
         Self {
-            racer: CandidateRacer::new(fallback_name, fused_name),
+            racer: CandidateRacer {
+                fallback_name,
+                fused_name,
+            },
         }
     }
 
@@ -82,13 +85,6 @@ struct CandidateRacer {
 }
 
 impl CandidateRacer {
-    const fn new(fallback_name: &'static str, fused_name: &'static str) -> Self {
-        Self {
-            fallback_name,
-            fused_name,
-        }
-    }
-
     fn race<C: FusedCandidate>(
         &self,
         tuner: &'static LocalTuner<C::Key, CubeTuneId>,
@@ -103,7 +99,7 @@ impl CandidateRacer {
         let tunables = tuner.init(&tune_id, move || {
             // The fallback first: it always runs.
             let raced = raced_group("kernels");
-            TunableSet::new(create_key::<C>, FusionInputGen)
+            TunableSet::new(create_key::<C>, FusionTuneInputs::<C>::new())
                 .with(
                     Tunable::new(fallback_name, run_fallback::<C>)
                         .group(&raced, |_| RACED_PRIORITY),
@@ -115,57 +111,33 @@ impl CandidateRacer {
             &tune_id,
             client,
             tunables,
-            TuneInput::new(context, CandidateEntry(candidate)),
+            TuneInput::new(context, candidate),
         );
     }
 }
 
-struct CandidateEntry<C>(C);
-
-impl<C: FusedCandidate> TunedTrace for CandidateEntry<C> {
-    fn trace(&self) -> &FuseTrace {
-        self.0.trace()
-    }
+fn create_key<C: FusedCandidate>(input: &TuneInput<'_, C>) -> C::Key {
+    input.key()
 }
 
-fn create_key<C: FusedCandidate>(input: &TuneInput<CandidateEntry<C>>) -> C::Key {
-    assert!(
-        input.is_original(),
-        "Forked context not supported for key generation"
-    );
-    input.optimization().0.key(input.context())
+fn run_fallback<C: FusedCandidate>(input: TuneInput<C>) -> Result<TuneOutput, String> {
+    Ok(input.execute(|context, candidate, _| candidate.launch_fallback(context)))
 }
 
-fn run_fallback<C: FusedCandidate>(
-    input: TuneInput<CandidateEntry<C>>,
-) -> Result<TuneOutput, String> {
-    Ok(input.execute(|context, entry| entry.0.launch_fallback(context)))
-}
-
-fn run_fused<C: FusedCandidate>(input: TuneInput<CandidateEntry<C>>) -> Result<TuneOutput, String> {
-    let target = match input.is_original() {
-        true => LaunchTarget::Original,
-        false => LaunchTarget::Benchmark,
-    };
-    input.execute(|context, entry| dispatch_fused(&entry.0, context, target))
-}
-
-fn dispatch_fused<C: FusedCandidate>(
-    candidate: &C,
-    context: &mut Context<CubeFusionHandle>,
-    target: LaunchTarget,
-) -> Result<TuneOutput, String> {
-    match (candidate.launch_fused(context, target), target) {
-        (Ok(output), _) => Ok(output),
-        (Err(_), LaunchTarget::Original) => Ok(candidate.launch_fallback(context)),
-        (Err(error), LaunchTarget::Benchmark) => Err(error),
-    }
+fn run_fused<C: FusedCandidate>(input: TuneInput<C>) -> Result<TuneOutput, String> {
+    input.execute(|context, candidate, target| {
+        match (candidate.launch_fused(context, target), target) {
+            (Ok(output), _) => Ok(output),
+            (Err(_), LaunchTarget::Original) => Ok(candidate.launch_fallback(context)),
+            (Err(error), LaunchTarget::Benchmark) => Err(error),
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::trace::FuseResources;
+    use crate::engine::trace::{FuseResources, FuseTrace};
     use burn_ir::HandleContainer;
     use cubecl::AutotuneKey;
     use hashbrown::HashMap;
@@ -255,7 +227,7 @@ mod tests {
     fn race_falls_back_on_original_decline_and_errors_on_benchmark() {
         let mut context = empty_context();
         let (candidate, fused_calls, fallback_calls) = StubCandidate::new(true);
-        let original = TuneInput::new(&mut context, CandidateEntry(candidate));
+        let original = TuneInput::new(&mut context, candidate);
         let benchmark = original.for_benchmark();
 
         let benchmark_result = run_fused(benchmark);
@@ -272,7 +244,7 @@ mod tests {
         assert!(matches!(original_result, TuneOutput::UnChecked));
 
         let (fallback_candidate, _, fb_only_calls) = StubCandidate::new(false);
-        let fb_input = TuneInput::new(&mut context, CandidateEntry(fallback_candidate));
+        let fb_input = TuneInput::new(&mut context, fallback_candidate);
         let fb_output = run_fallback(fb_input).expect("fallback always succeeds");
         assert_eq!(fb_only_calls.load(Ordering::SeqCst), 1);
         #[cfg(feature = "autotune-checks")]

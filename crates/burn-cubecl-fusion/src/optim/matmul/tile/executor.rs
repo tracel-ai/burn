@@ -140,9 +140,9 @@ impl TileMatmulExecutor {
         &self,
         context: &Context<CubeFusionHandle>,
         hw: &Hardware,
-        is_original: bool,
+        target: LaunchTarget,
     ) -> Result<(StoredTensor, StoredTensor), TileFusedMatmulError> {
-        if is_original {
+        if target == LaunchTarget::Original {
             return Ok((self.lhs.clone(), self.rhs.clone()));
         }
         stored_operands(&self.arg.info, context, hw)
@@ -152,17 +152,17 @@ impl TileMatmulExecutor {
     fn execute_fused(
         &self,
         context: &mut Context<CubeFusionHandle>,
-        is_original: bool,
-    ) -> Result<TuneOutput, TraceError<TileFusedMatmulError>> {
+        target: LaunchTarget,
+    ) -> Result<TuneOutput, String> {
         let info = &self.arg.info;
         let hw = Hardware::from_client(&info.client);
         let (lhs, rhs) = self
-            .operands(context, &hw, is_original)
-            .map_err(TraceError::RunnerError)?;
+            .operands(context, &hw, target)
+            .map_err(|err| err.to_string())?;
         let reading = reading_for(&lhs, &rhs);
         let tensors =
             MatmulTensors::sink_written_in(&info.client, lhs, rhs, self.out, MatmulRowsKind::Tiled)
-                .map_err(|why| TraceError::RunnerError(TileFusedMatmulError::Routine(why)))?
+                .map_err(|why| TileFusedMatmulError::Routine(why).to_string())?
                 .with_reading(reading);
         let tensors = match MatmulWorkspace::allocate_for_setting(
             &info.client,
@@ -176,10 +176,10 @@ impl TileMatmulExecutor {
         let candidate = MatmulCandidate::from_settings(hw, self.routine, CandidateGroup::Either);
         let launch = candidate
             .prepare_sink(tensors)
-            .map_err(|why| TraceError::RunnerError(TileFusedMatmulError::Routine(why)))?;
+            .map_err(|why| TileFusedMatmulError::Routine(why).to_string())?;
         let sink = ComposedSink::<MatmulSink>::from_sink_launch(launch, info.matmul.out.clone());
         sink.launch_into_trace(&info.trace, &info.client, &info.device, context)
-            .map_err(map_sink_error)
+            .map_err(format_trace_error)
     }
 }
 
@@ -209,9 +209,7 @@ impl FusedCandidate for MatmulFusedCandidate {
         context: &mut Context<CubeFusionHandle>,
         target: LaunchTarget,
     ) -> Result<TuneOutput, String> {
-        self.executor
-            .execute_fused(context, target == LaunchTarget::Original)
-            .map_err(format_trace_error)
+        self.executor.execute_fused(context, target)
     }
 
     fn launch_fallback(&self, context: &mut Context<CubeFusionHandle>) -> TuneOutput {
@@ -219,16 +217,9 @@ impl FusedCandidate for MatmulFusedCandidate {
     }
 }
 
-fn map_sink_error(error: TraceError<ComposedSinkError>) -> TraceError<TileFusedMatmulError> {
+fn format_trace_error(error: TraceError<ComposedSinkError>) -> String {
     match error {
-        TraceError::ReferenceNotFound => TraceError::ReferenceNotFound,
-        TraceError::RunnerError(err) => TraceError::RunnerError(TileFusedMatmulError::Sink(err)),
-    }
-}
-
-fn format_trace_error(error: TraceError<TileFusedMatmulError>) -> String {
-    match error {
-        TraceError::RunnerError(err) => err.to_string(),
+        TraceError::RunnerError(err) => TileFusedMatmulError::Sink(err).to_string(),
         other => format!("{other:?}"),
     }
 }
