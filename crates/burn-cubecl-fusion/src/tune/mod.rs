@@ -6,5 +6,4 @@ mod input;
 mod launcher;
 
 pub use candidate::ComposedCandidate;
-pub(crate) use input::{FusionInputGen, TuneInput, TunedTrace};
 pub use launcher::{FusedCandidate, LaunchTarget};

@@ -3,7 +3,7 @@
 use crate::CubeFusionHandle;
 use crate::engine::trace::FuseTrace;
 use burn_fusion::stream::Context;
-use burn_ir::{HandleContainer, TensorId, TensorIr};
+use burn_ir::{HandleContainer, TensorId};
 use cubecl::execution::ProcessMode;
 use cubecl::tune::{InputGenerator, TuneInputs};
 use hashbrown::HashMap;
@@ -156,11 +156,6 @@ impl<'a, O> TuneInput<'a, O> {
             TuneState::Original { context, .. } => context,
             TuneState::Fork { context, .. } => context,
         }
-    }
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn tensors(&self) -> &HashMap<TensorId, TensorIr> {
-        &self.context().tensors
     }
 
     pub(crate) fn optimization(&self) -> &O {
