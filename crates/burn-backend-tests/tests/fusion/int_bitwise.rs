@@ -92,3 +92,44 @@ fn int_bitwise_chain_and_float_cast_fuse_into_single_kernel() {
         );
     });
 }
+
+#[test]
+fn int_left_shift_fused_wraps_amount_to_dtype_width() {
+    let stream = test_stream();
+    stream.executes(|| {
+        let device = Default::default();
+
+        let lhs = TestTensorInt::<1>::from_data([1; 8], &device);
+        let rhs = TestTensorInt::<1>::from_data([-1, -31, 3, 32, 33, -32, 31, 0], &device);
+        device.sync().unwrap();
+
+        let inspector = FusionInspector::install(stream);
+
+        let output = lhs.bitwise_left_shift(rhs).float().mul_scalar(0.5);
+        output.into_data().assert_eq(
+            &TensorData::from([
+                -1073741824.0_f32,
+                1.0,
+                4.0,
+                0.5,
+                1.0,
+                0.5,
+                -1073741824.0,
+                0.5,
+            ]),
+            false,
+        );
+        device.sync().unwrap();
+
+        let fused = inspector.drain().iter().any(|report| {
+            report.blocks.iter().any(|block| {
+                matches!(block.kind, BlockKind::Fused { .. })
+                    && block
+                        .operations
+                        .iter()
+                        .any(matchers::is_bitwise_left_shift_int())
+            })
+        });
+        assert!(fused, "BitwiseLeftShift did not run in a fused kernel");
+    });
+}

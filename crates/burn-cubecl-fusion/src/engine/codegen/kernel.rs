@@ -394,6 +394,24 @@ macro_rules! binary_int_op {
     };
 }
 
+/// Left shift that only uses the low bits of the amount, like `wrapping_shl`.
+#[cube]
+fn bitwise_left_shift<C: Int, N: Size>(
+    inputs: &GlobalArgs,
+    outputs: &mut GlobalArgs,
+    locals: &mut LocalArgs,
+    write_pos: usize,
+    #[comptime] op: BinaryFuseArgs,
+    #[comptime] config: &FuseBlockConfig,
+) {
+    let lhs = read::<C, N>(inputs, &*outputs, &*locals, write_pos, op.lhs, config);
+    let rhs = read::<C, N>(inputs, &*outputs, &*locals, write_pos, op.rhs, config);
+    let mask = C::from_int(C::size_bits().comptime() as i64 - 1);
+    let result = lhs << (rhs & Vector::new(mask));
+
+    write::<C, N>(inputs, outputs, locals, write_pos, result, op.out, config);
+}
+
 macro_rules! unary_int_op {
     ($ident:ident, $op:tt) => {
         #[cube]
@@ -1181,7 +1199,6 @@ binary_op!(sub, -);
 binary_int_op!(bitwise_and, &);
 binary_int_op!(bitwise_or, |);
 binary_int_op!(bitwise_xor, ^);
-binary_int_op!(bitwise_left_shift, <<);
 binary_int_op!(bitwise_right_shift, >>);
 unary_int_op!(bitwise_not, !);
 

@@ -1,5 +1,5 @@
 use super::*;
-use burn_tensor::TensorData;
+use burn_tensor::{DType, IntDType, TensorData};
 
 #[test]
 fn should_apply_bitwise_and_2d() {
@@ -146,6 +146,59 @@ fn should_apply_bitwise_left_shift_scalar_2d() {
     output
         .into_data()
         .assert_eq(&TensorData::from([[12, 16, 20], [36, 12, 32]]), false);
+}
+
+#[test]
+fn should_wrap_bitwise_left_shift_scalar_amount_to_dtype_width() {
+    // (amount, expected for [1, 2]): negative, equal to and above the I32 bit width.
+    for (amount, expected) in [
+        (-1, [i32::MIN, 0]),
+        (-31, [2, 4]),
+        (32, [1, 2]),
+        (33, [2, 4]),
+    ] {
+        let tensor = TestTensorInt::<1>::from([1, 2]).cast(IntDType::I32);
+
+        let output = tensor.bitwise_left_shift_scalar(amount);
+
+        output
+            .into_data()
+            .assert_eq(&TensorData::from(expected), false);
+    }
+}
+
+#[test]
+fn should_wrap_bitwise_left_shift_tensor_amount_to_dtype_width() {
+    // Eight elements so that backends with SIMD kernels take the vectorized path.
+    let tensor = TestTensorInt::<1>::from([1; 8]).cast(IntDType::I32);
+    let amounts = TestTensorInt::<1>::from([-1, -31, 3, 32, 33, -32, 31, 0]).cast(IntDType::I32);
+
+    let output = tensor.bitwise_left_shift(amounts);
+
+    output.into_data().assert_eq(
+        &TensorData::from([i32::MIN, 2, 8, 1, 2, 1, i32::MIN, 1]),
+        false,
+    );
+}
+
+#[test]
+fn should_wrap_bitwise_left_shift_amount_on_narrow_dtype() {
+    if !burn_tensor::Device::default().supports_dtype(DType::I8) {
+        return;
+    }
+    let tensor = TestTensorInt::<1>::from([1, 3]).cast(IntDType::I8);
+
+    // 257 does not fit in I8, but only its low three bits select the shift.
+    let output = tensor.clone().bitwise_left_shift_scalar(257);
+    output
+        .into_data()
+        .assert_eq(&TensorData::from([2, 6]), false);
+
+    let amounts = TestTensorInt::<1>::from([9, -7]).cast(IntDType::I8);
+    let output = tensor.bitwise_left_shift(amounts);
+    output
+        .into_data()
+        .assert_eq(&TensorData::from([2, 6]), false);
 }
 
 #[test]

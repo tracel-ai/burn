@@ -919,6 +919,14 @@ whose tensors are split over `devices` (crate `burn-shard`).
   accepts only signed integer types; and `cumsum` and `cumprod` for every integer type.
   ([#6455](https://github.com/tracel-ai/burn/pull/6455), [#6481](https://github.com/tracel-ai/burn/pull/6481))
 
+#### Integer bit shifts
+
+- Fix `bitwise_left_shift` and `bitwise_left_shift_scalar` giving different results across backends
+  for a negative shift amount or one of at least the bit width. CubeCL backends now take the amount
+  modulo the bit width of the dtype, as Flex already did. CubeCL also no longer panics on a scalar
+  amount that does not fit a narrow dtype, such as `257` on `I8`.
+  ([#7040](https://github.com/tracel-ai/burn/issues/7040), [#7041](https://github.com/tracel-ai/burn/issues/7041))
+
 #### Integer ranges
 
 - `Tensor::arange` and `Tensor::arange_step` accept exclusive and inclusive ranges with integer
