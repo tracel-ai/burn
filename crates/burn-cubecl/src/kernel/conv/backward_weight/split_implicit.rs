@@ -5,7 +5,10 @@ use cubek::{
         backward_weight::split::{AcceleratedSplitStrategy, PartialColumnOrder},
         components::ConvSetupError,
     },
-    matmul::definition::{MatmulElems, MatmulGlobalElems},
+    matmul::{
+        definition::{MatmulElems, MatmulGlobalElems},
+        kernels::MatmulReading,
+    },
     std::InputBinding,
 };
 
@@ -77,8 +80,9 @@ pub(crate) fn split_supports(features: &Features, dtype: DType) -> bool {
             )
         }),
         _ => {
+            let dtypes = elems(dtype, dtype, dtype);
             features.matmul.mma.iter().next().is_some()
-                && features_support_elements(features, &elems(dtype, dtype, dtype))
+                && features_support_elements(features, &dtypes, MatmulReading::AsStored)
         }
     }
 }
