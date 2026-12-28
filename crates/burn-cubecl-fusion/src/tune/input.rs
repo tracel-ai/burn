@@ -1,3 +1,5 @@
+//! Autotune input wrapper threading `&mut Context<CubeFusionHandle>` through CubeCL's tuner.
+
 use crate::CubeFusionHandle;
 use crate::engine::trace::FuseTrace;
 use burn_fusion::stream::Context;
@@ -50,9 +52,8 @@ where
 /// filters each entry against the real context's current handles — anything the real
 /// context doesn't already have is a genuinely new output and gets registered.
 ///
-/// The pipeline is strictly serial, so
-/// the lock is always uncontended; `spin::Mutex` is there purely to give
-/// `Arc<HandleCollector>` `Send + Sync`.
+/// The pipeline is strictly serial, so the lock is always uncontended; `spin::Mutex` is
+/// there purely to give `Arc<HandleCollector>` `Send + Sync`.
 pub(crate) struct HandleCollector(spin::Mutex<HashMap<TensorId, CubeFusionHandle>>);
 
 impl HandleCollector {
@@ -115,7 +116,7 @@ impl<'a, O> TuneInput<'a, O> {
 
     /// Fork the context into a non-tracking `Fork` for a benchmark trial. See
     /// [`FusionInputGen`].
-    fn for_benchmark(&self) -> Self
+    pub(crate) fn for_benchmark(&self) -> Self
     where
         O: TunedTrace,
     {
@@ -157,6 +158,7 @@ impl<'a, O> TuneInput<'a, O> {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn tensors(&self) -> &HashMap<TensorId, TensorIr> {
         &self.context().tensors
     }

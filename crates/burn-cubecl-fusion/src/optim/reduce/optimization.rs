@@ -1,6 +1,6 @@
 #[cfg(feature = "autotune")]
 use super::tune::fused_reduce_autotune;
-use crate::elector::elected_reduce;
+use crate::elector::InstalledElector;
 #[cfg(feature = "autotune")]
 use crate::tune::TunedTrace;
 use crate::{
@@ -416,8 +416,9 @@ impl TraceRunner for FusedReduceLaunch<'_> {
             has_workspace: true,
             ..ReduceKey::from(&tensors)
         };
-        let candidate =
-            elected_reduce(client, self.device, &key).ok_or(FusedReduceError::NoRoutineElected)?;
+        let candidate = InstalledElector::global()
+            .elect_reduce(client, self.device, &key)
+            .ok_or(FusedReduceError::NoRoutineElected)?;
         let tensors = match candidate.takes_workspace() {
             true => tensors.with_workspace(reduce_workspace(
                 client,

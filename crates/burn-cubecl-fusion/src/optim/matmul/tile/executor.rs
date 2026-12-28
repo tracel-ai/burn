@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     CubeFusionHandle,
-    elector::elected_matmul,
+    elector::InstalledElector,
     engine::{
         launch::FuseTraceLauncher,
         trace::{FuseTrace, TraceError, TuneOutput},
@@ -119,8 +119,12 @@ impl TileMatmulExecutor {
         let Some(race) = MatmulRace::from_key(&hw, &matmul_key) else {
             return Err(arg);
         };
-        let Some(routine) = elected_matmul(race, &arg.info.client, &arg.info.device, &matmul_key)
-        else {
+        let Some(routine) = InstalledElector::global().elect_matmul(
+            race,
+            &arg.info.client,
+            &arg.info.device,
+            &matmul_key,
+        ) else {
             return Err(arg);
         };
         Ok(Self {

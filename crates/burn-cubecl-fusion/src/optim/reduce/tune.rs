@@ -1,5 +1,5 @@
 use super::optimization::{ReduceOptimizationInfo, ReduceOptimizationTuneArg, reduce_operation};
-use crate::elector::elected_reduce;
+use crate::elector::InstalledElector;
 use crate::{
     CubeFusionHandle,
     engine::trace::TuneOutput,
@@ -44,7 +44,10 @@ pub fn fused_reduce_autotune(
     // has nothing to run. The fallback runs alone, outside a round, and its unfused reduce settles
     // that election; a round raced before it would settle the fused key on the fallback for good.
     let reduce_key = reduce_key(&arg.info, &context.tensors);
-    if elected_reduce(&arg.info.client, &arg.info.device, &reduce_key).is_none() {
+    if InstalledElector::global()
+        .elect_reduce(&arg.info.client, &arg.info.device, &reduce_key)
+        .is_none()
+    {
         arg.execute_fallback(context);
         return;
     }
