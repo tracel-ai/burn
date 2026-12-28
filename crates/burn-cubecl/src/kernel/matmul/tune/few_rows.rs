@@ -7,9 +7,9 @@ use super::{floor, roofline};
 use crate::tune::Predictor;
 use cubecl::tune::TuneGroup;
 use cubek::matmul::kernels::{
-    CubeShuffleMatmulRoutine, CubeStagedMatmulRoutine, HypercubeLastArrivalMatmulRoutine,
-    HypercubeShuffleLastArrivalMatmulRoutine, MatmulKey, PlaneShuffleMatmulRoutine,
-    UnitWholeKMatmulRoutine,
+    CubeShuffleMatmulRoutineSettings, CubeStagedMatmulRoutineSettings,
+    HypercubeLastArrivalMatmulRoutineSettings, HypercubeShuffleLastArrivalMatmulRoutineSettings,
+    MatmulKey, PlaneShuffleMatmulRoutineSettings, UnitWholeKMatmulRoutineSettings,
 };
 
 /// The few-rows autotune's candidates on `hw`. Against float inputs the plane and cube shuffles and
@@ -52,19 +52,19 @@ pub(super) fn listed(
     autotune
         .identified(
             shuffles,
-            MatmulTuneCandidate::list(PlaneShuffleMatmulRoutine, predictor),
+            MatmulTuneCandidate::list(PlaneShuffleMatmulRoutineSettings::list(hw), predictor),
             RoutineIdentity::new,
             MatmulTuneCandidate::launch,
         )
         .identified(
             shuffles,
-            MatmulTuneCandidate::list(CubeShuffleMatmulRoutine, predictor),
+            MatmulTuneCandidate::list(CubeShuffleMatmulRoutineSettings::list(hw), predictor),
             RoutineIdentity::new,
             MatmulTuneCandidate::launch,
         )
         .identified(
             shuffles,
-            MatmulTuneCandidate::list(UnitWholeKMatmulRoutine, predictor),
+            MatmulTuneCandidate::list(UnitWholeKMatmulRoutineSettings::list(hw), predictor),
             RoutineIdentity::new,
             MatmulTuneCandidate::launch,
         )
@@ -73,8 +73,7 @@ pub(super) fn listed(
         .identified(
             shuffles,
             MatmulPackedTuneCandidate::of(
-                PlaneShuffleMatmulRoutine,
-                PlaneShuffleMatmulRoutine::packed_settings(hw),
+                PlaneShuffleMatmulRoutineSettings::packed_list(hw),
                 predictor,
             ),
             RoutineIdentity::new,
@@ -83,8 +82,7 @@ pub(super) fn listed(
         .identified(
             shuffles,
             MatmulPackedTuneCandidate::of(
-                CubeShuffleMatmulRoutine,
-                CubeShuffleMatmulRoutine::packed_settings(hw),
+                CubeShuffleMatmulRoutineSettings::packed_list(hw),
                 predictor,
             ),
             RoutineIdentity::new,
@@ -93,8 +91,7 @@ pub(super) fn listed(
         .identified(
             shuffles,
             MatmulPackedTuneCandidate::of(
-                HypercubeShuffleLastArrivalMatmulRoutine,
-                HypercubeShuffleLastArrivalMatmulRoutine::packed_settings(hw),
+                HypercubeShuffleLastArrivalMatmulRoutineSettings::packed_list(hw),
                 predictor,
             ),
             RoutineIdentity::new,
@@ -106,8 +103,7 @@ pub(super) fn listed(
         .identified(
             staged,
             MatmulPackedTuneCandidate::of(
-                CubeStagedMatmulRoutine,
-                CubeStagedMatmulRoutine::packed_one_step_settings(),
+                CubeStagedMatmulRoutineSettings::packed_one_step_list(),
                 predictor,
             ),
             RoutineIdentity::new,
@@ -118,8 +114,7 @@ pub(super) fn listed(
         .identified(
             staged,
             MatmulPackedTuneCandidate::of(
-                HypercubeLastArrivalMatmulRoutine,
-                HypercubeLastArrivalMatmulRoutine::packed_one_step_settings(hw),
+                HypercubeLastArrivalMatmulRoutineSettings::packed_one_step_list(hw),
                 predictor,
             ),
             RoutineIdentity::new,
@@ -129,8 +124,7 @@ pub(super) fn listed(
         .identified(
             shuffles,
             MatmulPackedTuneCandidate::of_activation_decoded(
-                PlaneShuffleMatmulRoutine,
-                PlaneShuffleMatmulRoutine::packed_settings(hw),
+                PlaneShuffleMatmulRoutineSettings::packed_list(hw),
                 predictor,
             ),
             MatmulPackedTuneCandidate::activation_decoded_identity,
@@ -139,8 +133,7 @@ pub(super) fn listed(
         .identified(
             shuffles,
             MatmulPackedTuneCandidate::of_activation_decoded(
-                CubeShuffleMatmulRoutine,
-                CubeShuffleMatmulRoutine::packed_settings(hw),
+                CubeShuffleMatmulRoutineSettings::packed_list(hw),
                 predictor,
             ),
             MatmulPackedTuneCandidate::activation_decoded_identity,
@@ -149,8 +142,7 @@ pub(super) fn listed(
         .identified(
             shuffles,
             MatmulPackedTuneCandidate::of_activation_decoded(
-                HypercubeShuffleLastArrivalMatmulRoutine,
-                HypercubeShuffleLastArrivalMatmulRoutine::packed_settings(hw),
+                HypercubeShuffleLastArrivalMatmulRoutineSettings::packed_list(hw),
                 predictor,
             ),
             MatmulPackedTuneCandidate::activation_decoded_identity,
@@ -159,8 +151,7 @@ pub(super) fn listed(
         .identified(
             staged,
             MatmulPackedTuneCandidate::of_activation_decoded(
-                CubeStagedMatmulRoutine,
-                CubeStagedMatmulRoutine::packed_one_step_settings(),
+                CubeStagedMatmulRoutineSettings::packed_one_step_list(),
                 predictor,
             ),
             MatmulPackedTuneCandidate::activation_decoded_identity,
