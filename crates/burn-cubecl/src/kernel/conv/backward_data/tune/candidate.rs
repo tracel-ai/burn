@@ -1,5 +1,5 @@
-//! The candidates of the data gradient race: the tile routine at each of its settings, and the
-//! other data gradient kernels, each by name.
+//! The candidates of the data gradient race: the tile routine at each of its settings, whole and
+//! once a stride phase, and the other data gradient kernels, each by name.
 
 use super::base::ConvDataCall;
 use crate::{
@@ -20,7 +20,6 @@ use crate::{
     },
     tune::{CheckedOutput, HasDestination, Predictor},
 };
-use burn_backend::ops::ConvOptions;
 use cubek::convolution::{
     AcceleratedTileKind, UnitStrategy, UnitTiling, components::ConvolutionOperation,
 };
@@ -60,7 +59,7 @@ pub(super) fn register_candidates<const N: usize>(
     .prioritized(
         &group,
         PhasedTileCandidate::list(predictor),
-        launch_phases::<N>,
+        launch_phased_tile::<N>,
     )
 }
 
@@ -125,25 +124,23 @@ fn launch_tile<const N: usize>(
     call: ConvDataCall<N>,
 ) -> Result<CheckedOutput, String> {
     call.produce(|call| {
-        let ConvOptions {
-            stride,
-            padding,
-            dilation,
-            groups,
-        } = &call.options;
         dgrad_tile(
             tile.routine(),
             &call.out_grad,
             &call.weights,
             &call.in_grad,
-            &windows(stride, padding, dilation),
-            *groups,
+            &windows(
+                &call.options.stride,
+                &call.options.padding,
+                &call.options.dilation,
+            ),
+            call.options.groups,
         )
         .map_err(|why| tile.refusal(why))
     })
 }
 
-fn launch_phases<const N: usize>(
+fn launch_phased_tile<const N: usize>(
     phased: &PhasedTileCandidate,
     call: ConvDataCall<N>,
 ) -> Result<CheckedOutput, String> {

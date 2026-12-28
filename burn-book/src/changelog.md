@@ -1311,6 +1311,7 @@ version 14).
 
 - Speed up F16 input gradients of most strided convolutions on CUDA devices with matrix
   instructions, by racing the tiled convolution on each stride phase.
+  ([#7020](https://github.com/tracel-ai/burn/pull/7020))
 
 - Avoid excessive kernel compilation for large depthwise-convolution filters, regardless of
   channel count.

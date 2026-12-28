@@ -1,19 +1,14 @@
-use burn_backend::{cubecl::dtype_to_storage_type, ops::ConvOptions};
-use cubek::{
-    convolution::{
-        AcceleratedTileKind, ConvAlgorithm, ConvolutionArgs, ConvolutionInputs, Strategy,
-        components::ConvSetupError, launch_ref,
-    },
-    matmul::definition::{MatmulElems, MatmulGlobalElems},
+use burn_backend::ops::ConvOptions;
+use cubek::convolution::{
+    AcceleratedTileKind, ConvAlgorithm, ConvolutionArgs, ConvolutionInputs, Strategy,
+    components::ConvSetupError, launch_ref,
 };
 
-use super::phase::{MOST_PHASE_COUNT, phase_views, phases, whole_dims};
-use crate::{CubeDevice, tensor::CubeTensor};
+use super::phase::{phase_views, phases, whole_dims};
+use crate::{CubeDevice, kernel::conv::elems, tensor::CubeTensor};
 
 /// Computes NHWC input gradients from NHWC output gradients and channel-last weights into
-/// `in_grad`.
-/// Splits input pixels by their spatial coordinates modulo the convolution stride.
-/// Each phase uses a unit-stride convolution with only the matching filter taps.
+/// `in_grad`, one simple convolution a phase.
 ///
 /// Declines, before launching anything, what its views cannot read. Only a tiled `out_grad` is
 /// copied, to lay it back in rows.
@@ -30,13 +25,7 @@ pub(crate) fn dgrad_stride_phases<const N: usize>(
     if options.groups != 1 {
         return Err(ConvSetupError::Groups(options.groups));
     }
-    let phase_count = options
-        .stride
-        .iter()
-        .try_fold(1usize, |count, stride| count.checked_mul(*stride));
     if !matches!(out_grad.device, CubeDevice::Cuda(_))
-        || !matches!(phase_count, Some(2..=MOST_PHASE_COUNT))
-        || options.dilation.iter().any(|dilation| *dilation != 1)
         || options
             .padding
             .iter()
@@ -50,10 +39,8 @@ pub(crate) fn dgrad_stride_phases<const N: usize>(
     if out_grad.meta.strides()[N + 1] != 1 {
         return Err(ConvSetupError::Unknown);
     }
-    let contraction = weights.meta.shape()[..N + 1]
-        .iter()
-        .try_fold(1usize, |size, extent| size.checked_mul(*extent));
-    if !contraction.is_some_and(|size| size > 0 && size <= u32::MAX as usize) {
+    let contraction = &weights.meta.shape()[..N + 1];
+    if contraction.contains(&0) || !fits_coordinates(contraction) {
         return Err(ConvSetupError::Unknown);
     }
     let alignment = out_grad.client.properties().io_width() as usize / 8;
@@ -65,15 +52,11 @@ pub(crate) fn dgrad_stride_phases<const N: usize>(
         || weights.meta.strides()[..N + 1]
             .iter()
             .any(|stride| !(stride * weights.dtype.size()).is_multiple_of(alignment))
-        || (0..N).any(|axis| options.stride[axis] > weights.meta.shape()[axis + 1])
     {
         return Err(ConvSetupError::Unknown);
     }
     // The layout's coordinate limits.
-    if !input_shape[..N + 1]
-        .iter()
-        .try_fold(1usize, |size, extent| size.checked_mul(*extent))
-        .is_some_and(|size| size <= u32::MAX as usize)
+    if !fits_coordinates(&input_shape[..N + 1])
         || (0..N).any(|axis| {
             input_shape[axis + 1] as u128
                 + options.padding[axis].0 as u128
@@ -84,29 +67,15 @@ pub(crate) fn dgrad_stride_phases<const N: usize>(
         return Err(ConvSetupError::Unknown);
     }
 
-    launch_phases(&out_grad, &weights, &in_grad, &options)
-}
-
-/// Reads NHWC gradients and channel-last weights into disjoint views of the NHWC input gradient.
-/// Requires unit dilation, nonzero strides, matching filter taps, and aligned view offsets.
-fn launch_phases<const N: usize>(
-    out_grad: &CubeTensor,
-    weights: &CubeTensor,
-    input_grad: &CubeTensor,
-    options: &ConvOptions<N>,
-) -> Result<(), ConvSetupError> {
-    let dtypes = MatmulElems::from_globals(&MatmulGlobalElems {
-        lhs: dtype_to_storage_type(out_grad.dtype),
-        rhs: dtype_to_storage_type(weights.dtype),
-        out: dtype_to_storage_type(out_grad.dtype),
-    });
+    let whole = whole_dims(&out_grad, &weights, &in_grad, &options);
+    let phases = phases(&whole).ok_or(ConvSetupError::Unknown)?;
+    let dtypes = elems(out_grad.dtype, weights.dtype, out_grad.dtype);
     let strategy = Strategy::Inferred {
         algorithm: ConvAlgorithm::SimpleSyncStrided,
         tile_kind: AcceleratedTileKind::Mma,
     };
-    let whole = whole_dims(out_grad, weights, input_grad, options);
-    for phase in phases(&whole).ok_or(ConvSetupError::Unknown)? {
-        let (filter, output) = phase_views(weights, input_grad, &phase, options.stride);
+    for phase in phases {
+        let (filter, output) = phase_views(&weights, &in_grad, &phase, options.stride);
         launch_ref::<N>(
             &strategy,
             &out_grad.client,
@@ -124,4 +93,12 @@ fn launch_phases<const N: usize>(
         )?;
     }
     Ok(())
+}
+
+/// Whether the coordinates of a tensor of `extents` fit the layout's `u32`.
+fn fits_coordinates(extents: &[usize]) -> bool {
+    extents
+        .iter()
+        .try_fold(1usize, |size, extent| size.checked_mul(*extent))
+        .is_some_and(|size| size <= u32::MAX as usize)
 }

@@ -8,7 +8,7 @@ use crate::{
 use burn_backend::ops::ConvOptions;
 use cubek::convolution::{
     components::{ConvSetupError, ConvolutionOperation},
-    kernels::tiled::{CubeStagedConvCandidate, CubeStagedConvTuneKey},
+    kernels::tiled::{CubeStagedConvCandidate, CubeStagedConvPrepared, CubeStagedConvTuneKey},
 };
 
 /// One setting of the tile routine launched once a phase, named apart from the same setting
@@ -39,7 +39,7 @@ impl PhasedTileCandidate {
 impl TuneCandidate for PhasedTileCandidate {
     type Strategy = String;
     type Key = ConvRaceKey;
-    type Blueprint = ();
+    type Blueprint = Vec<CubeStagedConvPrepared>;
 
     fn strategy(&self) -> &String {
         &self.name
@@ -51,6 +51,13 @@ impl TuneCandidate for PhasedTileCandidate {
             Some(keys) => self.tile.priority_of_launches(&keys),
             None => CandidatePriority::LAST,
         }
+    }
+
+    fn blueprint(&self, key: &ConvRaceKey) -> Option<Vec<CubeStagedConvPrepared>> {
+        phase_keys(key)?
+            .iter()
+            .map(|phase| self.tile.routine().prepared(phase))
+            .collect()
     }
 }
 
@@ -76,8 +83,8 @@ fn phase_keys(key: &ConvRaceKey) -> Option<Vec<CubeStagedConvTuneKey>> {
 ///
 /// # Errors
 ///
-/// A data gradient that does not split, before launching anything. A setting that declines one
-/// phase does so after launching the ones before it.
+/// A data gradient that does not split, is grouped or is off CUDA, before launching anything. A
+/// setting that declines one phase does so after launching the ones before it.
 ///
 /// # Assumptions
 ///
@@ -99,4 +106,24 @@ pub(crate) fn dgrad_tile_phases<const N: usize>(
         dgrad_tile(candidate, out_grad, &filter, &output, &windows, 1)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use crate::kernel::conv::dense_key;
+
+    #[test]
+    fn a_strided_key_states_one_tile_problem_a_phase() {
+        let mut strided = dense_key(1, 64, 3);
+        strided.stride = vec![2, 3];
+        assert_eq!(phase_keys(&strided).map(|keys| keys.len()), Some(6));
+    }
+
+    #[test]
+    fn a_grouped_key_states_no_phase() {
+        let mut grouped = dense_key(2, 64, 3);
+        grouped.stride = vec![2; 2];
+        assert!(phase_keys(&grouped).is_none());
+    }
 }

@@ -79,7 +79,11 @@ pub(super) fn phases(whole: &[SpatialDim]) -> Option<Vec<Vec<PhaseDim>>> {
     Some(phases)
 }
 
-/// Each spatial dim of the whole data gradient of channels-last operands.
+/// Each spatial dim of the whole data gradient.
+///
+/// # Assumptions
+///
+/// The operands are channels-last, of rank `N + 2`.
 pub(super) fn whole_dims<const N: usize>(
     out_grad: &CubeTensor,
     weights: &CubeTensor,
@@ -99,7 +103,7 @@ pub(super) fn whole_dims<const N: usize>(
 ///
 /// # Assumptions
 ///
-/// `phase` is one of the split of these operands at `stride`, and both are stored in rows.
+/// `phase` is one of the phases of these operands at `stride`, and both are stored in rows.
 pub(super) fn phase_views<const N: usize>(
     weights: &CubeTensor,
     in_grad: &CubeTensor,
@@ -120,7 +124,7 @@ pub(super) fn phase_views<const N: usize>(
 ///
 /// # Assumptions
 ///
-/// `tensor` is stored in rows and each start is inside its extent.
+/// `tensor` is stored in rows, has one spatial dim a step, and each start is inside its extent.
 fn spatial_phase(tensor: &CubeTensor, steps: impl Iterator<Item = (usize, usize)>) -> CubeTensor {
     let mut shape = tensor.meta.shape().to_vec();
     let mut strides = tensor.meta.strides().to_vec();
