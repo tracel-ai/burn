@@ -82,6 +82,10 @@ impl TraceSinkArgLaunch {
     ///
     /// - Copies `sink`'s shape and strides into runtime sequences and binds `sink.spec`,
     ///   `product`, and `config` at compile time.
+    ///
+    /// # Panics
+    ///
+    /// - Panics if any extent or stride in `sink.geometry` does not fit in `u32`.
     pub fn of(
         inputs: GlobalArgsLaunch,
         outputs: GlobalArgsLaunch,
@@ -93,8 +97,16 @@ impl TraceSinkArgLaunch {
         TraceSinkArgLaunch::new(
             inputs,
             outputs,
-            geometry.shape().iter().map(|&e| e as u32).collect(),
-            geometry.strides().iter().map(|&s| s as u32).collect(),
+            geometry
+                .shape()
+                .iter()
+                .map(|&e| u32::try_from(e).expect("sink geometry extent fits in u32"))
+                .collect(),
+            geometry
+                .strides()
+                .iter()
+                .map(|&s| u32::try_from(s).expect("sink geometry stride fits in u32"))
+                .collect(),
             geometry.rank(),
             spec,
             product,
@@ -110,6 +122,12 @@ impl Destination for TraceSink {
 
     fn serve<E: Numeric, V: Size>(arg: &mut TraceSinkArg, partitioning: &Partitioning) -> Tile {
         let config = comptime!(arg.config.clone());
+        // Read at expansion: a launch-time `Size` has no value as a Rust constant.
+        let width = V::value();
+        comptime!(assert_eq!(
+            width, config.width,
+            "TraceSink::serve: vector width must match FuseBlockConfig::width"
+        ));
         let mut outputs = arg.outputs.clone();
         multi_block_variables_init(&config, &mut outputs.variables);
         let mut locals = init_locals(&arg.inputs, &mut outputs, &config);
@@ -130,8 +148,6 @@ impl Destination for TraceSink {
         for axis in 0..comptime!(arg.axis_count) {
             geometry.push(*arg.shape.index(axis), *arg.strides.index(axis));
         }
-        // Read at expansion: a launch-time `Size` has no value as a Rust constant.
-        let width = V::value();
         GlobalOperand::sink(
             sink,
             geometry,

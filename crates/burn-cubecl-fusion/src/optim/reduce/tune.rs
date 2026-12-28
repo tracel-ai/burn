@@ -3,7 +3,7 @@ use crate::{
     CubeFusionHandle,
     elector::InstalledElector,
     engine::trace::{FuseTrace, TuneOutput},
-    tune::{ComposedCandidate, FusedCandidate, LaunchTarget},
+    tune::{ComposedCandidate, FusedLauncher, LaunchTarget},
 };
 use burn_backend::cubecl::dtype_to_storage_type;
 use burn_fusion::stream::Context;
@@ -60,17 +60,17 @@ pub fn fused_reduce_autotune(
         &client,
         &device,
         context,
-        ReduceFusedCandidate { arg, reduce_key },
+        ReduceFusedLauncher { arg, reduce_key },
     );
 }
 
-/// [`FusedCandidate`] adapter racing a fused tile reduce against its unfused fallback.
-struct ReduceFusedCandidate {
+/// [`FusedLauncher`] adapter racing a fused tile reduce against its unfused fallback.
+struct ReduceFusedLauncher {
     arg: ReduceOptimizationTuneArg,
     reduce_key: ReduceKey,
 }
 
-impl FusedCandidate for ReduceFusedCandidate {
+impl FusedLauncher for ReduceFusedLauncher {
     type Key = FusedReduceAutotuneKey;
 
     fn trace(&self) -> &FuseTrace {

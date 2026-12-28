@@ -26,6 +26,10 @@ impl InstalledElector {
     }
 
     /// Queries the installed elector for the reduce routine elected for `key`.
+    ///
+    /// # Assumptions
+    ///
+    /// - `client` belongs to `device`.
     pub fn elect_reduce(
         &self,
         client: &Client,
@@ -36,6 +40,10 @@ impl InstalledElector {
     }
 
     /// Queries the installed elector for the matmul routine elected for `key` in `race`.
+    ///
+    /// # Assumptions
+    ///
+    /// - `client` belongs to `device`.
     #[cfg_attr(not(feature = "autotune"), allow(dead_code))]
     pub fn elect_matmul(
         &self,
@@ -57,15 +65,38 @@ mod tests {
     use cubek::matmul::{MatmulReading, OperandKind, OperandLayout};
     use cubek::microkernel::matmul::MatmulDestination;
     use cubek::reduce::{ReduceElements, ReduceOperation};
+    use cubek::std::devices;
     use cubek::std::matmul_dimensions::N;
 
-    #[test]
-    fn returns_none_before_install() {
-        static UNINSTALLED: OnceLock<&'static dyn RoutineElector> = OnceLock::new();
+    struct StubElector {
+        returns_some: bool,
+    }
 
-        let elector = InstalledElector { slot: &UNINSTALLED };
-        let device = cubecl::test_device();
-        let client = device.client();
+    impl RoutineElector for StubElector {
+        fn elect_reduce(
+            &self,
+            _client: &Client,
+            _device: &Device,
+            _key: &ReduceKey,
+        ) -> Option<ReduceCandidate> {
+            self.returns_some
+                .then(|| ReduceCandidate::list(&devices::h100()).into_iter().next())
+                .flatten()
+        }
+
+        fn elect_matmul(
+            &self,
+            _race: MatmulRace,
+            _client: &Client,
+            _device: &Device,
+            _key: &MatmulKey,
+        ) -> Option<MatmulRoutineSettings> {
+            self.returns_some
+                .then_some(MatmulRoutineSettings::FALLBACK[0])
+        }
+    }
+
+    fn sample_keys() -> (ReduceKey, MatmulKey) {
         let f32_elem = ElemType::Float(FloatKind::F32);
         let reduce_key = ReduceKey::stated(
             &Geometry::row_major(&[4, 8]),
@@ -74,12 +105,6 @@ mod tests {
             ReduceOperation::Sum,
             ReduceElements::for_operation(ReduceOperation::Sum, f32_elem, None),
         );
-        assert!(
-            elector
-                .elect_reduce(&client, &device, &reduce_key)
-                .is_none()
-        );
-
         let meta = burn_std::Metadata::new([4, 4], [4, 1]);
         let operand = OperandMetadata {
             meta: &meta,
@@ -99,10 +124,62 @@ mod tests {
             false,
             None,
         );
+        (reduce_key, matmul_key)
+    }
+
+    #[test]
+    fn returns_none_before_install() {
+        static UNINSTALLED: OnceLock<&'static dyn RoutineElector> = OnceLock::new();
+
+        let elector = InstalledElector { slot: &UNINSTALLED };
+        let device = cubecl::test_device();
+        let client = device.client();
+        let (reduce_key, matmul_key) = sample_keys();
+        assert!(
+            elector
+                .elect_reduce(&client, &device, &reduce_key)
+                .is_none()
+        );
         assert!(
             elector
                 .elect_matmul(MatmulRace::ManyRows, &client, &device, &matmul_key)
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn install_returns_elected_routines_and_ignores_second_install() {
+        static SLOT: OnceLock<&'static dyn RoutineElector> = OnceLock::new();
+        static PRIMARY: StubElector = StubElector { returns_some: true };
+        static SECONDARY: StubElector = StubElector {
+            returns_some: false,
+        };
+
+        let elector = InstalledElector { slot: &SLOT };
+        let device = cubecl::test_device();
+        let client = device.client();
+        let (reduce_key, matmul_key) = sample_keys();
+
+        elector.install(&PRIMARY);
+        assert!(
+            elector
+                .elect_reduce(&client, &device, &reduce_key)
+                .is_some()
+        );
+        assert_eq!(
+            elector.elect_matmul(MatmulRace::ManyRows, &client, &device, &matmul_key),
+            Some(MatmulRoutineSettings::FALLBACK[0])
+        );
+
+        elector.install(&SECONDARY);
+        assert!(
+            elector
+                .elect_reduce(&client, &device, &reduce_key)
+                .is_some()
+        );
+        assert_eq!(
+            elector.elect_matmul(MatmulRace::ManyRows, &client, &device, &matmul_key),
+            Some(MatmulRoutineSettings::FALLBACK[0])
         );
     }
 }

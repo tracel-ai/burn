@@ -13,8 +13,8 @@ use cubek::std::microkernel::KernelEstimate;
 /// where there is a device to probe.
 ///
 /// A candidate list is also built on devices no process holds — the descriptions a test lists a
-/// family's candidates on — and there nothing can be timed, so every candidate that prepares is
-/// first and a round is its list.
+/// family's candidates on — and there nothing can be timed, so every candidate with a demand
+/// estimate is first and a round is its list.
 ///
 /// # Assumptions
 ///
@@ -54,8 +54,8 @@ impl Predictor {
         }
     }
 
-    /// The device `hw` describes, with nothing to probe its peaks on: every candidate that prepares
-    /// is first.
+    /// The device `hw` describes, with nothing to probe its peaks on: every candidate with a demand
+    /// estimate is first.
     ///
     /// # Guarantees
     ///
@@ -237,6 +237,7 @@ mod tests {
     use cubek::compose::problem::{MapOp, ProblemComposition};
     use cubek::compose::{CostModelCoefficients, ExecutionPlan};
     use cubek::std::devices;
+    use cubek::std::microkernel::CubeFootprint;
     use cubek::std::operand::OperandBindingSpec;
 
     const F32: ElemType = ElemType::Float(FloatKind::F32);
@@ -365,6 +366,24 @@ mod tests {
             .prepare(&stage)
             .expect("cached preparation succeeds");
         assert!(cached.estimate().is_some());
+    }
+
+    #[test]
+    fn priority_of_returns_unpredicted_when_estimate_lacks_demand() {
+        let predictor = Predictor::described(devices::h100());
+        let estimate = KernelEstimate {
+            cubes: Some(1),
+            cube: CubeFootprint {
+                units: 32,
+                shared_memory: 0,
+            },
+            demand: None,
+            staging: None,
+            work: None,
+        };
+        let priority = predictor.priority_of(Some(estimate), Arithmetic::plain(F32));
+        assert_eq!(priority, CandidatePriority::UNPREDICTED);
+        assert_ne!(priority, CandidatePriority::LAST);
     }
 }
 

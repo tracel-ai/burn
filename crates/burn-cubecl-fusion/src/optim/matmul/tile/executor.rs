@@ -11,7 +11,7 @@ use crate::{
         tile::{ComposedSink, ComposedSinkError},
         trace::{FuseTrace, TraceError, TuneOutput},
     },
-    tune::{ComposedCandidate, FusedCandidate, LaunchTarget},
+    tune::{ComposedCandidate, FusedLauncher, LaunchTarget},
 };
 use burn_backend::cubecl::dtype_to_storage_type;
 use burn_fusion::stream::Context;
@@ -128,7 +128,7 @@ impl TileMatmulExecutor {
             &client,
             &device,
             context,
-            MatmulFusedCandidate { executor: self },
+            MatmulFusedLauncher { executor: self },
         );
     }
 }
@@ -183,12 +183,12 @@ impl TileMatmulExecutor {
     }
 }
 
-/// [`FusedCandidate`] adapter racing a fused tile matmul against its unfused fallback.
-struct MatmulFusedCandidate {
+/// [`FusedLauncher`] adapter racing a fused tile matmul against its unfused fallback.
+struct MatmulFusedLauncher {
     executor: TileMatmulExecutor,
 }
 
-impl FusedCandidate for MatmulFusedCandidate {
+impl FusedLauncher for MatmulFusedLauncher {
     type Key = TileFusedMatmulAutotuneKey;
 
     fn trace(&self) -> &FuseTrace {
@@ -617,8 +617,8 @@ mod tests {
             lhs,
             rhs,
         };
-        let candidate = MatmulFusedCandidate { executor };
-        let key = candidate.key(&context);
+        let launcher = MatmulFusedLauncher { executor };
+        let key = launcher.key(&context);
 
         assert_eq!(key.matmul, matmul_key);
         assert_eq!(key.num_out_buffers, 2);

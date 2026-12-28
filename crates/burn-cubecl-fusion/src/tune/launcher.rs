@@ -1,4 +1,4 @@
-//! Strategy trait ([`FusedCandidate`]) and execution target classification ([`LaunchTarget`])
+//! Strategy trait ([`FusedLauncher`]) and execution target classification ([`LaunchTarget`])
 //! for fused-vs-fallback autotune races.
 
 use crate::CubeFusionHandle;
@@ -21,7 +21,7 @@ pub enum LaunchTarget {
 /// # Assumptions
 ///
 /// - Any unfused routine election required by [`launch_fused`](Self::launch_fused) has settled
-///   before the candidate is passed to [`ComposedCandidate::execute`](super::ComposedCandidate::execute).
+///   before the launcher is passed to [`ComposedCandidate::execute`](super::ComposedCandidate::execute).
 ///
 /// # Guarantees
 ///
@@ -30,7 +30,7 @@ pub enum LaunchTarget {
 /// - [`launch_fused`](Self::launch_fused) leaves `context` unmodified whenever it returns `Err`,
 ///   so [`LaunchTarget::Original`] may transparently fall back to
 ///   [`launch_fallback`](Self::launch_fallback).
-pub trait FusedCandidate: Send + Sync + 'static {
+pub trait FusedLauncher: Send + Sync + 'static {
     /// Autotune key uniquely identifying this fused candidate's kernel shape and settings.
     type Key: AutotuneKey;
 

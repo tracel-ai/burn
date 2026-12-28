@@ -1,45 +1,16 @@
 //! Autotune input wrapper threading `&mut Context<CubeFusionHandle>` through CubeCL's tuner.
 
-use super::{FusedCandidate, LaunchTarget};
+use super::{FusedLauncher, LaunchTarget};
 use crate::CubeFusionHandle;
 use burn_fusion::stream::Context;
 use burn_ir::{HandleContainer, TensorId};
 use cubecl::execution::ProcessMode;
-use cubecl::tune::{InputGenerator, TuneInputs};
 use hashbrown::HashMap;
-use std::marker::PhantomData;
 use std::sync::Arc;
-
-/// [`TuneInputs`] and [`InputGenerator`] marker for [`TuneInput`].
-///
-/// Lets a `TunableSet<_, FusionTuneInputs<C>, _>` live `'static` inside `LocalTuner::init`'s
-/// cache while still accepting a borrowing `TuneInput<'a, C>` at `execute` time, via HRTB over
-/// `'a`, and produces non-tracking benchmark sandboxes via [`TuneInput::for_benchmark`].
-pub struct FusionTuneInputs<C>(PhantomData<fn() -> C>);
-
-impl<C> FusionTuneInputs<C> {
-    pub const fn new() -> Self {
-        Self(PhantomData)
-    }
-}
-
-impl<C: FusedCandidate> TuneInputs for FusionTuneInputs<C> {
-    type At<'a> = TuneInput<'a, C>;
-}
-
-impl<C: FusedCandidate> InputGenerator<C::Key, Self> for FusionTuneInputs<C> {
-    fn generate<'a>(
-        &self,
-        _key: &C::Key,
-        inputs: &<Self as TuneInputs>::At<'a>,
-    ) -> <Self as TuneInputs>::At<'a> {
-        inputs.for_benchmark()
-    }
-}
 
 /// Shared staging area for handles produced by a wasm try-all fork.
 ///
-/// A tracking fork's `Drop` captures all of the fork's handles here, and an unexecuted original's
+/// A tracking fork's `Drop` collects all of the fork's handles here, and an unexecuted original's
 /// `Drop` drains this and registers any genuinely new outputs back into the real context.
 ///
 /// The pipeline is strictly serial, so the lock is always uncontended; `spin::Mutex` is there
@@ -51,7 +22,7 @@ struct HandleCollector {
 }
 
 impl HandleCollector {
-    fn capture(&self, handles: &HandleContainer<CubeFusionHandle>) {
+    fn collect(&self, handles: &HandleContainer<CubeFusionHandle>) {
         let mut bag = self.handles.lock();
         bag.clear();
         bag.extend(
@@ -105,7 +76,7 @@ impl<'a, C> TuneInput<'a, C> {
     /// Panics if called on a forked context.
     pub fn key(&self) -> C::Key
     where
-        C: FusedCandidate,
+        C: FusedLauncher,
     {
         let TuneContext::Original(context) = &self.context else {
             panic!("Forked context not supported for key generation");
@@ -116,7 +87,7 @@ impl<'a, C> TuneInput<'a, C> {
     /// Forks the context into a non-tracking sandbox for a benchmark trial.
     pub fn for_benchmark(&self) -> Self
     where
-        C: FusedCandidate,
+        C: FusedLauncher,
     {
         let mut context = self.context().fork_tensors();
         if ProcessMode::current() != ProcessMode::CompileAndAutotune {
@@ -198,7 +169,7 @@ impl<'a, C> Drop for TuneInput<'a, C> {
         };
         match &mut self.context {
             TuneContext::Original(context) => collector.flush_missing(&mut context.handles),
-            TuneContext::Fork(context) => collector.capture(&context.handles),
+            TuneContext::Fork(context) => collector.collect(&context.handles),
         }
     }
 }

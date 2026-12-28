@@ -1,10 +1,7 @@
-//! Public fused autotune candidate facade ([`ComposedCandidate`]) racing a [`FusedCandidate`]
+//! Public fused autotune candidate facade ([`ComposedCandidate`]) racing a [`FusedLauncher`]
 //! against its unfused fallback.
 
-use super::{
-    FusedCandidate, LaunchTarget,
-    input::{FusionTuneInputs, TuneInput},
-};
+use super::{FusedLauncher, LaunchTarget, input::TuneInput};
 use crate::CubeFusionHandle;
 use crate::engine::trace::TuneOutput;
 use burn_backend::cubecl::autotune::{RACED_PRIORITY, raced_group};
@@ -12,10 +9,11 @@ use burn_fusion::stream::Context;
 use cubecl::{
     CubeTuneId, Device,
     client::Client,
-    tune::{LocalTuner, Tunable, TunableSet},
+    tune::{InputGenerator, LocalTuner, Tunable, TunableSet, TuneInputs},
 };
+use std::marker::PhantomData;
 
-/// Races a [`FusedCandidate`] against its unfused fallback on a caller-owned static
+/// Races a [`FusedLauncher`] against its unfused fallback on a caller-owned static
 /// [`LocalTuner`].
 ///
 /// # Assumptions
@@ -29,10 +27,10 @@ use cubecl::{
 ///
 /// - Registers the `"kernels"` group (`raced_group`) with `fallback_name` first and `fused_name`
 ///   second, preserving persisted cache checksums.
-/// - Propagates [`FusedCandidate::launch_fallback`]'s [`TuneOutput`] directly so correctness
+/// - Propagates [`FusedLauncher::launch_fallback`]'s [`TuneOutput`] directly so correctness
 ///   checks verify fused outputs against fallback outputs.
-/// - On [`LaunchTarget::Original`], any `Err` from [`FusedCandidate::launch_fused`] falls back
-///   transparently to [`FusedCandidate::launch_fallback`]; on [`LaunchTarget::Benchmark`], `Err`
+/// - On [`LaunchTarget::Original`], any `Err` from [`FusedLauncher::launch_fused`] falls back
+///   transparently to [`FusedLauncher::launch_fallback`]; on [`LaunchTarget::Benchmark`], `Err`
 ///   is returned to the tuner so declining fused candidates cannot win.
 #[derive(Debug, Clone, Copy)]
 pub struct ComposedCandidate {
@@ -65,7 +63,7 @@ impl ComposedCandidate {
     ///
     /// Always populates `context` with valid outputs, falling back transparently if the winning
     /// fused launch declines on the live context.
-    pub fn execute<C: FusedCandidate>(
+    pub fn execute<C: FusedLauncher>(
         &self,
         tuner: &'static LocalTuner<C::Key, CubeTuneId>,
         client: &Client,
@@ -77,7 +75,34 @@ impl ComposedCandidate {
     }
 }
 
-/// Runs a two-candidate [`LocalTuner`] race (`fallback` vs `fused`) over a [`FusedCandidate`].
+/// [`TuneInputs`] and [`InputGenerator`] marker for [`TuneInput`].
+///
+/// Lets a `TunableSet<_, FusionTuneInputs<C>, _>` live `'static` inside `LocalTuner::init`'s
+/// cache while still accepting a borrowing `TuneInput<'a, C>` at `execute` time, via HRTB over
+/// `'a`, and produces non-tracking benchmark sandboxes via [`TuneInput::for_benchmark`].
+struct FusionTuneInputs<C>(PhantomData<fn() -> C>);
+
+impl<C> FusionTuneInputs<C> {
+    const fn new() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<C: FusedLauncher> TuneInputs for FusionTuneInputs<C> {
+    type At<'a> = TuneInput<'a, C>;
+}
+
+impl<C: FusedLauncher> InputGenerator<C::Key, Self> for FusionTuneInputs<C> {
+    fn generate<'a>(
+        &self,
+        _key: &C::Key,
+        inputs: &<Self as TuneInputs>::At<'a>,
+    ) -> <Self as TuneInputs>::At<'a> {
+        inputs.for_benchmark()
+    }
+}
+
+/// Runs a two-candidate [`LocalTuner`] race (`fallback` vs `fused`) over a [`FusedLauncher`].
 #[derive(Debug, Clone, Copy)]
 struct CandidateRacer {
     fallback_name: &'static str,
@@ -85,7 +110,7 @@ struct CandidateRacer {
 }
 
 impl CandidateRacer {
-    fn race<C: FusedCandidate>(
+    fn race<C: FusedLauncher>(
         &self,
         tuner: &'static LocalTuner<C::Key, CubeTuneId>,
         client: &Client,
@@ -116,15 +141,15 @@ impl CandidateRacer {
     }
 }
 
-fn create_key<C: FusedCandidate>(input: &TuneInput<'_, C>) -> C::Key {
+fn create_key<C: FusedLauncher>(input: &TuneInput<'_, C>) -> C::Key {
     input.key()
 }
 
-fn run_fallback<C: FusedCandidate>(input: TuneInput<C>) -> Result<TuneOutput, String> {
+fn run_fallback<C: FusedLauncher>(input: TuneInput<C>) -> Result<TuneOutput, String> {
     Ok(input.execute(|context, candidate, _| candidate.launch_fallback(context)))
 }
 
-fn run_fused<C: FusedCandidate>(input: TuneInput<C>) -> Result<TuneOutput, String> {
+fn run_fused<C: FusedLauncher>(input: TuneInput<C>) -> Result<TuneOutput, String> {
     input.execute(|context, candidate, target| {
         match (candidate.launch_fused(context, target), target) {
             (Ok(output), _) => Ok(output),
@@ -175,7 +200,7 @@ mod tests {
         }
     }
 
-    impl FusedCandidate for StubCandidate {
+    impl FusedLauncher for StubCandidate {
         type Key = DummyKey;
 
         fn trace(&self) -> &FuseTrace {
@@ -251,5 +276,23 @@ mod tests {
         assert!(matches!(fb_output, TuneOutput::Checked { .. }));
         #[cfg(not(feature = "autotune-checks"))]
         assert!(matches!(fb_output, TuneOutput::UnChecked));
+    }
+
+    #[test]
+    fn run_fused_returns_fused_output_without_fallback_on_success() {
+        let mut context = empty_context();
+        let (candidate, fused_calls, fallback_calls) = StubCandidate::new(false);
+        let original = TuneInput::new(&mut context, candidate);
+        let benchmark = original.for_benchmark();
+
+        let benchmark_output = run_fused(benchmark).expect("benchmark fused launch succeeds");
+        assert!(matches!(benchmark_output, TuneOutput::UnChecked));
+        assert_eq!(fused_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(fallback_calls.load(Ordering::SeqCst), 0);
+
+        let original_output = run_fused(original).expect("original fused launch succeeds");
+        assert!(matches!(original_output, TuneOutput::UnChecked));
+        assert_eq!(fused_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(fallback_calls.load(Ordering::SeqCst), 0);
     }
 }

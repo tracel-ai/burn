@@ -2,7 +2,7 @@ use crate::{CubeBackend, CubeDevice, kernel, tensor::CubeTensor};
 use burn_backend::tensor::{BoolTensor, FloatTensor, IntTensor, QuantizedTensor};
 use burn_backend::{DType, Shape};
 #[cfg(feature = "autotune")]
-pub use burn_cubecl_fusion::{ComposedCandidate, FusedCandidate, LaunchTarget};
+pub use burn_cubecl_fusion::{ComposedCandidate, FusedLauncher, LaunchTarget};
 pub use burn_cubecl_fusion::{
     ComposedSink, ComposedSinkError, CubeFusionHandle, FallbackOperation, Tiles, TraceSink,
     TraceSinkArg, TraceSinkArgLaunch,

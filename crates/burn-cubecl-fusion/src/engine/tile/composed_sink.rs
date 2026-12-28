@@ -5,7 +5,7 @@ use super::sink::{TraceSink, TraceSinkArgLaunch};
 use crate::{
     CubeFusionHandle,
     engine::{
-        codegen::ir::{FuseArg, FuseBlockConfig, GlobalArgsLaunch, RefLayout},
+        codegen::ir::{FuseArg, FuseBlockConfig, GlobalArgsLaunch, RefLayout, VirtualLayout},
         launch::{
             FuseTraceLauncher,
             runner::{TraceRunner, Vectorization, VectorizationAxis, VectorizationHandle},
@@ -209,6 +209,10 @@ impl ComposedSink<PreparedSink> {
     /// Validates `contract` against `candidate`'s preparation of `stage` and builds a
     /// [`ComposedSink`] from `binding`.
     ///
+    /// # Assumptions
+    ///
+    /// - `binding.contract == contract`.
+    ///
     /// # Guarantees
     ///
     /// Preserves the validated [`SinkOutputShape`] and [`SinkContract`] on the returned sink,
@@ -216,7 +220,8 @@ impl ComposedSink<PreparedSink> {
     ///
     /// # Errors
     ///
-    /// Returns [`ComposedSinkError::Declined`] when [`Candidate::prepare_sink`] declines.
+    /// Returns [`ComposedSinkError::Declined`] with [`Decline::Broken`] when `binding.contract`
+    /// differs from `contract`, or when [`Candidate::prepare_sink`] declines.
     pub fn from_stage_candidate(
         candidate: &Candidate,
         stage: &StagePlan,
@@ -224,6 +229,12 @@ impl ComposedSink<PreparedSink> {
         binding: SinkBinding,
         product: FuseArg,
     ) -> Result<Self, ComposedSinkError> {
+        if binding.contract != contract {
+            return Err(ComposedSinkError::Declined(Decline::Broken {
+                condition: "sink binding contract must match the requested contract",
+                cause: None,
+            }));
+        }
         let sink = candidate
             .prepare_sink(stage, contract, binding)
             .map_err(ComposedSinkError::Declined)?;
@@ -448,7 +459,9 @@ fn reference_element_count(
     config: &FuseBlockConfig,
 ) -> usize {
     let args = match &config.ref_layout {
-        RefLayout::Concrete(FuseArg::Output(..)) => outputs,
+        RefLayout::Concrete(FuseArg::Output(..))
+        | RefLayout::Virtual(VirtualLayout::Shape(FuseArg::Output(..)))
+        | RefLayout::Virtual(VirtualLayout::SwapDims(FuseArg::Output(..), _)) => outputs,
         _ => inputs,
     };
     let shape = args.shape_ref(&config.ref_layout, config.rank);
@@ -458,7 +471,7 @@ fn reference_element_count(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::codegen::ir::{FuseType, LayoutInfo, VirtualLayout};
+    use crate::engine::codegen::ir::{FuseType, LayoutInfo};
     use burn_ir::{HandleContainer, TensorStatus};
     use burn_std::{DType, Shape};
     use core::cell::Cell;
@@ -844,5 +857,150 @@ mod tests {
         assert!(matches!(consumed, Err(ComposedSinkError::RanTwice)));
         assert!(peer_a.output_shape().is_some());
         assert_eq!(peer_a.contract(), Some(contract));
+    }
+
+    fn cast_stage_candidate_and_binding(
+        client: &Client,
+        hw: &Hardware,
+        rows: usize,
+        cols: usize,
+        binding_contract: SinkContract,
+    ) -> (StagePlan, Candidate, SinkBinding) {
+        let mut comp = ProblemComposition::new(Space::new(&[(R, rows), (C, cols)]));
+        let input = comp.input(&[R, C]);
+        let output = comp.map(MapOp::Cast, &[input]);
+        comp.output(output);
+        let stage = ExecutionPlan::plan(
+            hw,
+            comp,
+            &[
+                OperandBindingSpec::plain(input, F32),
+                OperandBindingSpec::plain(output, F16),
+            ],
+        )
+        .expect("cast stage plans")
+        .stages()[0]
+            .clone();
+        let (candidate, prepared) = Candidate::list(hw, &stage, coefficients())
+            .into_iter()
+            .find_map(|candidate| {
+                let prepared = candidate.prepare(&stage).ok()?;
+                prepared.supports_sink().then_some((candidate, prepared))
+            })
+            .expect("cast stage yields a sink-supporting candidate");
+        let launcher = Launcher::new(
+            client,
+            prepared.blueprint().partitioning().clone(),
+            prepared.concrete_space(),
+            cubecl::tile::launch::Grid::Stated {
+                cube_count: prepared.grid().launch.cube_count.clone(),
+                cube_dim: prepared.grid().launch.cube_dim,
+            },
+        )
+        .expect("launcher builds");
+        let geom = Geometry::row_major(&[rows, cols]);
+        let unbound = launcher
+            .unbound(&geom)
+            .dimensions(&[R, C])
+            .vectorize(prepared.width())
+            .build_spec()
+            .expect("unbound builds");
+        let binding = SinkBinding {
+            scope: prepared.blueprint().scope(),
+            client: client.clone(),
+            partitioning: launcher.partitioning_arg(),
+            operands: KernelOperandsLaunch::empty(),
+            unbound,
+            hypercube: None,
+            elements: [F32, F32, F32, F16],
+            output_shape: prepared.output_shape(),
+            contract: binding_contract,
+            blueprint: prepared.blueprint().clone(),
+            grid: prepared.grid().clone(),
+            supports_sink: prepared.supports_sink(),
+            supports_region_handoff: prepared.supports_region_handoff(),
+        };
+        (stage, candidate, binding)
+    }
+
+    #[test]
+    fn from_stage_candidate_declines_mismatched_contract() {
+        let client = cubecl::test_device().client();
+        let hw = devices::h100();
+        let requested = ComposedSink::trace_contract();
+        let mismatched = SinkContract {
+            extra_shared_memory_bytes: 64,
+            ..requested
+        };
+        let (stage, candidate, binding) =
+            cast_stage_candidate_and_binding(&client, &hw, 64, 64, mismatched);
+
+        let result = ComposedSink::from_stage_candidate(
+            &candidate,
+            &stage,
+            requested,
+            binding,
+            product_arg(),
+        );
+        assert!(matches!(
+            result,
+            Err(ComposedSinkError::Declined(decline)) if decline.is_broken()
+        ));
+    }
+
+    #[test]
+    fn from_stage_candidate_prepares_matching_binding() {
+        let client = cubecl::test_device().client();
+        let hw = devices::h100();
+        let contract = ComposedSink::trace_contract();
+        let (stage, candidate, binding) =
+            cast_stage_candidate_and_binding(&client, &hw, 64, 64, contract);
+
+        let sink = ComposedSink::from_stage_candidate(
+            &candidate,
+            &stage,
+            contract,
+            binding,
+            product_arg(),
+        )
+        .expect("matching stage candidate binding validates");
+        assert!(sink.output_shape().is_some());
+        assert_eq!(sink.contract(), Some(contract));
+    }
+
+    #[test]
+    fn vectorization_falls_back_to_scalar_when_no_vector_size_fits() {
+        let sink = ComposedSink::from_sink_launch(
+            FakeSinkLaunch {
+                width_count: 4,
+                element_count: 64,
+                dispatched_count: Rc::new(Cell::new(0)),
+            },
+            product_arg(),
+        );
+        let context = empty_context();
+        let out_id = TensorId::new(1);
+        let out_ir = TensorIr {
+            id: out_id,
+            shape: Shape::from([4, 16]),
+            status: TensorStatus::ReadWrite,
+            dtype: DType::F32,
+        };
+        let oversized: [VectorSize; 1] = [8];
+        let mut vects = BTreeMap::new();
+
+        sink.vectorization(
+            &context,
+            &mut vects,
+            core::iter::empty(),
+            core::iter::once(&out_ir),
+            core::iter::empty(),
+            core::iter::empty(),
+            &oversized,
+            8,
+            VectorizationAxis::default(),
+        );
+        assert!(matches!(vects.get(&out_id), Some(Vect::Aligned(1))));
+        assert!(sink.runner.fitting_sizes.borrow().is_empty());
     }
 }

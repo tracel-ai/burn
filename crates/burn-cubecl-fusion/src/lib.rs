@@ -5,7 +5,7 @@
 //! any CubeCL runtime. [`engine`] traces a group of operations and compiles it into one
 //! kernel, [`optim`] holds the fused optimizations (element-wise chains, matmul, and reductions
 //! with their surrounding element-wise work), [`ComposedSink`] and [`TraceSink`] bridge
-//! composition sinks into fusion traces, and under the `autotune` feature [`tune::ComposedCandidate`]
+//! composition sinks into fusion traces, and under the `autotune` feature `tune::ComposedCandidate`
 //! races fused launches against their unfused fallbacks.
 //!
 //! It is used by `burn-cubecl` when its `fusion` feature is on (the default). Applications do
@@ -38,4 +38,4 @@ pub use engine::tile::{
     ComposedSink, ComposedSinkError, TraceSink, TraceSinkArg, TraceSinkArgLaunch,
 };
 #[cfg(feature = "autotune")]
-pub use tune::{ComposedCandidate, FusedCandidate, LaunchTarget};
+pub use tune::{ComposedCandidate, FusedLauncher, LaunchTarget};
