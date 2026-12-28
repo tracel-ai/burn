@@ -1309,8 +1309,8 @@ version 14).
   split depthwise weight gradients. Forward im2col limits its column workspace to 128 MiB.
   ([#6048](https://github.com/tracel-ai/burn/pull/6048)) [@znicelya](https://github.com/znicelya)
 
-- Speed up F16 input gradients of most strided convolutions on CUDA devices with matrix
-  instructions, by racing the tiled convolution on each stride phase.
+- Race the tiled convolution on each stride phase of F16 strided input gradients, on CUDA devices
+  with matrix instructions.
   ([#7020](https://github.com/tracel-ai/burn/pull/7020))
 
 - Avoid excessive kernel compilation for large depthwise-convolution filters, regardless of
