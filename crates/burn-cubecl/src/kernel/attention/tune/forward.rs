@@ -558,7 +558,7 @@ mod tests {
     /// dim 128, one batch.
     fn key(heads: usize, kv_heads: usize, seq: usize) -> AttentionKey {
         let visibility = AttentionVisibility::Causal {
-            queries: QueryPlacement::Last,
+            anchor: QueryPlacement::Last,
         };
         AttentionKey::new(
             AttentionKeyElements::one(F16),
@@ -855,7 +855,7 @@ mod tests {
             tensor(),
             tensor(),
             PlainTensor::from_u32s(&client, &[1], &[1]),
-            AttentionScoring::standard(AttentionVisibility::Attended),
+            AttentionScoring::standard(AttentionVisibility::All),
             tensor(),
         )
         .expect("one query over one key");
@@ -974,7 +974,7 @@ mod tests {
             value,
             PlainTensor::from_u32s(&client, &[1, 2], &[0, 0]),
             PlainTensor::from_u32s(&client, &[1], &[4]),
-            AttentionScoring::standard(AttentionVisibility::Attended),
+            AttentionScoring::standard(AttentionVisibility::All),
             PlainTensor::from_handle(out.clone()),
         )
         .expect("paged cpu tensors");
