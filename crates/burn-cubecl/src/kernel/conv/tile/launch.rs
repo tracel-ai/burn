@@ -73,7 +73,8 @@ pub(crate) fn conv_tile<const N: usize>(
     launch_staged(
         candidate,
         input,
-        options,
+        &windows(&options.stride, &options.padding, &options.dilation),
+        options.groups,
         (weight_shape[0], weight_shape[N + 1]),
         elems(input.dtype, weight.dtype, input.dtype),
         |client, windows, dtypes| {
@@ -107,7 +108,8 @@ pub(crate) fn wgrad_tile<const N: usize>(
     launch_staged(
         candidate,
         input,
-        options,
+        &windows(&options.stride, &options.padding, &options.dilation),
+        options.groups,
         (weight_grad_shape[0], weight_grad_shape[N + 1]),
         elems(input.dtype, out_grad.dtype, out_grad.dtype),
         |client, windows, dtypes| {
@@ -126,18 +128,18 @@ pub(crate) fn wgrad_tile<const N: usize>(
 /// Launches `candidate` on the tensors `tensors` builds, after the declines every staged
 /// convolution shares. `output_channels` and `per_group_channels` tell a depthwise
 /// convolution.
-fn launch_staged<const N: usize>(
+fn launch_staged(
     candidate: &CubeStagedConvCandidate,
     input: &CubeTensor,
-    options: &ConvOptions<N>,
+    windows: &[SpatialWindow],
+    groups: usize,
     (output_channels, per_group_channels): (usize, usize),
     dtypes: MatmulElems,
     tensors: impl FnOnce(&Client, &[SpatialWindow], MatmulElems) -> Result<ConvTensors, Decline>,
 ) -> Result<(), ConvSetupError> {
-    let windows = windows(&options.stride, &options.padding, &options.dilation);
     if is_depthwise_channels(
-        options.groups,
-        input.meta.shape()[N + 1],
+        groups,
+        input.meta.shape()[windows.len() + 1],
         output_channels,
         per_group_channels,
     ) {
@@ -152,30 +154,36 @@ fn launch_staged<const N: usize>(
         }
         .into());
     }
-    let tensors = tensors(&input.client, &windows, dtypes)?;
+    let tensors = tensors(&input.client, windows, dtypes)?;
     candidate.launch(tensors)?;
     Ok(())
 }
 
-/// The channels-last data gradient on the tile path at `candidate`'s setting, written into
-/// `in_grad`.
+/// The channels-last data gradient over `windows` on the tile path at `candidate`'s setting, written
+/// into `in_grad`.
 ///
 /// # Errors
 ///
 /// Whatever the tile path declines, in which case nothing was launched.
-pub(crate) fn dgrad_tile<const N: usize>(
+///
+/// # Assumptions
+///
+/// `windows` holds one entry a spatial dim of the operands.
+pub(crate) fn dgrad_tile(
     candidate: &CubeStagedConvCandidate,
     out_grad: &CubeTensor,
     weights: &CubeTensor,
     in_grad: &CubeTensor,
-    options: &ConvOptions<N>,
+    windows: &[SpatialWindow],
+    groups: usize,
 ) -> Result<(), ConvSetupError> {
     let weight_shape = weights.meta.shape();
     launch_staged(
         candidate,
         in_grad,
-        options,
-        (weight_shape[0], weight_shape[N + 1]),
+        windows,
+        groups,
+        (weight_shape[0], weight_shape[windows.len() + 1]),
         elems(out_grad.dtype, weights.dtype, out_grad.dtype),
         |client, windows, dtypes| {
             ConvTensors::backward_data(

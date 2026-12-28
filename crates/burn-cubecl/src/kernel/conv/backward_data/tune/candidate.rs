@@ -1,15 +1,22 @@
-//! The candidates of the data gradient race: the tile routine at each of its settings, and the
-//! other data gradient kernels, each by name.
+//! The candidates of the data gradient race: the tile routine at each of its settings, whole and
+//! once a stride phase, and the other data gradient kernels, each by name.
 
 use super::base::ConvDataCall;
 use crate::{
     kernel::conv::{
         ConvCandidates, ConvKernel, ConvRaceKey, GemmKind, KernelCandidate, TileCandidate,
-        backward_data::{dgrad_direct, implicit_gemm::*, stride_phases::dgrad_stride_phases},
-        cause, dgrad_tile,
+        backward_data::{
+            dgrad_direct,
+            implicit_gemm::*,
+            stride_phases::{
+                MOST_PHASE_COUNT, PhasedTileCandidate, dgrad_stride_phases, dgrad_tile_phases,
+            },
+        },
+        cause, conv_group, dgrad_tile,
         im2col::{dgrad_im2col, dgrad_im2col_1x1},
         register,
         unit::dgrad_unit,
+        windows,
     },
     tune::{CheckedOutput, HasDestination, Predictor},
 };
@@ -33,18 +40,26 @@ pub(super) enum Kernel {
 
 type DataKernel = KernelCandidate<Kernel>;
 
-/// Adds the tile settings and the other kernels to `autotune` as one group.
+/// Adds the tile settings, whole and split by stride, and the other kernels to `autotune` as one
+/// group.
 pub(super) fn register_candidates<const N: usize>(
-    autotune: ConvCandidates<ConvDataCall<N>>,
+    mut autotune: ConvCandidates<ConvDataCall<N>>,
     predictor: &Predictor,
 ) -> ConvCandidates<ConvDataCall<N>> {
+    let group = conv_group(&mut autotune);
     register(
         autotune,
+        &group,
         predictor,
         ConvolutionOperation::BackwardData,
         kernels(&Arc::new(predictor.hardware().clone())),
         launch_tile::<N>,
         launch_kernel::<N>,
+    )
+    .prioritized(
+        &group,
+        PhasedTileCandidate::list(predictor),
+        launch_phased_tile::<N>,
     )
 }
 
@@ -89,7 +104,7 @@ impl ConvKernel for Kernel {
             Kernel::StridePhases => {
                 key.is_ungrouped()
                     && unit_dilation
-                    && (2..=16).contains(&phases)
+                    && (2..=MOST_PHASE_COUNT).contains(&phases)
                     && key.dtype.is_float()
             }
             Kernel::Direct => key.kernel_size.len() <= 2,
@@ -109,14 +124,35 @@ fn launch_tile<const N: usize>(
     call: ConvDataCall<N>,
 ) -> Result<CheckedOutput, String> {
     call.produce(|call| {
-        dgrad_tile::<N>(
+        dgrad_tile(
             tile.routine(),
+            &call.out_grad,
+            &call.weights,
+            &call.in_grad,
+            &windows(
+                &call.options.stride,
+                &call.options.padding,
+                &call.options.dilation,
+            ),
+            call.options.groups,
+        )
+        .map_err(|why| tile.refusal(why))
+    })
+}
+
+fn launch_phased_tile<const N: usize>(
+    phased: &PhasedTileCandidate,
+    call: ConvDataCall<N>,
+) -> Result<CheckedOutput, String> {
+    call.produce(|call| {
+        dgrad_tile_phases::<N>(
+            phased.tile().routine(),
             &call.out_grad,
             &call.weights,
             &call.in_grad,
             &call.options,
         )
-        .map_err(|why| tile.refusal(why))
+        .map_err(|why| phased.tile().refusal(why))
     })
 }
 
