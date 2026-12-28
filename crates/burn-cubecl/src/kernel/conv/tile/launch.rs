@@ -162,7 +162,7 @@ fn launch_staged(
         }
         .into());
     }
-    let reading = reading(&dtypes, options.groups);
+    let reading = reading(&dtypes, groups);
     if !features_support_elements(&input.client.properties().features, &dtypes, reading) {
         return Err(Decline::Unserved {
             why: "the device offers no matrix instruction for these convolution elements",
