@@ -7,6 +7,7 @@ use cubek::convolution::{
     components::ConvolutionOperation,
     kernels::tiled::{CubeStagedConvCandidate, CubeStagedConvPrepared, CubeStagedConvSettings},
 };
+use cubek::matmul::kernels::MatmulReading;
 use std::fmt::Debug;
 
 /// One setting of the tile routine for `operation`, placed in a race by its estimate for the key.
@@ -56,7 +57,11 @@ impl TuneCandidate for TileCandidate {
             return CandidatePriority::LAST;
         };
         let hw = self.predictor.hardware();
-        let arithmetic = Arithmetic::contraction(hw, staged.lhs, staged.rhs, staged.sum);
+        let exact = Arithmetic::contraction(hw, staged.lhs, staged.rhs, staged.sum);
+        let arithmetic = match staged.reading {
+            MatmulReading::AsStored => exact,
+            MatmulReading::RoundedTf32 => exact.rounded_to_tf32(hw),
+        };
         self.predictor
             .priority_of(self.candidate.estimate(&staged), arithmetic)
     }

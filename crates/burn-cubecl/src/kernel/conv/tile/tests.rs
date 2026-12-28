@@ -1,6 +1,6 @@
 //! The tile convolutions on a device, against the direct kernels.
 
-use super::{conv_tile, dgrad_tile, elems, features_support_elements, wgrad_tile};
+use super::{conv_tile, dgrad_tile, elems, features_support_elements, reading, wgrad_tile};
 use crate::{
     CubeDevice,
     kernel::conv::{backward_data::dgrad_direct, backward_weight::wgrad_direct, conv_direct},
@@ -9,7 +9,7 @@ use crate::{
     tune::check_equivalent,
 };
 use burn_backend::{DType, TensorData, ops::ConvOptions};
-use burn_std::{Shape, f16};
+use burn_std::Shape;
 use cubek::{
     convolution::{components::ConvSetupError, kernels::tiled::CubeStagedConvCandidate},
     std::Hardware,
@@ -23,27 +23,30 @@ fn options() -> ConvOptions<2> {
     ConvOptions::new_with_padding([1; 2], [(1, 2), (2, 1)], [1; 2], 1)
 }
 
-fn operand(shape: [usize; 4]) -> CubeTensor {
-    let values = (0..shape.iter().product())
-        .map(|index| f16::from_f32((index % 7) as f32 / 4.0))
+/// Quarters, which every element holds exactly, tf32 included.
+fn operand(shape: [usize; 4], dtype: DType) -> CubeTensor {
+    let values: Vec<f32> = (0..shape.iter().product())
+        .map(|index| (index % 7) as f32 / 4.0)
         .collect();
     from_data(
-        TensorData::new::<f16, _>(values, shape),
+        TensorData::new(values, shape).convert_dtype(dtype),
         &CubeDevice::default(),
     )
 }
 
-/// `tile` writes what `direct` writes, both into a tensor of `shape`, at the first setting of the
-/// device's that serves it.
+/// `tile` writes what `direct` writes, both into a tensor of `shape` and `dtype`, at the first
+/// setting of the device's that serves it.
 fn assert_matches_direct(
     shape: [usize; 4],
+    dtype: DType,
     direct: impl Fn(CubeTensor) -> Result<(), ConvSetupError>,
     tile: impl Fn(&CubeStagedConvCandidate, &CubeTensor) -> Result<(), ConvSetupError>,
 ) {
-    let client = operand([1; 4]).client;
-    let dtypes = elems(DType::F16, DType::F16, DType::F16);
-    if !features_support_elements(&client.properties().features, &dtypes) {
-        println!("skipped: the device has no f16 matrix instruction");
+    let client = operand([1; 4], dtype).client;
+    let dtypes = elems(dtype, dtype, dtype);
+    let features = &client.properties().features;
+    if !features_support_elements(features, &dtypes, reading(&dtypes, 1)) {
+        println!("skipped: the device has no {dtype:?} matrix instruction");
         return;
     }
     let output = || {
@@ -51,7 +54,7 @@ fn assert_matches_direct(
             client.clone(),
             CubeDevice::default(),
             Shape::from(shape),
-            DType::F16,
+            dtype,
         )
     };
     let (expected, written) = (output(), output());
@@ -65,32 +68,62 @@ fn assert_matches_direct(
         .unwrap_or_else(|why| panic!("{why}, after the declines {declines:?}"));
 }
 
-#[test]
-fn a_forward_padded_unevenly_matches_the_direct_kernel() {
-    let (input, weight) = (operand(IMAGE), operand(WEIGHT));
+fn assert_forward(dtype: DType) {
+    let (input, weight) = (operand(IMAGE, dtype), operand(WEIGHT, dtype));
     assert_matches_direct(
         IMAGE,
+        dtype,
         |out| conv_direct::<2>(input.clone(), weight.clone(), None, options(), out),
         |candidate, out| conv_tile::<2>(candidate, &input, &weight, None, &options(), out),
     );
 }
 
-#[test]
-fn a_weight_gradient_padded_unevenly_matches_the_direct_kernel() {
-    let (input, out_grad) = (operand(IMAGE), operand(IMAGE));
+fn assert_weight_gradient(dtype: DType) {
+    let (input, out_grad) = (operand(IMAGE, dtype), operand(IMAGE, dtype));
     assert_matches_direct(
         WEIGHT,
+        dtype,
         |out| wgrad_direct::<2>(input.clone(), out_grad.clone(), out, options()),
         |candidate, out| wgrad_tile::<2>(candidate, &input, &out_grad, out, &options()),
     );
 }
 
-#[test]
-fn a_data_gradient_padded_unevenly_matches_the_direct_kernel() {
-    let (out_grad, weights) = (operand(IMAGE), operand(WEIGHT));
+fn assert_data_gradient(dtype: DType) {
+    let (out_grad, weights) = (operand(IMAGE, dtype), operand(WEIGHT, dtype));
     assert_matches_direct(
         IMAGE,
+        dtype,
         |out| dgrad_direct::<2>(out_grad.clone(), weights.clone(), out, options()),
         |candidate, out| dgrad_tile::<2>(candidate, &out_grad, &weights, out, &options()),
     );
+}
+
+#[test]
+fn a_forward_padded_unevenly_matches_the_direct_kernel() {
+    assert_forward(DType::F16);
+}
+
+#[test]
+fn a_weight_gradient_padded_unevenly_matches_the_direct_kernel() {
+    assert_weight_gradient(DType::F16);
+}
+
+#[test]
+fn a_data_gradient_padded_unevenly_matches_the_direct_kernel() {
+    assert_data_gradient(DType::F16);
+}
+
+#[test]
+fn an_f32_forward_matches_the_direct_kernel() {
+    assert_forward(DType::F32);
+}
+
+#[test]
+fn an_f32_weight_gradient_matches_the_direct_kernel() {
+    assert_weight_gradient(DType::F32);
+}
+
+#[test]
+fn an_f32_data_gradient_matches_the_direct_kernel() {
+    assert_data_gradient(DType::F32);
 }
