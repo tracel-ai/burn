@@ -1,5 +1,24 @@
 use cubecl::{client::Client, std::tensor::TensorHandle, tune::AutotuneOutput};
 
+/// Declares a module of the device tests of the autotune checks, which run only where a runtime
+/// and the feature are on.
+macro_rules! checks_tests_mod {
+    ($vis:vis $name:ident) => {
+        #[cfg(all(
+            test,
+            feature = "autotune-checks",
+            any(
+                feature = "wgpu",
+                feature = "metal",
+                feature = "cpu",
+                feature = "cuda",
+                feature = "hip"
+            )
+        ))]
+        $vis mod $name;
+    };
+}
+
 /// The buffer one candidate of an autotune writes its output into, and what it hands back.
 ///
 /// Without `autotune-checks` it is the race's destination itself. Under them each candidate gets a
@@ -71,7 +90,7 @@ impl CheckedOutput {
     }
 }
 
-crate::tune::checks_tests_mod!(delivery);
+checks_tests_mod!(delivery);
 
 #[cfg(feature = "autotune-checks")]
 pub(super) mod strategy {
