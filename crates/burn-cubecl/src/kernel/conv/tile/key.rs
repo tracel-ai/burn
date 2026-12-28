@@ -69,8 +69,8 @@ pub(crate) fn staged_key(
     })
 }
 
-/// Each spatial dim of a convolution that gathers `gathered` cells through `taps` over `windows` and
-/// writes `written`.
+/// Each spatial dim of a convolution that gathers `gathered` cells through `taps` over `windows`
+/// and writes `written`.
 pub(crate) fn spatial_dims(
     gathered: &[usize],
     taps: &[usize],

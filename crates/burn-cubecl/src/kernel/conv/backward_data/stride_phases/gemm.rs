@@ -35,6 +35,8 @@ pub(crate) fn dgrad_stride_phases<const N: usize>(
     {
         return Err(ConvSetupError::Unknown);
     }
+    let whole = whole_dims(&out_grad, &weights, &in_grad, &options);
+    let phases = phases(&whole).ok_or(ConvSetupError::Unknown)?;
     let out_grad = crate::kernel::untile(out_grad);
     if out_grad.meta.strides()[N + 1] != 1 {
         return Err(ConvSetupError::Unknown);
@@ -67,8 +69,6 @@ pub(crate) fn dgrad_stride_phases<const N: usize>(
         return Err(ConvSetupError::Unknown);
     }
 
-    let whole = whole_dims(&out_grad, &weights, &in_grad, &options);
-    let phases = phases(&whole).ok_or(ConvSetupError::Unknown)?;
     let dtypes = elems(out_grad.dtype, weights.dtype, out_grad.dtype);
     let strategy = Strategy::Inferred {
         algorithm: ConvAlgorithm::SimpleSyncStrided,

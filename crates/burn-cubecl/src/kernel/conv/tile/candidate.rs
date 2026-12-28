@@ -38,9 +38,8 @@ impl TileCandidate {
         &self.candidate
     }
 
-    /// Where this setting goes in a race when it launches the convolution of each of `keys` one after
-    /// the other: their estimates timed at the device's peaks and added up, against the demand they
-    /// add up to; last where it declines one of them.
+    /// The race priority of launching the convolutions of `keys` one after the other, last where
+    /// this setting declines one of them.
     pub(crate) fn priority_of_launches(&self, keys: &[CubeStagedConvTuneKey]) -> CandidatePriority {
         let estimates = keys.iter().map(|key| self.candidate.estimate(key));
         let (Some(first), Some(estimates)) = (keys.first(), estimates.collect::<Option<Vec<_>>>())
