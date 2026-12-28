@@ -148,7 +148,7 @@ impl<S: AttentionBackwardLaunch> TuneCandidate for AttentionBackwardTuneCandidat
 mod tests {
     use super::*;
     use cubecl::ir::{ElemType, FloatKind};
-    use cubek::microkernel::attention::AttentionVisibility;
+    use cubek::attention::AttentionVisibility;
     use cubek::std::devices;
 
     const F32: ElemType = ElemType::Float(FloatKind::F32);
@@ -165,7 +165,7 @@ mod tests {
             1024,
             1024,
             1,
-            AttentionVisibility::Attended,
+            AttentionVisibility::All,
         )
     }
 
