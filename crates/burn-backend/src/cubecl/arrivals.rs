@@ -3,38 +3,43 @@
 use alloc::vec::Vec;
 
 use super::dtype_to_elem_type;
-#[cfg(any(
-    feature = "cubecl-cpu",
-    feature = "cubecl-cuda",
-    feature = "cubecl-hip",
-    feature = "cubecl-wgpu",
-    all(feature = "cubecl-metal", target_vendor = "apple")
-))]
-use burn_std::DeviceHandle;
-use burn_std::{Bytes, DType, device::ServiceId, id::StreamId, sync::Mutex};
-#[cfg(any(
-    feature = "cubecl-cpu",
-    feature = "cubecl-cuda",
-    feature = "cubecl-hip",
-    feature = "cubecl-wgpu",
-    all(feature = "cubecl-metal", target_vendor = "apple")
-))]
-use cubecl::{__private::Runtime, server::ServerUtilities};
-use cubecl::{Device, client::Client, server::Handle, std::tensor::TensorHandle};
+use burn_std::{
+    Bytes, DType,
+    device::ServiceId,
+    id::StreamId,
+    sync::{LazyLock, Mutex},
+};
+use cubecl::{Device as CubeDevice, client::Client, server::Handle, std::tensor::TensorHandle};
+use hashbrown::HashMap;
 
-/// The `u32` counters used by last-arrival kernels, kept per device and stream.
+/// The counters of one device and submission stream.
 ///
-/// Every launch leaves the counters at zero. Concurrent streams need distinct buffers.
-/// A recorded graph may replay after the stream switches to a larger buffer, so keep the
-/// previous buffers alive too.
-///
-/// Retained counters start with a host copy because initialization launches may be discarded.
+/// Every launch leaves them at zero, so one buffer serves every call on its stream, and a captured
+/// graph replays over the counters it recorded. A stream can replace its eager buffer freely,
+/// but the address of every recorded buffer must remain valid even after the pool grows.
+#[derive(Default)]
 struct ArrivalCounters {
-    /// The last allocation for each device and stream has the largest capacity.
-    kept: Vec<(Device, StreamId, Handle)>,
+    eager: Option<Handle>,
+    recorded: Vec<Handle>,
 }
 
-static ARRIVALS: Mutex<ArrivalCounters> = Mutex::new(ArrivalCounters { kept: Vec::new() });
+impl ArrivalCounters {
+    fn get(&mut self, count: usize, recording: bool) -> Option<Handle> {
+        let buffer = self.eager.as_ref().or_else(|| self.recorded.last())?;
+        if buffer.size_in_used() / (size_of::<u32>() as u64) < count as u64 {
+            return None;
+        }
+        let handle = buffer.clone();
+        if recording && let Some(buffer) = self.eager.take() {
+            self.recorded.push(buffer);
+        }
+        Some(handle)
+    }
+}
+
+type CounterCache = HashMap<(CubeDevice, StreamId), ArrivalCounters>;
+
+static ARRIVALS: LazyLock<Mutex<CounterCache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Reserves `u32` arrival counter buffers for last-arrival kernels, retaining them per
 /// device and submission stream when requested.
@@ -57,7 +62,7 @@ impl ArrivalCounterReserver {
     /// zeroed on the device.
     pub fn reserve(
         client: &Client,
-        device: &Device,
+        device: &CubeDevice,
         partials: &Handle,
         count: usize,
         keep: bool,
@@ -70,44 +75,57 @@ impl ArrivalCounterReserver {
         }
         TensorHandle::zeros(client, [count], dtype_to_elem_type(DType::U32)).handle
     }
+
+    /// Drop eager scratch on memory cleanup. Graphs can still replay on this device.
+    pub fn cleanup(device: &CubeDevice) {
+        ARRIVALS.lock().retain(|(on_device, _), counters| {
+            if on_device != device {
+                return true;
+            }
+            counters.eager = None;
+            !counters.recorded.is_empty()
+        });
+    }
+
+    /// Forget this device's buffers before releasing its server. No graph may still use them.
+    pub fn release(device: &CubeDevice) {
+        ARRIVALS
+            .lock()
+            .retain(|(on_device, _), _| on_device != device);
+    }
 }
 
-/// A recording-only miss uses launch-local counters.
 fn kept_arrivals(
     client: &Client,
-    device: &Device,
+    device: &CubeDevice,
     stream: StreamId,
     count: usize,
 ) -> Option<Handle> {
-    let find = |arrivals: &ArrivalCounters| {
-        arrivals
-            .kept
-            .iter()
-            .rev()
-            .find(|(on_device, on_stream, _)| on_device == device && *on_stream == stream)
-            .filter(|(_, _, counters)| {
-                counters.size_in_used() / size_of::<u32>() as u64 >= count as u64
-            })
-            .map(|(_, _, counters)| counters.clone())
-    };
-    if let Some(counters) = find(&ARRIVALS.lock()) {
-        return Some(counters);
+    let key = (device.clone(), stream);
+    let recording = client.is_capturing() && !is_planning(device, client.service_id(), stream);
+    if let Some(counters) = ARRIVALS.lock().get_mut(&key)
+        && let Some(handle) = counters.get(count, recording)
+    {
+        return Some(handle);
     }
-    // A capture can fail without running the zeroing of a new buffer.
-    if client.is_capturing() && !is_planning(device, client.service_id(), stream) {
+    // A recording cannot issue a host write. Its zeroing dispatch might never run, so a
+    // recording-only miss must stay local to that graph.
+    if recording {
         return None;
     }
 
+    // A host copy runs even when launches are discarded. Grow geometrically so even all the
+    // recorded generations together occupy less than twice the largest allocation.
     // Submitting the allocation can wait for the device thread, which also uses this cache.
-    let counters = client.create(Bytes::from_elems(alloc::vec![0u32; count]));
+    let capacity = count.next_power_of_two();
+    let buffer = client.create(Bytes::from_elems(alloc::vec![0u32; capacity]));
     let mut arrivals = ARRIVALS.lock();
-    if let Some(cached) = find(&arrivals) {
+    let counters = arrivals.entry(key).or_default();
+    if let Some(cached) = counters.get(count, false) {
         return Some(cached);
     }
-    arrivals
-        .kept
-        .push((device.clone(), stream, counters.clone()));
-    Some(counters)
+    counters.eager = Some(buffer.clone());
+    Some(buffer)
 }
 
 #[cfg(any(
@@ -117,18 +135,18 @@ fn kept_arrivals(
     feature = "cubecl-wgpu",
     all(feature = "cubecl-metal", target_vendor = "apple")
 ))]
-fn is_planning(device: &Device, service: ServiceId, stream: StreamId) -> bool {
+fn is_planning(device: &CubeDevice, service: ServiceId, stream: StreamId) -> bool {
     match device {
         #[cfg(feature = "cubecl-cpu")]
-        Device::Cpu(_) => stream_is_planning::<cubecl::cpu::CpuRuntime>(service, stream),
+        CubeDevice::Cpu(_) => stream_is_planning::<cubecl::cpu::CpuRuntime>(service, stream),
         #[cfg(feature = "cubecl-cuda")]
-        Device::Cuda(_) => stream_is_planning::<cubecl::cuda::CudaRuntime>(service, stream),
+        CubeDevice::Cuda(_) => stream_is_planning::<cubecl::cuda::CudaRuntime>(service, stream),
         #[cfg(feature = "cubecl-hip")]
-        Device::Hip(_) => stream_is_planning::<cubecl::hip::HipRuntime>(service, stream),
+        CubeDevice::Hip(_) => stream_is_planning::<cubecl::hip::HipRuntime>(service, stream),
         #[cfg(feature = "cubecl-wgpu")]
-        Device::Wgpu(_) => stream_is_planning::<cubecl::wgpu::WgpuRuntime>(service, stream),
+        CubeDevice::Wgpu(_) => stream_is_planning::<cubecl::wgpu::WgpuRuntime>(service, stream),
         #[cfg(all(feature = "cubecl-metal", target_vendor = "apple"))]
-        Device::Metal(_) => stream_is_planning::<cubecl::metal::MetalRuntime>(service, stream),
+        CubeDevice::Metal(_) => stream_is_planning::<cubecl::metal::MetalRuntime>(service, stream),
         _ => false,
     }
 }
@@ -140,7 +158,7 @@ fn is_planning(device: &Device, service: ServiceId, stream: StreamId) -> bool {
     feature = "cubecl-wgpu",
     all(feature = "cubecl-metal", target_vendor = "apple")
 )))]
-fn is_planning(_device: &Device, _service: ServiceId, _stream: StreamId) -> bool {
+fn is_planning(_device: &CubeDevice, _service: ServiceId, _stream: StreamId) -> bool {
     false
 }
 
@@ -151,7 +169,10 @@ fn is_planning(_device: &Device, _service: ServiceId, _stream: StreamId) -> bool
     feature = "cubecl-wgpu",
     all(feature = "cubecl-metal", target_vendor = "apple")
 ))]
-fn stream_is_planning<R: Runtime>(service: ServiceId, stream: StreamId) -> bool {
+fn stream_is_planning<R: cubecl::__private::Runtime>(service: ServiceId, stream: StreamId) -> bool {
+    use burn_std::DeviceHandle;
+    use cubecl::server::ServerUtilities;
+
     if service != ServiceId::of::<R::Server>(service.device) {
         return false;
     }
@@ -161,14 +182,8 @@ fn stream_is_planning<R: Runtime>(service: ServiceId, stream: StreamId) -> bool 
         .is_ok_and(|utilities| utilities.captures.is_planning(stream))
 }
 
-#[cfg(test)]
-#[cfg(any(
-    feature = "cubecl-cpu",
-    feature = "cubecl-cuda",
-    feature = "cubecl-hip",
-    feature = "cubecl-wgpu",
-    all(feature = "cubecl-metal", target_vendor = "apple")
-))]
+#[cfg(all(test, feature = "cubecl-device"))]
+#[serial_test::serial(arrivals)]
 mod tests {
     use super::*;
     use cubecl::execution::{StreamMode, StreamModeOverride};
@@ -177,7 +192,7 @@ mod tests {
     #[test]
     fn counters_made_while_launches_are_discarded_start_at_zero() {
         StreamId::allocate().executes(|| {
-            let device = Device::default();
+            let device = CubeDevice::default();
             let client = device.client();
             let count = 48;
             drop(client.create(Bytes::from_elems(alloc::vec![u32::MAX; count])));
@@ -197,69 +212,70 @@ mod tests {
         });
     }
 
-    /// A graph may still replay against the previous allocation after growth.
     #[test]
-    fn replaced_counters_stay_kept() {
+    fn eager_counters_reuse_spare_capacity_until_cleanup() {
+        let device = CubeDevice::default();
+        let client = device.client();
         StreamId::allocate().executes(|| {
-            let device = Device::default();
-            let client = device.client();
             let stream = StreamId::current();
-            kept_arrivals(&client, &device, stream, 8).expect("eager counters are retained");
-            kept_arrivals(&client, &device, stream, 16).expect("eager counters are retained");
+            let reserve = |count| kept_arrivals(&client, &device, stream, count).unwrap();
+            let first = reserve(8);
+            let next = reserve(9);
+            let reused = reserve(10);
+            assert_ne!(first.binding().memory.id(), next.to_binding().memory.id());
+            assert_eq!(next.binding().memory.id(), reused.binding().memory.id());
 
-            let kept: Vec<usize> = ARRIVALS
-                .lock()
-                .kept
-                .iter()
-                .filter(|(on_device, on_stream, _)| *on_device == device && *on_stream == stream)
-                .map(|(_, _, counters)| counters.size_in_used() as usize / size_of::<u32>())
-                .collect();
-            assert_eq!(kept, alloc::vec![8, 16]);
+            ArrivalCounterReserver::cleanup(&device);
+            assert!(!has_retained_counters(stream));
         });
     }
 
     fn has_retained_counters(stream: StreamId) -> bool {
         ARRIVALS
             .lock()
-            .kept
-            .iter()
-            .any(|(_, on_stream, _)| *on_stream == stream)
+            .keys()
+            .any(|(_, on_stream)| *on_stream == stream)
     }
 
     #[cfg(feature = "cubecl-cpu")]
-    fn pinned_cpu_client() -> (impl Drop, Device, Client, Handle) {
-        static CAPTURE_LOCK: Mutex<()> = Mutex::new(());
-        let guard = CAPTURE_LOCK.lock();
-        let device = Device::Cpu(Default::default());
+    fn pinned_cpu_client() -> (CubeDevice, Client, Handle) {
+        let device = CubeDevice::Cpu(Default::default());
         let mut client = device.client();
         // SAFETY: This client uses only its own scratch buffers on the capture stream.
         unsafe { client.set_stream(StreamId::allocate()) };
         let partials = client.empty(size_of::<u32>());
-        (guard, device, client, partials)
+        (device, client, partials)
     }
 
     #[test]
     #[cfg(feature = "cubecl-cpu")]
-    fn recording_reuses_counters_retained_during_planning() {
-        let (_guard, device, client, partials) = pinned_cpu_client();
+    fn recorded_counters_survive_growth_and_cleanup_until_release() {
+        let (device, client, partials) = pinned_cpu_client();
+        let reserve =
+            |count| ArrivalCounterReserver::reserve(&client, &device, &partials, count, true);
 
         client.graph_prepare().expect("start planning");
-        let planned = ArrivalCounterReserver::reserve(&client, &device, &partials, 2, true);
+        let planned = reserve(2);
         client.graph_end_run().expect("finish planning");
         client.start_capture().expect("start recording");
-        let recorded = ArrivalCounterReserver::reserve(&client, &device, &partials, 2, true);
-        client.stop_capture().expect("finish recording");
+        let recorded = reserve(2);
+        let graph = client.stop_capture().expect("finish recording");
 
-        assert_eq!(
-            planned.binding().memory.id(),
-            recorded.binding().memory.id()
-        );
+        let id = planned.binding().memory.id();
+        assert_eq!(id, recorded.binding().memory.id());
+        assert_ne!(id, reserve(8).binding().memory.id());
+        ArrivalCounterReserver::cleanup(&device);
+        assert_eq!(id, reserve(2).binding().memory.id());
+
+        drop(graph);
+        ArrivalCounterReserver::release(&device);
+        assert!(!has_retained_counters(partials.stream));
     }
 
     #[test]
     #[cfg(feature = "cubecl-cpu")]
     fn recording_a_cache_miss_leaves_eager_counters_unallocated() {
-        let (_guard, device, client, partials) = pinned_cpu_client();
+        let (device, client, partials) = pinned_cpu_client();
 
         client.graph_prepare().expect("start planning");
         drop(ArrivalCounterReserver::reserve(
@@ -278,7 +294,7 @@ mod tests {
 
     #[test]
     fn retained_counters_are_isolated_by_submission_stream() {
-        let device = Device::default();
+        let device = CubeDevice::default();
         let mut first = device.client();
         let mut second = first.clone();
         // SAFETY: Each pinned client allocates and accesses only its own scratch buffers.
@@ -298,7 +314,7 @@ mod tests {
 
     #[test]
     fn retained_counters_are_reused_on_same_stream() {
-        let device = Device::default();
+        let device = CubeDevice::default();
         let mut client = device.client();
         // SAFETY: This pinned client allocates and accesses only its own scratch buffers.
         unsafe { client.set_stream(StreamId::allocate()) };
@@ -307,6 +323,8 @@ mod tests {
             .binding()
             .memory
             .id();
+        // A different workspace on the same stream shares its counters.
+        let partials = client.empty(4);
         let second = ArrivalCounterReserver::reserve(&client, &device, &partials, 2, true)
             .binding()
             .memory
@@ -317,7 +335,7 @@ mod tests {
     #[test]
     fn launch_local_counters_are_not_retained() {
         StreamId::allocate().executes(|| {
-            let device = Device::default();
+            let device = CubeDevice::default();
             let client = device.client();
             let partials = client.empty(4);
             ArrivalCounterReserver::reserve(&client, &device, &partials, 2, false);
@@ -328,7 +346,7 @@ mod tests {
     #[test]
     fn zero_count_counters_are_not_retained() {
         StreamId::allocate().executes(|| {
-            let device = Device::default();
+            let device = CubeDevice::default();
             let client = device.client();
             let partials = client.empty(4);
             ArrivalCounterReserver::reserve(&client, &device, &partials, 0, true);
