@@ -1,13 +1,9 @@
 use burn_backend::ops::{ConvOptions, conv::calculate_conv_output_sizes};
 use burn_std::Shape;
-use cubek::convolution::{AcceleratedTileKind, components::ConvSetupError};
+use cubek::convolution::components::ConvSetupError;
 
 use crate::{
-    kernel::conv::{
-        backward_data::{dgrad_direct, dgrad_gemm_simple_sync},
-        backward_weight::{wgrad_direct, wgrad_gemm_simple_sync},
-        forward::implicit_gemm::conv_gemm_simple_sync,
-    },
+    kernel::conv::{backward_data::dgrad_direct, backward_weight::wgrad_direct},
     kernel::{into_contiguous, into_contiguous_aligned},
     ops::{
         numeric::{empty_device_contiguous_dtype, empty_device_dtype, zeros_client},
@@ -31,9 +27,6 @@ pub enum ConvStrategy {
     #[cfg(feature = "autotune")]
     /// Using autotune to choose the best kernel based on runtime information.
     Autotune,
-    /// Implicit GEMM implementation of convolution. Lower memory usage but requires CMMA and
-    /// has constraints on tensor shape.
-    ImplicitGemm,
 }
 
 impl Default for ConvStrategy {
@@ -42,7 +35,6 @@ impl Default for ConvStrategy {
         #[cfg(feature = "autotune")]
         return ConvStrategy::Autotune;
 
-        // if autotune is disabled, default to the more memory-conservative algorithm
         #[cfg(not(feature = "autotune"))]
         ConvStrategy::Direct
     }
@@ -138,12 +130,7 @@ fn conv_forward_into<const N: usize>(
             });
             Ok(())
         }
-        ConvStrategy::ImplicitGemm if options.groups == 1 => {
-            conv_gemm_simple_sync::<N>(input, weight, bias, options, out, AcceleratedTileKind::Cmma)
-        }
-        ConvStrategy::Direct | ConvStrategy::ImplicitGemm => {
-            conv_direct::<N>(input, weight, bias, options, out)
-        }
+        ConvStrategy::Direct => conv_direct::<N>(input, weight, bias, options, out),
     }
 }
 
@@ -252,16 +239,7 @@ fn conv_weight_backward_into<const N: usize>(
             });
             Ok(())
         }
-        ConvStrategy::ImplicitGemm if options.groups == 1 => wgrad_gemm_simple_sync::<N>(
-            input,
-            out_grad,
-            weight_grad,
-            options,
-            AcceleratedTileKind::Cmma,
-        ),
-        ConvStrategy::Direct | ConvStrategy::ImplicitGemm => {
-            wgrad_direct::<N>(input, out_grad, weight_grad, options)
-        }
+        ConvStrategy::Direct => wgrad_direct::<N>(input, out_grad, weight_grad, options),
     }
 }
 
@@ -332,20 +310,7 @@ fn conv_data_backward_into<const N: usize>(
             });
             Ok(())
         }
-        ConvStrategy::ImplicitGemm
-            if options.groups == 1 && options.stride.iter().all(|&stride| stride == 1) =>
-        {
-            dgrad_gemm_simple_sync::<N>(
-                out_grad,
-                weights,
-                in_grad,
-                options,
-                AcceleratedTileKind::Cmma,
-            )
-        }
-        ConvStrategy::Direct | ConvStrategy::ImplicitGemm => {
-            dgrad_direct::<N>(out_grad, weights, in_grad, options)
-        }
+        ConvStrategy::Direct => dgrad_direct::<N>(out_grad, weights, in_grad, options),
     }
 }
 
@@ -419,24 +384,6 @@ mod tests {
         let values = into_data_sync(gradient(1)).try_to_vec::<f32>().unwrap();
         assert_eq!(values, vec![0.0; 50]);
         assert_eq!(gradient(0).meta.shape().to_vec(), vec![0, 2, 5, 5]);
-    }
-
-    #[test]
-    fn a_strided_data_gradient_takes_the_direct_kernel_under_implicit_gemm() {
-        let gradient = |strategy| {
-            let grad = conv_data_backward::<2>(
-                tensor([1, 3, 2, 2], 1.0),
-                tensor([3, 2, 3, 3], 0.5),
-                Shape::new([1, 2, 5, 5]),
-                ConvOptions::new([2; 2], [0; 2], [1; 2], 1),
-                strategy,
-            )
-            .unwrap();
-            into_data_sync(grad).try_to_vec::<f32>().unwrap()
-        };
-        let direct = gradient(ConvStrategy::Direct);
-        assert_eq!(direct[0], 1.5);
-        assert_eq!(direct, gradient(ConvStrategy::ImplicitGemm));
     }
 
     #[test]

@@ -81,7 +81,8 @@ pub(crate) fn split_supports(features: &Features, dtype: DType) -> bool {
         }),
         _ => {
             let dtypes = elems(dtype, dtype, dtype);
-            features_support_elements(features, &dtypes, MatmulReading::AsStored)
+            features.matmul.mma.iter().next().is_some()
+                && features_support_elements(features, &dtypes, MatmulReading::AsStored)
         }
     }
 }

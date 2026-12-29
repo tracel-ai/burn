@@ -74,8 +74,7 @@ pub fn conv_transpose2d_direct(
 /// dilation test out of the reduction, since divisibility depends only on spatial position.
 ///
 /// Reuse of the weight across *spatial* positions is left on the table; that needs shared-memory
-/// tiling over a blocked launch, which is the shape of the implicit-GEMM candidates of the data
-/// gradient race.
+/// tiling over a blocked launch, which is the shape of the tiled candidates of the data gradient race.
 ///
 /// The reduction sums in `A`, one cast to `E` at the write, so a half float output does not lose
 /// the terms that fall below its spacing.

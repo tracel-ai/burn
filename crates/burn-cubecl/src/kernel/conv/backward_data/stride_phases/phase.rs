@@ -7,7 +7,7 @@ use burn_std::Metadata;
 use cubek::convolution::{SpatialWindow, kernels::tiled::SpatialDim};
 
 /// The most phases a split launches.
-pub const MOST_PHASE_COUNT: usize = 16;
+const MOST_PHASE_COUNT: usize = 16;
 
 /// One phase along one spatial dim.
 #[derive(Clone, Copy, Debug, PartialEq)]
