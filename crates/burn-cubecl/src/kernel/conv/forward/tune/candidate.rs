@@ -139,7 +139,10 @@ impl ConvKernel for Kernel {
             }
             Kernel::Im2col1x1 => key.is_ungrouped() && key.is_pointwise(),
             Kernel::Im2col => key.is_ungrouped() && key.lowers_f32() && key.taps() > 1,
-            Kernel::Units(_) => key.served_by_units(hw),
+            // The bias is added by planes of the width the settings are laid for.
+            Kernel::Units(_) => {
+                key.served_by_units(hw) && (!key.has_bias || hw.plane_size().is_ok())
+            }
         }
     }
 }
