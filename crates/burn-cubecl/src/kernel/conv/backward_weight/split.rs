@@ -3,7 +3,6 @@ use crate::{
     tensor::CubeTensor,
 };
 use burn_backend::ops::ConvOptions;
-use core::num::NonZeroUsize;
 use cubek::{
     convolution::{
         components::ConvSetupError,
@@ -12,13 +11,11 @@ use cubek::{
     std::Hardware,
 };
 
-/// Output positions a part of the batch holds at least.
-const PART_POSITION_COUNT: NonZeroUsize = NonZeroUsize::new(512).unwrap();
-
-/// The weight gradient on the device's matrix instruction, its batch cut into parts summed in f32
-/// before the cast to the output's element.
-pub(crate) fn wgrad_split_tile<const N: usize>(
+/// The weight gradient as `split` cuts it, written into `weight_grad`: its batch in parts summed in
+/// f32 before the cast to the output's element, where that keeps more cubes busy.
+pub(crate) fn wgrad_split<const N: usize>(
     hw: &Hardware,
+    split: SplitWeightGrad,
     input: &CubeTensor,
     out_grad: &CubeTensor,
     weight_grad: &CubeTensor,
@@ -26,11 +23,11 @@ pub(crate) fn wgrad_split_tile<const N: usize>(
 ) -> Result<(), ConvSetupError> {
     let windows = windows(&options.stride, &options.padding, &options.dilation);
     let dtypes = elems(input.dtype, out_grad.dtype, out_grad.dtype);
-    let tensors = operands::weight_grad(input, out_grad, weight_grad, &windows)?
-        .with_reading(reading(&dtypes, options.groups));
-    let split = SplitWeightGrad {
-        routine: ConvRoutineKind::CubeStaged(None),
-        part_position_count: PART_POSITION_COUNT,
+    let tensors = operands::weight_grad(input, out_grad, weight_grad, &windows)?;
+    // Only a matrix instruction rounds its inputs: the units contract them as stored.
+    let tensors = match split.routine {
+        ConvRoutineKind::CubeUnits(_) => tensors,
+        _ => tensors.with_reading(reading(&dtypes, options.groups)),
     };
     Ok(split.launch_on(hw, tensors)?)
 }

@@ -5,19 +5,18 @@ use super::base::ConvWeightCall;
 use crate::{
     kernel::conv::{
         ConvCandidates, ConvKernel, ConvRaceKey, KernelCandidate, TileCandidate,
-        backward_weight::{
-            depthwise::wgrad_depthwise, split_tile::wgrad_split_tile, wgrad_depthwise_folded,
-        },
+        backward_weight::{depthwise::wgrad_depthwise, split::wgrad_split, wgrad_depthwise_folded},
         cause, conv_group, elems, features_support_elements,
         im2col::{wgrad_im2col, wgrad_im2col_1x1, wgrad_im2col_1x1_split},
-        reading, register,
-        unit::{units_name, wgrad_units},
-        wgrad_tile,
+        reading, register, wgrad_tile,
     },
     tune::{CheckedOutput, HasDestination, Predictor},
 };
 use burn_backend::DType;
-use cubek::convolution::{components::ConvolutionOperation, kernels::tiled::CubeUnitsConvSettings};
+use cubek::convolution::{
+    components::ConvolutionOperation,
+    kernels::tiled::{ConvRoutineKind, SplitWeightGrad},
+};
 use cubek::std::Hardware;
 use std::sync::Arc;
 
@@ -29,8 +28,7 @@ pub enum Kernel {
     Im2col,
     Im2col1x1,
     Im2col1x1Split,
-    SplitTile,
-    Units(CubeUnitsConvSettings),
+    Split(SplitWeightGrad),
 }
 
 type WeightKernel = KernelCandidate<Kernel>;
@@ -54,18 +52,16 @@ pub fn register_candidates<const N: usize>(
 
 fn kernels(hw: &Arc<Hardware>) -> Vec<WeightKernel> {
     let named = |name, kernel| KernelCandidate::new(name, kernel, hw);
-    let units = (CubeUnitsConvSettings::list(hw).into_iter()).map(|settings| {
-        KernelCandidate::new(units_name("wgrad", &settings), Kernel::Units(settings), hw)
-    });
+    let splits = (SplitWeightGrad::list(hw).into_iter())
+        .map(|split| KernelCandidate::new(format!("wgrad_{split}"), Kernel::Split(split), hw));
     let mut kernels = vec![
         named("wgrad_depthwise_tiled", Kernel::Depthwise),
         named("wgrad_depthwise_folded", Kernel::DepthwiseFolded),
         named("wgrad_im2col_gather", Kernel::Im2col),
         named("wgrad_im2col_1x1_split", Kernel::Im2col1x1Split),
         named("wgrad_im2col_1x1", Kernel::Im2col1x1),
-        named("wgrad_split_tile", Kernel::SplitTile),
     ];
-    kernels.extend(units);
+    kernels.extend(splits);
     kernels
 }
 
@@ -80,7 +76,10 @@ impl ConvKernel for Kernel {
             Kernel::Im2col1x1 | Kernel::Im2col1x1Split => {
                 key.is_ungrouped() && key.is_unit_stride_pointwise()
             }
-            Kernel::SplitTile => {
+            Kernel::Split(split) if matches!(split.routine, ConvRoutineKind::CubeUnits(_)) => {
+                key.is_half_or_f32() && key.lowers_to_units(hw)
+            }
+            Kernel::Split(_) => {
                 let dtypes = elems(key.dtype, key.dtype, key.dtype);
                 key.is_ungrouped()
                     && key.is_half_or_f32()
@@ -90,7 +89,6 @@ impl ConvKernel for Kernel {
                         reading(&dtypes, key.groups),
                     )
             }
-            Kernel::Units(_) => key.served_by_units(hw),
         }
     }
 }
@@ -134,17 +132,9 @@ fn launch_kernel<const N: usize>(
             Kernel::Im2col1x1Split => {
                 wgrad_im2col_1x1_split::<N>(input, out_grad, weight_grad, options)
             }
-            Kernel::SplitTile => wgrad_split_tile::<N>(
+            Kernel::Split(split) => wgrad_split::<N>(
                 candidate.hardware(),
-                &input,
-                &out_grad,
-                &weight_grad,
-                &options,
-            )
-            .map_err(cause),
-            Kernel::Units(settings) => wgrad_units::<N>(
-                candidate.hardware(),
-                settings,
+                split,
                 &input,
                 &out_grad,
                 &weight_grad,

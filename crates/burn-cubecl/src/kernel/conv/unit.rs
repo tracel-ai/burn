@@ -1,26 +1,28 @@
 //! The f32 convolutions in the units' registers, for devices without a matrix instruction that
 //! serves them.
 
-use super::{ConvRaceKey, tile::operands, windows};
+use super::{ConvRaceKey, MOST_LOWERED_TAPS, tile::operands, windows};
 use crate::tensor::CubeTensor;
 use burn_backend::ops::ConvOptions;
-use core::num::NonZeroUsize;
 use cubek::{
     convolution::{
         components::ConvSetupError,
-        kernels::tiled::{ConvRoutineKind, CubeUnitsConvSettings, SplitWeightGrad},
+        kernels::tiled::{ConvRoutineKind, CubeUnitsConvSettings},
     },
     std::Hardware,
 };
 
-/// Output positions a part of a weight gradient's batch holds at least.
-const PART_POSITION_COUNT: NonZeroUsize = NonZeroUsize::new(512).unwrap();
-
 impl ConvRaceKey {
-    /// Whether the units' registers serve this convolution on `hw`.
+    /// Whether the units' registers serve this `f32` convolution on `hw`.
     pub(crate) fn served_by_units(&self, hw: &Hardware) -> bool {
+        self.lowers_f32() && self.lowers_to_units(hw)
+    }
+
+    /// Whether the units' registers serve a convolution of this shape on `hw`, whatever floats it
+    /// reads.
+    pub(crate) fn lowers_to_units(&self, hw: &Hardware) -> bool {
         self.is_ungrouped()
-            && self.lowers_f32()
+            && self.taps() <= MOST_LOWERED_TAPS
             && (1..=3).contains(&self.kernel_size.len())
             && hw.properties.hardware.num_cpu_cores.is_none()
     }
@@ -64,28 +66,6 @@ pub(crate) fn dgrad_units<const N: usize>(
 ) -> Result<(), ConvSetupError> {
     let tensors = operands::data_grad(out_grad, weights, in_grad, &options_windows(options))?;
     Ok(ConvRoutineKind::CubeUnits(Some(settings)).launch_on(hw, tensors)?)
-}
-
-/// The weight gradient at `settings`, its batch cut into parts where that keeps more cubes busy,
-/// written into `weight_grad`.
-///
-/// # Assumptions
-///
-/// What `ConvWeightCall` states of its operands and `weight_grad`.
-pub(crate) fn wgrad_units<const N: usize>(
-    hw: &Hardware,
-    settings: CubeUnitsConvSettings,
-    input: &CubeTensor,
-    out_grad: &CubeTensor,
-    weight_grad: &CubeTensor,
-    options: &ConvOptions<N>,
-) -> Result<(), ConvSetupError> {
-    let tensors = operands::weight_grad(input, out_grad, weight_grad, &options_windows(options))?;
-    let split = SplitWeightGrad {
-        routine: ConvRoutineKind::CubeUnits(Some(settings)),
-        part_position_count: PART_POSITION_COUNT,
-    };
-    Ok(split.launch_on(hw, tensors)?)
 }
 
 fn options_windows<const N: usize>(
