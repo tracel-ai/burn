@@ -480,7 +480,6 @@ mod tests {
     use cubecl::tile::{Dimension, Geometry, Launcher, Monoid, Space};
     use cubek::compose::problem::{MapOp, ProblemComposition};
     use cubek::compose::{CostModelCoefficients, ExecutionPlan, KernelOperandsLaunch};
-    use cubek::std::devices;
     use cubek::std::operand::OperandBindingSpec;
     use hashbrown::HashMap;
     use std::rc::Rc;
@@ -768,7 +767,7 @@ mod tests {
     #[test]
     fn from_prepared_declines_non_sink_launch() {
         let client = cubecl::test_device().client();
-        let hw = devices::h100();
+        let hw = Hardware::from_client(&client);
         let mut comp = ProblemComposition::new(Space::new(&[(R, 64), (C, 1024)]));
         let input = comp.input(&[R, C]);
         let output = comp.reduce(input, Monoid::Sum, &[C]);
@@ -832,7 +831,7 @@ mod tests {
     #[test]
     fn validate_peer_agreement_accepts_match_and_rejects_mismatch_or_consumed() {
         let client = cubecl::test_device().client();
-        let hw = devices::h100();
+        let hw = Hardware::from_client(&client);
         let contract = ComposedSink::trace_contract();
         let peer_a = cast_prepared_sink(&client, &hw, 64, 64, contract);
         let peer_b = cast_prepared_sink(&client, &hw, 64, 64, contract);
@@ -926,7 +925,7 @@ mod tests {
     #[test]
     fn from_stage_candidate_declines_mismatched_contract() {
         let client = cubecl::test_device().client();
-        let hw = devices::h100();
+        let hw = Hardware::from_client(&client);
         let requested = ComposedSink::trace_contract();
         let mismatched = SinkContract {
             extra_shared_memory_bytes: 64,
@@ -951,7 +950,7 @@ mod tests {
     #[test]
     fn from_stage_candidate_prepares_matching_binding() {
         let client = cubecl::test_device().client();
-        let hw = devices::h100();
+        let hw = Hardware::from_client(&client);
         let contract = ComposedSink::trace_contract();
         let (stage, candidate, binding) =
             cast_stage_candidate_and_binding(&client, &hw, 64, 64, contract);
