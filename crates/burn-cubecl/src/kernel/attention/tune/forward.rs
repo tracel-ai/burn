@@ -1,12 +1,12 @@
 //! Choosing an attention's routine by measurement, in one of two autotunes: a call of many query
 //! positions, and a call of one.
 
-use super::super::ArrivalCounterReserver;
 use crate::tune::{
     Arithmetic, Autotune, CandidatePriority, Ceiling, GroupPriority, Predictor, Roofline,
     TuneCandidate,
 };
 use alloc::{vec, vec::Vec};
+use burn_backend::cubecl::ArrivalCounterReserver;
 use cubecl::throughput::MemoryAccess;
 use cubecl::tune::{LocalTuner, Tunable, TunableSet, local_tuner};
 use cubecl::{CubeTuneId, Device};
