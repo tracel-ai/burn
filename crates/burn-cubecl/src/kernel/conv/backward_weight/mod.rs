@@ -3,7 +3,7 @@ mod depthwise;
 mod direct;
 
 #[cfg(feature = "autotune")]
-mod split_implicit;
+mod split_tile;
 
 #[cfg(feature = "autotune")]
 mod tune;

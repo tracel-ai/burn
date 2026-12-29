@@ -1,7 +1,7 @@
 use super::candidate::Kernel;
 use crate::kernel::conv::{ConvKernel, dense_key};
 use burn_backend::DType;
-use cubek::convolution::{UnitStrategy, UnitTiling, backward_weight::split::PartialColumnOrder};
+use cubek::convolution::kernels::tiled::CubeUnitsConvSettings;
 use cubek::std::devices;
 
 #[test]
@@ -42,10 +42,10 @@ fn only_a_depthwise_key_is_served_by_the_depthwise_kernels() {
 fn a_grouped_key_is_served_by_no_dense_kernel() {
     let hw = devices::h100();
     let grouped = dense_key(2, 64, 3);
-    let unit = Kernel::Unit(UnitStrategy::Fixed(UnitTiling::NARROW));
+    let unit = Kernel::Units(CubeUnitsConvSettings::list(&hw)[0]);
     assert!(!unit.serves(&grouped, &hw));
     assert!(!Kernel::Im2col.serves(&grouped, &hw));
-    assert!(!Kernel::Split(PartialColumnOrder::ChannelsLast).serves(&grouped, &hw));
+    assert!(!Kernel::SplitTile.serves(&grouped, &hw));
 }
 
 #[test]
@@ -53,7 +53,7 @@ fn an_integer_key_is_served_by_no_matrix_kernel() {
     let hw = devices::h100();
     let mut integer = dense_key(1, 64, 3);
     integer.dtype = DType::I32;
-    assert!(!Kernel::Split(PartialColumnOrder::ChannelsLast).serves(&integer, &hw));
+    assert!(!Kernel::SplitTile.serves(&integer, &hw));
 }
 
 #[test]
@@ -62,6 +62,6 @@ fn a_device_without_matrix_instructions_refuses_the_matrix_kernels_from_the_key(
     devices::features(&mut hw).matmul.mma.clear();
     devices::features(&mut hw).matmul.cmma.clear();
     let dense = dense_key(1, 64, 3);
-    assert!(!Kernel::Split(PartialColumnOrder::ChannelsLast).serves(&dense, &hw));
+    assert!(!Kernel::SplitTile.serves(&dense, &hw));
     assert!(Kernel::Im2col.serves(&dense, &hw));
 }
