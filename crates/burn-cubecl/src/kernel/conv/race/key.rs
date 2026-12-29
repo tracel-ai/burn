@@ -200,7 +200,6 @@ mod tests {
 
 #[cfg(test)]
 mod unit_tests {
-    use super::*;
     use crate::kernel::conv::dense_key;
     use cubek::std::devices;
 
