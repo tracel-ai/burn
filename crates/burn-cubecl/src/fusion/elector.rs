@@ -4,7 +4,7 @@
 use crate::kernel::matmul::{MatmulAutotuneGroups, fastest_routine};
 use burn_cubecl_fusion::RoutineElector;
 use cubecl::{Device, client::Client};
-use cubek::matmul::kernels::{MatmulKey, MatmulRace, MatmulRoutineSettings};
+use cubek::matmul::{MatmulKey, MatmulRace, MatmulRoutineSettings};
 use cubek::reduce::{ReduceCandidate, ReduceKey};
 
 /// Reads the winners of this backend's autotunes for the fusion crate, which cannot reach the

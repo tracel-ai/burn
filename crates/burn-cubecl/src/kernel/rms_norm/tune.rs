@@ -13,9 +13,10 @@ use cubecl::std::tensor::TensorHandle;
 use cubecl::tile::launch::Decline;
 use cubecl::tune::{LocalTuner, TunableSet, local_tuner};
 use cubecl::{CubeTuneId, Device};
-use cubek::matmul::kernels::tensor::{PlainTensor, StoredTensor};
+use cubek::matmul::StoredTensor;
 use cubek::rms_norm::kernels::{RmsNormCall, RmsNormCandidate, RmsNormKey, RmsNormPrepared};
 use cubek::std::Hardware;
+use cubek::std::tensor::PlainTensor;
 use std::sync::Arc;
 
 /// What an autotune's candidates run on: the call, and the output every one of them writes into,
