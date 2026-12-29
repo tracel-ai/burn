@@ -1,8 +1,6 @@
 #[cfg(feature = "autotune")]
 use super::tune::fused_reduce_autotune;
-use crate::elector::elected_reduce;
-#[cfg(feature = "autotune")]
-use crate::tune::TunedTrace;
+use crate::elector::InstalledElector;
 use crate::{
     CubeFusionHandle, FallbackOperation,
     base::strides_dyn_rank,
@@ -27,9 +25,9 @@ use cubecl::{
     std::tensor::TensorHandle,
     tile::{Geometry, launch::Decline},
 };
-use cubek::microkernel::reduce::ReduceOperation;
 use cubek::reduce::{
-    ReduceElements, ReduceError, ReduceKey, ReduceOutputMode, ReduceTensors, ReduceWorkspace,
+    ReduceElements, ReduceError, ReduceKey, ReduceOperation, ReduceOutputMode, ReduceTensors,
+    ReduceWorkspace,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -105,13 +103,6 @@ impl Clone for ReduceOptimizationTuneArg {
             info: self.info.clone(),
             fallback: self.fallback.clone(),
         }
-    }
-}
-
-#[cfg(feature = "autotune")]
-impl TunedTrace for ReduceOptimizationTuneArg {
-    fn trace(&self) -> &FuseTrace {
-        &self.info.trace
     }
 }
 
@@ -416,8 +407,9 @@ impl TraceRunner for FusedReduceLaunch<'_> {
             has_workspace: true,
             ..ReduceKey::from(&tensors)
         };
-        let candidate =
-            elected_reduce(client, self.device, &key).ok_or(FusedReduceError::NoRoutineElected)?;
+        let candidate = InstalledElector::global()
+            .elect_reduce(client, self.device, &key)
+            .ok_or(FusedReduceError::NoRoutineElected)?;
         let tensors = match candidate.takes_workspace() {
             true => tensors.with_workspace(reduce_workspace(
                 client,

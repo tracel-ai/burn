@@ -20,9 +20,8 @@ use cubecl::{
     tune::{LocalTuner, Tunable, local_tuner},
 };
 use cubek::matmul::kernels::{
-    CandidateGroup, MatmulCandidate, MatmulKey, MatmulRace, MatmulRoutine, MatmulTensors,
-    NO_FRAMEWORK_DEQUANTIZE, TensorDequantizer, UnitRegistersMatmulRoutine,
-    UnitRegistersMatmulRoutineSettings,
+    CandidateGroup, MatmulCandidate, MatmulKey, MatmulRace, MatmulRoutineSettings, MatmulTensors,
+    NO_FRAMEWORK_DEQUANTIZE, TensorDequantizer, UnitRegistersMatmulRoutineSettings,
     tensor::{PlainTensor, StoredTensor},
 };
 use cubek::microkernel::matmul::MatmulOperand;
@@ -88,17 +87,14 @@ fn product(dtype: ElemType) -> MatmulTuneCall {
 
 /// The unit routine at its default into `call`'s destination, from `lhs` instead of the call's.
 fn launched_from(call: &MatmulTuneCall, lhs: StoredTensor) {
-    let candidate = MatmulCandidate::from_settings(
-        call.hw.clone(),
-        UnitRegistersMatmulRoutineSettings::DEFAULT.into(),
-        CandidateGroup::Float,
-    );
+    let settings = MatmulRoutineSettings::from(UnitRegistersMatmulRoutineSettings::DEFAULT);
+    let candidate = MatmulCandidate::from_settings(call.hw.clone(), settings, CandidateGroup::Float);
     let tensors = MatmulTensors::writing_into(
         &call.client,
         lhs,
         call.rhs.clone(),
         PlainTensor::from_handle(call.destination.clone()),
-        UnitRegistersMatmulRoutine::ROWS_KIND,
+        settings.rows_kind(),
     )
     .expect("the destination takes the product");
     candidate.launch(&tensors).expect("the unit routine serves");

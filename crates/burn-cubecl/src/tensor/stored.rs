@@ -5,8 +5,9 @@ use super::CubeTensor;
 use burn_backend::DType;
 use burn_backend::cubecl::dtype_to_storage_type;
 use cubecl::tile::{Dimension, launch::Decline};
-use cubek::matmul::kernels::tensor::{PlainTensor, StoredTensor};
+use cubek::matmul::StoredTensor;
 use cubek::std::Hardware;
+use cubek::std::tensor::PlainTensor;
 
 impl CubeTensor {
     /// This tensor bound as its values, at the element they are stored in.
@@ -54,8 +55,9 @@ mod tests {
     };
     use burn_std::FloatDType;
     use cubecl::quant::scheme::QuantStore;
-    use cubek::matmul::kernels::tensor::{PlainTensor, StoredRead};
+    use cubek::matmul::StoredRead;
     use cubek::std::matmul_dimensions::{K, N};
+    use cubek::std::tensor::PlainTensor;
 
     use crate::{
         CubeBackend, CubeDevice,
@@ -179,10 +181,9 @@ mod tests {
     #[test]
     fn a_packed_key_states_the_problem_its_tensors_do() {
         use burn_backend::ops::FloatTensorOps;
-        use cubek::matmul::kernels::{
-            MatmulKey, MatmulReading, MatmulTensors, OperandLayout, OperandMetadata,
-        };
+        use cubek::matmul::kernels::OperandMetadata;
         use cubek::matmul::tiled::storage::{StoredValues, stored_tile};
+        use cubek::matmul::{MatmulKey, MatmulReading, MatmulTensors, OperandLayout};
         use cubek::microkernel::matmul::{MatmulDestination, MatmulOperand};
         use cubek::std::Hardware;
         use cubek::std::matmul_dimensions::M;

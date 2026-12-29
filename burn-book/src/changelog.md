@@ -590,12 +590,12 @@ Existing `BackendIr` implementations and imports continue to work.
   and using GEMM settings tailored to CPU hardware.
   ([#6177](https://github.com/tracel-ai/burn/pull/6177),
   [#6245](https://github.com/tracel-ai/burn/pull/6245))
+  [@Charles23R](https://github.com/Charles23R)
 
 - Speed up CubeCL matrix multiplication of many rows, float or quantized, on GPUs without matrix
   instructions, by staging both inputs in shared memory. On a GTX 1060, products of 512 rows
   against 8-bit weights run 2.1 to 2.3 times faster than the best kernel before.
   ([CubeK #1512](https://github.com/tracel-ai/cubek/pull/1512))
-  [@Charles23R](https://github.com/Charles23R)
 
 #### Matrix multiplication precision
 
@@ -1313,6 +1313,10 @@ version 14).
 - Add F32 unit-convolution and im2col autotuning candidates on CubeCL backends, including
   split depthwise weight gradients. Forward im2col limits its column workspace to 128 MiB.
   ([#6048](https://github.com/tracel-ai/burn/pull/6048)) [@znicelya](https://github.com/znicelya)
+
+- Speed up F16 strided input gradients on CUDA devices with matrix instructions, by up to 21% on an
+  RTX 2060, racing the tiled convolution on each stride phase.
+  ([#7020](https://github.com/tracel-ai/burn/pull/7020))
 
 - Avoid excessive kernel compilation for large depthwise-convolution filters, regardless of
   channel count.
