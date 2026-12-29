@@ -5,7 +5,7 @@ use crate::tune::{
     check_equivalent,
     flagged::{flagged_tests, f32_tensor, ramp, unwritten_like},
 };
-use cubek::matmul::kernels::tensor::PlainTensor;
+use cubek::std::tensor::PlainTensor;
 
 const ROWS: usize = 3;
 const WIDTH: usize = 128;
@@ -69,7 +69,7 @@ fn race_delivers_the_gate_to_its_output() {
     let race = race(1.0);
     let client = race.call.client.clone();
     let hw = Hardware::from_client(&client);
-    let expected = SwigluRoutineCandidate::floor(&hw)
+    let expected = SwigluCandidate::floor(&hw)
         .launch(&race.call)
         .expect("the floor gates every float row");
     let id = CubeTuneId::new(&client, &crate::CubeDevice::default());

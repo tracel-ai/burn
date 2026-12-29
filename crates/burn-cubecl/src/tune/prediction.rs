@@ -26,7 +26,7 @@
 use super::{CandidatePriority, MatrixLists, PRODUCT_ACCUMULATOR, WorkerLimits};
 use core::time::Duration;
 use cubecl::client::Client;
-use cubecl::ir::ElemType;
+use cubecl::ir::{ElemType, FloatKind};
 use cubecl::std::throughput::{
     compute_bound, measure_cache_read, measure_launch_overhead, measure_shared_read, memory_bound,
 };
@@ -87,6 +87,16 @@ impl Arithmetic {
             vector: ThroughputKey::compute(None, lhs, acc),
             matrix: matrix.map(|dims| ThroughputKey::compute(Some(dims), lhs, acc)),
             packed_dot: None,
+        }
+    }
+
+    /// This arithmetic for a contraction whose `f32` inputs may be rounded to tf32: its matrix
+    /// instruction is the tf32 one where `hw` has one, its plain arithmetic stays exact.
+    pub(crate) fn rounded_to_tf32(self, hw: &Hardware) -> Self {
+        let tf32 = ElemType::Float(FloatKind::TF32);
+        Self {
+            matrix: Self::product(hw, tf32).matrix.or(self.matrix),
+            ..self
         }
     }
 }

@@ -12,8 +12,8 @@
 //! Applications reach this backend through a `burn` feature such as `cuda`, `wgpu` or `cpu`
 //! and a `Device` constructor; the runtime crates (`burn-cuda`, `burn-wgpu`, `burn-rocm`,
 //! `burn-cpu`) are thin wrappers that select a runtime. Use this crate directly to write
-//! custom kernels: [`kernel`] and [`ops`] hold the building blocks, and [`cubecl`] is
-//! re-exported so kernels use the same CubeCL version.
+//! custom kernels: [`kernel`] and [`ops`] hold the building blocks, and [`cubecl`] and [`cubek`]
+//! are re-exported so kernels use the same versions.
 //!
 //! # Feature flags
 //!
@@ -45,8 +45,9 @@ mod execution;
 
 pub use backend::*;
 
-// Re-export cubecl.
+// Re-export cubecl and cubek.
 pub use cubecl;
+pub use cubek;
 
 pub mod tune;
 mod tune_key;
