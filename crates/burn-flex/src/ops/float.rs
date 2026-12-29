@@ -947,6 +947,75 @@ impl FloatTensorOps<Flex> for Flex {
         let tensor = tensor.to_contiguous();
         let shape = tensor.layout().shape().clone();
 
+        #[cfg(feature = "simd")]
+        match (src_dtype, target_dtype) {
+            (DType::F32, DType::F16) => {
+                let result = crate::simd::cast::f32_to_f16(tensor.storage());
+                return FlexTensor::new(
+                    Bytes::from_elems(result),
+                    Layout::contiguous(shape),
+                    DType::F16,
+                );
+            }
+            (DType::F16, DType::F32) => {
+                let result = crate::simd::cast::f16_to_f32(tensor.storage());
+                return FlexTensor::new(
+                    Bytes::from_elems(result),
+                    Layout::contiguous(shape),
+                    DType::F32,
+                );
+            }
+            (DType::F32, DType::BF16) => {
+                let result = crate::simd::cast::f32_to_bf16(tensor.storage());
+                return FlexTensor::new(
+                    Bytes::from_elems(result),
+                    Layout::contiguous(shape),
+                    DType::BF16,
+                );
+            }
+            (DType::BF16, DType::F32) => {
+                let result = crate::simd::cast::bf16_to_f32(tensor.storage());
+                return FlexTensor::new(
+                    Bytes::from_elems(result),
+                    Layout::contiguous(shape),
+                    DType::F32,
+                );
+            }
+            (DType::F16, DType::BF16) => {
+                let result = crate::simd::cast::f16_to_bf16(tensor.storage());
+                return FlexTensor::new(
+                    Bytes::from_elems(result),
+                    Layout::contiguous(shape),
+                    DType::BF16,
+                );
+            }
+            (DType::BF16, DType::F16) => {
+                let result = crate::simd::cast::bf16_to_f16(tensor.storage());
+                return FlexTensor::new(
+                    Bytes::from_elems(result),
+                    Layout::contiguous(shape),
+                    DType::F16,
+                );
+            }
+            (DType::F32, DType::F64) => {
+                let result = crate::simd::cast::f32_to_f64(tensor.storage());
+                return FlexTensor::new(
+                    Bytes::from_elems(result),
+                    Layout::contiguous(shape),
+                    DType::F64,
+                );
+            }
+            (DType::F64, DType::F32) => {
+                let result = crate::simd::cast::f64_to_f32(tensor.storage());
+                return FlexTensor::new(
+                    Bytes::from_elems(result),
+                    Layout::contiguous(shape),
+                    DType::F32,
+                );
+            }
+            _ => {}
+        }
+
         fn cast_slice<Src: Element + bytemuck::Pod, Dst: Element + bytemuck::Pod>(
             src: &[Src],
         ) -> Vec<Dst> {

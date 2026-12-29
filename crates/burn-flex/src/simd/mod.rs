@@ -9,6 +9,10 @@
 //!
 //! Enable with the `simd` feature flag (enabled by default).
 
+// SIMD-accelerated floating-point slice casts (f32 <-> f16 / bf16 / f64)
+#[cfg(feature = "simd")]
+pub(crate) mod cast;
+
 // Portable SIMD kernels using macerator (reductions, scatter-add)
 #[cfg(feature = "simd")]
 pub mod kernels;
