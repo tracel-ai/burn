@@ -1,6 +1,8 @@
+use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use burn_core as burn;
+use core::any::Any;
 
 use burn::config::Config;
 use burn::module::{Module, ModuleMapper, ModuleVisitor, Param, ParamId};
@@ -127,6 +129,7 @@ impl ExponentialMovingAverageConfig {
 
         ExponentialMovingAverage {
             shadow: model.valid(),
+            accumulators: AccumulatorStore::default(),
             decay: self.decay,
             warmup: self.warmup,
             step: 0,
@@ -149,14 +152,16 @@ impl ExponentialMovingAverageConfig {
 /// - **Detached shadow:** The shadow module is kept on the non-autodiff inner backend with
 ///   `require_grad = false`, avoiding autodiff dispatch overhead and graph retention.
 /// - **Device and dtype tracking:** If `model` moves to another device or changes floating-point
-///   dtype between updates, the shadow parameters follow automatically. Half-precision (`F16` and
-///   `BF16`) updates compute the linear interpolation in `F32` before casting back so high decay
-///   rates (`0.999`, `0.9999`) do not stagnate from mantissa underflow.
+///   dtype between updates, the shadow parameters follow automatically. Half-precision (`F16`,
+///   `BF16`, and `Flex32`) updates retain an internal `F32` accumulator and compute the linear
+///   interpolation in `F32` before casting back, so high decay rates (`0.999`, `0.9999`) do not
+///   stagnate from repeated rounding across steps.
 /// - **Decay warmup:** Configured through [`EmaWarmup`] (defaulting to [`EmaWarmup::Linear`] with
 ///   `warmup = 10.0`) so the shadow is not anchored to random initialization.
 #[derive(Clone, Debug)]
 pub struct ExponentialMovingAverage<M: Module> {
     shadow: M,
+    accumulators: AccumulatorStore,
     decay: f64,
     warmup: EmaWarmup,
     step: usize,
@@ -178,8 +183,11 @@ impl<M: Module> ExponentialMovingAverage<M> {
             decay,
             by_id: collector.by_id,
             by_path: collector.by_path,
+            old_accumulators: &self.accumulators,
+            new_accumulators: AccumulatorStore::default(),
         };
         self.shadow = self.shadow.clone().map(&mut mapper);
+        self.accumulators = mapper.new_accumulators;
         self.step += 1;
     }
 
@@ -234,6 +242,7 @@ impl<M: Module> ExponentialMovingAverage<M> {
     /// Apply an [`EmaRecord`] to this EMA tracker, returning an error if record validation fails.
     pub fn try_load_record(mut self, record: EmaRecord) -> Result<Self, RecordError> {
         self.shadow = self.shadow.try_load_record(record.model)?.valid();
+        self.accumulators.clear();
         self.step = record.step;
         Ok(self)
     }
@@ -436,29 +445,80 @@ impl ModuleVisitor for EmaCollector {
     }
 }
 
-struct EmaMapper {
+trait DynAccumulator: Any + Send {
+    fn clone_box(&self) -> Box<dyn DynAccumulator>;
+    fn as_any(&self) -> &dyn Any;
+}
+
+impl<T: Clone + Send + 'static> DynAccumulator for T {
+    fn clone_box(&self) -> Box<dyn DynAccumulator> {
+        Box::new(self.clone())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+#[derive(Default)]
+struct AccumulatorStore(HashMap<ParamId, Box<dyn DynAccumulator>>);
+
+impl Clone for AccumulatorStore {
+    fn clone(&self) -> Self {
+        Self(self.0.iter().map(|(k, v)| (*k, v.clone_box())).collect())
+    }
+}
+
+impl core::fmt::Debug for AccumulatorStore {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("AccumulatorStore")
+            .field("len", &self.0.len())
+            .finish()
+    }
+}
+
+impl AccumulatorStore {
+    fn get<T: Clone + 'static>(&self, id: &ParamId) -> Option<T> {
+        self.0
+            .get(id)
+            .and_then(|v| v.as_any().downcast_ref::<T>())
+            .cloned()
+    }
+
+    fn insert<T: Clone + Send + 'static>(&mut self, id: ParamId, value: T) {
+        self.0.insert(id, Box::new(value));
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+struct EmaMapper<'a> {
     path: Vec<String>,
     decay: f64,
     by_id: TensorContainer<ParamId>,
     by_path: HashMap<String, ParamId>,
+    old_accumulators: &'a AccumulatorStore,
+    new_accumulators: AccumulatorStore,
 }
 
-impl EmaMapper {
+impl EmaMapper<'_> {
     fn take_model_tensor<T: Clone + Send + 'static>(
         &mut self,
         id: ParamId,
     ) -> Option<(ParamId, T)> {
-        if let Some(tensor) = self.by_id.remove::<T>(&id) {
+        if let Some(tensor) = self.by_id.get::<T>(&id) {
             return Some((id, tensor));
         }
         let path = self.path.join(".");
-        let model_id = self.by_path.remove(&path)?;
-        let tensor = self.by_id.remove::<T>(&model_id)?;
+        let model_id = *self.by_path.get(&path)?;
+        let tensor = self.by_id.get::<T>(&model_id)?;
         Some((model_id, tensor))
     }
 }
 
-impl ModuleMapper for EmaMapper {
+impl ModuleMapper for EmaMapper<'_> {
     fn enter_module(&mut self, name: &str, _container_type: &str) {
         self.path.push(name.to_string());
     }
@@ -473,16 +533,30 @@ impl ModuleMapper for EmaMapper {
             return param;
         };
 
-        let (_, shadow_tensor, param_mapper) = param.consume();
+        let (param_id, shadow_tensor, param_mapper) = param.consume();
         let target_device = model_tensor.device();
         let target_dtype = model_tensor.dtype();
 
-        if matches!(target_dtype, DType::QFloat(_)) || self.decay == 0.0 {
+        if matches!(target_dtype, DType::QFloat(_)) {
             return Param::from_mapped_value(
                 resolved_id,
                 model_tensor.without_autodiff().set_require_grad(false),
                 param_mapper,
             );
+        }
+
+        let is_low_precision = matches!(
+            target_dtype,
+            DType::F16 | DType::BF16 | DType::Flex32
+        );
+
+        if self.decay == 0.0 {
+            let updated = model_tensor.without_autodiff().set_require_grad(false);
+            if is_low_precision {
+                self.new_accumulators
+                    .insert(resolved_id, updated.clone().cast(FloatDType::F32));
+            }
+            return Param::from_mapped_value(resolved_id, updated, param_mapper);
         }
 
         let shadow_tensor = if shadow_tensor.device() != target_device {
@@ -497,7 +571,29 @@ impl ModuleMapper for EmaMapper {
         };
 
         let decay = self.decay;
-        let updated = if decay == 1.0 {
+        let updated = if is_low_precision {
+            let mut acc_f32 = self
+                .old_accumulators
+                .get::<Tensor<D>>(&param_id)
+                .unwrap_or_else(|| shadow_tensor.cast(FloatDType::F32));
+            if acc_f32.device() != target_device {
+                acc_f32 = acc_f32.to_device(&target_device);
+            }
+            let updated_f32 = if decay == 1.0 {
+                acc_f32
+            } else {
+                let one_minus_decay = 1.0 - decay;
+                let model_f32 = model_tensor.cast(FloatDType::F32);
+                acc_f32
+                    .mul_scalar(decay)
+                    .add(model_f32.mul_scalar(one_minus_decay))
+            }
+            .without_autodiff()
+            .set_require_grad(false);
+            self.new_accumulators
+                .insert(resolved_id, updated_f32.clone());
+            updated_f32.cast(target_dtype)
+        } else if decay == 1.0 {
             if shadow_tensor.dtype() != target_dtype {
                 shadow_tensor.cast(target_dtype)
             } else {
@@ -505,26 +601,14 @@ impl ModuleMapper for EmaMapper {
             }
         } else {
             let one_minus_decay = 1.0 - decay;
-            match target_dtype {
-                DType::F16 | DType::BF16 | DType::Flex32 => {
-                    let shadow_f32 = shadow_tensor.cast(FloatDType::F32);
-                    let model_f32 = model_tensor.cast(FloatDType::F32);
-                    shadow_f32
-                        .mul_scalar(decay)
-                        .add(model_f32.mul_scalar(one_minus_decay))
-                        .cast(target_dtype)
-                }
-                _ => {
-                    let shadow_cast = if shadow_tensor.dtype() != target_dtype {
-                        shadow_tensor.cast(target_dtype)
-                    } else {
-                        shadow_tensor
-                    };
-                    shadow_cast
-                        .mul_scalar(decay)
-                        .add(model_tensor.mul_scalar(one_minus_decay))
-                }
-            }
+            let shadow_cast = if shadow_tensor.dtype() != target_dtype {
+                shadow_tensor.cast(target_dtype)
+            } else {
+                shadow_tensor
+            };
+            shadow_cast
+                .mul_scalar(decay)
+                .add(model_tensor.mul_scalar(one_minus_decay))
         };
 
         Param::from_mapped_value(
@@ -1004,5 +1088,88 @@ mod tests {
             &TensorData::from([[3.0_f32, 6.0], [9.0, 12.0]]),
             Tolerance::absolute(0.2),
         );
+    }
+
+    #[test]
+    fn shared_parameters_both_update_from_same_param_id() {
+        #[derive(Module, Debug)]
+        struct TiedWeights {
+            first: Param<Tensor<1>>,
+            second: Param<Tensor<1>>,
+        }
+
+        let device = Device::default();
+        let shared = Param::from_tensor(Tensor::from_floats([1.0, 1.0], &device));
+        let mut model = TiedWeights {
+            first: shared.clone(),
+            second: shared,
+        };
+
+        let mut ema = ExponentialMovingAverageConfig::new()
+            .with_decay(0.5)
+            .with_warmup(EmaWarmup::None)
+            .init(&model);
+
+        let updated = Param::initialized(
+            model.first.id,
+            Tensor::from_floats([3.0, 3.0], &device),
+        );
+        model.first = updated.clone();
+        model.second = updated;
+
+        ema.update(&model);
+
+        let shadow = ema.model();
+        shadow.first.val().into_data().assert_approx_eq::<f32>(
+            &TensorData::from([2.0_f32, 2.0]),
+            Tolerance::absolute(1e-5),
+        );
+        shadow.second.val().into_data().assert_approx_eq::<f32>(
+            &TensorData::from([2.0_f32, 2.0]),
+            Tolerance::absolute(1e-5),
+        );
+    }
+
+    #[test]
+    fn half_precision_high_decay_does_not_stagnate_over_many_steps() {
+        let device = Device::default();
+        let decay = 0.9999_f64;
+        let steps = 1000_usize;
+        // Analytical value for x_0 = 1.0 with constant input 2.0: 2 - 0.9999^1000 ≈ 1.095167.
+        let expected = (2.0 - decay.powi(steps as i32)) as f32;
+
+        for dtype in [FloatDType::F16, FloatDType::BF16] {
+            let init_model = Linear {
+                weight: Param::from_tensor(
+                    Tensor::<2>::from_floats([[1.0, 1.0], [1.0, 1.0]], &device).cast(dtype),
+                ),
+                bias: None,
+            };
+            let target_model = Linear {
+                weight: Param::from_tensor(
+                    Tensor::<2>::from_floats([[2.0, 2.0], [2.0, 2.0]], &device).cast(dtype),
+                ),
+                bias: None,
+            };
+
+            let mut ema = ExponentialMovingAverageConfig::new()
+                .with_decay(decay)
+                .with_warmup(EmaWarmup::None)
+                .init(&init_model);
+
+            for _ in 0..steps {
+                ema.update(&target_model);
+            }
+
+            let shadow_weight = ema.model().weight.val();
+            assert_eq!(shadow_weight.dtype(), DType::from(dtype));
+            shadow_weight
+                .cast(FloatDType::F32)
+                .into_data()
+                .assert_approx_eq::<f32>(
+                    &TensorData::from([[expected, expected], [expected, expected]]),
+                    Tolerance::absolute(1e-2),
+                );
+        }
     }
 }
