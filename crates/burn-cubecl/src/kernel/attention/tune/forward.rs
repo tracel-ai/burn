@@ -945,20 +945,20 @@ mod tests {
         let zeros = |shape: [usize; 4]| {
             PlainTensor::zeros(&client, &shape, row_major_contiguous_strides(shape), F32)
         };
-        let cache = || zeros([1, 1, KEYS_COUNT, COORDS_COUNT]);
+        let floats = || zeros([1, 1, KEYS_COUNT, COORDS_COUNT]);
         let operand = || PackedAttentionOperand {
             words: PlainTensor::from_u32s(&client, &[1, 1, KEYS_COUNT, 1], &vec![0; KEYS_COUNT]),
             norms: zeros([1, 1, KEYS_COUNT, 1]),
             codebook: PlainTensor::zeros(&client, &[16], [1], F32),
         };
-        let source = match packed {
-            true => KvSource::new(AttentionCache::Packed(PackedAttentionCache::new(
+        let cache = match packed {
+            true => AttentionCache::Packed(PackedAttentionCache::new(
                 operand(),
                 operand(),
                 FOUR_BITS.bits,
                 None,
-            ))),
-            false => KvSource::float(cache(), cache()),
+            )),
+            false => AttentionCache::float(floats(), floats()),
         };
         let queries = AttentionQueries::Dense {
             query: zeros([1, 1, query_count, COORDS_COUNT]),
@@ -968,7 +968,7 @@ mod tests {
         let tensors = AttentionTensors::attention(
             &client,
             queries,
-            source,
+            KvSource::new(cache),
             AttentionScoring::standard(visibility),
             zeros([1, query_count, 1, COORDS_COUNT]),
         )
