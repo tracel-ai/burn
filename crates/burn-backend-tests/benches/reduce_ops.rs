@@ -28,6 +28,19 @@ fn make_tensor_1d(size: usize) -> Tensor<1> {
     Tensor::from_data(TensorData::new(data, [size]), &Default::default())
 }
 
+/// Pseudo-random values in `[0, 1)`, so extrema are not always at index 0
+/// (the tiled sawtooth above lets scans that exit on the first match finish early).
+fn make_tensor_1d_irregular(size: usize) -> Tensor<1> {
+    let mut state = 0x1234_5678u32;
+    let data: Vec<f32> = (0..size)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) as f32 / 16_777_216.0
+        })
+        .collect();
+    Tensor::from_data(TensorData::new(data, [size]), &Default::default())
+}
+
 fn make_tensor_2d(rows: usize, cols: usize) -> Tensor<2> {
     let data: Vec<f32> = (0..rows * cols)
         .map(|i| (i % 1000) as f32 / 1000.0)
@@ -138,6 +151,12 @@ macro_rules! bench_backend {
                 }
 
                 #[divan::bench]
+                fn s_4k(bencher: Bencher) {
+                    let t = make_tensor_1d_irregular(4096);
+                    bencher.bench_synced(|| t.clone().argmax(0));
+                }
+
+                #[divan::bench]
                 fn s_256x256_dim1(bencher: Bencher) {
                     let t = make_tensor_2d(256, 256);
                     bencher.bench_synced(|| t.clone().argmax(1));
@@ -147,6 +166,30 @@ macro_rules! bench_backend {
                 fn s_1024x1024_dim1(bencher: Bencher) {
                     let t = make_tensor_2d(1024, 1024);
                     bencher.bench_synced(|| t.clone().argmax(1));
+                }
+            }
+
+            // Argmin
+            #[divan::bench_group(name = "argmin")]
+            mod argmin {
+                use super::*;
+
+                #[divan::bench]
+                fn s_4k(bencher: Bencher) {
+                    let t = make_tensor_1d_irregular(4096);
+                    bencher.bench_synced(|| t.clone().argmin(0));
+                }
+
+                #[divan::bench]
+                fn s_256x256_dim1(bencher: Bencher) {
+                    let t = make_tensor_2d(256, 256);
+                    bencher.bench_synced(|| t.clone().argmin(1));
+                }
+
+                #[divan::bench]
+                fn s_1024x1024_dim1(bencher: Bencher) {
+                    let t = make_tensor_2d(1024, 1024);
+                    bencher.bench_synced(|| t.clone().argmin(1));
                 }
             }
 

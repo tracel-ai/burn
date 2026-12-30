@@ -216,7 +216,7 @@ fn recip_inplace_f32_par(a: &mut [f32]) {
 /// Lanes in the widest register of the smallest element: 64 `u8` lanes in
 /// 512 bits. Sizes the stack buffers that spill a vector to run it lane by
 /// lane.
-const MAX_LANES: usize = 64;
+pub(super) const MAX_LANES: usize = 64;
 
 /// An elementwise op on vectors, run over slices by [`map_inplace`] and
 /// [`map_to_vec`]. Each output lane must depend only on the same input lane,

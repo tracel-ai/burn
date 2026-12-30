@@ -756,7 +756,7 @@ pub fn argmax(tensor: FlexTensor, dim: usize) -> FlexTensor {
     if tensor.dtype() == DType::F32 && dim == tensor.layout().shape().num_dims() - 1 {
         #[cfg(feature = "simd")]
         if tensor.layout().shape()[dim] >= EXTREMUM_SIMD_ROW_THRESHOLD {
-            return extremum_indices_f32_last_simd(&tensor, dim, kernels::max_f32);
+            return extremum_indices_f32_last_simd(&tensor, dim, kernels::argmax_f32);
         }
         return extremum_indices_f32_last_scalar(&tensor, dim, |a, b| a > b);
     }
@@ -816,7 +816,7 @@ pub fn argmin(tensor: FlexTensor, dim: usize) -> FlexTensor {
     if tensor.dtype() == DType::F32 && dim == tensor.layout().shape().num_dims() - 1 {
         #[cfg(feature = "simd")]
         if tensor.layout().shape()[dim] >= EXTREMUM_SIMD_ROW_THRESHOLD {
-            return extremum_indices_f32_last_simd(&tensor, dim, kernels::min_f32);
+            return extremum_indices_f32_last_simd(&tensor, dim, kernels::argmin_f32);
         }
         return extremum_indices_f32_last_scalar(&tensor, dim, |a, b| a < b);
     }
@@ -2097,11 +2097,12 @@ fn extremum_dim_with_indices_f32_last_simd(
 }
 
 /// SIMD fast path for f32 last-dim argmax/argmin (indices only, no values allocation).
+/// `find` is a single-pass kernel returning the index of the first extremum, or of the first NaN.
 #[cfg(feature = "simd")]
 fn extremum_indices_f32_last_simd(
     tensor: &FlexTensor,
     dim: usize,
-    simd_reduce: fn(&[f32]) -> f32,
+    find: fn(&[f32]) -> usize,
 ) -> FlexTensor {
     let tensor = tensor.to_contiguous();
     let shape = tensor.layout().shape();
@@ -2115,14 +2116,7 @@ fn extremum_indices_f32_last_simd(
 
     let find_row = |outer: usize| -> isize {
         let row_start = start + outer * dim_size;
-        let row = &data[row_start..row_start + dim_size];
-        let ext = simd_reduce(row);
-        for (i, &v) in row.iter().enumerate() {
-            if v.is_nan() || v == ext {
-                return i as isize;
-            }
-        }
-        0
+        find(&data[row_start..row_start + dim_size]) as isize
     };
 
     #[cfg(feature = "rayon")]
@@ -2623,6 +2617,63 @@ mod tests {
         let result_data = result.into_data();
         let values: Vec<i32> = bytemuck::cast_slice(result_data.as_bytes()).to_vec();
         assert_eq!(values, vec![6, 15]);
+    }
+
+    /// The SIMD argmax/argmin must agree with the scalar rule on every row length
+    /// around the lane count: first extremum wins, first NaN wins, ties and signed zeros
+    /// keep the earlier element.
+    #[cfg(feature = "simd")]
+    #[test]
+    fn simd_argext_matches_scalar_rule() {
+        let rule = |row: &[f32], is_max: bool| -> usize {
+            if let Some(i) = row.iter().position(|x| x.is_nan()) {
+                return i;
+            }
+            let mut best = row[0];
+            let mut bi = 0;
+            for (i, &x) in row.iter().enumerate() {
+                if (is_max && x > best) || (!is_max && x < best) {
+                    best = x;
+                    bi = i;
+                }
+            }
+            bi
+        };
+        let mut s = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        for len in (1..200).chain([511, 512, 513, 1000, 4097]) {
+            for trial in 0..40 {
+                let mut row: Vec<f32> = (0..len)
+                    .map(|_| match next() % 8 {
+                        // few distinct values: many ties
+                        0..=4 => (next() % 5) as f32 - 2.0,
+                        5 => -0.0,
+                        6 => 0.0,
+                        _ => f32::INFINITY * if next() % 2 == 0 { 1.0 } else { -1.0 },
+                    })
+                    .collect();
+                if trial % 4 == 0 {
+                    let (a, b) = ((next() as usize) % len, (next() as usize) % len);
+                    row[a] = f32::NAN;
+                    row[b] = f32::NAN;
+                }
+                assert_eq!(
+                    crate::simd::kernels::argmax_f32(&row),
+                    rule(&row, true),
+                    "max len {len} {row:?}"
+                );
+                assert_eq!(
+                    crate::simd::kernels::argmin_f32(&row),
+                    rule(&row, false),
+                    "min len {len} {row:?}"
+                );
+            }
+        }
     }
 
     #[test]
