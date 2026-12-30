@@ -530,6 +530,10 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
   fusions too.
   ([#6646](https://github.com/tracel-ai/burn/pull/6646))
 
+- Fix operations running apart from a kernel they could join because they read the output of an
+  operation nothing fuses: they no longer settle with it, and it no longer takes one of the search's
+  block slots.
+
 - Fusion autotune copies only the handles of the tensors its queue maps, not every live tensor's, so
   a launch that is not yet tuned no longer costs a pass over every live handle.
 

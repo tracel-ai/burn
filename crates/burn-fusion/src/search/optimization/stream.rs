@@ -3,6 +3,7 @@ use crate::{
     NumOperations, OperationFuser,
     search::{
         Block, BlockKind, BlockOptimization, OperationNode, RegistrationResult,
+        any_builder_starts_on,
         graph::{Dag, GraphNode, is_valid_execution_order},
         merging::{MergeBlocksResult, merge_blocks},
         optimization::blocks::BlocksOptimizerResult,
@@ -68,7 +69,19 @@ impl<O: NumOperations> StreamOptimizer<O> {
             return;
         }
 
-        match self.merge_blocks(operation, false) {
+        let skip_closed = self.should_skip_closed_blocks(operation);
+
+        match self.merge_blocks(operation, false, skip_closed) {
+            MergeBlockStep::Full | MergeBlockStep::NoNeed if skip_closed => {
+                if !self.join_open_block(operation) {
+                    self.on_dependent_op(operation);
+                    if self.stopped {
+                        return;
+                    }
+                }
+                self.length += 1;
+                return;
+            }
             MergeBlockStep::Full | MergeBlockStep::NoNeed => {}
             MergeBlockStep::Fail | MergeBlockStep::Partial => {
                 // The operation ties together blocks that couldn't be merged into one. Instead of
@@ -197,11 +210,55 @@ impl<O: NumOperations> StreamOptimizer<O> {
         !self.blocks.iter().any(|b| b.contains_tensors(&nodes))
     }
 
-    fn compute_block_count(&self) -> usize {
-        self.blocks
+    /// The number of blocks competing for fusion slots. A closed block no longer does.
+    fn open_block_count(&self) -> usize {
+        self.blocks.iter().filter(|b| is_open(b)).count()
+    }
+
+    /// Whether the operation should stay out of the closed blocks it shares tensors with.
+    ///
+    /// A closed block can't fuse anything more. Taking in an operation that could still fuse
+    /// strands it there, away from the open blocks it might have fused with. Operations nothing
+    /// would fuse can still settle in a closed block, and when no block is open there is nothing
+    /// to be kept away from.
+    fn should_skip_closed_blocks(&self, operation: &OperationIr) -> bool {
+        if matches!(operation, OperationIr::Drop(_)) {
+            return false;
+        }
+        let nodes = operation.nodes();
+        let touches_closed = self.blocks.iter().any(|b| {
+            b.kind() == BlockKind::Compute && !b.still_optimizing() && b.contains_tensors(&nodes)
+        });
+
+        touches_closed
+            && self.blocks.iter().any(is_open)
+            && any_builder_starts_on(&self.builders, operation)
+    }
+
+    /// Register the operation in the open block it shares tensors with, if there is one.
+    ///
+    /// The operation may also read from closed blocks, which can make the open block depend on a
+    /// block that already depends on it. The operation is left out when that happens.
+    fn join_open_block(&mut self, operation: &OperationIr) -> bool {
+        let nodes = operation.nodes();
+        let Some(index) = self
+            .blocks
             .iter()
-            .filter(|b| b.kind() == BlockKind::Compute)
-            .count()
+            .position(|b| is_open(b) && b.contains_tensors(&nodes))
+        else {
+            return false;
+        };
+
+        let before = self.blocks[index].clone();
+        self.blocks[index].register(operation, self.length, false);
+
+        if !Dag::new(&self.blocks).is_acyclic() {
+            self.blocks[index] = before;
+            return false;
+        }
+
+        self.log_accepted(operation, 1);
+        true
     }
 
     fn register_external_drop(&mut self, operation: &OperationIr) {
@@ -242,14 +299,14 @@ impl<O: NumOperations> StreamOptimizer<O> {
             return true;
         }
 
-        if added_count == 0 && self.compute_block_count() < max_blocks {
+        if added_count == 0 && self.open_block_count() < max_blocks {
             self.on_new_block(operation);
             return true;
         }
 
-        self.merge_blocks(operation, true);
+        self.merge_blocks(operation, true, false);
 
-        if self.compute_block_count() >= max_blocks {
+        if self.open_block_count() >= max_blocks {
             self.stopped = true;
             return false;
         }
@@ -313,12 +370,20 @@ impl<O: NumOperations> StreamOptimizer<O> {
         )
     }
 
-    fn merge_blocks(&mut self, operation: &OperationIr, all: bool) -> MergeBlockStep {
+    fn merge_blocks(
+        &mut self,
+        operation: &OperationIr,
+        all: bool,
+        skip_closed: bool,
+    ) -> MergeBlockStep {
         let nodes = operation.nodes();
         let mut block_merges = Vec::new();
 
         for (i, block) in self.blocks.iter().enumerate() {
-            if block.kind() == BlockKind::Compute && (all || block.contains_tensors(&nodes)) {
+            if block.kind() == BlockKind::Compute
+                && !(skip_closed && !block.still_optimizing())
+                && (all || block.contains_tensors(&nodes))
+            {
                 block_merges.push(i);
             }
         }
@@ -406,11 +471,11 @@ impl<O: NumOperations> StreamOptimizer<O> {
         // slot by force-merging mergeable compute blocks; if that fails, stop the segment.
         if !is_drop
             && let Some(max_blocks) = self.max_blocks
-            && self.compute_block_count() >= max_blocks
+            && self.open_block_count() >= max_blocks
         {
-            self.merge_blocks(operation, true);
+            self.merge_blocks(operation, true, false);
 
-            if self.compute_block_count() >= max_blocks {
+            if self.open_block_count() >= max_blocks {
                 let length = self.length;
                 log_fusion(FusionLogLevel::Medium, || {
                     format!(
@@ -452,6 +517,11 @@ impl<O: NumOperations> StreamOptimizer<O> {
             )
         });
     }
+}
+
+/// Whether the block can still fuse more operations.
+fn is_open<O: NumOperations>(block: &Block<O>) -> bool {
+    block.kind() == BlockKind::Compute && block.still_optimizing()
 }
 
 enum MergeBlockStep {
@@ -900,9 +970,13 @@ mod tests {
         let b2 = add(202, 203, 204);
         let c = add(104, 204, 105); // Reads A's 104 and B's 204.
 
+        // The longer patterns keep both blocks open, so they keep their slots.
+        let more = add(300, 301, 302);
         let mut opt = optimizer(vec![
             vec![a1.clone(), a2.clone()],
             vec![b1.clone(), b2.clone()],
+            vec![a1.clone(), a2.clone(), more.clone()],
+            vec![b1.clone(), b2.clone(), more],
         ]);
         opt.max_blocks = Some(2);
 
@@ -925,6 +999,55 @@ mod tests {
                 fused_with(1, vec![2, 3], 2),
             ]),
         );
+    }
+
+    /// An op reading from a closed block stays out of it, so it can fuse with an open block that
+    /// a later op ties it to.
+    #[test]
+    fn op_reading_from_a_closed_block_fuses_with_an_open_one() {
+        let m = add(1, 2, 3);
+        let unfusable = add(10, 11, 12);
+        let g = add(12, 13, 14); // Reads the unfusable op's output.
+        let s = add(3, 14, 15); // Ties `m` and `g` together.
+        let never = add(300, 301, 302);
+        let ops = vec![m.clone(), unfusable, g.clone(), s.clone()];
+
+        let mut opt = optimizer(vec![vec![m, g.clone(), s], vec![g, never]]);
+        for op in &ops {
+            opt.register(op);
+        }
+
+        let res = opt.optimize(&ops);
+        assert_eq!(res.ordering, vec![1, 0, 2, 3]);
+        assert_eq!(
+            res.strategy,
+            composed(vec![unfused(vec![1]), fused_with(0, vec![0, 2, 3], 3)]),
+        );
+    }
+
+    /// An op reading from an open block and from a closed block that depends on it can't join
+    /// the open one: the closed block would have to run both before and after it.
+    #[test]
+    fn op_reading_from_a_closed_block_does_not_join_a_block_it_depends_on() {
+        let b = add(1, 2, 3);
+        let x = add(11, 12, 13);
+        let closed = add(3, 13, 20); // Reads both blocks and fuses with neither.
+        let n = add(3, 20, 21); // Would fuse with `b`, but needs `closed` first.
+        let never = add(300, 301, 302);
+        let ops = vec![b.clone(), x.clone(), closed, n.clone()];
+
+        let mut opt = optimizer(vec![
+            vec![b, n.clone()],
+            vec![x, never.clone()],
+            vec![n, never],
+        ]);
+        for op in &ops {
+            opt.register(op);
+        }
+
+        assert!(!opt.stopped);
+        assert!(Dag::new(&opt.blocks).is_acyclic());
+        assert_eq!(opt.optimize(&ops).ordering, vec![0, 1, 2, 3]);
     }
 
     /// The defensive cycle check in [on_dependent_op](StreamOptimizer::on_dependent_op): an op
