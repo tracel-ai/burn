@@ -31,12 +31,13 @@ pub use conv_transpose3d::{ConvTranspose3dStrategy, conv_transpose3d};
 pub(crate) use race::dense_key;
 #[cfg(feature = "autotune")]
 pub(crate) use race::{
-    ConvCandidates, ConvIdentity, ConvKernel, ConvRaceKey, ConvTunables, GEMM_KERNELS, GemmKind,
-    KernelCandidate, conv_key, race, read_width, register,
+    ConvCandidates, ConvIdentity, ConvKernel, ConvRaceKey, ConvTunables, KernelCandidate,
+    conv_group, conv_key, race, read_width, register,
 };
 #[cfg(feature = "autotune")]
 pub(crate) use tile::{
-    TileCandidate, conv_tile, dgrad_tile, elems, features_support_elements, wgrad_tile,
+    TileCandidate, conv_tile, dgrad_tile, elems, features_support_elements, spatial_dims,
+    staged_key, wgrad_tile, windows,
 };
 
 pub(crate) use tune_key::*;

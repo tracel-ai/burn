@@ -1,5 +1,4 @@
-//! The burn side of the depthwise convolution routine, which the implicit gemm launch cannot
-//! reach since it rejects `groups != 1`.
+//! The burn side of the depthwise convolution routine.
 
 use crate::tensor::CubeTensor;
 use burn_backend::cubecl::dtype_to_storage_type;

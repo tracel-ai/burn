@@ -354,6 +354,46 @@ fn should_matmul_nvfp4_transposed_rhs() {
     }
 }
 
+/// Two inputs of 8-bit integers under blocks along the summed dimension, the weight stored `[n, k]`
+/// and transposed, at few rows and at many: a kernel that multiplies the integers as they are
+/// stored reads both.
+#[test]
+fn should_matmul_two_block_scaled_int8_inputs() {
+    let device = burn_tensor::Device::default();
+    let scheme = device
+        .settings()
+        .quantization
+        .scheme
+        .with_value(QuantValue::Q8S)
+        .with_levels([BlockScale::per_block([32], ScaleDtype::F16)])
+        .with_store(QuantStore::PackedU32(0));
+    if !device.supports_dtype(DType::QFloat(scheme)) {
+        return;
+    }
+    let quantized = |rows: usize, offset: f32| -> TestTensor<2> {
+        TestTensorInt::arange(0..(rows * 64) as i64, &device)
+            .float()
+            .div_scalar((rows * 64) as f32)
+            .sub_scalar(offset)
+            .reshape([rows, 64])
+            .quantize_dynamic(&scheme)
+    };
+    let weight = quantized(96, 0.25).transpose();
+
+    for rows in [12, 48] {
+        let lhs = quantized(rows, 0.);
+        let expected = lhs
+            .clone()
+            .dequantize()
+            .matmul(weight.clone().dequantize())
+            .into_data();
+        let actual = lhs.matmul(weight.clone()).into_data();
+
+        actual
+            .assert_approx_eq::<FloatElem>(&expected, Tolerance::relative(1e-2).set_absolute(1e-3));
+    }
+}
+
 /// A matmul on a block-scaled rhs followed by an element-wise tail, which a fusing backend runs as
 /// one kernel reading the rhs as stored.
 #[test]

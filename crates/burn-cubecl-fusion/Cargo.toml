@@ -30,8 +30,11 @@ burn-ir = { workspace = true }
 burn-std = { workspace = true, features = ["default"] }
 cubecl = { workspace = true }
 cubek = { workspace = true, features = [
+    "compose",
     "matmul",
     "matmul-tiled",
+    # Retained for matmul vocabulary types not re-exported at `cubek::matmul`:
+    # `MatmulDestination`, `MatmulRowsKind`.
     "microkernel",
     "reduce",
     "quantization",
@@ -50,6 +53,7 @@ spin = { workspace = true }
 
 [dev-dependencies]
 cubecl = { workspace = true, features = ["test-runtime"] }
+cubek = { workspace = true, features = ["devices"] }
 half = { workspace = true }
 
 [package.metadata.docs.rs]

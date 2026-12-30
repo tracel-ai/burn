@@ -8,8 +8,9 @@ use cubecl::ir::{ElemType, FloatKind};
 use cubecl::quant::scheme::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype};
 use cubecl::tile::Dimension;
 use cubek::matmul::kernels::{
-    CandidateGroup, CubeShuffleMatmulRoutine, CubeStagedMatmulRoutine, MatmulBatching,
-    MatmulCandidate, MatmulKey, OperandKey, OperandKind, PlaneShuffleMatmulRoutine,
+    CandidateGroup, CubeShuffleMatmulRoutineSettings, CubeStagedMatmulRoutineSettings,
+    MatmulBatching, MatmulCandidate, MatmulKey, OperandKey, OperandKind,
+    PlaneShuffleMatmulRoutineSettings,
 };
 use cubek::std::matmul_dimensions::{K, N};
 use cubek::std::{Hardware, devices};
@@ -60,9 +61,10 @@ fn a_decline_claims_nothing_on_every_device() {
             true => assert_eq!(candidate_priority, CandidatePriority::FIRST),
             false => assert_eq!(candidate_priority, CandidatePriority::LAST),
         };
-        for cube in
-            MatmulTuneCandidate::list(CubeStagedMatmulRoutine, &Predictor::described(hw.clone()))
-        {
+        for cube in MatmulTuneCandidate::list(
+            CubeStagedMatmulRoutineSettings::list(&hw),
+            &Predictor::described(hw.clone()),
+        ) {
             placed(cube.priority(&key), cube.blueprint(&key).is_some());
         }
     }
@@ -121,7 +123,7 @@ mod few_rows_candidates {
         ];
         for (hw, key) in cases {
             for plane in MatmulTuneCandidate::list(
-                PlaneShuffleMatmulRoutine,
+                PlaneShuffleMatmulRoutineSettings::list(&hw),
                 &Predictor::described(hw.clone()),
             ) {
                 let settings = plane.strategy();
@@ -129,7 +131,7 @@ mod few_rows_candidates {
                 assert_eq!(plane.blueprint(&key), None, "{settings}");
             }
             for cube in MatmulTuneCandidate::list(
-                CubeShuffleMatmulRoutine,
+                CubeShuffleMatmulRoutineSettings::list(&hw),
                 &Predictor::described(hw.clone()),
             ) {
                 let settings = cube.strategy();
@@ -145,12 +147,16 @@ mod few_rows_candidates {
     fn a_routine_that_prepares_is_first_without_a_device() {
         let hw = devices::strix_halo();
         let key = key(1, 1, 2048, 2048, Some(K));
-        let plane =
-            MatmulTuneCandidate::list(PlaneShuffleMatmulRoutine, &Predictor::described(hw.clone()))
-                .swap_remove(0);
-        let cube =
-            MatmulTuneCandidate::list(CubeShuffleMatmulRoutine, &Predictor::described(hw.clone()))
-                .swap_remove(0);
+        let plane = MatmulTuneCandidate::list(
+            PlaneShuffleMatmulRoutineSettings::list(&hw),
+            &Predictor::described(hw.clone()),
+        )
+        .swap_remove(0);
+        let cube = MatmulTuneCandidate::list(
+            CubeShuffleMatmulRoutineSettings::list(&hw),
+            &Predictor::described(hw.clone()),
+        )
+        .swap_remove(0);
         assert_eq!(plane.priority(&key), CandidatePriority::FIRST);
         assert_eq!(cube.priority(&key), CandidatePriority::FIRST);
     }
@@ -188,7 +194,7 @@ fn q4() -> OperandKind {
 #[test]
 fn a_packed_setting_is_last_on_a_float_key_and_first_without_a_device() {
     let hw = devices::h100();
-    let settings = CubeShuffleMatmulRoutine::packed_settings(&hw);
+    let settings = CubeShuffleMatmulRoutineSettings::packed_list(&hw);
     let estimated: Vec<MatmulCandidate> = settings
         .iter()
         .copied()
@@ -196,7 +202,7 @@ fn a_packed_setting_is_last_on_a_float_key_and_first_without_a_device() {
         .collect();
     let predictor = Predictor::described(hw);
     let packed = packed_key(8, q4());
-    let candidates = MatmulPackedTuneCandidate::of(CubeShuffleMatmulRoutine, settings, &predictor);
+    let candidates = MatmulPackedTuneCandidate::of(settings, &predictor);
     for (candidate, estimated) in candidates.iter().zip(&estimated) {
         let name = candidate.strategy();
         let expected = match estimated.estimate(&packed) {
@@ -226,8 +232,8 @@ fn a_packed_setting_is_last_on_a_float_key_and_first_without_a_device() {
 fn a_packed_setting_is_placed_by_its_estimate_on_a_device() {
     let client = crate::CubeDevice::default().client();
     let predictor = Predictor::on_device(&client);
-    let settings = CubeShuffleMatmulRoutine::packed_settings(predictor.hardware());
-    let candidates = MatmulPackedTuneCandidate::of(CubeShuffleMatmulRoutine, settings, &predictor);
+    let settings = CubeShuffleMatmulRoutineSettings::packed_list(predictor.hardware());
+    let candidates = MatmulPackedTuneCandidate::of(settings, &predictor);
     let key = packed_key(1, q4());
     assert!(
         candidates

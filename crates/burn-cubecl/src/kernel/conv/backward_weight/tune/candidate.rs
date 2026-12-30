@@ -4,15 +4,13 @@
 use super::base::ConvWeightCall;
 use crate::{
     kernel::conv::{
-        ConvCandidates, ConvKernel, ConvRaceKey, GEMM_KERNELS, GemmKind, KernelCandidate,
-        TileCandidate,
+        ConvCandidates, ConvKernel, ConvRaceKey, KernelCandidate, TileCandidate,
         backward_weight::{
             depthwise::wgrad_depthwise,
-            implicit_gemm::*,
             split_implicit::{split_supports, wgrad_split_implicit},
             wgrad_depthwise_folded,
         },
-        cause,
+        cause, conv_group,
         im2col::{wgrad_im2col, wgrad_im2col_1x1, wgrad_im2col_1x1_split},
         register,
         unit::wgrad_unit,
@@ -22,7 +20,7 @@ use crate::{
 };
 use burn_backend::DType;
 use cubek::convolution::{
-    AcceleratedTileKind, UnitStrategy, UnitTiling, backward_weight::split::PartialColumnOrder,
+    UnitStrategy, UnitTiling, backward_weight::split::PartialColumnOrder,
     components::ConvolutionOperation,
 };
 use cubek::matmul::multi_level::routines::TileSizeSelection;
@@ -39,18 +37,19 @@ pub enum Kernel {
     Im2col1x1Split,
     Split(PartialColumnOrder),
     Unit(UnitStrategy),
-    Gemm(GemmKind, AcceleratedTileKind),
 }
 
 type WeightKernel = KernelCandidate<Kernel>;
 
 /// Adds the tile settings and the other kernels to `autotune` as one group.
 pub fn register_candidates<const N: usize>(
-    autotune: ConvCandidates<ConvWeightCall<N>>,
+    mut autotune: ConvCandidates<ConvWeightCall<N>>,
     predictor: &Predictor,
 ) -> ConvCandidates<ConvWeightCall<N>> {
+    let group = conv_group(&mut autotune);
     register(
         autotune,
+        &group,
         predictor,
         ConvolutionOperation::BackwardWeight,
         kernels(&Arc::new(predictor.hardware().clone())),
@@ -62,7 +61,7 @@ pub fn register_candidates<const N: usize>(
 fn kernels(hw: &Arc<Hardware>) -> Vec<WeightKernel> {
     let named = |name, kernel| KernelCandidate::new(name, kernel, hw);
     let unit = |name, tiling| named(name, Kernel::Unit(UnitStrategy::Fixed(tiling)));
-    let mut kernels = vec![
+    vec![
         named("wgrad_depthwise_tiled", Kernel::Depthwise),
         named("wgrad_depthwise_folded", Kernel::DepthwiseFolded),
         named("wgrad_im2col_gather", Kernel::Im2col),
@@ -84,9 +83,7 @@ fn kernels(hw: &Arc<Hardware>) -> Vec<WeightKernel> {
             "wgrad_unit_small",
             Kernel::Unit(UnitStrategy::Inferred(TileSizeSelection::MinTileSize)),
         ),
-    ];
-    kernels.extend(GEMM_KERNELS.map(|(name, kind, tile)| named(name, Kernel::Gemm(kind, tile))));
-    kernels
+    ]
 }
 
 impl ConvKernel for Kernel {
@@ -103,11 +100,9 @@ impl ConvKernel for Kernel {
             Kernel::Split(_) => {
                 key.is_ungrouped()
                     && key.is_half_or_f32()
-                    && GemmKind::offers_tile(hw, AcceleratedTileKind::Mma)
                     && split_supports(&hw.properties.features, key.dtype)
             }
             Kernel::Unit(_) => key.served_by_unit(hw),
-            Kernel::Gemm(kind, tile) => key.served_by_gemm(hw, *kind, *tile),
         }
     }
 }
@@ -157,18 +152,6 @@ fn launch_kernel<const N: usize>(
             }
             Kernel::Unit(strategy) => {
                 wgrad_unit::<N>(input, out_grad, weight_grad, options, strategy).map_err(cause)
-            }
-            Kernel::Gemm(GemmKind::Sync, tile) => {
-                wgrad_gemm_simple_sync::<N>(input, out_grad, weight_grad, options, tile)
-                    .map_err(cause)
-            }
-            Kernel::Gemm(GemmKind::Async, tile) => {
-                wgrad_gemm_simple_async::<N>(input, out_grad, weight_grad, options, tile)
-                    .map_err(cause)
-            }
-            Kernel::Gemm(GemmKind::Tma, tile) => {
-                wgrad_gemm_simple_tma::<N>(input, out_grad, weight_grad, options, tile)
-                    .map_err(cause)
             }
         }
         .map_err(|why| candidate.refusal(why))

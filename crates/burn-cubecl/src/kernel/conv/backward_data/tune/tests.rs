@@ -1,7 +1,6 @@
 use super::candidate::Kernel;
-use crate::kernel::conv::{ConvKernel, ConvRaceKey, GemmKind, dense_key};
-use burn_backend::DType;
-use cubek::convolution::{AcceleratedTileKind, UnitStrategy, UnitTiling};
+use crate::kernel::conv::{ConvKernel, ConvRaceKey, dense_key};
+use cubek::convolution::{UnitStrategy, UnitTiling};
 use cubek::std::devices;
 
 fn key(groups: usize, channels: usize, kernel: usize) -> ConvRaceKey {
@@ -35,21 +34,6 @@ fn a_strided_pointwise_key_is_left_to_the_gather() {
 }
 
 #[test]
-fn only_a_strided_undilated_dense_key_is_served_by_the_stride_phases() {
-    let hw = devices::h100();
-    assert!(Kernel::StridePhases.serves(&strided(key(1, 64, 3), 2), &hw));
-    assert!(!Kernel::StridePhases.serves(&key(1, 64, 3), &hw));
-    assert!(!Kernel::StridePhases.serves(&strided(key(1, 64, 3), 5), &hw));
-    assert!(!Kernel::StridePhases.serves(&strided(key(2, 64, 3), 2), &hw));
-    let mut dilated = strided(key(1, 64, 3), 2);
-    dilated.dilation = vec![2; 2];
-    assert!(!Kernel::StridePhases.serves(&dilated, &hw));
-    let mut integer = strided(key(1, 64, 3), 2);
-    integer.dtype = DType::I32;
-    assert!(!Kernel::StridePhases.serves(&integer, &hw));
-}
-
-#[test]
 fn a_grouped_key_is_served_by_no_dense_kernel() {
     let hw = devices::h100();
     for grouped in [key(2, 64, 3), key(64, 64, 3)] {
@@ -57,38 +41,7 @@ fn a_grouped_key_is_served_by_no_dense_kernel() {
         let unit = Kernel::Unit(UnitStrategy::Fixed(UnitTiling::NARROW));
         assert!(!unit.serves(&grouped, &hw));
         assert!(!Kernel::Im2col.serves(&grouped, &hw));
-        assert!(!Kernel::StridePhases.serves(&grouped, &hw));
-        assert!(!Kernel::GemmSync(AcceleratedTileKind::Cmma).serves(&grouped, &hw));
     }
-}
-
-#[test]
-fn a_strided_key_is_served_by_no_implicit_gemm() {
-    let hw = devices::h100();
-    let gemm = Kernel::GemmSync(AcceleratedTileKind::Mma);
-    assert_eq!(
-        gemm.serves(&key(1, 64, 3), &hw),
-        GemmKind::offers_tile(&hw, AcceleratedTileKind::Mma)
-    );
-    assert!(!gemm.serves(&strided(key(1, 64, 3), 2), &hw));
-}
-
-#[test]
-fn an_integer_key_is_served_by_no_matrix_kernel() {
-    let hw = devices::h100();
-    let mut integer = key(1, 64, 3);
-    integer.dtype = DType::I32;
-    assert!(!Kernel::GemmSync(AcceleratedTileKind::Cmma).serves(&integer, &hw));
-}
-
-#[test]
-fn a_device_without_matrix_instructions_refuses_the_matrix_kernels_from_the_key() {
-    let mut hw = devices::h100();
-    devices::features(&mut hw).matmul.mma.clear();
-    devices::features(&mut hw).matmul.cmma.clear();
-    let dense = key(1, 64, 3);
-    assert!(!Kernel::GemmSync(AcceleratedTileKind::Mma).serves(&dense, &hw));
-    assert!(Kernel::Im2col.serves(&dense, &hw));
 }
 
 #[cfg(any(feature = "cuda", feature = "hip"))]
