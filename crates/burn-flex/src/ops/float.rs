@@ -1325,6 +1325,25 @@ impl FloatTensorOps<Flex> for Flex {
         )
     }
 
+    // Single pass, like `add`. The generic default is `lower` + `is_nan` +
+    // `bool_or` + `mask_where`: four passes and three temporaries. A NaN in
+    // either input gives NaN; ties keep `lhs`.
+    fn float_max_pair(lhs: FloatTensor<Flex>, rhs: FloatTensor<Flex>) -> FloatTensor<Flex> {
+        #[cfg(feature = "simd")]
+        let (lhs, rhs) =
+            match crate::ops::binary::simd_zip_map::<f32, _>(lhs, rhs, crate::simd::MaxPair) {
+                Ok(out) => return out,
+                Err(operands) => operands,
+            };
+        binary_op(
+            lhs,
+            rhs,
+            |a: f32, b: f32| if a < b || b.is_nan() { b } else { a },
+            |a: f64, b: f64| if a < b || b.is_nan() { b } else { a },
+            None,
+        )
+    }
+
     fn float_hypot(lhs: FloatTensor<Flex>, rhs: FloatTensor<Flex>) -> FloatTensor<Flex> {
         #[cfg(feature = "simd")]
         let (lhs, rhs) =
@@ -1355,6 +1374,88 @@ mod tests {
     use burn_backend::TensorData;
 
     use crate::Flex;
+
+    fn pair_inputs<T: Copy>(specials: &[T], n: usize, f: impl Fn(usize) -> T) -> (Vec<T>, Vec<T>) {
+        // Every pair of special values first (NaN, +-0, +-inf, ties), then a ramp, so the
+        // vector body and the scalar tail are both covered for any lane count.
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        for &x in specials {
+            for &y in specials {
+                a.push(x);
+                b.push(y);
+            }
+        }
+        for i in 0..n {
+            a.push(f(i));
+            b.push(f(n - i));
+        }
+        (a, b)
+    }
+
+    /// `max_pair` must match the scalar rule bit for bit (NaN from either
+    /// side, ties and signed zeros keep `lhs`) on all three paths of `simd_zip_map`:
+    /// in place into `lhs`, in place into `rhs`, and into a fresh buffer.
+    #[test]
+    fn pair_extrema_f32_match_scalar_rule() {
+        use burn_backend::ops::FloatTensorOps;
+
+        let specials = [
+            f32::NAN,
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        let (a, b) = pair_inputs(&specials, 1003, |i| (i as f32 - 500.0) * 0.37);
+        let max_ref: Vec<u32> = a
+            .iter()
+            .zip(&b)
+            .map(|(&x, &y)| if x < y || y.is_nan() { y } else { x }.to_bits())
+            .collect();
+        let make = |v: &Vec<f32>| crate::FlexTensor::from_data(TensorData::from(v.as_slice()));
+        let bits = |t: crate::FlexTensor| -> Vec<u32> {
+            t.into_data()
+                .try_to_vec::<f32>()
+                .unwrap()
+                .iter()
+                .map(|x| x.to_bits())
+                .collect()
+        };
+
+        // lhs unique: written in place into lhs.
+        assert_eq!(bits(Flex::float_max_pair(make(&a), make(&b))), max_ref);
+        // lhs shared, rhs unique: written into rhs with the operands swapped back.
+        let (la, lb) = (make(&a), make(&b));
+        let _keep = la.clone();
+        assert_eq!(bits(Flex::float_max_pair(la, lb)), max_ref);
+        // both shared: a new buffer.
+        let (la, lb) = (make(&a), make(&b));
+        let (_ka, _kb) = (la.clone(), lb.clone());
+        assert_eq!(bits(Flex::float_max_pair(la, lb)), max_ref);
+    }
+
+    #[test]
+    fn pair_extrema_f64_match_scalar_rule() {
+        use burn_backend::ops::FloatTensorOps;
+
+        let specials = [f64::NAN, 0.0, -0.0, 2.5, -2.5, f64::INFINITY];
+        let (a, b) = pair_inputs(&specials, 211, |i| (i as f64 - 100.0) * 0.5);
+        let make = |v: &Vec<f64>| crate::FlexTensor::from_data(TensorData::from(v.as_slice()));
+        let max: Vec<u64> = Flex::float_max_pair(make(&a), make(&b))
+            .into_data()
+            .try_to_vec::<f64>()
+            .unwrap()
+            .iter()
+            .map(|x| x.to_bits())
+            .collect();
+        for (i, (&x, &y)) in a.iter().zip(&b).enumerate() {
+            let want_max = if x < y || y.is_nan() { y } else { x };
+            assert_eq!(max[i], want_max.to_bits(), "max {x} {y}");
+        }
+    }
 
     #[test]
     fn powi_scalar_preserves_f32_subnormal() {
