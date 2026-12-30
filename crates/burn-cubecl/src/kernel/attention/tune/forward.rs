@@ -382,7 +382,11 @@ fn many_queries_tunables(
     let routines = autotune.group_ending_alone(MICROKERNEL_GROUP, priority);
     let fragment = autotune.group_ending_alone(FRAGMENT_GROUP, priority);
     autotune
-        .prioritized(&routines, primary_launchers, AttentionCandidateLauncher::launch)
+        .prioritized(
+            &routines,
+            primary_launchers,
+            AttentionCandidateLauncher::launch,
+        )
         .prioritized(
             &fragment,
             fragment_launchers,
