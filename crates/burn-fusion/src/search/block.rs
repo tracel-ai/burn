@@ -576,7 +576,7 @@ fn builder_starts_on<O>(builder: &dyn OperationFuser<O>, operation: &OperationIr
     matches!(probe.status(), FuserStatus::Open) || is_selectable(probe.properties())
 }
 
-pub(super) fn any_builder_starts_on<O>(
+fn any_builder_starts_on<O>(
     fresh_builders: &[Box<dyn OperationFuser<O>>],
     operation: &OperationIr,
 ) -> bool {
