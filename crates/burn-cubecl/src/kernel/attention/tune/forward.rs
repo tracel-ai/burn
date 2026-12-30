@@ -114,6 +114,7 @@ fn admit_cache(tensors: &AttentionTensors) -> Result<(), Decline> {
 
 static PREFILL_TUNER: LocalTuner<AttentionKey, CubeTuneId> = local_tuner!("prefill");
 static DECODE_TUNER: LocalTuner<AttentionKey, CubeTuneId> = local_tuner!("decode");
+static PACKED_DECODE_TUNER: LocalTuner<AttentionKey, CubeTuneId> = local_tuner!("decode-packed");
 
 fn launch_tuned_race(
     groups: AttentionAutotuneGroups,
@@ -121,7 +122,9 @@ fn launch_tuned_race(
     tensors: AttentionTensors,
     depth_count: usize,
 ) {
-    let race = AttentionRace::from_problem(tensors.problem());
+    let problem = tensors.problem();
+    let race = AttentionRace::from_problem(problem);
+    let packed = problem.cache.packed().is_some();
     let client = tensors.client().clone();
     let id = CubeTuneId::new(&client, device);
     let predictor = Predictor::on_device(&client);
@@ -132,11 +135,12 @@ fn launch_tuned_race(
         depth_count,
         keep_arrivals: true,
     };
-    let tuner = match race {
-        AttentionRace::ManyQueries => &PREFILL_TUNER,
-        AttentionRace::OneQuery => &DECODE_TUNER,
+    let tuner = match (race, packed) {
+        (AttentionRace::ManyQueries, _) => &PREFILL_TUNER,
+        (AttentionRace::OneQuery, false) => &DECODE_TUNER,
+        (AttentionRace::OneQuery, true) => &PACKED_DECODE_TUNER,
     };
-    let tunables = tuner.init(&id, move || tunables(race, &predictor, routines));
+    let tunables = tuner.init(&id, move || tunables(race, packed, &predictor, routines));
     tuner.execute(&id, &client, tunables, inputs);
 }
 
@@ -288,14 +292,20 @@ fn with_raced_query_ends(tensors: AttentionTensors) -> AttentionTensors {
 /// The most keys a prompt over a packed cache is measured at. Each cube of a routine that reads one
 /// walks every key, so their times grow alike with the depth: a deeper race would elect the same
 /// winner, minutes later.
-const RACED_KEYS_OF_PACKED_PROMPT: usize = 8192;
+const RACED_KEYS_OF_PACKED_PROMPT: usize = 2048;
 
-/// The keys a call of `problem` attending `depth` of them is measured at: every one, but for a
-/// prompt over a packed cache no more than [`RACED_KEYS_OF_PACKED_PROMPT`].
+/// The most keys one query over a packed cache is measured at: enough that every cube sharing them
+/// walks hundreds, past which the times grow alike with the depth.
+const RACED_KEYS_OF_PACKED_QUERY: usize = 65_536;
+
+/// The keys a call of `problem` attending `depth` of them is measured at: every one, but over a
+/// packed cache no more than [`RACED_KEYS_OF_PACKED_PROMPT`] for a prompt and
+/// [`RACED_KEYS_OF_PACKED_QUERY`] for one query.
 fn raced_depth(problem: &AttentionRoutineProblem, depth: usize) -> usize {
     let raced = match (problem.cache.packed(), AttentionRace::from_problem(problem)) {
         (Some(_), AttentionRace::ManyQueries) => depth.min(RACED_KEYS_OF_PACKED_PROMPT),
-        _ => depth,
+        (Some(_), AttentionRace::OneQuery) => depth.min(RACED_KEYS_OF_PACKED_QUERY),
+        (None, _) => depth,
     };
     raced.max(problem.query_count).min(problem.key_count)
 }
@@ -445,14 +455,34 @@ fn one_query_tunables(
         .finish()
 }
 
-fn tunables(
-    race: AttentionRace,
+/// Builds the single-query decode tunable set of a packed cache, every family in one group: the
+/// cube that decodes its keys into shared memory is the one routine of the fragment family that
+/// reads such a cache, too few settings for a group of their own to run out of patience on.
+fn one_packed_query_tunables(
     predictor: &Predictor,
     priority: GroupPriority,
 ) -> TunableSet<AttentionKey, AttentionTuneInputs, ()> {
-    match race {
-        AttentionRace::ManyQueries => many_queries_tunables(predictor, priority),
-        AttentionRace::OneQuery => one_query_tunables(predictor, priority),
+    let mut launchers =
+        AttentionCandidateLauncher::list(&one_query_shuffle_kernels(predictor), predictor);
+    launchers.extend(one_query_fragment_launchers(predictor));
+    let mut autotune = forward_autotune(candidates_of(&launchers)).read_cold(one_query_roofline);
+    let routines = autotune.group(MICROKERNEL_GROUP, priority);
+    autotune
+        .prioritized(&routines, launchers, AttentionCandidateLauncher::launch)
+        .floor(unit_lead())
+        .finish()
+}
+
+fn tunables(
+    race: AttentionRace,
+    packed: bool,
+    predictor: &Predictor,
+    priority: GroupPriority,
+) -> TunableSet<AttentionKey, AttentionTuneInputs, ()> {
+    match (race, packed) {
+        (AttentionRace::ManyQueries, _) => many_queries_tunables(predictor, priority),
+        (AttentionRace::OneQuery, false) => one_query_tunables(predictor, priority),
+        (AttentionRace::OneQuery, true) => one_packed_query_tunables(predictor, priority),
     }
 }
 
@@ -559,15 +589,12 @@ impl TuneCandidate for AttentionCandidateLauncher {
             Ok(None) => return CandidatePriority::LAST,
             Err(why) => return self.warn_estimate_failed(why),
         };
-        let predicted = self.predicted_priority(key, &estimate);
-        match key.packed {
-            // The settings of a packed race that spill run up to thirteen times the fastest, so
-            // the race would spend itself on them where nothing reports the spill.
-            Some(_) => self
-                .predictor
-                .lower_for_unreported_spill(predicted, &estimate.attention),
-            None => predicted,
-        }
+        // The settings that spill run up to fifteen times the fastest, so the race would spend
+        // itself on them where nothing reports the spill.
+        self.predictor.lower_for_unreported_spill(
+            self.predicted_priority(key, &estimate),
+            &estimate.attention,
+        )
     }
 
     fn blueprint(&self, key: &AttentionKey) -> Option<AttentionPrepared> {
@@ -655,24 +682,26 @@ mod tests {
         assert_eq!(groups.of(AttentionRace::OneQuery), GroupPriority::OFF);
     }
 
-    /// Only a prompt over a packed cache is measured short of the keys it attends, and never at
-    /// fewer keys than it has queries.
+    /// Only a call over a packed cache is measured short of the keys it attends, a prompt sooner
+    /// than one query, and never at fewer keys than it has queries.
     #[test]
-    fn only_a_packed_prompt_is_raced_short_of_its_depth() {
+    fn only_a_packed_cache_is_raced_short_of_its_depth() {
         let raced = |query_count, packed| {
             let key = AttentionKey {
-                key_count: 65_536,
+                key_count: 262_144,
                 packed,
                 ..key(8, 2, query_count)
             };
             let problem = AttentionRoutineProblem::try_from(&key).expect("a key states a problem");
-            raced_depth(&problem, 60_000)
+            raced_depth(&problem, 200_000)
         };
 
-        assert_eq!(raced(512, Some(FOUR_BITS)), 8192);
+        assert_eq!(raced(512, Some(FOUR_BITS)), 2048);
         assert_eq!(raced(16_384, Some(FOUR_BITS)), 16_384);
-        assert_eq!(raced(1, Some(FOUR_BITS)), 60_000);
-        assert_eq!(raced(512, None), 60_000);
+        assert_eq!(raced(1, Some(FOUR_BITS)), 65_536);
+        for query_count in [1, 512] {
+            assert_eq!(raced(query_count, None), 200_000);
+        }
     }
 
     #[test]
@@ -711,7 +740,7 @@ mod tests {
             )
             .len();
             let fragment_count = one_query_fragment_launchers(&predictor).len();
-            let built = tunables(AttentionRace::OneQuery, &predictor, GroupPriority::DEFAULT);
+            let built = one_query_tunables(&predictor, GroupPriority::DEFAULT);
             // Candidates: shuffle + fragment + floor (`unit_lead`) + group layout marker.
             assert_eq!(built.len(), shuffle_count + fragment_count + 2);
 
@@ -732,6 +761,18 @@ mod tests {
                     .finish()
             };
             assert_ne!(built.compute_checksum(), single_group.compute_checksum());
+        }
+    }
+
+    /// A decode over a packed cache races the settings of a float one, grouped apart from it.
+    #[test]
+    fn a_packed_decode_races_the_same_settings_grouped_apart() {
+        for hw in [offering(devices::h100()), offering(devices::m2_pro())] {
+            let predictor = Predictor::described(hw);
+            let float = one_query_tunables(&predictor, GroupPriority::DEFAULT);
+            let packed = one_packed_query_tunables(&predictor, GroupPriority::DEFAULT);
+            assert_eq!(packed.len(), float.len());
+            assert_ne!(packed.compute_checksum(), float.compute_checksum());
         }
     }
 
@@ -924,7 +965,7 @@ mod tests {
         }
     }
 
-    /// `query_count` queries attending `depth_count` keys of a cache of 65,536, packed at four bits
+    /// `query_count` queries attending `depth_count` keys of a cache of 131,072, packed at four bits
     /// where `packed` holds and in `f32` elsewhere.
     #[cfg(feature = "cpu")]
     fn cpu_inputs_at_depth(
@@ -937,7 +978,7 @@ mod tests {
             AttentionCache, AttentionQueries, AttentionScoring, KvSource, PackedAttentionCache,
             PackedAttentionOperand,
         };
-        const KEYS_COUNT: usize = 65_536;
+        const KEYS_COUNT: usize = 131_072;
         const COORDS_COUNT: usize = 8;
 
         let device = Device::Cpu(Default::default());
@@ -982,21 +1023,29 @@ mod tests {
     }
 
     /// Prompts over a packed cache share the race of the most keys one is measured at, however
-    /// deep they are. Shallower ones, one query and a float cache each keep a race a depth.
+    /// deep they are, and so do calls of one query. Shallower ones and a float cache keep a race a
+    /// depth.
     #[test]
     #[cfg(feature = "cpu")]
-    fn prompts_deeper_than_they_are_raced_share_a_race() {
+    fn calls_deeper_than_they_are_raced_share_a_race() {
         let key = |query_count, depth_count, packed| {
             cpu_inputs_at_depth(query_count, depth_count, packed).key()
         };
-        let deepest = 65_536;
-        let raced = RACED_KEYS_OF_PACKED_PROMPT;
+        let deepest = 131_072;
 
-        assert_eq!(key(512, deepest, true), key(512, raced, true));
-        assert_eq!(key(512, raced, true).key_count, raced);
-        assert_ne!(key(512, raced / 2, true), key(512, raced, true));
-        assert_ne!(key(1, deepest, true), key(1, raced, true));
-        assert_ne!(key(512, deepest, false), key(512, raced, false));
+        for (query_count, raced) in [
+            (512, RACED_KEYS_OF_PACKED_PROMPT),
+            (1, RACED_KEYS_OF_PACKED_QUERY),
+        ] {
+            let at_raced = key(query_count, raced, true);
+            assert_eq!(key(query_count, deepest, true), at_raced);
+            assert_eq!(at_raced.key_count, raced);
+            assert_ne!(key(query_count, raced / 2, true), at_raced);
+            assert_ne!(
+                key(query_count, deepest, false),
+                key(query_count, raced, false)
+            );
+        }
     }
 
     #[cfg(feature = "cpu")]
@@ -1229,11 +1278,11 @@ mod tests {
         assert!(expected.held_by(raced.tensors.problem().workspace).is_ok());
     }
 
-    /// A decode's settings race over a float cache in the order their estimates predict, and over a
-    /// packed one those that spill go down, on a device whose compiler reports no spill.
+    /// A decode's settings race in the order their estimates predict, but for those that spill
+    /// on a device whose compiler reports no spill: they go down.
     #[test]
     #[cfg(any(feature = "cuda", feature = "wgpu", feature = "metal"))]
-    fn only_a_packed_decode_is_lowered_for_an_unreported_spill() {
+    fn a_decode_is_lowered_for_an_unreported_spill() {
         let predictor = Predictor::on_device(&crate::CubeDevice::default().client());
         let spills_unreported = WorkerLimits::of(predictor.hardware())
             .is_some_and(|limits| limits.unreported_spill_registers_count.is_some());
@@ -1254,8 +1303,9 @@ mod tests {
                 .count()
         };
 
-        assert_eq!(lowered_count(None), 0);
-        assert_eq!(lowered_count(Some(FOUR_BITS)) > 0, spills_unreported);
+        for packed in [None, Some(FOUR_BITS)] {
+            assert_eq!(lowered_count(packed) > 0, spills_unreported, "{packed:?}");
+        }
     }
 
     /// **A race runs on the call's buffers.** A prompt's and a decode step's autotunes hand their
@@ -1301,7 +1351,7 @@ mod tests {
                 depth_count: queries,
                 keep_arrivals: false,
             };
-            let raced = tunables(race, &predictor, GroupPriority::DEFAULT)
+            let raced = tunables(race, false, &predictor, GroupPriority::DEFAULT)
                 .generate_inputs(&call.key(), &call);
             let unit = Attention::new(AttentionStrategy::Specific(AttentionKernel::Unit));
             unit.execute(&raced.tensors)
