@@ -904,6 +904,29 @@ mod tests {
             .assert_approx_eq::<FT>(&expected, Tolerance::relative(1e-4));
     }
 
+    #[cfg(feature = "std")]
+    #[test]
+    fn high_confidence_keeps_loss_and_target_gradient() {
+        let device = Device::default().autodiff();
+        let logits = Tensor::<2>::from_data(TensorData::from([[9.0f32, -9.0, -9.0]]), &device)
+            .require_grad();
+        let targets = Tensor::<1, Int>::from_data(TensorData::from([0i64]), &device);
+
+        let loss = CrossEntropyLossConfig::new()
+            .init(&device)
+            .forward(logits.clone(), targets);
+        let grads = loss.backward();
+        let grads_logits = logits.grad(&grads).unwrap();
+
+        let tolerance = Tolerance::relative(1e-4);
+        loss.into_data()
+            .assert_approx_eq::<FT>(&TensorData::from([3.0459959e-8f32]), tolerance);
+        let expected = TensorData::from([[-3.0459959e-8f32, 1.5229979e-8, 1.5229979e-8]]);
+        grads_logits
+            .into_data()
+            .assert_approx_eq::<FT>(&expected, tolerance);
+    }
+
     #[test]
     fn display() {
         let config = CrossEntropyLossConfig::new()

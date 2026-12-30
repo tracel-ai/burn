@@ -1,5 +1,5 @@
-use crate::tensor::FloatTensor;
-use crate::{Backend, Scalar, TensorMetadata, get_or_init_device_settings};
+use crate::tensor::{FloatTensor, IndexingUpdateOp};
+use crate::{Backend, Scalar, TensorMetadata, get_or_init_device_settings, internal_index_dtype};
 use core::f64::consts::SQRT_2;
 
 /// Activation function operations.
@@ -243,7 +243,8 @@ pub trait ActivationOps<B: Backend> {
     /// Applies the log-softmax function along the given dimension.
     ///
     /// Computed via the log-sum-exp trick with a detached max-shift for numerical
-    /// stability.
+    /// stability. One maximum is kept out of the sum and restored by `log1p`, so its
+    /// log-probability does not round to 0 when it dominates the other entries.
     ///
     /// # Arguments
     ///
@@ -254,9 +255,22 @@ pub trait ActivationOps<B: Backend> {
     ///
     /// The output tensor.
     fn log_softmax(tensor: FloatTensor<B>, dim: usize) -> FloatTensor<B> {
-        let max = B::float_max_dim(B::float_detach(tensor.clone()), dim);
+        let index_dtype = internal_index_dtype::<B>(&tensor.device(), tensor.shape()[dim]);
+        let (max, index) =
+            B::float_max_dim_with_indices(B::float_detach(tensor.clone()), dim, index_dtype);
         let shifted = B::float_sub(tensor, max);
-        let log_sum_exp = B::float_log(B::float_sum_dim(B::float_exp(shifted.clone()), dim));
+
+        // The maximum enters the sum as `shifted` (0) instead of its exponential (1), which
+        // `log1p` restores. The value and derivative are unchanged.
+        let at_max = B::float_gather(dim, shifted.clone(), index.clone());
+        let rest = B::float_scatter(
+            dim,
+            B::float_exp(shifted.clone()),
+            index,
+            at_max,
+            IndexingUpdateOp::Assign,
+        );
+        let log_sum_exp = B::float_log1p(B::float_sum_dim(rest, dim));
         B::float_sub(shifted, log_sum_exp)
     }
 

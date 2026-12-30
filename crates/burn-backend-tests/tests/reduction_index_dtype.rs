@@ -1,7 +1,9 @@
 //! Device dtype settings are initialized once, so the narrow-index configuration runs
 //! in its own process, independently of the default integer tensor suite.
 
-use burn_tensor::{DType, Device, Int, IntDType, Tensor, TensorData};
+use burn_tensor::{
+    DType, Device, Int, IntDType, Tensor, TensorData, Tolerance, activation::log_softmax,
+};
 
 #[ctor::ctor(unsafe)]
 fn init_narrow_index_device() {
@@ -66,6 +68,37 @@ fn topk_backward_works_with_a_narrow_index_dtype() {
         .unwrap()
         .into_data()
         .assert_eq(&TensorData::from(expected_grad), true);
+}
+
+#[test]
+fn log_softmax_works_with_a_narrow_index_dtype() {
+    // Protects against storing the maximum's position, 128, in the configured I8.
+    let Some(device) = narrow_index_device() else {
+        return;
+    };
+    let mut data = [0.0f32; 129];
+    data[128] = 3.0;
+    let tolerance = Tolerance::<f32>::relative(1e-4);
+
+    let output = log_softmax(Tensor::<1>::from_data(data, &device), 0);
+    let mut expected = [-4.99779f32; 129];
+    expected[128] = -1.99779;
+    output
+        .into_data()
+        .assert_approx_eq(&TensorData::from(expected), tolerance);
+
+    let tracked = Tensor::<1>::from_data(data, &device.autodiff()).require_grad();
+    let grads = log_softmax(tracked.clone(), 0)
+        .narrow(0, 128, 1)
+        .sum()
+        .backward();
+    let mut expected_grad = [-0.006752854f32; 129];
+    expected_grad[128] = 0.8643653;
+    tracked
+        .grad(&grads)
+        .unwrap()
+        .into_data()
+        .assert_approx_eq(&TensorData::from(expected_grad), tolerance);
 }
 
 #[test]

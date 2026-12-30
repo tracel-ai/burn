@@ -34,7 +34,7 @@ use burn_backend::distributed::DistributedParams;
 use super::maxmin::MaxMinDim;
 
 /// Chooses a dtype that can store the positions saved for the backward pass.
-fn backward_index_dtype<B: Backend>(device: &Device<B>, axis_len: usize) -> IntDType {
+pub(super) fn backward_index_dtype<B: Backend>(device: &Device<B>, axis_len: usize) -> IntDType {
     let configured = get_or_init_device_settings::<B>(device).int_dtype;
     let max_index = axis_len.saturating_sub(1) as u64;
     if max_index <= configured.max_value() {
