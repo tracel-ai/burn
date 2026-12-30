@@ -1,9 +1,9 @@
+use super::operands;
 use crate::tensor::CubeTensor;
 use burn_backend::DType;
 use burn_backend::cubecl::dtype_to_storage_type;
 use burn_backend::ops::ConvOptions;
 use cubecl::{
-    client::Client,
     features::Features,
     ir::{ElemType, FloatKind},
     tile::launch::Decline,
@@ -91,17 +91,7 @@ pub(crate) fn conv_tile<const N: usize>(
         options.groups,
         (weight_shape[0], weight_shape[N + 1]),
         elems(input.dtype, weight.dtype, input.dtype),
-        |client, windows, dtypes| {
-            ConvTensors::forward(
-                client,
-                input.clone().input_binding(),
-                weight.clone().input_binding(),
-                bias.cloned().map(CubeTensor::input_binding),
-                out.clone().binding(),
-                windows,
-                dtypes,
-            )
-        },
+        |windows| operands::forward(input, weight, bias, out, windows),
     )
 }
 
@@ -126,16 +116,7 @@ pub(crate) fn wgrad_tile<const N: usize>(
         options.groups,
         (weight_grad_shape[0], weight_grad_shape[N + 1]),
         elems(input.dtype, out_grad.dtype, out_grad.dtype),
-        |client, windows, dtypes| {
-            ConvTensors::backward_weight(
-                client,
-                input.clone().input_binding(),
-                out_grad.clone().input_binding(),
-                weight_grad.clone().binding(),
-                windows,
-                dtypes,
-            )
-        },
+        |windows| operands::weight_grad(input, out_grad, weight_grad, windows),
     )
 }
 
@@ -149,7 +130,7 @@ fn launch_staged(
     groups: usize,
     (output_channels, per_group_channels): (usize, usize),
     dtypes: MatmulElems,
-    tensors: impl FnOnce(&Client, &[SpatialWindow], MatmulElems) -> Result<ConvTensors, Decline>,
+    tensors: impl FnOnce(&[SpatialWindow]) -> Result<ConvTensors, Decline>,
 ) -> Result<(), ConvSetupError> {
     if is_depthwise_channels(
         groups,
@@ -169,7 +150,7 @@ fn launch_staged(
         }
         .into());
     }
-    let tensors = tensors(&input.client, windows, dtypes)?;
+    let tensors = tensors(windows)?;
     candidate.launch(tensors.with_reading(reading))?;
     Ok(())
 }
@@ -200,16 +181,7 @@ pub(crate) fn dgrad_tile(
         groups,
         (weight_shape[0], weight_shape[windows.len() + 1]),
         elems(out_grad.dtype, weights.dtype, out_grad.dtype),
-        |client, windows, dtypes| {
-            ConvTensors::backward_data(
-                client,
-                out_grad.clone().input_binding(),
-                weights.clone().input_binding(),
-                in_grad.clone().binding(),
-                windows,
-                dtypes,
-            )
-        },
+        |windows| operands::data_grad(out_grad, weights, in_grad, windows),
     )
 }
 

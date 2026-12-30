@@ -1,6 +1,6 @@
 use super::candidate::Kernel;
 use crate::kernel::conv::{ConvKernel, ConvRaceKey, dense_key};
-use cubek::convolution::{UnitStrategy, UnitTiling};
+use cubek::convolution::kernels::tiled::CubeUnitsConvSettings;
 use cubek::std::devices;
 
 fn key(groups: usize, channels: usize, kernel: usize) -> ConvRaceKey {
@@ -38,7 +38,7 @@ fn a_grouped_key_is_served_by_no_dense_kernel() {
     let hw = devices::h100();
     for grouped in [key(2, 64, 3), key(64, 64, 3)] {
         let grouped = strided(grouped, 2);
-        let unit = Kernel::Unit(UnitStrategy::Fixed(UnitTiling::NARROW));
+        let unit = Kernel::Units(CubeUnitsConvSettings::list(&hw)[0]);
         assert!(!unit.serves(&grouped, &hw));
         assert!(!Kernel::Im2col.serves(&grouped, &hw));
     }

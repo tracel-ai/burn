@@ -4,7 +4,6 @@ use crate::{
 };
 use burn_backend::{DType, ops::ConvOptions};
 use cubecl::{AutotuneKey, tile::layout::ElemAlignment};
-use cubek::std::Hardware;
 use serde::{Deserialize, Serialize};
 
 /// The widest width a key tells apart is two to this power.
@@ -82,14 +81,6 @@ impl ConvRaceKey {
         self.kernel_size.iter().all(|&size| size == 1)
             && self.padding.iter().all(|&pad| pad == (0, 0))
             && self.dilation.iter().all(|&dilation| dilation == 1)
-    }
-
-    /// Whether the unit-register lowering serves this convolution on `hw`.
-    pub(crate) fn served_by_unit(&self, hw: &Hardware) -> bool {
-        self.is_ungrouped()
-            && self.lowers_f32()
-            && (1..=3).contains(&self.kernel_size.len())
-            && hw.properties.hardware.num_cpu_cores.is_none()
     }
 }
 
@@ -195,18 +186,5 @@ mod tests {
     fn two_batch_sizes_in_one_bucket_share_a_key() {
         assert_eq!(key_at_batch(33), key_at_batch(40));
         assert_ne!(key_at_batch(33), key_at_batch(100));
-    }
-}
-
-#[cfg(test)]
-mod unit_tests {
-    use crate::kernel::conv::dense_key;
-    use cubek::std::devices;
-
-    #[test]
-    fn a_filter_of_many_taps_is_refused_by_the_unit_lowerings() {
-        let hw = devices::h100();
-        assert!(dense_key(1, 64, 3).served_by_unit(&hw));
-        assert!(!dense_key(1, 64, 8).served_by_unit(&hw));
     }
 }

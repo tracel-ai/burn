@@ -1,8 +1,17 @@
 use super::candidate::Kernel;
 use crate::kernel::conv::{ConvKernel, dense_key};
 use burn_backend::DType;
-use cubek::convolution::{UnitStrategy, UnitTiling, backward_weight::split::PartialColumnOrder};
-use cubek::std::devices;
+use cubek::convolution::kernels::tiled::{ConvRoutineKind, SplitWeightGrad};
+use cubek::std::{Hardware, devices};
+
+/// The splits listed on `hw` in the units' registers, or on its matrix instruction.
+fn splits(hw: &Hardware, in_units: bool) -> Vec<Kernel> {
+    SplitWeightGrad::list(hw)
+        .into_iter()
+        .filter(|split| matches!(split.routine, ConvRoutineKind::CubeUnits(_)) == in_units)
+        .map(Kernel::Split)
+        .collect()
+}
 
 #[test]
 fn a_pointwise_key_is_served_by_the_pointwise_matmuls_and_not_the_gather() {
@@ -42,10 +51,10 @@ fn only_a_depthwise_key_is_served_by_the_depthwise_kernels() {
 fn a_grouped_key_is_served_by_no_dense_kernel() {
     let hw = devices::h100();
     let grouped = dense_key(2, 64, 3);
-    let unit = Kernel::Unit(UnitStrategy::Fixed(UnitTiling::NARROW));
-    assert!(!unit.serves(&grouped, &hw));
     assert!(!Kernel::Im2col.serves(&grouped, &hw));
-    assert!(!Kernel::Split(PartialColumnOrder::ChannelsLast).serves(&grouped, &hw));
+    for split in [splits(&hw, true), splits(&hw, false)].concat() {
+        assert!(!split.serves(&grouped, &hw));
+    }
 }
 
 #[test]
@@ -53,15 +62,29 @@ fn an_integer_key_is_served_by_no_matrix_kernel() {
     let hw = devices::h100();
     let mut integer = dense_key(1, 64, 3);
     integer.dtype = DType::I32;
-    assert!(!Kernel::Split(PartialColumnOrder::ChannelsLast).serves(&integer, &hw));
+    for split in [splits(&hw, true), splits(&hw, false)].concat() {
+        assert!(!split.serves(&integer, &hw));
+    }
 }
 
 #[test]
 fn a_device_without_matrix_instructions_refuses_the_matrix_kernels_from_the_key() {
     let mut hw = devices::h100();
+    let on_instructions = splits(&hw, false);
+    assert!(!on_instructions.is_empty());
     devices::features(&mut hw).matmul.mma.clear();
     devices::features(&mut hw).matmul.cmma.clear();
     let dense = dense_key(1, 64, 3);
-    assert!(!Kernel::Split(PartialColumnOrder::ChannelsLast).serves(&dense, &hw));
+    for split in on_instructions {
+        assert!(!split.serves(&dense, &hw));
+    }
     assert!(Kernel::Im2col.serves(&dense, &hw));
+}
+
+#[test]
+fn a_half_precision_key_is_served_by_the_units() {
+    let hw = devices::h100();
+    let mut half = dense_key(1, 64, 3);
+    half.dtype = DType::F16;
+    assert!(splits(&hw, true)[0].serves(&half, &hw));
 }

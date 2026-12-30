@@ -5,25 +5,18 @@ use super::base::ConvWeightCall;
 use crate::{
     kernel::conv::{
         ConvCandidates, ConvKernel, ConvRaceKey, KernelCandidate, TileCandidate,
-        backward_weight::{
-            depthwise::wgrad_depthwise,
-            split_implicit::{split_supports, wgrad_split_implicit},
-            wgrad_depthwise_folded,
-        },
-        cause, conv_group,
+        backward_weight::{depthwise::wgrad_depthwise, split::wgrad_split, wgrad_depthwise_folded},
+        cause, conv_group, elems, features_support_elements,
         im2col::{wgrad_im2col, wgrad_im2col_1x1, wgrad_im2col_1x1_split},
-        register,
-        unit::wgrad_unit,
-        wgrad_tile,
+        reading, register, wgrad_tile,
     },
     tune::{CheckedOutput, HasDestination, Predictor},
 };
 use burn_backend::DType;
 use cubek::convolution::{
-    UnitStrategy, UnitTiling, backward_weight::split::PartialColumnOrder,
     components::ConvolutionOperation,
+    kernels::tiled::{ConvRoutineKind, SplitWeightGrad},
 };
-use cubek::matmul::multi_level::routines::TileSizeSelection;
 use cubek::std::Hardware;
 use std::sync::Arc;
 
@@ -35,8 +28,7 @@ pub enum Kernel {
     Im2col,
     Im2col1x1,
     Im2col1x1Split,
-    Split(PartialColumnOrder),
-    Unit(UnitStrategy),
+    Split(SplitWeightGrad),
 }
 
 type WeightKernel = KernelCandidate<Kernel>;
@@ -60,30 +52,17 @@ pub fn register_candidates<const N: usize>(
 
 fn kernels(hw: &Arc<Hardware>) -> Vec<WeightKernel> {
     let named = |name, kernel| KernelCandidate::new(name, kernel, hw);
-    let unit = |name, tiling| named(name, Kernel::Unit(UnitStrategy::Fixed(tiling)));
-    vec![
+    let splits = (SplitWeightGrad::list(hw).into_iter())
+        .map(|split| KernelCandidate::new(format!("wgrad_{split}"), Kernel::Split(split), hw));
+    let mut kernels = vec![
         named("wgrad_depthwise_tiled", Kernel::Depthwise),
         named("wgrad_depthwise_folded", Kernel::DepthwiseFolded),
         named("wgrad_im2col_gather", Kernel::Im2col),
         named("wgrad_im2col_1x1_split", Kernel::Im2col1x1Split),
         named("wgrad_im2col_1x1", Kernel::Im2col1x1),
-        named(
-            "wgrad_split_implicit",
-            Kernel::Split(PartialColumnOrder::ChannelsLast),
-        ),
-        named(
-            "wgrad_split_implicit_spatial_last",
-            Kernel::Split(PartialColumnOrder::SpatialLast),
-        ),
-        unit("wgrad_unit_narrow", UnitTiling::NARROW),
-        unit("wgrad_unit_balanced", UnitTiling::BALANCED),
-        unit("wgrad_unit_wide", UnitTiling::WIDE),
-        unit("wgrad_unit_deep", UnitTiling::DEEP),
-        named(
-            "wgrad_unit_small",
-            Kernel::Unit(UnitStrategy::Inferred(TileSizeSelection::MinTileSize)),
-        ),
-    ]
+    ];
+    kernels.extend(splits);
+    kernels
 }
 
 impl ConvKernel for Kernel {
@@ -97,12 +76,19 @@ impl ConvKernel for Kernel {
             Kernel::Im2col1x1 | Kernel::Im2col1x1Split => {
                 key.is_ungrouped() && key.is_unit_stride_pointwise()
             }
+            Kernel::Split(split) if matches!(split.routine, ConvRoutineKind::CubeUnits(_)) => {
+                key.is_half_or_f32() && key.lowers_to_units(hw)
+            }
             Kernel::Split(_) => {
+                let dtypes = elems(key.dtype, key.dtype, key.dtype);
                 key.is_ungrouped()
                     && key.is_half_or_f32()
-                    && split_supports(&hw.properties.features, key.dtype)
+                    && features_support_elements(
+                        &hw.properties.features,
+                        &dtypes,
+                        reading(&dtypes, key.groups),
+                    )
             }
-            Kernel::Unit(_) => key.served_by_unit(hw),
         }
     }
 }
@@ -146,13 +132,15 @@ fn launch_kernel<const N: usize>(
             Kernel::Im2col1x1Split => {
                 wgrad_im2col_1x1_split::<N>(input, out_grad, weight_grad, options)
             }
-            Kernel::Split(order) => {
-                wgrad_split_implicit::<N>(input, out_grad, weight_grad, options, order)
-                    .map_err(cause)
-            }
-            Kernel::Unit(strategy) => {
-                wgrad_unit::<N>(input, out_grad, weight_grad, options, strategy).map_err(cause)
-            }
+            Kernel::Split(split) => wgrad_split::<N>(
+                candidate.hardware(),
+                split,
+                &input,
+                &out_grad,
+                &weight_grad,
+                &options,
+            )
+            .map_err(cause),
         }
         .map_err(|why| candidate.refusal(why))
     })

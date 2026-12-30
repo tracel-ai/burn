@@ -20,15 +20,15 @@ pub(crate) trait ConvKernel: Copy + Send + Sync + 'static {
 /// A kernel other than the tile routine, named as its cached winner is.
 #[derive(Clone)]
 pub(crate) struct KernelCandidate<K> {
-    name: &'static str,
+    name: String,
     kernel: K,
     hardware: Arc<Hardware>,
 }
 
 impl<K: ConvKernel> KernelCandidate<K> {
-    pub(crate) fn new(name: &'static str, kernel: K, hardware: &Arc<Hardware>) -> Self {
+    pub(crate) fn new(name: impl Into<String>, kernel: K, hardware: &Arc<Hardware>) -> Self {
         Self {
-            name,
+            name: name.into(),
             kernel,
             hardware: hardware.clone(),
         }
@@ -42,14 +42,19 @@ impl<K: ConvKernel> KernelCandidate<K> {
     pub(crate) fn kernel(&self) -> K {
         self.kernel
     }
+
+    /// The device this kernel is a candidate on.
+    pub(crate) fn hardware(&self) -> &Hardware {
+        &self.hardware
+    }
 }
 
 impl<K: ConvKernel> TuneCandidate for KernelCandidate<K> {
-    type Strategy = &'static str;
+    type Strategy = String;
     type Key = ConvRaceKey;
     type Blueprint = ();
 
-    fn strategy(&self) -> &&'static str {
+    fn strategy(&self) -> &String {
         &self.name
     }
 
@@ -70,18 +75,18 @@ mod unit_tests {
     use cubek::std::devices;
 
     #[derive(Clone, Copy)]
-    struct Unit;
+    struct Units;
 
-    impl ConvKernel for Unit {
+    impl ConvKernel for Units {
         fn serves(&self, key: &ConvRaceKey, hw: &Hardware) -> bool {
-            key.served_by_unit(hw)
+            key.served_by_units(hw)
         }
     }
 
     #[test]
     fn a_serving_kernel_is_placed_below_every_predicted_tile_and_above_a_refusal() {
         let hw = Arc::new(devices::h100());
-        let kernel = KernelCandidate::new("conv_unit_narrow", Unit, &hw);
+        let kernel = KernelCandidate::new("conv_units", Units, &hw);
         assert_eq!(
             kernel.priority(&dense_key(1, 64, 3)),
             CandidatePriority::UNPREDICTED

@@ -8,14 +8,15 @@ use crate::{
         conv_im2col, conv_im2col_1x1, conv_tile,
         forward::depthwise::{conv_depthwise, skips_filter},
         register,
-        unit::conv_unit,
+        unit::{conv_units, units_name},
     },
     tune::{CheckedOutput, HasDestination, Predictor},
 };
 use burn_backend::cubecl::dtype_to_storage_type;
 use cubek::convolution::{
-    DepthwiseStrategy, DepthwiseTiling, UnitStrategy, UnitTiling,
+    DepthwiseStrategy, DepthwiseTiling,
     components::{ConvSetupError, ConvolutionOperation},
+    kernels::tiled::CubeUnitsConvSettings,
 };
 use cubek::std::Hardware;
 use std::sync::Arc;
@@ -69,7 +70,7 @@ pub enum Kernel {
     Depthwise(DepthwiseStrategy),
     Im2col1x1,
     Im2col,
-    Unit(UnitStrategy),
+    Units(CubeUnitsConvSettings),
 }
 
 /// Adds the tile settings and the other kernels to `autotune` as one group.
@@ -91,7 +92,10 @@ pub fn register_candidates<const N: usize>(
 
 fn kernels(hw: &Arc<Hardware>) -> Vec<ForwardKernel> {
     let named = |name, kernel| KernelCandidate::new(name, kernel, hw);
-    vec![
+    let units = (CubeUnitsConvSettings::list(hw).into_iter()).map(|settings| {
+        KernelCandidate::new(units_name("conv", &settings), Kernel::Units(settings), hw)
+    });
+    let mut kernels = vec![
         // Several depthwise tilings, because which one wins swings with the window's depth and
         // the block's width in a way the shape does not predict.
         named(
@@ -116,31 +120,9 @@ fn kernels(hw: &Arc<Hardware>) -> Vec<ForwardKernel> {
         ),
         named("conv_im2col_1x1", Kernel::Im2col1x1),
         named("conv_im2col_gather", Kernel::Im2col),
-        // One forced register tiling per matmul regime a dense forward lands in: few output
-        // channels (narrow N), a moderate or wide output (balanced/wide N), a long `C_in * taps`
-        // reduction on a short map (deep K), and many output rows from a large spatial map (tall
-        // M).
-        named(
-            "conv_unit_narrow",
-            Kernel::Unit(UnitStrategy::Fixed(UnitTiling::NARROW)),
-        ),
-        named(
-            "conv_unit_balanced",
-            Kernel::Unit(UnitStrategy::Fixed(UnitTiling::BALANCED)),
-        ),
-        named(
-            "conv_unit_wide",
-            Kernel::Unit(UnitStrategy::Fixed(UnitTiling::WIDE)),
-        ),
-        named(
-            "conv_unit_deep",
-            Kernel::Unit(UnitStrategy::Fixed(UnitTiling::DEEP)),
-        ),
-        named(
-            "conv_unit_tall",
-            Kernel::Unit(UnitStrategy::Fixed(UnitTiling::TALL)),
-        ),
-    ]
+    ];
+    kernels.extend(units);
+    kernels
 }
 
 impl ConvKernel for Kernel {
@@ -157,7 +139,10 @@ impl ConvKernel for Kernel {
             }
             Kernel::Im2col1x1 => key.is_ungrouped() && key.is_pointwise(),
             Kernel::Im2col => key.is_ungrouped() && key.lowers_f32() && key.taps() > 1,
-            Kernel::Unit(_) => key.served_by_unit(hw),
+            // The bias is added by planes of the width the settings are laid for.
+            Kernel::Units(_) => {
+                key.served_by_units(hw) && (!key.has_bias || hw.plane_size().is_ok())
+            }
         }
     }
 }
@@ -182,7 +167,15 @@ fn launch_kernel<const N: usize>(
             }
             Kernel::Im2col1x1 => conv_im2col_1x1::<N>(input, weight, bias, options, out),
             Kernel::Im2col => conv_im2col::<N>(input, weight, bias, options, out),
-            Kernel::Unit(strategy) => conv_unit::<N>(input, weight, bias, options, out, strategy),
+            Kernel::Units(settings) => conv_units::<N>(
+                candidate.hardware(),
+                settings,
+                &input,
+                &weight,
+                bias.as_ref(),
+                &options,
+                &out,
+            ),
         }
         .map_err(|why: ConvSetupError| candidate.refusal(cause(why)))
     })

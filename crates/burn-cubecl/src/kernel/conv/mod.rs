@@ -14,7 +14,7 @@ mod tile;
 
 mod transpose;
 mod tune_key;
-#[cfg(any(feature = "autotune", test))]
+#[cfg(feature = "autotune")]
 mod unit;
 
 pub(crate) use conv_transpose2d::*;
@@ -36,7 +36,7 @@ pub(crate) use race::{
 };
 #[cfg(feature = "autotune")]
 pub(crate) use tile::{
-    TileCandidate, conv_tile, dgrad_tile, elems, features_support_elements, spatial_dims,
+    TileCandidate, conv_tile, dgrad_tile, elems, features_support_elements, reading, spatial_dims,
     staged_key, wgrad_tile, windows,
 };
 

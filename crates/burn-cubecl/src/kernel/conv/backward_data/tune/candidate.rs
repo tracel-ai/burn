@@ -12,12 +12,12 @@ use crate::{
         cause, conv_group, dgrad_tile,
         im2col::{dgrad_im2col, dgrad_im2col_1x1},
         register,
-        unit::dgrad_unit,
+        unit::{dgrad_units, units_name},
         windows,
     },
     tune::{CheckedOutput, HasDestination, Predictor},
 };
-use cubek::convolution::{UnitStrategy, UnitTiling, components::ConvolutionOperation};
+use cubek::convolution::{components::ConvolutionOperation, kernels::tiled::CubeUnitsConvSettings};
 use cubek::std::Hardware;
 use std::sync::Arc;
 
@@ -27,7 +27,7 @@ pub(super) enum Kernel {
     Im2col,
     Im2col1x1,
     Direct,
-    Unit(UnitStrategy),
+    Units(CubeUnitsConvSettings),
 }
 
 type DataKernel = KernelCandidate<Kernel>;
@@ -57,17 +57,16 @@ pub(super) fn register_candidates<const N: usize>(
 
 fn kernels(hw: &Arc<Hardware>) -> Vec<DataKernel> {
     let named = |name, kernel| KernelCandidate::new(name, kernel, hw);
-    let unit = |name, tiling| named(name, Kernel::Unit(UnitStrategy::Fixed(tiling)));
-    vec![
+    let units = (CubeUnitsConvSettings::list(hw).into_iter()).map(|settings| {
+        KernelCandidate::new(units_name("dgrad", &settings), Kernel::Units(settings), hw)
+    });
+    let mut kernels = vec![
         named("dgrad_im2col_1x1", Kernel::Im2col1x1),
         named("dgrad_im2col", Kernel::Im2col),
-        unit("dgrad_unit_narrow", UnitTiling::NARROW),
-        unit("dgrad_unit_balanced", UnitTiling::BALANCED),
-        unit("dgrad_unit_wide", UnitTiling::WIDE),
-        unit("dgrad_unit_deep", UnitTiling::DEEP),
-        unit("dgrad_unit_tall", UnitTiling::TALL),
         named("dgrad_direct", Kernel::Direct),
-    ]
+    ];
+    kernels.extend(units);
+    kernels
 }
 
 impl ConvKernel for Kernel {
@@ -77,7 +76,7 @@ impl ConvKernel for Kernel {
             Kernel::Direct => key.kernel_size.len() <= 2,
             Kernel::Im2col1x1 => key.is_pointwise() && unit_stride && key.is_ungrouped(),
             Kernel::Im2col => key.is_ungrouped() && !(key.is_pointwise() && unit_stride),
-            Kernel::Unit(_) => key.served_by_unit(hw),
+            Kernel::Units(_) => key.served_by_units(hw),
         }
     }
 }
@@ -134,9 +133,14 @@ fn launch_kernel<const N: usize>(
             Kernel::Direct => dgrad_direct::<N>(out_grad, weights, in_grad, options),
             Kernel::Im2col1x1 => dgrad_im2col_1x1::<N>(out_grad, weights, in_grad, options),
             Kernel::Im2col => dgrad_im2col::<N>(out_grad, weights, in_grad, options),
-            Kernel::Unit(strategy) => {
-                dgrad_unit::<N>(out_grad, weights, in_grad, options, strategy)
-            }
+            Kernel::Units(settings) => dgrad_units::<N>(
+                candidate.hardware(),
+                settings,
+                &out_grad,
+                &weights,
+                &in_grad,
+                &options,
+            ),
         }
         .map_err(|why| candidate.refusal(cause(why)))
     })
