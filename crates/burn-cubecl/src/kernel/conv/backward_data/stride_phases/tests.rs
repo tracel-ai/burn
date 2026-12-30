@@ -1,10 +1,10 @@
-//! Both splits against the host, on a device.
+//! The split against the host, on a device.
 
-use super::{gemm::dgrad_stride_phases, tile::dgrad_tile_phases};
+use super::tile::dgrad_tile_phases;
 use crate::{
     CubeDevice,
     kernel::conv::backward_data::{ConvDataCall, conv_data_race, dgrad_direct},
-    ops::{from_data, into_data_sync, permute_nchw_to_nhwc, swap_dims},
+    ops::{from_data, into_data_sync, swap_dims},
     tensor::CubeTensor,
 };
 use burn_backend::{
@@ -13,7 +13,6 @@ use burn_backend::{
 };
 use cubek::{
     convolution::{components::ConvSetupError, kernels::tiled::CubeStagedConvCandidate},
-    matmul::definition::MatmulSetupError,
     std::Hardware,
 };
 
@@ -122,22 +121,6 @@ fn assert_tiled<const N: usize>(problem: &Problem<N>, device: &CubeDevice) {
     assert!(served > 0, "no tile setting serves the split");
 }
 
-/// Checks the split over the simple convolution at `dtype`.
-fn assert_gemm<const N: usize>(problem: &Problem<N>, dtype: DType, device: &CubeDevice) {
-    let (grad, weights) = problem.operands(dtype, device);
-    let in_grad = problem.unwritten(dtype, device);
-    let options = problem.options.clone();
-    match dgrad_stride_phases(grad, weights, in_grad.clone(), options) {
-        Err(ConvSetupError::Matmul(MatmulSetupError::Unavailable(_))) => {
-            println!("skipped: the device has no {dtype:?} matrix instruction");
-        }
-        result => {
-            result.unwrap();
-            assert_written(in_grad, &problem.expected(dtype, device), "simple");
-        }
-    }
-}
-
 fn assert_input_gradient(
     kernel: [usize; 2],
     options: ConvOptions<2>,
@@ -155,16 +138,8 @@ fn assert_input_gradient_over<const N: usize>(
     channels: usize,
 ) {
     let device = CubeDevice::cuda(0).unwrap();
-    let problem =
-        |channels| Problem::new(image, kernel, options.clone(), strided_weights, channels);
-    assert_tiled(&problem(channels), &device);
-    let probe = from_data(TensorData::new(vec![0.0_f32], [1]), &device);
-    let alignment = probe.client.properties().io_width() as usize / 8;
-    for dtype in [DType::F16, DType::F32] {
-        // The simple split declines a view narrower than a vector read.
-        let channels = (alignment / dtype.size()).max(channels);
-        assert_gemm(&problem(channels), dtype, &device);
-    }
+    let problem = Problem::new(image, kernel, options, strided_weights, channels);
+    assert_tiled(&problem, &device);
 }
 
 /// A value no input gradient holds.
@@ -357,19 +332,4 @@ fn a_grouped_data_gradient_does_not_split() {
         [1, 8, 8, 8],
         ConvOptions::new([2; 2], [1; 2], [1; 2], 2),
     );
-}
-
-#[test]
-fn stride_phases_decline_channel_strided_weights_without_launching() {
-    let device = CubeDevice::cuda(0).unwrap();
-    let weights: Vec<f32> = (0..8 * 32 * 4 * 4)
-        .map(|index| (index % 7) as f32 / 8.0)
-        .collect();
-    let weights = from_data(TensorData::new(weights, [8, 32, 4, 4]), &device);
-    let weights = permute_nchw_to_nhwc(weights);
-    assert_ne!(weights.meta.strides()[3], 1);
-    let zeros = |shape: [usize; 4]| filled(0.0, &shape, DType::F32, &device);
-    let (grad, in_grad) = (zeros([2, 4, 5, 8]), zeros([2, 11, 13, 32]));
-    let options = ConvOptions::new([2; 2], [0; 2], [1; 2], 1);
-    assert!(dgrad_stride_phases(grad, weights, in_grad, options).is_err());
 }
