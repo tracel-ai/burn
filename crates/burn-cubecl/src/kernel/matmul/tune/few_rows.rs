@@ -7,20 +7,24 @@ use super::{floor, roofline};
 use crate::tune::Predictor;
 use cubecl::tune::TuneGroup;
 use cubek::matmul::kernels::{
-    CubeShuffleMatmulRoutine, CubeStagedMatmulRoutine, HypercubeLastArrivalMatmulRoutine,
-    HypercubeShuffleLastArrivalMatmulRoutine, MatmulKey, PlaneShuffleMatmulRoutine,
-    UnitWholeKMatmulRoutine,
+    CubeShuffleMatmulRoutineSettings, CubeStagedIntegerMatmulRoutineSettings,
+    CubeStagedMatmulRoutineSettings, HypercubeLastArrivalMatmulRoutineSettings,
+    HypercubeShuffleLastArrivalMatmulRoutineSettings, MatmulKey, PlaneShuffleMatmulRoutineSettings,
+    UnitWholeKMatmulRoutineSettings,
 };
 
 /// The few-rows autotune's candidates on `hw`. Against float inputs the plane and cube shuffles and
 /// the unit whole-K routine at their own settings; against a packed input the shuffles at the
-/// settings worth trying against it, reading it as stored, and the packed staged routine at a
-/// decode's settings; against a packed activation, the same again with the activation decoded first
+/// settings worth trying against it, reading it as stored, the packed staged routine at a decode's
+/// settings, and the integer staged routine where both inputs are packed in 8-bit integers; against
+/// a packed activation, the shuffles and the packed staged routine again with it decoded first
 /// ([`launch_activation_decoded`](MatmulPackedTuneCandidate::launch_activation_decoded)).
 ///
 /// Keyed by the power of two at or above the call's rows, as the many-rows autotune is: a routine
 /// that does not stage holds that many rows whatever the call's count inside it, so it serves or
-/// declines every count of a key alike, and the one kernel it compiles serves them all.
+/// declines every count of a key alike, and the one kernel it compiles serves them all. The integer
+/// staged routine cuts its box without reading that count, so it serves or declines alike too, each
+/// count compiling a kernel of its own.
 pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> MatmulTunables {
     let hw = predictor.hardware().clone();
     let mut autotune = candidate_list();
@@ -40,7 +44,7 @@ pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> 
 /// `staged`, in the order a round tries them: what the few-rows autotune races, and what the
 /// few-rows block-scaled autotune races beside the block-scaled kernel's settings.
 ///
-/// The shuffle routines and the staged routine sit in separate groups that end alone so one
+/// The shuffle routines and the staged routines sit in separate groups that end alone so one
 /// family's patience cannot prune the other before its fastest setting is measured.
 pub(super) fn listed(
     autotune: CandidateList,
@@ -52,19 +56,19 @@ pub(super) fn listed(
     autotune
         .identified(
             shuffles,
-            MatmulTuneCandidate::list(PlaneShuffleMatmulRoutine, predictor),
+            MatmulTuneCandidate::list(PlaneShuffleMatmulRoutineSettings::list(hw), predictor),
             RoutineIdentity::new,
             MatmulTuneCandidate::launch,
         )
         .identified(
             shuffles,
-            MatmulTuneCandidate::list(CubeShuffleMatmulRoutine, predictor),
+            MatmulTuneCandidate::list(CubeShuffleMatmulRoutineSettings::list(hw), predictor),
             RoutineIdentity::new,
             MatmulTuneCandidate::launch,
         )
         .identified(
             shuffles,
-            MatmulTuneCandidate::list(UnitWholeKMatmulRoutine, predictor),
+            MatmulTuneCandidate::list(UnitWholeKMatmulRoutineSettings::list(hw), predictor),
             RoutineIdentity::new,
             MatmulTuneCandidate::launch,
         )
@@ -73,8 +77,7 @@ pub(super) fn listed(
         .identified(
             shuffles,
             MatmulPackedTuneCandidate::of(
-                PlaneShuffleMatmulRoutine,
-                PlaneShuffleMatmulRoutine::packed_settings(hw),
+                PlaneShuffleMatmulRoutineSettings::packed_list(hw),
                 predictor,
             ),
             RoutineIdentity::new,
@@ -83,8 +86,7 @@ pub(super) fn listed(
         .identified(
             shuffles,
             MatmulPackedTuneCandidate::of(
-                CubeShuffleMatmulRoutine,
-                CubeShuffleMatmulRoutine::packed_settings(hw),
+                CubeShuffleMatmulRoutineSettings::packed_list(hw),
                 predictor,
             ),
             RoutineIdentity::new,
@@ -93,8 +95,7 @@ pub(super) fn listed(
         .identified(
             shuffles,
             MatmulPackedTuneCandidate::of(
-                HypercubeShuffleLastArrivalMatmulRoutine,
-                HypercubeShuffleLastArrivalMatmulRoutine::packed_settings(hw),
+                HypercubeShuffleLastArrivalMatmulRoutineSettings::packed_list(hw),
                 predictor,
             ),
             RoutineIdentity::new,
@@ -106,8 +107,7 @@ pub(super) fn listed(
         .identified(
             staged,
             MatmulPackedTuneCandidate::of(
-                CubeStagedMatmulRoutine,
-                CubeStagedMatmulRoutine::packed_one_step_settings(),
+                CubeStagedMatmulRoutineSettings::packed_one_step_list(),
                 predictor,
             ),
             RoutineIdentity::new,
@@ -118,8 +118,16 @@ pub(super) fn listed(
         .identified(
             staged,
             MatmulPackedTuneCandidate::of(
-                HypercubeLastArrivalMatmulRoutine,
-                HypercubeLastArrivalMatmulRoutine::packed_one_step_settings(hw),
+                HypercubeLastArrivalMatmulRoutineSettings::packed_one_step_list(hw),
+                predictor,
+            ),
+            RoutineIdentity::new,
+            MatmulPackedTuneCandidate::launch,
+        )
+        .identified(
+            staged,
+            MatmulPackedTuneCandidate::of(
+                CubeStagedIntegerMatmulRoutineSettings::packed_list(hw),
                 predictor,
             ),
             RoutineIdentity::new,
@@ -129,8 +137,7 @@ pub(super) fn listed(
         .identified(
             shuffles,
             MatmulPackedTuneCandidate::of_activation_decoded(
-                PlaneShuffleMatmulRoutine,
-                PlaneShuffleMatmulRoutine::packed_settings(hw),
+                PlaneShuffleMatmulRoutineSettings::packed_list(hw),
                 predictor,
             ),
             MatmulPackedTuneCandidate::activation_decoded_identity,
@@ -139,8 +146,7 @@ pub(super) fn listed(
         .identified(
             shuffles,
             MatmulPackedTuneCandidate::of_activation_decoded(
-                CubeShuffleMatmulRoutine,
-                CubeShuffleMatmulRoutine::packed_settings(hw),
+                CubeShuffleMatmulRoutineSettings::packed_list(hw),
                 predictor,
             ),
             MatmulPackedTuneCandidate::activation_decoded_identity,
@@ -149,8 +155,7 @@ pub(super) fn listed(
         .identified(
             shuffles,
             MatmulPackedTuneCandidate::of_activation_decoded(
-                HypercubeShuffleLastArrivalMatmulRoutine,
-                HypercubeShuffleLastArrivalMatmulRoutine::packed_settings(hw),
+                HypercubeShuffleLastArrivalMatmulRoutineSettings::packed_list(hw),
                 predictor,
             ),
             MatmulPackedTuneCandidate::activation_decoded_identity,
@@ -159,8 +164,7 @@ pub(super) fn listed(
         .identified(
             staged,
             MatmulPackedTuneCandidate::of_activation_decoded(
-                CubeStagedMatmulRoutine,
-                CubeStagedMatmulRoutine::packed_one_step_settings(),
+                CubeStagedMatmulRoutineSettings::packed_one_step_list(),
                 predictor,
             ),
             MatmulPackedTuneCandidate::activation_decoded_identity,

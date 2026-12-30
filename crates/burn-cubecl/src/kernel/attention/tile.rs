@@ -125,10 +125,10 @@ impl TileAttentionPreparer {
 /// [`causal_alignment`](AttentionModuleOptions::causal_alignment) places it.
 fn visibility(options: &AttentionModuleOptions) -> AttentionVisibility {
     match options.sliding_window {
-        Some(window) => AttentionVisibility::Windowed {
-            window: NonZeroUsize::new(window as usize)
+        Some(window) => AttentionVisibility::Window {
+            window_count: NonZeroUsize::new(window as usize)
                 .expect("attention sliding_window must be at least one key"),
-            queries: QueryPlacement::Last,
+            anchor: QueryPlacement::Last,
         },
         None => AttentionVisibility::new(
             options.is_causal,

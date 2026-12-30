@@ -82,8 +82,11 @@ cubek = { workspace = true, features = [
     "attention",
     "attention-tiled",
     "attention-backward",
+    "compose",
     "matmul",
     "matmul-tiled",
+    # Retained for matmul vocabulary types not re-exported at `cubek::matmul`:
+    # `MatmulOperand`, `MatmulDestination`, `MatmulRowsKind`, `MatmulPlaneLayout`.
     "microkernel",
     "convolution",
     "interpolate",

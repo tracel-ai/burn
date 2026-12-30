@@ -14,8 +14,8 @@ mod register;
 #[cfg(all(feature = "autotune", test))]
 pub(crate) use fixture::dense_key;
 #[cfg(feature = "autotune")]
-pub(crate) use kernel::{ConvKernel, GEMM_KERNELS, GemmKind, KernelCandidate};
+pub(crate) use kernel::{ConvKernel, KernelCandidate};
 #[cfg(feature = "autotune")]
 pub(crate) use key::{ConvRaceKey, conv_key, read_width};
 #[cfg(feature = "autotune")]
-pub(crate) use register::{ConvCandidates, ConvIdentity, ConvTunables, race, register};
+pub(crate) use register::{ConvCandidates, ConvIdentity, ConvTunables, conv_group, race, register};

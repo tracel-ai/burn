@@ -7,13 +7,12 @@ use crate::tune::{
     Arithmetic, CandidateIdentity, CandidatePriority, CheckedOutput, Predictor, TuneCandidate,
 };
 use cubek::matmul::kernels::{
-    CandidateGroup, MatmulCandidate, MatmulKey, MatmulPrepared, MatmulRoutine,
-    MatmulRoutineProblem, MatmulRoutineSettings, OperandKey,
+    CandidateGroup, MatmulCandidate, MatmulKey, MatmulPrepared, MatmulRoutineProblem,
+    MatmulRoutineSettings, OperandKey,
 };
-use cubek::microkernel::matmul::MatmulMicrokernel;
 use cubek::std::Hardware;
 use cubek::std::matmul_dimensions::{K, M, N};
-use cubek::std::routine::{EstimatedProblem, Routine};
+use cubek::std::routine::EstimatedProblem;
 
 /// How a packed candidate reads its inputs and prices its arithmetic in the predictor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,60 +32,48 @@ enum PackedMode {
 /// timed at the device's peaks ([`Predictor::priority_of_launches`]); last on a float key, which
 /// the routine declines before compiling anything.
 #[derive(Debug, Clone)]
-pub struct MatmulPackedTuneCandidate<R: Routine> {
-    settings: R::Settings,
+pub struct MatmulPackedTuneCandidate {
+    settings: MatmulRoutineSettings,
     candidate: MatmulCandidate,
     predictor: Predictor,
     mode: PackedMode,
 }
 
-impl<R: Routine + Copy> MatmulPackedTuneCandidate<R>
-where
-    R::Settings: Copy + Into<MatmulRoutineSettings>,
-{
-    /// `routine` at each of `settings` on `predictor`'s device, in their order.
+impl MatmulPackedTuneCandidate {
+    /// Each setting in `settings` on `predictor`'s device, in their order.
     pub fn of(
-        routine: R,
-        settings: impl IntoIterator<Item = R::Settings>,
+        settings: impl IntoIterator<Item = impl Into<MatmulRoutineSettings>>,
         predictor: &Predictor,
     ) -> Vec<Self> {
-        Self::build(routine, settings, predictor, PackedMode::AsStored)
+        Self::build(settings, predictor, PackedMode::AsStored)
     }
 
-    /// `routine` at each of `settings` on `predictor`'s device for
+    /// Each setting in `settings` on `predictor`'s device for
     /// [`launch_activation_decoded`](Self::launch_activation_decoded), where the lhs is decoded
     /// to float before launch so blueprint deduplication must not compare `packed × packed`
     /// blueprints.
     pub fn of_activation_decoded(
-        routine: R,
-        settings: impl IntoIterator<Item = R::Settings>,
+        settings: impl IntoIterator<Item = impl Into<MatmulRoutineSettings>>,
         predictor: &Predictor,
     ) -> Vec<Self> {
-        Self::build(routine, settings, predictor, PackedMode::ActivationDecoded)
+        Self::build(settings, predictor, PackedMode::ActivationDecoded)
     }
 
-    /// `routine` at each of `settings` on `predictor`'s device for native block-scaled
+    /// Each setting in `settings` on `predictor`'s device for native block-scaled
     /// contractions, pricing its arithmetic at the device's matching block-scaled matrix
     /// instruction.
     pub fn of_block_scaled(
-        routine: R,
-        settings: impl IntoIterator<Item = R::Settings>,
+        settings: impl IntoIterator<Item = impl Into<MatmulRoutineSettings>>,
         predictor: &Predictor,
     ) -> Vec<Self> {
-        Self::build(routine, settings, predictor, PackedMode::BlockScaled)
+        Self::build(settings, predictor, PackedMode::BlockScaled)
     }
 
     /// `call`'s product by the routine at its setting, the packed inputs read as stored
     /// ([`MatmulCandidate::launch`]).
-    pub fn launch<M: MatmulMicrokernel, SM>(
-        &self,
-        call: MatmulTuneCall,
-    ) -> Result<CheckedOutput, String>
-    where
-        R: MatmulRoutine<M, SM>,
-    {
+    pub fn launch(&self, call: MatmulTuneCall) -> Result<CheckedOutput, String> {
         let (call, product) = CheckedOutput::swapped(call);
-        let tensors = tensors_for_setting(&call, R::ROWS_KIND, self.settings.into())
+        let tensors = tensors_for_setting(&call, self.settings.rows_kind(), self.settings)
             .map_err(|why| why.to_string())?;
         self.candidate
             .launch(&tensors)
@@ -96,15 +83,11 @@ where
 
     /// [`launch`](Self::launch) with a packed lhs decoded first
     /// ([`MatmulCandidate::launch_activation_decoded`]).
-    pub fn launch_activation_decoded<M: MatmulMicrokernel, SM>(
-        &self,
-        call: MatmulTuneCall,
-    ) -> Result<CheckedOutput, String>
-    where
-        R: MatmulRoutine<M, SM>,
-    {
+    pub fn launch_activation_decoded(&self, call: MatmulTuneCall) -> Result<CheckedOutput, String> {
         let (call, product) = CheckedOutput::swapped(call);
-        let tensors = call.tensors(R::ROWS_KIND).map_err(|why| why.to_string())?;
+        let tensors = call
+            .tensors(self.settings.rows_kind())
+            .map_err(|why| why.to_string())?;
         self.candidate
             .launch_activation_decoded(&tensors, call.dequantizer.as_ref())
             .map_err(|why| why.to_string())?;
@@ -115,42 +98,36 @@ where
     /// identified by: its setting, named apart from the same setting reading the lhs as stored,
     /// which a caller may launch again as a routine; this one it may not, since its lhs is decoded
     /// first.
-    pub fn activation_decoded_identity(&self) -> RoutineIdentity
-    where
-        R::Settings: core::fmt::Display,
-    {
+    pub fn activation_decoded_identity(&self) -> RoutineIdentity {
         CandidateIdentity::Named(format!("{} activation decoded", self.settings))
     }
 }
 
-impl<R: Routine + Copy> MatmulPackedTuneCandidate<R>
-where
-    R::Settings: Copy + Into<MatmulRoutineSettings>,
-{
+impl MatmulPackedTuneCandidate {
     fn build(
-        _routine: R,
-        settings: impl IntoIterator<Item = R::Settings>,
+        settings: impl IntoIterator<Item = impl Into<MatmulRoutineSettings>>,
         predictor: &Predictor,
         mode: PackedMode,
     ) -> Vec<Self> {
         let hw = predictor.hardware();
         settings
             .into_iter()
-            .map(|settings| Self {
-                settings,
-                candidate: MatmulCandidate::from_settings(
-                    hw.clone(),
-                    settings.into(),
-                    CandidateGroup::Packed,
-                ),
-                predictor: predictor.clone(),
-                mode,
+            .map(|settings| {
+                let settings = settings.into();
+                Self {
+                    settings,
+                    candidate: MatmulCandidate::from_settings(
+                        hw.clone(),
+                        settings,
+                        CandidateGroup::Packed,
+                    ),
+                    predictor: predictor.clone(),
+                    mode,
+                }
             })
             .collect()
     }
-}
 
-impl<R: Routine> MatmulPackedTuneCandidate<R> {
     fn evaluation_key(&self, key: &MatmulKey) -> Option<MatmulKey> {
         if !key.is_packed() {
             return None;
@@ -187,16 +164,12 @@ fn activation_decoded_key(hw: &Hardware, key: &MatmulKey) -> Option<MatmulKey> {
     Some(decoded)
 }
 
-impl<R> TuneCandidate for MatmulPackedTuneCandidate<R>
-where
-    R: Routine<Problem = MatmulRoutineProblem>,
-    R::Settings: core::fmt::Display,
-{
-    type Strategy = R::Settings;
+impl TuneCandidate for MatmulPackedTuneCandidate {
+    type Strategy = MatmulRoutineSettings;
     type Key = MatmulKey;
     type Blueprint = MatmulPrepared;
 
-    fn strategy(&self) -> &R::Settings {
+    fn strategy(&self) -> &MatmulRoutineSettings {
         &self.settings
     }
 
@@ -226,7 +199,11 @@ where
         };
         let mut estimate = prepared.estimate(&problem);
         estimate.demand = Some(problem.demand());
-        let arithmetic = self.arithmetic(&problem);
+        // Of the key as stated, so a candidate decoding an input is placed over the same floor.
+        let arithmetic = Arithmetic {
+            packed_dot: roofline::packed_dot_key(hw, key),
+            ..self.arithmetic(&problem)
+        };
         self.predictor
             .priority_of_launches(&[estimate], problem_demand, arithmetic)
     }
@@ -248,9 +225,10 @@ mod tests {
     use cubecl::quant::scheme::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype};
     use cubecl::throughput::{CmmaDims, ThroughputKey};
     use cubek::matmul::kernels::{
-        CubeStagedMatmulRoutine, CubeStagedMatmulRoutineSettings,
-        HypercubeLastArrivalMatmulRoutine, MatmulBatching, OperandKey, OperandKind,
-        PlaneShuffleMatmulRoutine,
+        CubeShuffleMatmulRoutineSettings, CubeStagedMatmulRoutineSettings,
+        HypercubeLastArrivalMatmulRoutineSettings,
+        HypercubeShuffleLastArrivalMatmulRoutineSettings, MatmulBatching, OperandKey, OperandKind,
+        PlaneShuffleMatmulRoutineSettings,
     };
     use cubek::std::layout::tile_order::{nvfp4_row_scheme, nvfp4_scheme};
     use cubek::std::matmul_dimensions::{K, N};
@@ -288,17 +266,15 @@ mod tests {
     fn plane_shuffle_candidate(
         hw: Hardware,
         activation_decoded: bool,
-    ) -> MatmulPackedTuneCandidate<PlaneShuffleMatmulRoutine> {
+    ) -> MatmulPackedTuneCandidate {
         let predictor = Predictor::described(hw);
         let mut candidates = match activation_decoded {
             true => MatmulPackedTuneCandidate::of_activation_decoded(
-                PlaneShuffleMatmulRoutine,
-                PlaneShuffleMatmulRoutine::packed_settings(predictor.hardware()),
+                PlaneShuffleMatmulRoutineSettings::packed_list(predictor.hardware()),
                 &predictor,
             ),
             false => MatmulPackedTuneCandidate::of(
-                PlaneShuffleMatmulRoutine,
-                PlaneShuffleMatmulRoutine::packed_settings(predictor.hardware()),
+                PlaneShuffleMatmulRoutineSettings::packed_list(predictor.hardware()),
                 &predictor,
             ),
         };
@@ -480,14 +456,10 @@ mod tests {
             [bf16_cmma()],
         ));
         let predictor = Predictor::described(hw.clone());
-        let decoded = MatmulPackedTuneCandidate::of(
-            CubeStagedMatmulRoutine,
-            [CubeStagedMatmulRoutineSettings::DEFAULT],
-            &predictor,
-        )
-        .swap_remove(0);
+        let decoded =
+            MatmulPackedTuneCandidate::of([CubeStagedMatmulRoutineSettings::DEFAULT], &predictor)
+                .swap_remove(0);
         let scaled = MatmulPackedTuneCandidate::of_block_scaled(
-            CubeStagedMatmulRoutine,
             [CubeStagedMatmulRoutineSettings::DEFAULT],
             &predictor,
         )
@@ -503,6 +475,7 @@ mod tests {
                     E2M1X2,
                     F32_ELEM,
                 )),
+                packed_dot: None,
             }
         );
     }
@@ -512,8 +485,7 @@ mod tests {
         let hw = devices::offering_nvfp4(devices::rtx_pro_6000());
         let predictor = Predictor::described(hw.clone());
         let candidates = MatmulPackedTuneCandidate::of_block_scaled(
-            CubeStagedMatmulRoutine,
-            CubeStagedMatmulRoutine::block_scaled_settings(&hw),
+            CubeStagedMatmulRoutineSettings::block_scaled_list(&hw),
             &predictor,
         );
         let key = nvfp4_pair_key();
@@ -530,8 +502,7 @@ mod tests {
         let hw = devices::offering_nvfp4(devices::rtx_pro_6000());
         let predictor = Predictor::described(hw.clone());
         let candidates = MatmulPackedTuneCandidate::of_block_scaled(
-            HypercubeLastArrivalMatmulRoutine,
-            HypercubeLastArrivalMatmulRoutine::block_scaled_settings(&hw),
+            HypercubeLastArrivalMatmulRoutineSettings::block_scaled_list(&hw),
             &predictor,
         );
         let mut key = nvfp4_pair_key();
@@ -551,8 +522,7 @@ mod tests {
         let hw = bf16_mma_hw();
         let predictor = Predictor::described(hw.clone());
         let shuffle_decoded = MatmulPackedTuneCandidate::of_activation_decoded(
-            cubek::matmul::kernels::CubeShuffleMatmulRoutine,
-            cubek::matmul::kernels::CubeShuffleMatmulRoutine::packed_settings(&hw),
+            CubeShuffleMatmulRoutineSettings::packed_list(&hw),
             &predictor,
         );
         let float_by_packed = packed_key();
@@ -573,10 +543,6 @@ mod tests {
 
     #[test]
     fn activation_decoded_priority_ranks_shuffles_on_packed_pair() {
-        use cubek::matmul::kernels::{
-            CubeShuffleMatmulRoutine, HypercubeShuffleLastArrivalMatmulRoutine,
-        };
-
         let hw = bf16_mma_hw();
         let predictor = Predictor::described(hw.clone());
         let mut key = nvfp4_pair_key();
@@ -585,8 +551,7 @@ mod tests {
         key.has_workspace = true;
 
         let cube_candidates = MatmulPackedTuneCandidate::of_activation_decoded(
-            CubeShuffleMatmulRoutine,
-            CubeShuffleMatmulRoutine::packed_settings(&hw),
+            CubeShuffleMatmulRoutineSettings::packed_list(&hw),
             &predictor,
         );
         assert!(
@@ -597,8 +562,7 @@ mod tests {
         );
 
         let hypercube_candidates = MatmulPackedTuneCandidate::of_activation_decoded(
-            HypercubeShuffleLastArrivalMatmulRoutine,
-            HypercubeShuffleLastArrivalMatmulRoutine::packed_settings(&hw),
+            HypercubeShuffleLastArrivalMatmulRoutineSettings::packed_list(&hw),
             &predictor,
         );
         assert!(
@@ -611,8 +575,6 @@ mod tests {
 
     #[test]
     fn activation_decoded_key_sizes_hypercube_shuffle_workspace_on_packed_pair() {
-        use cubek::matmul::kernels::HypercubeShuffleLastArrivalMatmulRoutine;
-
         let hw = bf16_mma_hw();
         let mut key = nvfp4_pair_key();
         key.m_count = 16;
@@ -626,15 +588,19 @@ mod tests {
             .expect("decoded key for packed pair")
             .to_problem(&hw)
             .expect("decoded float x packed problem");
-        let setting = HypercubeShuffleLastArrivalMatmulRoutine::packed_settings(&hw)
+        let setting = HypercubeShuffleLastArrivalMatmulRoutineSettings::packed_list(&hw)
             .into_iter()
             .next()
             .expect("packed settings on RTX PRO 6000");
         assert!(
-            HypercubeShuffleLastArrivalMatmulRoutine::workspace_bytes(&hw, &raw_problem, &setting)
-                .is_none()
+            HypercubeShuffleLastArrivalMatmulRoutineSettings::workspace_bytes(
+                &hw,
+                &raw_problem,
+                &setting
+            )
+            .is_none()
         );
-        let ws_bytes = HypercubeShuffleLastArrivalMatmulRoutine::workspace_bytes(
+        let ws_bytes = HypercubeShuffleLastArrivalMatmulRoutineSettings::workspace_bytes(
             &hw,
             &decoded_problem,
             &setting,
