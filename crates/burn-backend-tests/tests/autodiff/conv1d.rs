@@ -202,6 +202,34 @@ fn test_conv1d_groups() {
     test.assert_grads(grads);
 }
 
+/// The stride leaves one tail input unused (length=5, kernel=2, stride=2), so the convolution that
+/// computes the weight gradient returns one column more than the kernel has. The extra column must
+/// be dropped for each group.
+#[test]
+fn test_conv1d_groups_with_stride_remainder() {
+    let test = Conv1dTestCase {
+        batch_size: 1,
+        channels_in: 2,
+        channels_out: 4,
+        kernel_size: 2,
+        padding: 0,
+        stride: 2,
+        dilation: 1,
+        groups: 2,
+        length: 5,
+    };
+    let device = AutodiffDevice::new();
+    let grads = Grads {
+        x: TestTensor::from_data([[[2., 4., 2., 4., 0.], [10., 12., 10., 12., 0.]]], &device),
+        weight: TestTensor::from_data(
+            [[[2., 4.]], [[2., 4.]], [[12., 14.]], [[12., 14.]]],
+            &device,
+        ),
+        bias: TestTensor::from_data([2., 2., 2., 2.], &device),
+    };
+    test.assert_grads(grads);
+}
+
 /// Regression test for https://github.com/tracel-ai/burn/issues/4799.
 ///
 /// When a conv drops more than one tail input (here length=11, kernel=4,
