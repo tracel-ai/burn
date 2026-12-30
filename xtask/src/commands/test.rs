@@ -324,12 +324,14 @@ pub(crate) fn handle_backend_tests(
         // the portable/no-std suites and run the shared suites with only Flex selected.
         let features = [
             "burn-backend-tests/flex,burn-backend-tests/cpu,burn-backend-tests/std",
+            "burn-backend/cubecl-cpu,burn-backend/std",
             "burn-core/flex,burn-core/cpu,burn-core/std",
             "burn-dispatch/flex,burn-dispatch/cpu,burn-dispatch/std,burn-dispatch/autodiff",
             "burn/flex,burn/cpu,burn/std,burn/autodiff,burn/extension,burn/external,burn/optim",
         ]
         .join(",");
-        // Dispatch unit tests and transfer integration targets share the same CPU stack.
+        // The arrival counter tests in burn-backend need a runtime. Run them on the same
+        // CPU stack as the dispatch unit tests and transfer integration targets.
         // Keep defaults disabled so the transfer tests do not enable fusion.
         group!("Tests: Flex/CPU transfer integration tests");
         let result = run_process(
@@ -342,6 +344,8 @@ pub(crate) fn handle_backend_tests(
                     "--no-default-features",
                     "-p",
                     "burn-backend-tests",
+                    "-p",
+                    "burn-backend",
                     "-p",
                     "burn-dispatch",
                     "-p",

@@ -182,7 +182,19 @@ fn stream_is_planning<R: cubecl::__private::Runtime>(service: ServiceId, stream:
         .is_ok_and(|utilities| utilities.captures.is_planning(stream))
 }
 
-#[cfg(all(test, feature = "cubecl-device"))]
+// Another crate can enable `cubecl-device` with a test runtime in a Flex-only build.
+// These tests open a client, so require an explicitly selected runtime.
+#[cfg(test)]
+#[cfg(any(
+    feature = "cubecl-cpu",
+    feature = "cubecl-cuda",
+    feature = "cubecl-hip",
+    feature = "cubecl-wgpu",
+    feature = "cubecl-wgpu-msl",
+    feature = "cubecl-vulkan",
+    feature = "cubecl-webgpu",
+    all(feature = "cubecl-metal", target_vendor = "apple")
+))]
 #[serial_test::serial(arrivals)]
 mod tests {
     use super::*;
