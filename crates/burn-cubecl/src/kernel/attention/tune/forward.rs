@@ -578,7 +578,6 @@ mod tests {
                 dimension: QueryDimension::new(seq, visibility),
             },
             true,
-            false,
         )
     }
 
