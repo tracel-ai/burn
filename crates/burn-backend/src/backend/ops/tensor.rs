@@ -1197,6 +1197,39 @@ pub trait FloatTensorOps<B: Backend> {
     /// A tensor with the same shape as `tensor` with square root values.
     fn float_sqrt(tensor: FloatTensor<B>) -> FloatTensor<B>;
 
+    /// Element-wise maximum of two tensors, with NaN in either input giving NaN.
+    ///
+    /// The default composes `lower`, `is_nan`, `bool_or` and `mask_where`, which fusing
+    /// backends turn into one kernel. Backends that run each op eagerly can override it with
+    /// a single pass.
+    ///
+    /// # Arguments
+    ///
+    /// * `lhs` - The left-hand side tensor.
+    /// * `rhs` - The right-hand side tensor.
+    ///
+    /// # Returns
+    ///
+    /// A tensor with the larger element of each pair; ties keep `lhs`.
+    fn float_max_pair(lhs: FloatTensor<B>, rhs: FloatTensor<B>) -> FloatTensor<B> {
+        // `rhs` wins where `lhs < rhs` or where `rhs` is NaN. A NaN in `lhs` fails the
+        // comparison and is kept, so NaN in either input gives NaN.
+        let dtype = get_or_init_device_settings::<B>(&lhs.device()).bool_dtype;
+        let mask = B::float_lower(lhs.clone(), rhs.clone(), dtype);
+        let mask = B::bool_or(mask, B::float_is_nan(rhs.clone(), dtype));
+        B::float_mask_where(lhs, mask, rhs)
+    }
+
+    /// Element-wise minimum of two tensors, with NaN in either input giving NaN.
+    ///
+    /// Same contract and default as [`float_max_pair`](Self::float_max_pair); ties keep `lhs`.
+    fn float_min_pair(lhs: FloatTensor<B>, rhs: FloatTensor<B>) -> FloatTensor<B> {
+        let dtype = get_or_init_device_settings::<B>(&lhs.device()).bool_dtype;
+        let mask = B::float_lower(rhs.clone(), lhs.clone(), dtype);
+        let mask = B::bool_or(mask, B::float_is_nan(rhs.clone(), dtype));
+        B::float_mask_where(lhs, mask, rhs)
+    }
+
     /// Returns a new tensor with the Euclidean distance values.
     ///
     /// # Arguments
