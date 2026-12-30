@@ -10,10 +10,12 @@ use core::iter::Sum;
 use core::ops::AddAssign;
 
 use macerator::{
-    ReduceAdd, ReduceMax, ReduceMin, Scalar, Simd, VAdd, VMaskReduce, VOrd, vload_unaligned,
-    vstore_unaligned,
+    ReduceAdd, ReduceMax, ReduceMin, Scalar, Simd, VAdd, VMaskReduce, VOrd, Vector,
+    vload_unaligned, vstore_unaligned,
 };
 use num_traits::Float;
+
+use super::portable::MAX_LANES;
 
 // ============================================================================
 // Sum reduction
@@ -431,21 +433,19 @@ fn argext_f32_simd<S: Simd>(row: &[f32], is_max: bool) -> usize {
         return argext_f32_scalar(row, is_max);
     }
 
-    let mut lane_ids = [0i32; 64];
+    let mut lane_ids = [0i32; MAX_LANES];
     for (l, id) in lane_ids.iter_mut().enumerate().take(lanes) {
         *id = l as i32;
     }
-    // SAFETY: `lane_ids` holds 64 values and `lanes` is at most 64; the row
-    // loads below stay within `row` by the loop condition.
-    let mut ids = unsafe { vload_unaligned::<S, i32>(lane_ids.as_ptr()) };
+    let mut ids = Vector::<S, i32>::load(&lane_ids[..lanes]);
     let step = (lanes as i32).splat::<S>();
-    let mut best = unsafe { vload_unaligned::<S, f32>(row.as_ptr()) };
+    let mut best = Vector::<S, f32>::load(&row[..lanes]);
     let mut best_ids = ids.reinterpret::<f32>();
 
     let mut pos = lanes;
     while pos + lanes <= row.len() {
         ids += step;
-        let v = unsafe { vload_unaligned::<S, f32>(row.as_ptr().add(pos)) };
+        let v = Vector::<S, f32>::load(&row[pos..pos + lanes]);
         // Ordered self-comparison is false only for NaN.
         let v_nan = !v.le(v);
         let best_ok = best.le(best);
@@ -456,13 +456,10 @@ fn argext_f32_simd<S: Simd>(row: &[f32], is_max: bool) -> usize {
         pos += lanes;
     }
 
-    let mut vals = [0f32; 64];
-    let mut idxs = [0i32; 64];
-    // SAFETY: both arrays hold 64 values and `lanes` is at most 64.
-    unsafe {
-        vstore_unaligned::<S, f32>(vals.as_mut_ptr(), best);
-        vstore_unaligned::<S, i32>(idxs.as_mut_ptr(), best_ids.reinterpret::<i32>());
-    }
+    let mut vals = [0f32; MAX_LANES];
+    let mut idxs = [0i32; MAX_LANES];
+    best.store(&mut vals[..lanes]);
+    best_ids.reinterpret::<i32>().store(&mut idxs[..lanes]);
 
     let mut b = vals[0];
     let mut bi = idxs[0] as usize;
