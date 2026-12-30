@@ -502,6 +502,8 @@ registrations use the same native device. ([#6718](https://github.com/tracel-ai/
   [#6770](https://github.com/tracel-ai/burn/pull/6770)) [@laggui](https://github.com/laggui),
   [@EthanAlmloff](https://github.com/EthanAlmloff).
 
+- A fused `select` can now be broadcast by later operations in the same kernel.
+
 - Reduce fusion's CPU overhead by skipping unnecessary reduction-fuser resets.
   ([#6036](https://github.com/tracel-ai/burn/pull/6036)) [@louisfd](https://github.com/louisfd)
 

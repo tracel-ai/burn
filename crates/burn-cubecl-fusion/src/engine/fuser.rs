@@ -422,7 +422,7 @@ impl TraceOperationFuser {
                 })
             }
             BaseOperationIr::Select(desc) => {
-                if !self.output_is_reference(&desc.out) {
+                if !self.output_is_compatible(&desc.out) {
                     return false;
                 }
 
@@ -846,7 +846,7 @@ impl TraceOperationFuser {
     /// Whether `out` can be the reference of the current block, and fix it if so.
     ///
     /// An operation that computes the coordinates it reads from the reference layout, such as
-    /// `cat` and `select`, is only correct when its output is the reference: a smaller output
+    /// `cat` and `arange`, is only correct when its output is the reference: a smaller output
     /// would be indexed as if it had the reference's shape. The reference then stays fixed, so
     /// no later operation can make the output a broadcast of a wider one.
     fn output_is_reference(&mut self, out: &TensorIr) -> bool {

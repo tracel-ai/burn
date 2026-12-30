@@ -610,29 +610,6 @@ pub fn write_scalar<C: Scalar, N: Size>(
 }
 
 #[cube]
-pub(crate) fn global_offset(
-    inputs: &GlobalArgs,
-    outputs: &GlobalArgs,
-    locals: &LocalArgs,
-    index: usize,
-    #[comptime] arg: FuseArg,
-    #[comptime] range: Option<(usize, usize)>,
-    #[comptime] config: &FuseBlockConfig,
-) -> usize {
-    match arg {
-        FuseArg::Input(pos, _precision, _layout) => {
-            let tensor = inputs.tensors.index(pos);
-            get_offset(inputs, locals, tensor, index, range, config, None)
-        }
-        FuseArg::Output(pos, _precision, _layout) => {
-            let tensor = outputs.tensors.index(pos);
-            get_offset(inputs, locals, tensor, index, range, config, None)
-        }
-        _ => panic!("Only input and output tensors have global offset."),
-    }
-}
-
-#[cube]
 fn get_offset(
     inputs: &GlobalArgs,
     locals: &LocalArgs,
