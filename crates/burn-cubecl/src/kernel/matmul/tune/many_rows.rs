@@ -5,14 +5,15 @@ use super::{floor, roofline};
 use crate::tune::Predictor;
 use cubek::matmul::kernels::{
     CubeStagedFillerMatmulRoutineSettings, CubeStagedMatmulRoutineSettings,
-    CubeStagedTmaStoredMatmulRoutineSettings, CubeStagedWgmmaMatmulRoutineSettings,
-    HypercubeLastArrivalMatmulRoutineSettings, UnitRegistersMatmulRoutineSettings,
+    CubeStagedRegistersMatmulRoutineSettings, CubeStagedTmaStoredMatmulRoutineSettings,
+    CubeStagedWgmmaMatmulRoutineSettings, HypercubeLastArrivalMatmulRoutineSettings,
+    UnitRegistersMatmulRoutineSettings,
 };
 
 /// The many-rows autotune's candidates on `hw`: the cube staged routine, the last-arrival hypercube
-/// routine and the unit routine, in that order; against a packed input the staged routine reading
-/// it as stored, in rows or in tiles, decoding it into its stages, the same with a packed
-/// activation decoded first
+/// routine, the staged routine contracting in registers and the unit routine, in that order; against
+/// a packed input the staged routines reading it as stored, in rows or in tiles, decoding it into
+/// their stages, the cube staged one again with a packed activation decoded first
 /// ([`launch_activation_decoded`](MatmulPackedTuneCandidate::launch_activation_decoded)), and the
 /// last-arrival routine reading it as stored, several cubes sharing each box along `K`.
 ///
@@ -63,6 +64,15 @@ pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> 
         )
         .identified(
             &microkernel,
+            MatmulTuneCandidate::list(
+                CubeStagedRegistersMatmulRoutineSettings::list(&hw),
+                &predictor,
+            ),
+            RoutineIdentity::new,
+            MatmulTuneCandidate::launch,
+        )
+        .identified(
+            &microkernel,
             MatmulTuneCandidate::list(UnitRegistersMatmulRoutineSettings::list(&hw), &predictor),
             RoutineIdentity::new,
             MatmulTuneCandidate::launch,
@@ -85,7 +95,16 @@ pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> 
             RoutineIdentity::new,
             MatmulPackedTuneCandidate::launch,
         )
-        // The same, against a packed activation decoded first.
+        .identified(
+            &microkernel,
+            MatmulPackedTuneCandidate::of(
+                CubeStagedRegistersMatmulRoutineSettings::list(&hw),
+                &predictor,
+            ),
+            RoutineIdentity::new,
+            MatmulPackedTuneCandidate::launch,
+        )
+        // The staged boxes again, against a packed activation decoded first.
         .identified(
             &microkernel,
             MatmulPackedTuneCandidate::of_activation_decoded(
