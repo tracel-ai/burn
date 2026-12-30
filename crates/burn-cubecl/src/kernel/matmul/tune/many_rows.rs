@@ -4,16 +4,17 @@ use super::packed_candidate::MatmulPackedTuneCandidate;
 use super::{floor, roofline};
 use crate::tune::Predictor;
 use cubek::matmul::kernels::{
-    CubeStagedFillerMatmulRoutineSettings, CubeStagedMatmulRoutineSettings,
-    CubeStagedRegistersMatmulRoutineSettings, CubeStagedTmaStoredMatmulRoutineSettings,
-    CubeStagedWgmmaMatmulRoutineSettings, HypercubeLastArrivalMatmulRoutineSettings,
-    UnitRegistersMatmulRoutineSettings,
+    CubeStagedFillerMatmulRoutineSettings, CubeStagedIntegerMatmulRoutineSettings,
+    CubeStagedMatmulRoutineSettings, CubeStagedRegistersMatmulRoutineSettings,
+    CubeStagedTmaStoredMatmulRoutineSettings, CubeStagedWgmmaMatmulRoutineSettings,
+    HypercubeLastArrivalMatmulRoutineSettings, UnitRegistersMatmulRoutineSettings,
 };
 
 /// The many-rows autotune's candidates on `hw`: the cube staged routine, the last-arrival hypercube
 /// routine, the staged routine contracting in registers and the unit routine, in that order; against
 /// a packed input the staged routines reading it as stored, in rows or in tiles, decoding it into
-/// their stages, the cube staged one again with a packed activation decoded first
+/// their stages, the integer staged one multiplying two inputs of 8-bit integers with neither
+/// decoded, the cube staged one again with a packed activation decoded first
 /// ([`launch_activation_decoded`](MatmulPackedTuneCandidate::launch_activation_decoded)), and the
 /// last-arrival routine reading it as stored, several cubes sharing each box along `K`.
 ///
@@ -99,6 +100,15 @@ pub(super) fn candidates(predictor: Predictor, groups: MatmulAutotuneGroups) -> 
             &microkernel,
             MatmulPackedTuneCandidate::of(
                 CubeStagedRegistersMatmulRoutineSettings::list(&hw),
+                &predictor,
+            ),
+            RoutineIdentity::new,
+            MatmulPackedTuneCandidate::launch,
+        )
+        .identified(
+            &microkernel,
+            MatmulPackedTuneCandidate::of(
+                CubeStagedIntegerMatmulRoutineSettings::packed_list(&hw),
                 &predictor,
             ),
             RoutineIdentity::new,
