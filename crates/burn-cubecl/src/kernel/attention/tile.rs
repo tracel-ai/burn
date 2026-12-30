@@ -209,7 +209,9 @@ pub fn attention_autotune(
         Some(mask) => attach_mask(tensors, mask, Shape::new([batch, heads, seq_q, seq_kv])),
         None => tensors,
     };
-    AttentionAutotune::default().execute(&device, tensors, depth);
+    AttentionAutotune::default()
+        .execute(&device, tensors, depth)
+        .expect("a float cache should be served");
     TileAttentionPreparer::into_bhqd(out, client, device, dtype)
 }
 

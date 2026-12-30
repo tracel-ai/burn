@@ -3,6 +3,8 @@
 
 mod backward;
 mod forward;
+#[cfg(all(test, any(feature = "cuda", feature = "wgpu", feature = "metal")))]
+mod packed_tests;
 
 pub(crate) use backward::*;
 pub use forward::{AttentionAutotune, AttentionAutotuneGroups};

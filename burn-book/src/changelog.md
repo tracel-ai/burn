@@ -240,6 +240,10 @@ and saved on any device that reaches its storage, a remote server's included.
   attended key depth for tuning. `execute` selects the race from `tensors` and writes to the output.
   For `groups.of(...)`, replace `QueryPositions::One` and `QueryPositions::Many` with
   `AttentionRace::OneQuery` and `AttentionRace::ManyQueries`, respectively. ([#6863](https://github.com/tracel-ai/burn/pull/6863), [#6869](https://github.com/tracel-ai/burn/pull/6869)) [@ThierryCantin-Demers](https://github.com/ThierryCantin-Demers)
+- **Breaking:** `AttentionAutotune::execute` races attention over a packed KV cache too, and returns
+  a `Result`: an error, before anything is launched, where CubeK's rules find no routine for a
+  packed cache on the device. A float cache is always served. Handle the error by reading the cache
+  as floats, and replace a call of `AttentionStrategy::Heuristic` over a packed cache with it.
 
 #### Device descriptions and measurements
 
