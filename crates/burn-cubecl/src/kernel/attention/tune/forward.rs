@@ -313,6 +313,7 @@ fn many_queries_kernels(predictor: &Predictor) -> Vec<AttentionKernel> {
     with_unit_without_plane(
         vec![
             CubeStaged,
+            CubeStagedRegisters,
             CubeShuffle,
             HypercubeLastArrivalShuffle,
             HypercubeShufflePartial,
@@ -714,6 +715,24 @@ mod tests {
                     && launcher.priority(&decode_key) > CandidatePriority::LAST
             }),
             "all thirty-four decode CubeStaged candidates should prepare and rank above LAST"
+        );
+    }
+
+    #[test]
+    fn many_queries_race_the_staged_registers_attention_without_matrix_instructions() {
+        let predictor = Predictor::described(devices::without_matrix_instructions(devices::h100()));
+        let prompt_key = key(32, 8, 512);
+        let kernels = many_queries_kernels(&predictor);
+        let staged_registers: Vec<_> = AttentionCandidateLauncher::list(&kernels, &predictor)
+            .into_iter()
+            .filter(|launcher| launcher.strategy().kernel() == AttentionKernel::CubeStagedRegisters)
+            .collect();
+
+        assert!(!staged_registers.is_empty());
+        assert!(
+            staged_registers
+                .iter()
+                .all(|launcher| launcher.blueprint(&prompt_key).is_some())
         );
     }
 
