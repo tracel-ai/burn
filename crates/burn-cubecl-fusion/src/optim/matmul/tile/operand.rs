@@ -7,8 +7,9 @@ use burn_fusion::stream::Context;
 use burn_ir::TensorIr;
 use burn_std::{DType, quantization::QParamTensor};
 use cubecl::{prelude::TensorBinding, tile::Dimension};
-use cubek::matmul::kernels::tensor::{PlainTensor, StoredTensor};
+use cubek::matmul::StoredTensor;
 use cubek::std::Hardware;
+use cubek::std::tensor::PlainTensor;
 
 /// One operand of a fused product: the tensor the trace names, and the handle it lies in.
 pub struct TraceOperand<'a> {

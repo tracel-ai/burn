@@ -5,7 +5,7 @@ use crate::tune::{
     check_equivalent,
     flagged::{flagged_tests, f32_tensor, ramp, unwritten_like},
 };
-use cubek::matmul::kernels::tensor::PlainTensor;
+use cubek::std::tensor::PlainTensor;
 
 const ROWS: usize = 3;
 const WIDTH: usize = 128;

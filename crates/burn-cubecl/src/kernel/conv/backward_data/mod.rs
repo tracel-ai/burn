@@ -1,5 +1,4 @@
 mod direct;
-mod implicit_gemm;
 
 #[cfg(feature = "autotune")]
 mod stride_phases;
@@ -8,6 +7,5 @@ mod stride_phases;
 mod tune;
 
 pub(crate) use direct::dgrad_direct;
-pub(crate) use implicit_gemm::dgrad_gemm_simple_sync;
 #[cfg(feature = "autotune")]
 pub(crate) use tune::{ConvDataCall, conv_data_race};

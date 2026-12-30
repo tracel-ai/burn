@@ -2,7 +2,6 @@ use crate::{
     kernel::conv::ConvRaceKey,
     tune::{CandidatePriority, TuneCandidate},
 };
-use cubek::convolution::AcceleratedTileKind;
 use cubek::std::Hardware;
 use std::{fmt::Display, sync::Arc};
 
@@ -17,36 +16,6 @@ pub(crate) trait ConvKernel: Copy + Send + Sync + 'static {
     /// still refuse it at launch.
     fn serves(&self, key: &ConvRaceKey, hw: &Hardware) -> bool;
 }
-
-/// The three ways the implicit gemm kernels read their operands.
-#[derive(Clone, Copy)]
-pub(crate) enum GemmKind {
-    Sync,
-    Async,
-    Tma,
-}
-
-/// The implicit gemm kernels the forward and weight gradient races offer, by name and in the order they are listed.
-pub(crate) const GEMM_KERNELS: [(&str, GemmKind, AcceleratedTileKind); 6] = [
-    (
-        "simple_sync_cmma",
-        GemmKind::Sync,
-        AcceleratedTileKind::Cmma,
-    ),
-    ("simple_sync_mma", GemmKind::Sync, AcceleratedTileKind::Mma),
-    (
-        "simple_async_cmma",
-        GemmKind::Async,
-        AcceleratedTileKind::Cmma,
-    ),
-    (
-        "simple_async_mma",
-        GemmKind::Async,
-        AcceleratedTileKind::Mma,
-    ),
-    ("simple_tma_cmma", GemmKind::Tma, AcceleratedTileKind::Cmma),
-    ("simple_tma_mma", GemmKind::Tma, AcceleratedTileKind::Mma),
-];
 
 /// A kernel other than the tile routine, named as its cached winner is.
 #[derive(Clone)]
@@ -90,17 +59,6 @@ impl<K: ConvKernel> TuneCandidate for KernelCandidate<K> {
         match self.kernel.serves(key, &self.hardware) {
             true => CandidatePriority::UNPREDICTED,
             false => CandidatePriority::LAST,
-        }
-    }
-}
-
-impl GemmKind {
-    /// Whether `hw` offers a matrix instruction of kind `tile`.
-    pub(crate) fn offers_tile(hw: &Hardware, tile: AcceleratedTileKind) -> bool {
-        let matmul = &hw.properties.features.matmul;
-        match tile {
-            AcceleratedTileKind::Cmma => matmul.cmma.iter().next().is_some(),
-            AcceleratedTileKind::Mma => matmul.mma.iter().next().is_some(),
         }
     }
 }

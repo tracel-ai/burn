@@ -6,8 +6,8 @@ use super::{floor, roofline};
 use crate::tune::{GroupPriority, Predictor};
 use cubecl::tune::TuneGroup;
 use cubek::matmul::kernels::{
-    CubeStagedMatmulRoutine, CubeStagedMatmulRoutineSettings, CubeStagedTmaStoredMatmulRoutine,
-    HypercubeLastArrivalMatmulRoutine, MatmulKey,
+    CubeStagedMatmulRoutineSettings, CubeStagedTmaStoredMatmulRoutineSettings,
+    HypercubeLastArrivalMatmulRoutineSettings, MatmulKey,
 };
 
 /// The block-scaled autotune's candidates on the predictor's device: the staged, TMA-stored, and
@@ -44,8 +44,7 @@ pub(super) fn listed(
         .identified(
             group,
             MatmulPackedTuneCandidate::of_block_scaled(
-                CubeStagedMatmulRoutine,
-                CubeStagedMatmulRoutine::block_scaled_settings(hw)
+                CubeStagedMatmulRoutineSettings::block_scaled_list(hw)
                     .into_iter()
                     .chain(core::iter::once(CubeStagedMatmulRoutineSettings::DEFAULT)),
                 predictor,
@@ -56,8 +55,7 @@ pub(super) fn listed(
         .identified(
             group,
             MatmulPackedTuneCandidate::of_block_scaled(
-                CubeStagedTmaStoredMatmulRoutine,
-                CubeStagedTmaStoredMatmulRoutine::block_scaled_settings(hw),
+                CubeStagedTmaStoredMatmulRoutineSettings::block_scaled_list(hw),
                 predictor,
             ),
             RoutineIdentity::new,
@@ -66,8 +64,7 @@ pub(super) fn listed(
         .identified(
             group,
             MatmulPackedTuneCandidate::of_block_scaled(
-                HypercubeLastArrivalMatmulRoutine,
-                HypercubeLastArrivalMatmulRoutine::block_scaled_settings(hw),
+                HypercubeLastArrivalMatmulRoutineSettings::block_scaled_list(hw),
                 predictor,
             ),
             RoutineIdentity::new,

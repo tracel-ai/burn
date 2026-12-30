@@ -614,7 +614,7 @@ mod tests {
     /// dim 128, one batch.
     fn key(heads: usize, kv_heads: usize, seq: usize) -> AttentionKey {
         let visibility = AttentionVisibility::Causal {
-            queries: QueryPlacement::Last,
+            anchor: QueryPlacement::Last,
         };
         AttentionKey::new(
             AttentionKeyElements::one(F16),
@@ -765,9 +765,10 @@ mod tests {
     }
 
     #[test]
-    fn one_query_fragment_launchers_include_sixteen_decode_cube_staged_settings_on_manual_mma() {
+    fn one_query_fragment_launchers_include_thirty_four_decode_cube_staged_settings_on_manual_mma()
+    {
         let mma_hw = devices::offering_mma(
-            devices::without_matrix_instructions(devices::rtx_pro_6000()),
+            devices::without_matrix_instructions(devices::h100()),
             [MmaConfig {
                 a_type: F16,
                 b_type: F16,
@@ -782,14 +783,14 @@ mod tests {
             .into_iter()
             .filter(|launcher| launcher.strategy().kernel() == AttentionKernel::CubeStaged)
             .collect();
-        assert_eq!(staged_on_mma.len(), 16);
+        assert_eq!(staged_on_mma.len(), 34);
         let decode_key = key(32, 8, 1);
         assert!(
             staged_on_mma.iter().all(|launcher| {
                 launcher.blueprint(&decode_key).is_some()
                     && launcher.priority(&decode_key) > CandidatePriority::LAST
             }),
-            "all sixteen decode CubeStaged candidates should prepare and rank above LAST"
+            "all thirty-four decode CubeStaged candidates should prepare and rank above LAST"
         );
     }
 
@@ -932,7 +933,7 @@ mod tests {
             tensor(),
             tensor(),
             PlainTensor::from_u32s(&client, &[1], &[1]),
-            AttentionScoring::standard(AttentionVisibility::Attended),
+            AttentionScoring::standard(AttentionVisibility::All),
             tensor(),
         )
         .expect("one query over one key");
@@ -1051,7 +1052,7 @@ mod tests {
             value,
             PlainTensor::from_u32s(&client, &[1, 2], &[0, 0]),
             PlainTensor::from_u32s(&client, &[1], &[4]),
-            AttentionScoring::standard(AttentionVisibility::Attended),
+            AttentionScoring::standard(AttentionVisibility::All),
             PlainTensor::from_handle(out.clone()),
         )
         .expect("paged cpu tensors");
