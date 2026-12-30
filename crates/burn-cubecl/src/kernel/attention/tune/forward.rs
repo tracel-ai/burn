@@ -150,7 +150,7 @@ struct AttentionTuneInputs {
 
 impl AttentionTuneInputs {
     fn key(&self) -> AttentionKey {
-        let mut key = self.tensors.key_at_depth(self.depth_count);
+        let mut key = self.tensors.key_at_depth(self.depth_raced());
         // A candidate can request workspace when it launches.
         key.has_workspace = true;
         key
@@ -158,6 +158,11 @@ impl AttentionTuneInputs {
 
     fn depth_read(&self) -> usize {
         self.depth_count.min(self.tensors.problem().key_count)
+    }
+
+    /// The keys its race measures it at, which its key states: calls measured alike share a race.
+    fn depth_raced(&self) -> usize {
+        raced_depth(self.tensors.problem(), self.depth_read())
     }
 }
 
@@ -281,8 +286,8 @@ fn with_raced_query_ends(tensors: AttentionTensors) -> AttentionTensors {
 }
 
 /// The most keys a prompt over a packed cache is measured at. Each cube of a routine that reads one
-/// walks every key, so their times grow alike with the depth: a deeper race elects the same winner,
-/// minutes later.
+/// walks every key, so their times grow alike with the depth: a deeper race would elect the same
+/// winner, minutes later.
 const RACED_KEYS_OF_PACKED_PROMPT: usize = 8192;
 
 /// The keys a call of `problem` attending `depth` of them is measured at: every one, but for a
@@ -304,8 +309,7 @@ fn raced_at_depth(
     candidates: &[AttentionCandidate],
 ) -> AttentionTuneInputs {
     let tensors = &inputs.tensors;
-    let problem = tensors.problem();
-    let depth = raced_depth(problem, inputs.depth_read());
+    let depth = inputs.depth_raced();
     let lengths = PlainTensor::from_u32s(tensors.client(), &[1], &[depth as u32]);
     let raced_tensors = tensors
         .clone()
@@ -918,6 +922,81 @@ mod tests {
                 assert_eq!(declined, last, "{}", cube.strategy());
             }
         }
+    }
+
+    /// `query_count` queries attending `depth_count` keys of a cache of 65,536, packed at four bits
+    /// where `packed` holds and in `f32` elsewhere.
+    #[cfg(feature = "cpu")]
+    fn cpu_inputs_at_depth(
+        query_count: usize,
+        depth_count: usize,
+        packed: bool,
+    ) -> AttentionTuneInputs {
+        use cubecl::zspace::striding::row_major_contiguous_strides;
+        use cubek::attention::{
+            AttentionCache, AttentionQueries, AttentionScoring, KvSource, PackedAttentionCache,
+            PackedAttentionOperand,
+        };
+        const KEYS_COUNT: usize = 65_536;
+        const COORDS_COUNT: usize = 8;
+
+        let device = Device::Cpu(Default::default());
+        let client = device.client();
+        let zeros = |shape: [usize; 4]| {
+            PlainTensor::zeros(&client, &shape, row_major_contiguous_strides(shape), F32)
+        };
+        let cache = || zeros([1, 1, KEYS_COUNT, COORDS_COUNT]);
+        let operand = || PackedAttentionOperand {
+            words: PlainTensor::from_u32s(&client, &[1, 1, KEYS_COUNT, 1], &vec![0; KEYS_COUNT]),
+            norms: zeros([1, 1, KEYS_COUNT, 1]),
+            codebook: PlainTensor::zeros(&client, &[16], [1], F32),
+        };
+        let source = match packed {
+            true => KvSource::new(AttentionCache::Packed(PackedAttentionCache::new(
+                operand(),
+                operand(),
+                FOUR_BITS.bits,
+                None,
+            ))),
+            false => KvSource::float(cache(), cache()),
+        };
+        let queries = AttentionQueries::Dense {
+            query: zeros([1, 1, query_count, COORDS_COUNT]),
+            lengths: PlainTensor::from_u32s(&client, &[1], &[depth_count as u32]),
+        };
+        let visibility = AttentionVisibility::new(query_count > 1, None, QueryPlacement::Last);
+        let tensors = AttentionTensors::attention(
+            &client,
+            queries,
+            source,
+            AttentionScoring::standard(visibility),
+            zeros([1, query_count, 1, COORDS_COUNT]),
+        )
+        .expect("a cache of these widths is read");
+        AttentionTuneInputs {
+            tensors,
+            device,
+            depth_count,
+            keep_arrivals: false,
+        }
+    }
+
+    /// Prompts over a packed cache share the race of the most keys one is measured at, however
+    /// deep they are. Shallower ones, one query and a float cache each keep a race a depth.
+    #[test]
+    #[cfg(feature = "cpu")]
+    fn prompts_deeper_than_they_are_raced_share_a_race() {
+        let key = |query_count, depth_count, packed| {
+            cpu_inputs_at_depth(query_count, depth_count, packed).key()
+        };
+        let deepest = 65_536;
+        let raced = RACED_KEYS_OF_PACKED_PROMPT;
+
+        assert_eq!(key(512, deepest, true), key(512, raced, true));
+        assert_eq!(key(512, raced, true).key_count, raced);
+        assert_ne!(key(512, raced / 2, true), key(512, raced, true));
+        assert_ne!(key(1, deepest, true), key(1, raced, true));
+        assert_ne!(key(512, deepest, false), key(512, raced, false));
     }
 
     #[cfg(feature = "cpu")]
