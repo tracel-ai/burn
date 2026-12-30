@@ -592,6 +592,15 @@ Existing `BackendIr` implementations and imports continue to work.
   [#6245](https://github.com/tracel-ai/burn/pull/6245))
   [@Charles23R](https://github.com/Charles23R)
 
+- Speed up CubeCL matrix multiplication of many rows, float or quantized, on GPUs without matrix
+  instructions, by staging both inputs in shared memory. 
+  ([CubeK #1512](https://github.com/tracel-ai/cubek/pull/1512))
+
+- Speed up CubeCL matrix multiplication of two inputs quantized to 8-bit integers, on GPUs without
+  matrix instructions, with the packed integer dot product.  
+  ([CubeK #1541](https://github.com/tracel-ai/cubek/pull/1541),
+  [CubeCL #2627](https://github.com/tracel-ai/cubecl/pull/2627))
+
 #### Matrix multiplication precision
 
 **Breaking:** Backend implementations and direct callers of `QTensorOps::q_matmul` must now take

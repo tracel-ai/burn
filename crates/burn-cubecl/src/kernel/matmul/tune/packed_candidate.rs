@@ -199,7 +199,11 @@ impl TuneCandidate for MatmulPackedTuneCandidate {
         };
         let mut estimate = prepared.estimate(&problem);
         estimate.demand = Some(problem.demand());
-        let arithmetic = self.arithmetic(&problem);
+        // Of the key as stated, so a candidate decoding an input is placed over the same floor.
+        let arithmetic = Arithmetic {
+            packed_dot: roofline::packed_dot_key(hw, key),
+            ..self.arithmetic(&problem)
+        };
         self.predictor
             .priority_of_launches(&[estimate], problem_demand, arithmetic)
     }
@@ -471,6 +475,7 @@ mod tests {
                     E2M1X2,
                     F32_ELEM,
                 )),
+                packed_dot: None,
             }
         );
     }
