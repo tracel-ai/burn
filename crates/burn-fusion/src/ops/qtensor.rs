@@ -10,7 +10,7 @@ use burn_backend::{
 use burn_ir::{
     BaseOperationIr, DequantizeOpIr, FlipOpIr, FloatOperationIr, GatherOpIr, HandleContainer,
     MatmulOpIr, OperationIr, OperationOutput, PermuteOpIr, QuantizationParametersIr, QuantizeOpIr,
-    SelectOpIr, ShapeOpIr, SliceOpIr, SwapDimsOpIr,
+    QuantizeParamsIr, SelectOpIr, ShapeOpIr, SliceOpIr, SwapDimsOpIr,
 };
 
 use crate::{
@@ -19,6 +19,55 @@ use crate::{
     get_client,
     stream::{StreamId, execution::Operation},
 };
+
+impl<B: FusionBackend> Fusion<B> {
+    fn register_quantize(
+        tensor: FloatTensor<Self>,
+        scheme: &QuantScheme,
+        qparams: QuantizeParamsIr,
+    ) -> QuantizedTensor<Self> {
+        #[derive(new, Debug)]
+        struct QuantizeOp<B: FusionBackend> {
+            desc: QuantizeOpIr,
+            _b: PhantomData<B>,
+        }
+
+        impl<B: FusionBackend> Operation<B::FusionRuntime> for QuantizeOp<B> {
+            fn execute(
+                &self,
+                handles: &mut HandleContainer<B::Handle>,
+            ) -> Result<(), ExecutionError> {
+                let tensor = handles.get_float_tensor::<B>(&self.desc.tensor);
+                let output = match &self.desc.qparams {
+                    QuantizeParamsIr::Dynamic => B::quantize_dynamic(tensor, &self.desc.scheme),
+                    QuantizeParamsIr::Explicit(params) => B::quantize(
+                        tensor,
+                        &self.desc.scheme,
+                        handles.get_quantization_parameters::<B>(params),
+                    ),
+                };
+                handles.register_quantized_tensor::<B>(&self.desc.out.id, output);
+
+                Ok(())
+            }
+        }
+
+        let streams = StreamId::current();
+
+        let client = tensor.client.clone();
+        let desc = QuantizeOpIr::create(tensor.into_ir(), qparams, *scheme, || {
+            client.create_empty_handle()
+        });
+
+        client
+            .register(
+                streams,
+                OperationIr::Float(desc.tensor.dtype, FloatOperationIr::Quantize(desc.clone())),
+                QuantizeOp::<B>::new(desc),
+            )
+            .output()
+    }
+}
 
 impl<B: FusionBackend> QTensorOps<Self> for Fusion<B> {
     fn q_from_data(data: TensorData, device: &Device<Self>) -> QuantizedTensor<Self> {
@@ -38,52 +87,15 @@ impl<B: FusionBackend> QTensorOps<Self> for Fusion<B> {
         scheme: &QuantScheme,
         qparams: QuantizationParametersPrimitive<Self>,
     ) -> QuantizedTensor<Self> {
-        #[derive(new, Debug)]
-        struct QuantizeOp<B: FusionBackend> {
-            desc: QuantizeOpIr,
-            _b: PhantomData<B>,
-        }
-
-        impl<B: FusionBackend> Operation<B::FusionRuntime> for QuantizeOp<B> {
-            fn execute(
-                &self,
-                handles: &mut HandleContainer<B::Handle>,
-            ) -> Result<(), ExecutionError> {
-                let tensor = handles.get_float_tensor::<B>(&self.desc.tensor);
-                let scales = handles.get_float_tensor::<B>(&self.desc.qparams.scales);
-                let coarser = self
-                    .desc
-                    .qparams
-                    .coarser
-                    .as_ref()
-                    .map(|coarser| handles.get_float_tensor::<B>(coarser));
-
-                let qparams = QuantizationParametersPrimitive { scales, coarser };
-                let output = B::quantize(tensor, &self.desc.scheme, qparams);
-                handles.register_quantized_tensor::<B>(&self.desc.out.id, output);
-
-                Ok(())
-            }
-        }
-
-        let streams = StreamId::current();
-
-        let client = tensor.client.clone();
         let qparams = QuantizationParametersIr {
             scales: qparams.scales.into_ir(),
             coarser: qparams.coarser.map(|coarser| coarser.into_ir()),
         };
-        let desc = QuantizeOpIr::create(tensor.into_ir(), qparams, *scheme, || {
-            client.create_empty_handle()
-        });
+        Self::register_quantize(tensor, scheme, QuantizeParamsIr::Explicit(qparams))
+    }
 
-        client
-            .register(
-                streams,
-                OperationIr::Float(desc.tensor.dtype, FloatOperationIr::Quantize(desc.clone())),
-                QuantizeOp::<B>::new(desc),
-            )
-            .output()
+    fn quantize_dynamic(tensor: FloatTensor<Self>, scheme: &QuantScheme) -> QuantizedTensor<Self> {
+        Self::register_quantize(tensor, scheme, QuantizeParamsIr::Dynamic)
     }
 
     fn dequantize(tensor: QuantizedTensor<Self>, dtype: FloatDType) -> FloatTensor<Self> {

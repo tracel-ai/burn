@@ -18,6 +18,11 @@ pub trait TraceRunner: Vectorization {
     /// The error that might happen while running the trace.
     type Error;
 
+    /// Whether the runner writes outputs outside the trace's normal output bindings.
+    fn has_external_writes(&self) -> bool {
+        false
+    }
+
     /// Run the trace with the given inputs and outputs.
     ///
     /// There is one [fuse config](FuseBlockConfig) for each [block](crate::engine::trace::block::FuseBlock) registered
@@ -63,6 +68,11 @@ impl VectorizationAxis {
 }
 
 pub trait Vectorization {
+    /// Upper bound on the number of elements handled together by this runner.
+    fn max_width(&self) -> VectorSize {
+        u8::MAX as usize
+    }
+
     /// Returns the vectorization options.
     fn axis(&self, _plan: &LaunchPlan<'_>) -> VectorizationAxis {
         VectorizationAxis::default()

@@ -1,15 +1,14 @@
+mod ag_news;
+
 // Only the CUDA `launch_multi` path uses these at the top level; the remote module imports
 // them locally. Gating on both features avoids an unused-import warning for `remote,ddp`.
 #[cfg(all(feature = "ddp", feature = "cuda"))]
 use burn::tensor::distributed::{DistributedConfig, ReduceOperation};
 use burn::{
-    nn::transformer::TransformerEncoderConfig,
-    optim::{AdamConfig, decay::WeightDecayConfig},
+    optim::AdamConfig,
     tensor::{Device, DeviceConfig, Element},
     train::ExecutionStrategy,
 };
-
-use text_classification::{AgNewsDataset, training::ExperimentConfig};
 
 #[cfg(not(any(feature = "f16", feature = "bf16", feature = "flex32")))]
 #[allow(unused)]
@@ -58,15 +57,8 @@ pub fn launch_single(mut device: Device) {
 }
 
 pub fn launch(strategy: ExecutionStrategy) {
-    let config = ExperimentConfig::new(
-        TransformerEncoderConfig::new(128, 512, 4, 4)
-            .with_norm_first(true)
-            .with_quiet_softmax(true),
-        AdamConfig::new().with_weight_decay(Some(WeightDecayConfig::new(5e-5))),
-    );
-
     #[cfg(feature = "bf16")]
-    let optim = {
+    let optimizer = |config: &AdamConfig| {
         use burn::{
             optim::{ModuleOptimizer, OptimizerPrecision},
             tensor::FloatDType,
@@ -74,23 +66,16 @@ pub fn launch(strategy: ExecutionStrategy) {
 
         // Accumulate small updates in F32 while keeping the model and stored moments in BF16.
         ModuleOptimizer::with_precision(
-            config.optimizer.build(),
+            config.build(),
             OptimizerPrecision::new(FloatDType::F32)
                 .with_master_weights()
                 .with_state_storage(FloatDType::BF16),
         )
     };
     #[cfg(not(feature = "bf16"))]
-    let optim = config.optimizer.init();
+    let optimizer = AdamConfig::init;
 
-    text_classification::training::train::<AgNewsDataset>(
-        strategy,
-        AgNewsDataset::train(),
-        AgNewsDataset::test(),
-        optim,
-        config,
-        "/tmp/text-classification-ag-news",
-    );
+    ag_news::train(strategy, "/tmp/text-classification-ag-news", optimizer);
 }
 
 #[cfg(any(feature = "wgpu", feature = "vulkan", feature = "metal"))]

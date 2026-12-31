@@ -18,6 +18,8 @@ mod conv_transpose3d;
 mod cross;
 #[cfg(feature = "fusion")]
 mod fusion_operands;
+#[cfg(feature = "fusion")]
+mod fusion_optimizer;
 mod gather;
 mod interpolate_nearest;
 mod mask_fill;

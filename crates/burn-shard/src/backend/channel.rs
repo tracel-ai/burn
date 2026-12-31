@@ -1,4 +1,4 @@
-use burn_backend::{DType, Shape, TensorData};
+use burn_backend::{DType, Shape, TensorData, TensorMetadata, quantization::QuantScheme};
 use burn_ir::TensorIr;
 use burn_router::{BackendRouter, MultiBackendBridge, RouterChannel, RouterClient, RouterTensor};
 use burn_std::future::block_on;
@@ -28,6 +28,13 @@ impl RouterChannel for ShardChannel {
             "{device:?} names no sharded compute device: make one with Device::shard_options or \
              ShardedComputeDevice::new"
         )
+    }
+
+    fn requires_shared_calibration(
+        tensor: &RouterTensor<Self::Client>,
+        scheme: &QuantScheme,
+    ) -> bool {
+        super::plan::shares_scales(tensor.client.sharding(tensor), tensor.rank(), scheme)
     }
 
     fn get_tensor_handle(tensor: &TensorIr, client: &Self::Client) -> TensorData {

@@ -1,13 +1,10 @@
 use burn_tensor::{
-    Bool, Device, Distribution, Int, Sharding,
+    Bool, Device, Distribution, FloatDType, Int, Sharding,
     Sharding::{PartialSum, Replicated, ReplicatedSplit, Split},
     Shards, ShardsError, Tensor, TensorData, Tolerance, Transaction, activation,
     kind::Autodiff,
     module,
-    quantization::{
-        BlockScale, Calibration, QuantScheme, QuantValue, ScaleDtype, compute_q_params,
-        compute_range,
-    },
+    quantization::{BlockScale, BlockSize, QuantScheme, QuantValue, ScaleDtype},
     s,
     shard::{DimSplit, ShardError},
 };
@@ -616,19 +613,42 @@ fn a_quantized_tensor_on_a_sharded_compute_device_reports_its_sharding() {
 }
 
 #[test]
-fn a_tensor_split_by_whole_blocks_quantizes_on_each_member() {
-    let scheme = QuantScheme::default().with_levels([BlockScale::per_block([4], ScaleDtype::F32)]);
-    let data = values([4, 8], 1);
+fn split_tensors_quantize_with_local_or_shared_block_scales() {
+    for size in [BlockSize::from([4]), BlockSize::ROW] {
+        let scheme =
+            QuantScheme::default().with_levels([BlockScale::per_block(size, ScaleDtype::F32)]);
+        let data = values([4, 8], 1);
+        let expected = Tensor::<2>::from_data(data.clone(), &one_member())
+            .quantize_dynamic(&scheme)
+            .into_data();
+
+        for sharding in [Split { dim: 0 }, Split { dim: 1 }] {
+            let quantized =
+                sharded::<2>(data.clone(), &sharded_compute(2), sharding).quantize_dynamic(&scheme);
+
+            assert_eq!(quantized.sharding(), Some(sharding));
+            assert_eq!(quantized.into_data(), expected, "{sharding:?}, {size:?}");
+        }
+    }
+}
+
+#[test]
+fn f16_row_calibration_preserves_large_peaks_and_small_scales_across_splits() {
+    let scheme = QuantScheme::default()
+        .with_value(QuantValue::Q8S)
+        .with_levels([BlockScale::per_block(BlockSize::ROW, ScaleDtype::F32)]);
+    // Both peaks are exactly representable in F16. Twice the first and the second
+    // divided by 127 are outside its range.
+    let data = TensorData::from([[40_000.0f32; 8], [2.0f32.powi(-20); 8]]);
     let expected = Tensor::<2>::from_data(data.clone(), &one_member())
         .quantize_dynamic(&scheme)
         .into_data();
-
-    for sharding in [Split { dim: 0 }, Split { dim: 1 }] {
-        let quantized =
-            sharded::<2>(data.clone(), &sharded_compute(2), sharding).quantize_dynamic(&scheme);
-
-        assert_eq!(quantized.sharding(), Some(sharding));
-        assert_eq!(quantized.into_data(), expected, "{sharding:?}");
+    let device = sharded_compute(2);
+    for dim in [0, 1] {
+        let actual = sharded::<2>(data.clone(), &device, Split { dim })
+            .cast(FloatDType::F16)
+            .quantize_dynamic(&scheme);
+        assert_eq!(actual.into_data(), expected, "split along dimension {dim}");
     }
 }
 
@@ -652,6 +672,8 @@ fn a_split_tensor_quantizes_on_each_member_by_one_shared_scale() {
 #[cfg(not(any(feature = "test-cuda", feature = "test-mixed-runtimes")))]
 #[test]
 fn a_tensor_quantized_by_scales_of_another_grid_matches_one_device() {
+    use burn_tensor::quantization::{Calibration, compute_q_params, compute_range};
+
     let scheme = QuantScheme::default().with_levels([BlockScale::per_block([4], ScaleDtype::F32)]);
     let data = values([2, 8], 1);
     let quantize = |device: &Device, tensor: Tensor<2>| {

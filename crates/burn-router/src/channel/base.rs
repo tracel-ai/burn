@@ -1,6 +1,7 @@
 use alloc::{string::String, vec::Vec};
 use burn_backend::{
     DType, Shape, backend::DeviceOps, distributed::ReduceOperation, ops::EmulatedCollectives,
+    quantization::QuantScheme,
 };
 use burn_ir::TensorIr;
 
@@ -44,6 +45,14 @@ pub trait RouterChannel: Clone + Send + Sync + 'static + Sized {
         shape: Shape,
         dtype: DType,
     ) -> RouterTensor<Self::Client>;
+
+    /// Whether calibration must run through the router to share scales across devices.
+    fn requires_shared_calibration(
+        _tensor: &RouterTensor<Self::Client>,
+        _scheme: &QuantScheme,
+    ) -> bool {
+        false
+    }
 
     /// Change the tensor to a different client backend using the requested dtype.
     ///

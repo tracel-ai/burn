@@ -97,6 +97,21 @@ accumulate at the same learning rate as the F32 run. It stores both moments in B
 and converts them to F32 for the update. The stored moments use half the memory of F32 moments.
 Peak training memory and throughput depend on the backend and how it executes the casts.
 
+### AG News with quantized Adam moments
+
+On a CUDA device with BF16 support, run
+
+```bash
+cargo run -p text-classification --example ag-news-train-low-precision --release --features cuda
+```
+
+This single-device example uses the same model, data and schedule as `ag-news-train`. It trains in
+BF16 with F32 master weights and Adam updates. Both moments for the embeddings and transformer
+projections use signed 8-bit values with one F32 scale per block of 128 values. The classifier,
+biases and normalization parameters keep BF16 moments.
+
+Checkpoints and the trained model go to `/tmp/text-classification-ag-news-low-precision`.
+
 ## Metal backend
 
 ```bash

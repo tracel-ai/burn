@@ -22,6 +22,22 @@ fn reduce_blocks<B: Backend>(
     reduce: impl Fn(B::FloatTensorPrimitive, usize) -> B::FloatTensorPrimitive,
 ) -> B::FloatTensorPrimitive {
     let shape = tensor.shape();
+    // Whole axes already have the right layout. Keeping the producer's shape lets fusion
+    // fold its elementwise operations into the reduction, e.g. for one scale per row.
+    if block
+        .iter()
+        .zip(shape.iter())
+        .all(|(&b, &d)| b == 1 || b == d)
+    {
+        let mut blocks = tensor;
+        for (axis, &extent) in block.iter().enumerate() {
+            if extent > 1 {
+                blocks = reduce(blocks, axis);
+            }
+        }
+        return blocks;
+    }
+
     let split = split_blocks(&shape, block);
     let mut blocks = B::float_reshape(tensor, split.clone());
     // Reductions keep their axis at size 1, so the block axes stay where they were; an axis
@@ -87,6 +103,26 @@ pub fn compute_range<B: Backend>(
     }
 }
 
+/// Symmetric dynamic quantization only needs the largest magnitude in each block.
+pub(crate) fn compute_dynamic_q_params<B: Backend>(
+    scheme: &QuantScheme,
+    tensor: B::FloatTensorPrimitive,
+) -> QuantizationParametersPrimitive<B> {
+    let peak = match inner_level(scheme).size {
+        BlockSize::TENSOR => B::float_max_abs(tensor),
+        size => {
+            let block = size.values(tensor.shape().as_slice());
+            if block.iter().all(|&extent| extent == 1) {
+                // No reduction would run to take the absolute value.
+                B::float_abs(tensor)
+            } else {
+                reduce_blocks::<B>(tensor, &block, B::float_max_abs_dim)
+            }
+        }
+    };
+    q_params_from_peak::<B>(scheme, peak)
+}
+
 /// Compute the quantization parameters.
 pub fn compute_q_params<B: Backend>(
     scheme: &QuantScheme,
@@ -94,18 +130,21 @@ pub fn compute_q_params<B: Backend>(
     max: B::FloatTensorPrimitive,
 ) -> QuantizationParametersPrimitive<B> {
     let bool_dtype = get_or_init_device_settings::<B>(&min.device()).bool_dtype;
-    // Quantized range `[a, b]`
-    let (a, b) = scheme.value.range();
-
-    // Compute scale to convert an input value in range `[-alpha, alpha]`
     let min_abs = B::float_abs(min);
     let max_abs = B::float_abs(max);
 
     // `min_abs.max_pair(max_abs)`
     let mask = B::float_lower(min_abs.clone(), max_abs.clone(), bool_dtype);
-    let values_range =
-        B::float_mul_scalar(B::float_mask_where(min_abs, mask, max_abs), 2f32.into());
+    let peak = B::float_mask_where(min_abs, mask, max_abs);
+    q_params_from_peak::<B>(scheme, peak)
+}
 
+fn q_params_from_peak<B: Backend>(
+    scheme: &QuantScheme,
+    peak: B::FloatTensorPrimitive,
+) -> QuantizationParametersPrimitive<B> {
+    let (a, b) = scheme.value.range();
+    let values_range = B::float_mul_scalar(peak, 2f32.into());
     let scales = B::float_div_scalar(values_range, (b - a).into());
 
     let (scales, coarser) = match scheme.levels().nth(1) {

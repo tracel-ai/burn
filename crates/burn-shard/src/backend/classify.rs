@@ -330,10 +330,7 @@ impl<'a> OpClass<'a> {
             }
             FloatOperationIr::Quantize(desc) => Self::Kind {
                 kind: OpKind::Quantize,
-                inputs: [&desc.tensor, &desc.qparams.scales]
-                    .into_iter()
-                    .chain(desc.qparams.coarser.as_ref())
-                    .collect(),
+                inputs: desc.inputs().collect(),
                 outputs: [&desc.out].into_iter().collect(),
             },
         }

@@ -236,6 +236,31 @@ to choose a representation for each moment separately. The portable update resto
 statistics to the compute dtype and encodes them again after the step. Unless the backend
 fuses these operations, they can allocate full-size temporary tensors.
 
+With CubeCL fusion enabled, an elementwise update can read compressed statistics, update the
+weights in F32 and write new codes and scales in one kernel per parameter. The weight update
+uses the statistics before rounding. The planner keeps consecutive stores together so that
+updating another parameter of the same shape can start with its own compressed inputs.
+
+For example, the following policy works with Adam, AdamW, momentum SGD, AdaGrad and Lion
+when the last dimension is a multiple of 128.
+
+```rust
+use burn::optim::OptimizerPrecision;
+use burn::tensor::FloatDType;
+use burn::tensor::quantization::{BlockScale, QuantScheme, QuantStore, QuantValue, ScaleDtype};
+
+let scheme = QuantScheme::new(QuantValue::Q8S, QuantStore::PackedU32(0))
+    .with_levels([BlockScale::per_block([128], ScaleDtype::F32)]);
+let precision = OptimizerPrecision::new(FloatDType::F32).with_state_storage(scheme);
+```
+
+The fused path supports a shared Q8S or Q8F scheme with one F32 scale per block. Each
+block must fit one workgroup and contain a multiple of four values along the last axis.
+Native I8 storage also works on supported devices. If a block is too large to pack in
+the same kernel, CubeCL can still fuse the elementwise update and quantize the resulting
+floating-point moments separately. When the moments use different schemes, the first can
+still be packed during the update.
+
 For a single parameter group, pass the policy directly to
 `optimizer.with_group(selector, config.build(), precision)`. To also clip that group's gradients,
 pass `OptimizerGroupSettings::with_precision(precision).with_grad_clipping(clipping)` as the

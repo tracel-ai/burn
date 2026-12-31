@@ -46,6 +46,8 @@ memory-checks = ["burn-fusion?/memory-checks"]
 fusion = [
     "burn-tensor/fusion",
     "burn-fusion/test-util",
+    "dep:burn-core",
+    "dep:burn-optim",
     "dep:burn-ir",
     "burn-cubecl-fusion?/test-util",
 ]
@@ -91,6 +93,10 @@ burn-flex = { workspace = true, optional = true }
 num-traits = { workspace = true }
 serial_test = { workspace = true }
 rand.workspace = true
+
+# Exercise real module updates in the fusion suite.
+burn-core = { workspace = true, optional = true, features = ["std"] }
+burn-optim = { workspace = true, optional = true, features = ["std"] }
 
 [dev-dependencies]
 # Used to initialize device settings (test dtypes)

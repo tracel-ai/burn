@@ -208,6 +208,12 @@ impl TraceFuser {
         Some((input, scales))
     }
 
+    /// Keep an existing producer local when a runner consumes it.
+    pub(crate) fn local_output(&mut self, tensor: &TensorIr) -> Option<FuseArg> {
+        self.resources.outputs.get(tensor.id)?;
+        self.input(tensor)
+    }
+
     /// Register an input tensor.
     pub fn input(&mut self, tensor: &TensorIr) -> Option<FuseArg> {
         if matches!(tensor.dtype, DType::QFloat(_)) {

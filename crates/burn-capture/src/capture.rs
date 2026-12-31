@@ -757,6 +757,32 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_quantization_captures_one_operation_without_scale_inputs() {
+        use burn_backend::{ops::QTensorOps, quantization::QuantScheme};
+        use burn_ir::{FloatOperationIr, QuantizeParamsIr};
+
+        let device = CaptureDevice::default();
+        let captured = device
+            .capture_scope(|scope| {
+                let input = CaptureBackend::float_from_data(TensorData::from([1.0f32; 4]), &device);
+                let id = input.id();
+                let output = CaptureBackend::quantize_dynamic(input, &QuantScheme::default());
+                scope.complete([id], [output.id()])
+            })
+            .unwrap();
+
+        let [
+            OperationIr::Init(_),
+            OperationIr::Float(_, FloatOperationIr::Quantize(op)),
+        ] = captured.graph.operations.as_slice()
+        else {
+            panic!("unexpected graph: {:?}", captured.graph.operations);
+        };
+        assert_eq!(op.qparams, QuantizeParamsIr::Dynamic);
+        assert_eq!(op.inputs().count(), 1);
+    }
+
+    #[test]
     fn backend_router_operations_are_captured() {
         let device = CaptureDevice::default();
         let captured = device

@@ -38,7 +38,9 @@ impl Scoring {
             // Count reads in block
             for ops in b.reads.values() {
                 let result = self.count_fused_io(ops, |args| &args.input);
-                num_reads_fused += result.0;
+                // A quantized input has an empty read list. Dequantization loads it
+                // directly, which still counts as one logical tensor read.
+                num_reads_fused += if ops.is_empty() { 1 } else { result.0 };
                 num_penalty += result.1;
             }
             // Count writes in block
