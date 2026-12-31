@@ -68,10 +68,10 @@ pub struct MultiHeadAttentionConfig {
 ///
 /// # Params
 ///
-/// - `query`: [`Linear`] layer with `d_model` input and output features.
-/// - `key`: [`Linear`] layer with `d_model` input and output features.
-/// - `value`: [`Linear`] layer with `d_model` input and output features.
-/// - `output`: [`Linear`] layer with `d_model` input and output features.
+/// - `query`: [`Linear`] layer with `d_model` input and `n_heads * d_k` output features.
+/// - `key`: [`Linear`] layer with `d_model` input and `n_heads * d_k` output features.
+/// - `value`: [`Linear`] layer with `d_model` input and `n_heads * d_k` output features.
+/// - `output`: [`Linear`] layer with `n_heads * d_k` input and `d_model` output features.
 ///
 /// Should be created with [MultiHeadAttentionConfig].
 #[derive(Module, Debug)]
