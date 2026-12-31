@@ -19,6 +19,66 @@ fn cast_float_to_int() {
 }
 
 #[test]
+fn cast_float_to_int_saturates_finite_out_of_range() {
+    // `i32::MAX as f32` rounds up to 2^31. Rust's float->int `as` saturates, so
+    // the documented `.int()` policy must return i32::MAX for every input >= 2^31.
+    let above_max = i32::MAX as f32;
+    let just_below_max = above_max - 128.0; // largest f32 strictly below 2^31
+    let below_min = (i32::MIN as f32) * 2.0;
+    let tensor = TestTensor::<1>::from([
+        above_max,
+        just_below_max,
+        below_min,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+    ]);
+    let expected = TensorData::from([
+        i32::MAX,
+        just_below_max as i32,
+        i32::MIN,
+        i32::MAX,
+        i32::MIN,
+        0,
+    ]);
+
+    tensor.int().into_data().assert_eq(&expected, false);
+}
+
+#[test]
+fn cast_f16_to_int_saturates_infinities() {
+    // Narrow float input with a bound its type cannot reach: the bound becomes
+    // infinity, so `±inf` must still be caught by the explicit saturation path.
+    // `from_data` follows the creation options' dtype, so pass F16 explicitly
+    // (without it, the tensor is the device's default float dtype, usually F32).
+    let device = burn_tensor::Device::default();
+    if !device.supports_dtype(DType::F16) {
+        return;
+    }
+    let tensor = TestTensor::<1>::from_data(
+        [f32::NEG_INFINITY, f32::INFINITY, f32::NAN],
+        (&device, DType::F16),
+    );
+    assert_eq!(tensor.dtype(), DType::F16);
+    let expected = TensorData::from([i32::MIN, i32::MAX, 0]);
+
+    tensor.int().into_data().assert_eq(&expected, false);
+}
+
+#[test]
+fn cast_float_to_int_saturates_signed_and_unsigned_dtypes() {
+    let tensor = TestTensor::<1>::from([-300.0, -1.0, 200.0, 65_000.0]);
+
+    let signed = tensor.clone().cast(IntDType::I8);
+    let expected_signed = TensorData::from([i8::MIN, -1, i8::MAX, i8::MAX]);
+    signed.into_data().assert_eq(&expected_signed, false);
+
+    let unsigned = tensor.cast(IntDType::U8);
+    let expected_unsigned = TensorData::from([0u8, 0, 200, u8::MAX]);
+    unsigned.into_data().assert_eq(&expected_unsigned, false);
+}
+
+#[test]
 fn cast_int_to_float_tensor() {
     let tensor = TestTensorInt::<2>::from([[1, 2, 3], [4, 5, 6]]).float();
 
