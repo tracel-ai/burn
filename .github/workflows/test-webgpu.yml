@@ -1,0 +1,46 @@
+name: WebGPU
+
+on:
+  push:
+    paths:
+      - ".github/workflows/test-webgpu.yml"
+      - "crates/burn/tests/webgpu.rs"
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  webgpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get wasm-bindgen version from Cargo.lock
+        id: bindgen
+        run: |
+          version=$(awk '/^name = "wasm-bindgen"$/ { getline; print $3; exit }' Cargo.lock | tr -d '"')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@${{ steps.bindgen.outputs.version }}
+      - name: Install Wasm target
+        run: rustup target add wasm32-unknown-unknown
+      - name: Run WebGPU integration test in headless Chrome
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+          CARGO_PROFILE_DEV_DEBUG: 0
+          WASM_BINDGEN_TEST_WEBDRIVER_JSON: ${{ github.workspace }}/webdriver.json
+        run: |
+          # Use Chrome's software adapter on runners without a GPU.
+          cat > webdriver.json <<'JSON'
+          {
+            "goog:chromeOptions": {
+              "args": ["--enable-unsafe-webgpu", "--use-angle=swiftshader"]
+            }
+          }
+          JSON
+          export CHROMEDRIVER="$(command -v chromedriver)"
+          cargo test --locked -p burn --test webgpu --target wasm32-unknown-unknown \
+            --no-default-features --features wgpu
