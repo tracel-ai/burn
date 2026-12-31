@@ -136,14 +136,19 @@ pub struct MhaInput {
 impl MultiHeadAttentionConfig {
     /// Initialize a new [multihead attention](MultiHeadAttention) module.
     pub fn init(&self, device: &Device) -> MultiHeadAttention {
-        let linear_cfg = LinearConfig::new(self.d_model, self.d_model)
-            .with_initializer(self.initializer.clone());
+        let d_attention = self.n_heads * self.d_k;
+
+        let linear_qkv =
+            LinearConfig::new(self.d_model, d_attention).with_initializer(self.initializer.clone());
+
+        let linear_output =
+            LinearConfig::new(d_attention, self.d_model).with_initializer(self.initializer.clone());
 
         MultiHeadAttention {
-            query: linear_cfg.clone().with_bias(self.query_bias).init(device),
-            key: linear_cfg.clone().with_bias(self.key_bias).init(device),
-            value: linear_cfg.clone().with_bias(self.value_bias).init(device),
-            output: linear_cfg.clone().with_bias(self.output_bias).init(device),
+            query: linear_qkv.clone().with_bias(self.query_bias).init(device),
+            key: linear_qkv.clone().with_bias(self.key_bias).init(device),
+            value: linear_qkv.clone().with_bias(self.value_bias).init(device),
+            output: linear_output.with_bias(self.output_bias).init(device),
             dropout: DropoutConfig::new(self.dropout).init(),
             activation: Gelu::new(),
             n_heads: self.n_heads,
