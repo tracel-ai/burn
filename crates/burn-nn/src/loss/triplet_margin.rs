@@ -167,6 +167,54 @@ mod tests {
     }
 
     #[test]
+    fn test_triplet_margin_loss_equal_rows_grad() {
+        let device = burn::tensor::Device::default().autodiff();
+        // Row 0: active triplet with anchor == positive (margin=1.0, d_pos=0, d_neg=0.5 -> loss=0.5).
+        // Row 1: clamped-to-zero triplet with anchor == positive (d_pos=0, d_neg=5.0 -> loss=0).
+        let anchor = Tensor::<2>::from_data(TensorData::from([[1.0f32, 2.0], [0.0, 0.0]]), &device)
+            .require_grad();
+        let positive =
+            Tensor::<2>::from_data(TensorData::from([[1.0f32, 2.0], [0.0, 0.0]]), &device)
+                .require_grad();
+        let negative =
+            Tensor::<2>::from_data(TensorData::from([[1.5f32, 2.0], [5.0, 0.0]]), &device)
+                .require_grad();
+
+        let loss = TripletMarginLossConfig::new().init().forward(
+            anchor.clone(),
+            positive.clone(),
+            negative.clone(),
+            Reduction::Sum,
+        );
+        let grads = loss.backward();
+
+        anchor
+            .grad(&grads)
+            .unwrap()
+            .into_data()
+            .assert_approx_eq::<FT>(
+                &TensorData::from([[1.0, 0.0], [0.0, 0.0]]),
+                Tolerance::default(),
+            );
+        positive
+            .grad(&grads)
+            .unwrap()
+            .into_data()
+            .assert_approx_eq::<FT>(
+                &TensorData::from([[0.0, 0.0], [0.0, 0.0]]),
+                Tolerance::default(),
+            );
+        negative
+            .grad(&grads)
+            .unwrap()
+            .into_data()
+            .assert_approx_eq::<FT>(
+                &TensorData::from([[-1.0, 0.0], [0.0, 0.0]]),
+                Tolerance::default(),
+            );
+    }
+
+    #[test]
     fn display() {
         let config = TripletMarginLossConfig::new().with_margin(0.5);
         let loss = config.init();
