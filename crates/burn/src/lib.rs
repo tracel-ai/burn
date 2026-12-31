@@ -72,6 +72,13 @@
 //!   `remote-server` features).
 //! - [`prelude`]: the types most programs import.
 //!
+//! ## Guides and examples
+//!
+//! - [Runnable examples](https://github.com/tracel-ai/burn/tree/main/examples)
+//! - [Datasets and data loading](https://burn.dev/books/burn/building-blocks/dataset.html)
+//! - [Training a model](https://burn.dev/books/burn/basic-workflow/training.html)
+//! - [Saving and loading models](https://burn.dev/books/burn/saving-and-loading.html)
+//!
 //! ## Backends
 //!
 //! Every enabled backend is available at runtime through a `Device` constructor, and several can
