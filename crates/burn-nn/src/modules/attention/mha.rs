@@ -23,6 +23,9 @@ pub struct MultiHeadAttentionConfig {
     pub d_model: usize,
     /// The number of heads.
     pub n_heads: usize,
+    /// The head size. Default: d_model / n_heads
+    #[config(default = "d_model / n_heads")]
+    pub d_k: usize,
     /// The dropout rate. Default: 0.1
     #[config(default = 0.1)]
     pub dropout: f64,
@@ -144,7 +147,7 @@ impl MultiHeadAttentionConfig {
             dropout: DropoutConfig::new(self.dropout).init(),
             activation: Gelu::new(),
             n_heads: self.n_heads,
-            d_k: self.d_model / self.n_heads,
+            d_k: self.d_k,
             min_float: self.min_float,
             quiet_softmax: self.quiet_softmax,
             d_model: self.d_model,
