@@ -243,7 +243,7 @@ impl MultiHeadAttention {
         let (weights, context) = self.attend(query, key, value, input.mask_pad, input.mask_attn);
         let context = context
             .swap_dims(1, 2)
-            .reshape([batch_size, seq_length_1, d_model]);
+            .reshape([batch_size, seq_length_1, self.n_heads * self.d_k]);
         let context = Role::OUTPUT.run(|| self.output.forward(context));
 
         MhaOutput { weights, context }
@@ -347,7 +347,7 @@ impl MultiHeadAttention {
         let (weights, context) = self.attend(query, key, value, input.mask_pad, input.mask_attn);
         let context = context
             .swap_dims(1, 2)
-            .reshape([batch_size, seq_length_1, d_model]);
+            .reshape([batch_size, seq_length_1, self.n_heads * self.d_k]);
 
         let context = cache
             .output
