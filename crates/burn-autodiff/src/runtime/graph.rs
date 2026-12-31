@@ -110,7 +110,14 @@ impl AutodiffClient for GraphMutexClient {
 
     fn backward<B: Backend>(&self, root: AutodiffTensor<B>, mode: BackwardMode) -> Gradients {
         let node_id = root.node.id;
-        let graph = GraphMutexClient::graph(root.node.id, &[]);
+        // A failed backward must not recreate a consumed graph or replace
+        // its aliases. Only registration can create a graph.
+        let graph = STATE
+            .lock()
+            .as_ref()
+            .and_then(|state| state.graphs.get(&node_id))
+            .cloned();
+        let graph = graph.unwrap_or_else(|| AutodiffServer::consumed(node_id));
 
         let grads = {
             let mut state = graph.state.lock();
@@ -217,7 +224,7 @@ impl GraphLocator {
         if parents.is_empty() {
             let graph = match self.graphs.get(&node) {
                 Some(val) => val.clone(),
-                None => self.new_graph(node),
+                None => self.register_origin(node),
             };
             return GraphAnalysis::NoCollision(graph);
         };
@@ -239,7 +246,7 @@ impl GraphLocator {
         if graphs.is_empty() {
             return match self.graphs.get(&node) {
                 Some(old) => GraphAnalysis::NoCollision(old.clone()),
-                None => GraphAnalysis::NoCollision(self.new_graph(node)),
+                None => GraphAnalysis::NoCollision(self.register_origin(node)),
             };
         }
 
@@ -266,7 +273,8 @@ impl GraphLocator {
             self.merge_two(&mut state, &main, graph);
         }
 
-        self.graphs.insert(main.origin, main.clone());
+        // Only the new node needs a mapping. Do not recreate a consumed
+        // origin when the graph's surviving branch joins another graph.
         self.graphs.insert(node, main.clone());
 
         core::mem::drop(state);
@@ -291,8 +299,13 @@ impl GraphLocator {
         core::mem::swap(&mut state_old, &mut locked);
         main_state.server.extend(state_old.server);
 
-        // Re-map merged origin to the main graph
-        self.graphs.insert(merged.origin, main.clone());
+        // The old origin becomes an alias. Track it just like its children
+        // so a later merge redirects it too. A backward pass may already
+        // have removed the origin while a separate branch remains live.
+        if let Some(entry) = self.graphs.get_mut(&merged.origin) {
+            *entry = main.clone();
+            self.register_key(main.origin, merged.origin);
+        }
 
         // Move all keys (node IDs) from the merged graph to the main graph
         if let Some(locator_keys) = self.keys.remove(&merged.origin) {
@@ -308,14 +321,17 @@ impl GraphLocator {
         }
     }
 
-    /// Creates a new graph for a given node.
-    fn new_graph(&mut self, origin: NodeId) -> Arc<Graph> {
-        let graph = Arc::new(Graph {
-            origin,
-            state: Mutex::new(GraphState::default()),
-        });
+    /// An input may be tracked again after its original step was consumed.
+    /// Any surviving alias still points to the graph with this origin.
+    fn register_origin(&mut self, origin: NodeId) -> Arc<Graph> {
+        let graph = match self.keys.entry(origin).or_default().iter().next() {
+            Some(id) => self.graphs[id].clone(),
+            None => Arc::new(Graph {
+                origin,
+                state: Mutex::new(GraphState::default()),
+            }),
+        };
         self.graphs.insert(origin, graph.clone());
-        self.keys.insert(origin, HashSet::new());
         graph
     }
 
@@ -344,4 +360,73 @@ enum GraphAnalysis {
     NoCollision(Arc<Graph>),
     /// Collision detected, contains a map of node IDs to their associated graphs.
     Collisions(BTreeMap<NodeId, Arc<Graph>>),
+}
+
+#[cfg(test)]
+mod nested_merge {
+    use super::*;
+
+    #[test]
+    fn a_moved_origin_follows_its_graph_through_a_second_merge() {
+        let mut locator = GraphLocator::default();
+        let [a, b, c, x, y, z] = core::array::from_fn(|_| NodeId::new());
+        let leaf = |id| Parent::new(id, true);
+        let first = locator.select(a, &[]);
+        let second = locator.select(b, &[]);
+        locator.select(c, &[]);
+        let branch = locator.select(x, &[leaf(b), leaf(c)]);
+        assert!(Arc::ptr_eq(&branch, &second));
+        let result = locator.select(y, &[leaf(a), Parent::new(x, false)]);
+        assert!(Arc::ptr_eq(&result, &first));
+        for id in [a, b, c, x, y] {
+            assert!(
+                Arc::ptr_eq(&locator.graphs[&id], &first),
+                "wrong graph for {id}"
+            );
+        }
+        // Direct backward on c and a new operation using c must both reach
+        // the graph holding c's root step.
+        assert!(Arc::ptr_eq(&locator.select(c, &[]), &first));
+        assert!(Arc::ptr_eq(&locator.select(z, &[leaf(c)]), &first));
+    }
+
+    #[test]
+    fn merging_surviving_branches_does_not_recreate_consumed_origins() {
+        let mut locator = GraphLocator::default();
+        let [a, b, x, y, z] = core::array::from_fn(|_| NodeId::new());
+        let first = locator.select(a, &[]);
+        locator.select(b, &[]);
+        locator.select(x, &[Parent::new(a, true)]);
+        locator.select(y, &[Parent::new(b, true)]);
+        locator.remove_entry(&a);
+        locator.remove_entry(&b);
+        locator.select(z, &[Parent::new(x, false), Parent::new(y, false)]);
+        for id in [a, b] {
+            assert!(!locator.graphs.contains_key(&id));
+        }
+        for id in [x, y, z] {
+            assert!(Arc::ptr_eq(&locator.graphs[&id], &first));
+            locator.remove_entry(&id);
+        }
+        assert!(locator.graphs.is_empty());
+        assert!(locator.keys.is_empty());
+    }
+
+    #[test]
+    fn tracking_an_origin_again_reuses_the_live_graph_and_releases_it() {
+        let mut locator = GraphLocator::default();
+        let [a, x] = core::array::from_fn(|_| NodeId::new());
+        let original = Arc::downgrade(&locator.select(a, &[]));
+        locator.select(x, &[Parent::new(a, true)]);
+        locator.remove_entry(&a);
+        assert!(Arc::ptr_eq(
+            &locator.select(a, &[]),
+            &original.upgrade().unwrap(),
+        ));
+        locator.remove_entry(&x);
+        locator.remove_entry(&a);
+        assert!(locator.graphs.is_empty());
+        assert!(locator.keys.is_empty());
+        assert!(original.upgrade().is_none());
+    }
 }
