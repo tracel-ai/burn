@@ -1228,6 +1228,8 @@ positions when sequence lengths differ.
 [@gzsombor](https://github.com/gzsombor) [@Andy2887](https://github.com/Andy2887)
 [@louisfd](https://github.com/louisfd)
 
+**Breaking:**: `MultiHeadAttentionConfig` gains `d_k` for setting custom attention head size, instead of enforcing `d_model / n_heads` (kept as default value) as specified in the paper [Attention Is All You Need](https://arxiv.org/abs/1706.03762).
+
 - On CubeCL backends, sliding-window attention skips tiles outside the window. Grouped-query
   attention can reuse key and value tiles across query heads.
   ([CubeK #1416](https://github.com/tracel-ai/cubek/pull/1416),
