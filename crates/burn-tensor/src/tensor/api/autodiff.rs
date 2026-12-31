@@ -3,6 +3,8 @@ use crate::{Tensor, kind::Autodiff};
 #[cfg(feature = "autodiff")]
 use crate::ops::BridgeTensor;
 #[cfg(feature = "autodiff")]
+use crate::{check, check::TensorCheck};
+#[cfg(feature = "autodiff")]
 use burn_backend::{AutodiffBackend, ops::FloatTensorOps};
 #[cfg(feature = "autodiff")]
 use burn_dispatch::Dispatch;
@@ -82,18 +84,22 @@ impl<const D: usize> Tensor<D> {
 
     /// Returns this tensor's retained gradient, if present.
     ///
-    /// The returned gradient doesn't have an autodiff association. This returns `None` when the
-    /// tensor is outside autodiff, doesn't retain gradients, or isn't present in `grads`.
-    /// Repeated calls return handles to the same gradient. If the gradient is only needed once,
-    /// prefer [`grad_remove`](Tensor::grad_remove), which can enable in-place optimizations.
+    /// The returned gradient is at the level below this tensor's autodiff level. At the first
+    /// autodiff level it has no autodiff association; inside a derivative scope it is at the
+    /// caller's level. This returns `None` when the tensor is outside autodiff, doesn't retain
+    /// gradients, or isn't present in `grads`. Repeated calls return handles to the same gradient.
+    /// If the gradient is only needed once, prefer [`grad_remove`](Tensor::grad_remove), which can
+    /// enable in-place optimizations.
     pub fn grad(&self, grads: &Gradients) -> Option<Tensor<D>> {
         grad_impl(&self.primitive, grads).map(Tensor::new)
     }
 
     /// Removes and returns this tensor's retained gradient, if present.
     ///
-    /// The returned gradient doesn't have an autodiff association. This returns `None` when the
-    /// tensor is outside autodiff, doesn't retain gradients, or isn't present in `grads`.
+    /// The returned gradient is at the level below this tensor's autodiff level. At the first
+    /// autodiff level it has no autodiff association; inside a derivative scope it is at the
+    /// caller's level. This returns `None` when the tensor is outside autodiff, doesn't retain
+    /// gradients, or isn't present in `grads`.
     pub fn grad_remove(&self, grads: &mut Gradients) -> Option<Tensor<D>> {
         grad_remove_impl(&self.primitive, grads).map(Tensor::new)
     }
@@ -171,25 +177,28 @@ impl<const D: usize, K: Autodiff> Tensor<D, K> {
         self.device().is_autodiff()
     }
 
-    /// Returns this tensor without its autodiff association.
+    /// Returns this tensor without its outermost autodiff level.
     ///
-    /// If the tensor uses autodiff, this moves it to the inner backend and drops any graph
-    /// reference it carries. If autodiff is already disabled, the tensor is returned unchanged.
-    /// This operation is idempotent.
+    /// If the tensor uses autodiff, this moves it one level to the inner backend and drops that
+    /// level's graph reference. Any nested levels remain. If autodiff is already disabled, the
+    /// tensor is returned unchanged.
     ///
-    /// This is equivalent to [`without_autodiff`](Tensor::without_autodiff). `inner` reflects the
-    /// underlying backend-decorator model, while `without_autodiff` describes the operation in
-    /// terms of the high-level tensor API.
+    /// Unlike [`without_autodiff`](Tensor::without_autodiff), which removes every autodiff level,
+    /// this mirrors the underlying backend-decorator model. It isn't idempotent when levels are
+    /// nested.
     #[must_use]
     pub fn inner(self) -> Tensor<D, K> {
-        self.without_autodiff()
+        if self.is_autodiff() {
+            Tensor::new(K::inner(self.primitive))
+        } else {
+            self
+        }
     }
 
-    /// Returns this tensor without its autodiff association.
+    /// Returns this tensor without any autodiff association.
     ///
-    /// If the tensor uses autodiff, this moves it to the inner backend and drops any graph
-    /// reference it carries. If autodiff is already disabled, the tensor is returned unchanged.
-    /// This operation is idempotent.
+    /// This removes every autodiff level and drops the graph reference at each level. If autodiff
+    /// is already disabled, the tensor is returned unchanged. This operation is idempotent.
     ///
     /// Unlike [`detach`](Tensor::detach), which severs the tensor from its current graph but keeps
     /// its autodiff association, the returned tensor pays no autodiff dispatch for subsequent
@@ -197,11 +206,11 @@ impl<const D: usize, K: Autodiff> Tensor<D, K> {
     /// uses autodiff, it is treated as a constant for that operation.
     #[must_use]
     pub fn without_autodiff(self) -> Self {
-        if self.is_autodiff() {
-            Tensor::new(K::inner(self.primitive))
-        } else {
-            self
+        let mut tensor = self;
+        while tensor.is_autodiff() {
+            tensor = Tensor::new(K::inner(tensor.primitive));
         }
+        tensor
     }
 
     /// Returns this tensor with autodiff enabled.
@@ -243,10 +252,7 @@ impl<const D: usize, K: Autodiff> Tensor<D, K> {
     /// Returns this tensor's gradient-checkpointing strategy when autodiff is enabled.
     #[cfg(feature = "autodiff")]
     pub fn gradient_checkpointing_strategy(&self) -> Option<GradientCheckpointingStrategy> {
-        match self.primitive.as_parts().1.autodiff {
-            DispatchAutodiffContext::Disabled => None,
-            DispatchAutodiffContext::Enabled(strategy) => Some(strategy),
-        }
+        self.primitive.as_parts().1.autodiff.strategy()
     }
 
     /// Sets the autodiff checkpointing strategy carried by this tensor.
@@ -272,7 +278,130 @@ impl<const D: usize, K: Autodiff> Tensor<D, K> {
         );
         let primitive = self.primitive;
         let (kind, mut tensor) = primitive.into_parts();
-        tensor.autodiff = DispatchAutodiffContext::Enabled(strategy);
+        tensor.autodiff = match tensor.autodiff {
+            DispatchAutodiffContext::Enabled(_) => DispatchAutodiffContext::Enabled(strategy),
+            DispatchAutodiffContext::Scoped(id, _) => DispatchAutodiffContext::Scoped(id, strategy),
+            DispatchAutodiffContext::Disabled => {
+                unreachable!("with_gradient_checkpointing_strategy requires autodiff")
+            }
+        };
         Self::new(BridgeTensor::from_parts(kind, tensor))
     }
+}
+
+/// Returns a reusable transform that computes the gradient of a scalar-valued function.
+///
+/// The returned closure takes a float tensor and returns its gradient with the same shape as the
+/// input. The function must return exactly one element; reduce batched outputs explicitly, for
+/// example with `.sum()`. Tuple inputs aren't supported yet; the single-tensor signature preserves
+/// closure argument type inference.
+///
+/// The transform differentiates only with respect to its argument. Tensors captured by `f`
+/// participate at their current autodiff level, and tracked captured tensors keep their gradient
+/// history. A loss built from the returned derivative can therefore be backpropagated to model
+/// parameters with a single [`Tensor::backward`].
+///
+/// The input doesn't need to be marked with [`Tensor::require_grad`]. If it isn't already
+/// associated with autodiff, the transform enables autodiff with [`Tensor::autodiff`] using the
+/// default gradient-checkpointing strategy; that association is the caller's level. If the input is
+/// already associated with autodiff, its current strategy and graph are preserved. The transform
+/// adds an autodiff level above that caller level for the call and returns its derivative at the
+/// caller's level. For a plain input, the returned derivative is therefore autodiff-associated at
+/// the implicit caller level. Calls can be nested and the transform can be reused with different
+/// inputs.
+///
+/// A captured tensor at a higher autodiff level is rejected. Captured tracked tensors keep their
+/// gradient history, so a mixed partial through a captured variable can be computed by
+/// differentiating the returned derivative with the enclosing graph's backward pass. The transform
+/// itself differentiates only its argument. Callers that need a non-default checkpointing strategy
+/// should establish the autodiff association and strategy before calling the transform.
+///
+/// Tensors produced inside `f` belong to the call's scope and must not be retained after the
+/// transform returns.
+///
+/// # Panics
+///
+/// Panics if `f` returns more than one element, if the returned derivative has no path back to the
+/// input, or if operands belong to scopes that cannot be aligned to the input's level (a captured
+/// tensor above it, or operands from different active scopes). Nested transforms over a vector input
+/// don't compile: a gradient must itself be scalar to be differentiated by another derivative
+/// transform.
+///
+/// # Examples
+///
+/// ```rust,ignore
+/// use burn::tensor::{Tensor, grad};
+///
+/// fn derivatives(x: Tensor<2>) -> (Tensor<2>, Tensor<2>) {
+///     let df = grad(|x: Tensor<2>| (x.clone() * x).sum());
+///     (df(x.clone()), df(x))
+/// }
+/// ```
+#[cfg(feature = "autodiff")]
+pub fn grad<F, const D: usize>(f: F) -> impl Fn(Tensor<D>) -> Tensor<D>
+where
+    F: Fn(Tensor<D>) -> Tensor<1>,
+{
+    move |x: Tensor<D>| {
+        let (_, derivative) = eval_grad(&f, x);
+        derivative
+    }
+}
+
+/// Returns a reusable transform that computes a scalar value and its gradient together.
+///
+/// The value and gradient come from one forward and backward pass. Input and output-level rules
+/// are the same as for [`grad`](crate::grad). The returned value remains associated with the
+/// caller's autodiff level, so it can be used in an outer loss alongside the derivative.
+///
+/// # Panics
+///
+/// Panics under the same conditions as [`grad`](crate::grad).
+///
+/// # Examples
+///
+/// ```rust,ignore
+/// use burn::tensor::{Tensor, value_and_grad};
+///
+/// fn value_and_derivative(x: Tensor<2>) -> (Tensor<1>, Tensor<2>) {
+///     value_and_grad(|x: Tensor<2>| (x.clone() * x).sum())(x)
+/// }
+/// ```
+#[cfg(feature = "autodiff")]
+pub fn value_and_grad<F, const D: usize>(f: F) -> impl Fn(Tensor<D>) -> (Tensor<1>, Tensor<D>)
+where
+    F: Fn(Tensor<D>) -> Tensor<1>,
+{
+    move |x: Tensor<D>| eval_grad(&f, x)
+}
+
+#[cfg(feature = "autodiff")]
+fn eval_grad<F, const D: usize>(f: &F, x: Tensor<D>) -> (Tensor<1>, Tensor<D>)
+where
+    F: Fn(Tensor<D>) -> Tensor<1>,
+{
+    // Plain inputs acquire the default autodiff caller level. Existing associations keep their
+    // strategy and graph because Tensor::autodiff is idempotent.
+    let x = x.autodiff();
+
+    // The caller-level tensor is not marked requiring gradients. The new scope level is the leaf
+    // that the transform differentiates, so the caller keeps its existing graph state.
+    let inner = Tensor::<D>::new(push_scope_impl(x.primitive)).require_grad();
+    let y = f(inner.clone());
+    check!(TensorCheck::scalar_output(&y.shape()));
+
+    // The primal primitive is still connected to tensors at the caller's level. Take it before
+    // backward consumes the graph, so value_and_grad can return both from the same forward.
+    let value = y.clone().inner();
+    let grads = y.backward();
+    let derivative = inner
+        .grad(&grads)
+        .expect("grad requires the function output to depend on its input");
+
+    (value, derivative)
+}
+
+#[cfg(feature = "autodiff")]
+fn push_scope_impl(p: BridgeTensor) -> BridgeTensor {
+    BridgeTensor::float(Dispatch::float_push_scope(p.into_float()))
 }

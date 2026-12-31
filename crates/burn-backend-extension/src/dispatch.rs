@@ -91,6 +91,21 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             }
         }
 
+        // Alignment borrows tensor inputs mutably. Mark those parameters in the generated method
+        // signature instead of rebinding every tensor value at the start of each method.
+        let mutable_inputs = routing::mutable_input_names(&inputs);
+        for arg in &mut method.sig.inputs {
+            let FnArg::Typed(arg) = arg else {
+                continue;
+            };
+            let Pat::Ident(pat) = arg.pat.as_mut() else {
+                continue;
+            };
+            if mutable_inputs.iter().any(|name| name == &pat.ident) {
+                pat.mutability = Some(Default::default());
+            }
+        }
+
         if inputs.is_empty() && device.is_none() {
             return Err(syn::Error::new_spanned(
                 &method.sig,
@@ -139,8 +154,8 @@ fn expand_from_input(operation: &Operation, source: &OperationInput) -> TokenStr
         operation,
         Some(source),
         quote! {
-            let __burn_selected_context = #name.autodiff;
             #autodiff_routing
+            let __burn_selected_context = #name.autodiff;
         },
         source_kind,
         can_have_float,
@@ -159,8 +174,8 @@ fn expand_from_candidates(operation: &Operation) -> TokenStream {
         operation,
         None,
         quote! {
-            #routing_tensor_init
             #autodiff_routing
+            #routing_tensor_init
         },
         quote!(&__routing_tensor.kind),
         can_have_float,
@@ -177,7 +192,6 @@ fn expand_backend_match(
     let backends = dispatch_backends();
     let paths = routing::RoutingPaths::dispatch();
     let dispatch_kind = quote!(crate::DispatchTensorKind);
-    let context = quote!(crate::DispatchAutodiffContext);
     let selected =
         source.map(|_| syn::Ident::new("__burn_selected", proc_macro2::Span::call_site()));
 
@@ -186,9 +200,9 @@ fn expand_backend_match(
         quote! {
             #[cfg(feature = "autodiff")]
             if __has_autodiff_float_input {
-                let #context::Enabled(__strategy) = __ad_ctx else {
-                    panic!("an autodiff float primitive must have an enabled autodiff context")
-                };
+                let __strategy = __ad_ctx.strategy().expect(
+                    "an autodiff float primitive must have an active autodiff context",
+                );
                 return #route;
             }
         }

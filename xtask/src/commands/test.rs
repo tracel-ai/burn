@@ -362,6 +362,8 @@ pub(crate) fn handle_backend_tests(
                     "--test",
                     "backend_extension_runtime",
                     "--test",
+                    "higher_order_grad",
+                    "--test",
                     "autodiff_signal",
                     "--test",
                     "training_pipeline",

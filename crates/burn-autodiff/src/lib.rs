@@ -7,7 +7,8 @@
 //! Reverse-mode automatic differentiation as a backend decorator.
 //!
 //! [`Autodiff`] wraps any backend `B` and records the operations needed to compute gradients.
-//! Only first-order derivatives are supported.
+//! Each [`Autodiff`] level records one derivative order, so nesting it computes higher-order
+//! derivatives. The public `grad` and `value_and_grad` transforms build on this.
 //!
 //! Most applications do not name this type. Enable the `autodiff` feature of `burn` (also
 //! enabled by `train`) and turn autodiff on for a device:

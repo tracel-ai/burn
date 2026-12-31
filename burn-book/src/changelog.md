@@ -30,7 +30,24 @@ See CONTRIBUTING.md#changelog for entry guidance. -->
   Replace uses of `TensorRef`, `comm_device`, and `float_from_ref` with the owned primitive
   and its `device()` method. Backends with a custom gradient sync group must expose its device
   IDs through `gradient_sync_devices`. When a transfer crosses the DDP group boundary, gradients
-  stay local if the loss or parameter is outside the group. Higher-order derivatives are follow-up work.
+  stay local if the loss or parameter is outside the group.
+  ([#1942](https://github.com/tracel-ai/burn/issues/1942))
+
+- Add reusable `grad` and `value_and_grad` transforms for higher-order derivatives. They add a
+  scoped autodiff level above the input, return the derivative at the caller's level, require the
+  function to return a single element, and keep captured parameter graphs so a loss containing first
+  and second derivatives can be backpropagated in one `backward()`. Vector inputs need explicit
+  scalarization, and nesting a transform over a vector input does not compute a Hessian. The input
+  defines the caller's scope; plain inputs are normalized with the default autodiff strategy, while
+  existing autodiff associations and strategies are preserved. Mixed partials through captured
+  variables can be computed by backpropagating from the returned derivative. Captured float operands
+  at or below that scope are promoted; operands from unrelated scopes are rejected. On nested
+  autodiff tensors, `without_autodiff()` removes every level while `inner()` removes one. Tuple
+  inputs are deferred to preserve closure type inference.
+  ([#1942](https://github.com/tracel-ai/burn/issues/1942))
+
+- **Breaking:** `DispatchAutodiffContext` gains a `Scoped(ScopeId, strategy)` variant for
+  higher-order derivative scopes. Exhaustive matches must handle it.
   ([#1942](https://github.com/tracel-ai/burn/issues/1942))
 
 - The gradients of `recip` and of a division's denominator no longer square their input, which
@@ -55,6 +72,11 @@ old id with `#[fusion(id = "method")]`. An extension listing both `Fusion` and `
 generates its `BackendRouter<_>` implementation, so a handwritten `impl Trait for BackendRouter<_>`
 conflicts with it (E0119); delete the handwritten one.
 ([#6308](https://github.com/tracel-ai/burn/pull/6308))
+
+- **Breaking:** Manual `ExtensionType` implementations must implement
+  `visit_float_tensors_mut`. Derivative scopes use it to align floating-point tensors nested in
+  extension inputs alongside direct, borrowed, and `Option`/`Vec` operands. The derive implements
+  it. ([#1942](https://github.com/tracel-ai/burn/issues/1942))
 
 - Backend extensions run on a sharded compute device: list `ShardedCompute` beside `Fusion` in
   `#[backend_extension]` and pass the handlers with `ShardOptions::with_custom_ops`. A custom op

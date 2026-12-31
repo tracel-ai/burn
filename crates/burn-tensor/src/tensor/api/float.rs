@@ -388,7 +388,9 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     ///
     /// The returned tensor keeps its autodiff association but starts a new graph lineage, so
     /// previous operations aren't considered during backward. A leaf tensor also preserves its
-    /// current `require_grad` setting. This function does nothing when autodiff isn't enabled.
+    /// current `require_grad` setting. For nested autodiff levels, this detaches the current
+    /// outermost level; lower levels retain their history. This function does nothing when autodiff
+    /// isn't enabled.
     #[must_use]
     pub fn detach(self) -> Self {
         Self::new(detach_impl(self.primitive))

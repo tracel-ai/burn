@@ -35,6 +35,17 @@ macro_rules! wrap_q_matmul_concrete {
                             )
                         })
                     }
+                    DispatchAutodiffContext::Scoped(id, strategy) => {
+                        let mut tensor = with_autodiff_backend!(strategy, |AD| {
+                            <DispatchTensor as crate::DispatchKindConversion<AD>>::from_backend(
+                                BackendTensor::Float(
+                                    <AD as burn_backend::AutodiffBackend>::from_inner(tensor),
+                                ),
+                            )
+                        });
+                        tensor.autodiff = DispatchAutodiffContext::Scoped(id, strategy);
+                        tensor
+                    }
                     DispatchAutodiffContext::Disabled => tensor,
                 };
                 TensorPrimitive::Float(tensor)
@@ -46,15 +57,16 @@ macro_rules! wrap_q_matmul_concrete {
 #[cfg(feature = "autodiff")]
 /// Wraps an `Autodiff<Dispatch>` `q_matmul` output.
 macro_rules! wrap_q_matmul_autodiff {
-    ($output:expr, $strategy:expr) => {{
+    ($output:expr, $autodiff:expr) => {{
+        let __autodiff = $autodiff;
         match $output {
             TensorPrimitive::QFloat(output) => TensorPrimitive::QFloat(DispatchTensor {
                 kind: output.kind,
-                autodiff: DispatchAutodiffContext::Enabled($strategy),
+                autodiff: __autodiff,
             }),
             TensorPrimitive::Float(output) => TensorPrimitive::Float(DispatchTensor {
                 kind: DispatchTensorKind::autodiff(output),
-                autodiff: DispatchAutodiffContext::Enabled($strategy),
+                autodiff: __autodiff,
             }),
         }
     }};
@@ -235,12 +247,14 @@ impl QTensorOps<Self> for Dispatch {
                 backend_list!(q_matmul_qq_arms, lhs, rhs, autodiff, out_dtype)
             }
             (TensorPrimitive::Float(lhs), TensorPrimitive::QFloat(rhs)) => {
-                match lhs.autodiff.merge(rhs.autodiff) {
+                let autodiff = lhs.autodiff.merge(rhs.autodiff);
+                match autodiff {
                     DispatchAutodiffContext::Disabled => {
                         backend_list!(q_matmul_fq_arms, lhs, rhs, out_dtype)
                     }
                     #[cfg(feature = "autodiff")]
-                    DispatchAutodiffContext::Enabled(strategy) => {
+                    DispatchAutodiffContext::Enabled(strategy)
+                    | DispatchAutodiffContext::Scoped(_, strategy) => {
                         with_autodiff_backend!(strategy, |AD| {
                             let lhs = lhs.into_autodiff_backend::<AD>().float();
                             let rhs = rhs.into_autodiff_backend::<AD>().quantized();
@@ -249,22 +263,24 @@ impl QTensorOps<Self> for Dispatch {
                                 TensorPrimitive::QFloat(rhs),
                                 out_dtype,
                             );
-                            wrap_q_matmul_autodiff!(output, strategy)
+                            wrap_q_matmul_autodiff!(output, autodiff)
                         })
                     }
                     #[cfg(not(feature = "autodiff"))]
-                    DispatchAutodiffContext::Enabled(_) => {
+                    DispatchAutodiffContext::Enabled(_) | DispatchAutodiffContext::Scoped(_, _) => {
                         panic!("autodiff context requires the `autodiff` feature")
                     }
                 }
             }
             (TensorPrimitive::QFloat(lhs), TensorPrimitive::Float(rhs)) => {
-                match lhs.autodiff.merge(rhs.autodiff) {
+                let autodiff = lhs.autodiff.merge(rhs.autodiff);
+                match autodiff {
                     DispatchAutodiffContext::Disabled => {
                         backend_list!(q_matmul_qf_arms, lhs, rhs, out_dtype)
                     }
                     #[cfg(feature = "autodiff")]
-                    DispatchAutodiffContext::Enabled(strategy) => {
+                    DispatchAutodiffContext::Enabled(strategy)
+                    | DispatchAutodiffContext::Scoped(_, strategy) => {
                         with_autodiff_backend!(strategy, |AD| {
                             let rhs = rhs.into_autodiff_backend::<AD>().float();
                             let lhs = lhs.into_autodiff_backend::<AD>().quantized();
@@ -273,11 +289,11 @@ impl QTensorOps<Self> for Dispatch {
                                 TensorPrimitive::Float(rhs),
                                 out_dtype,
                             );
-                            wrap_q_matmul_autodiff!(output, strategy)
+                            wrap_q_matmul_autodiff!(output, autodiff)
                         })
                     }
                     #[cfg(not(feature = "autodiff"))]
-                    DispatchAutodiffContext::Enabled(_) => {
+                    DispatchAutodiffContext::Enabled(_) | DispatchAutodiffContext::Scoped(_, _) => {
                         panic!("autodiff context requires the `autodiff` feature")
                     }
                 }

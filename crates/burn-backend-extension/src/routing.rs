@@ -31,9 +31,9 @@ pub enum Target<'a> {
 pub enum OutputRoute<'a> {
     /// A concrete primitive with disabled autodiff metadata.
     ConcreteDisabled(&'a syn::Ident),
-    /// A concrete primitive carried by an enabled autodiff context.
+    /// A concrete primitive carried by an active autodiff context.
     ConcreteEnabled(&'a syn::Ident),
-    /// An autodiff primitive carried by an enabled autodiff context.
+    /// An autodiff primitive carried by an active autodiff context.
     Autodiff,
 }
 
@@ -305,11 +305,76 @@ pub fn operation_routing_tensor(
     )
 }
 
+fn owned_float_count(inputs: &[OperationInput]) -> usize {
+    inputs
+        .iter()
+        .filter(|input| {
+            matches!(
+                &input.kind,
+                InputKind::Tensor {
+                    kind: TensorKind::Float,
+                    borrowed: false
+                }
+            )
+        })
+        .count()
+}
+
+/// Whether float operands must be gathered across borrowed, container, quantization, or extension
+/// inputs for derivative-scope alignment.
+fn requires_gathered_alignment(inputs: &[OperationInput]) -> bool {
+    inputs.iter().any(|input| {
+        matches!(
+            &input.kind,
+            InputKind::Tensor {
+                kind: TensorKind::Float,
+                borrowed: true
+            } | InputKind::OptionTensor(TensorKind::Float)
+                | InputKind::VecTensor(TensorKind::Float)
+                | InputKind::QuantizationParameters
+                | InputKind::Extension(_)
+        )
+    })
+}
+
+/// Names of input parameters that generated dispatch must mark mutable for autodiff alignment.
+pub fn mutable_input_names(inputs: &[OperationInput]) -> Vec<syn::Ident> {
+    let owned_floats = owned_float_count(inputs);
+    let gathered_alignment = requires_gathered_alignment(inputs);
+    inputs
+        .iter()
+        .filter_map(|input| {
+            let needed = match &input.kind {
+                InputKind::Tensor {
+                    kind: TensorKind::Float,
+                    borrowed: false,
+                } => owned_floats >= 2 || gathered_alignment,
+                InputKind::OptionTensor(TensorKind::Float)
+                | InputKind::VecTensor(TensorKind::Float)
+                | InputKind::QuantizationParameters
+                | InputKind::Extension(_) => gathered_alignment,
+                _ => false,
+            };
+            needed.then(|| input.name.clone())
+        })
+        .collect()
+}
+
+fn extension_context_name(name: &syn::Ident) -> syn::Ident {
+    format_ident!("__burn_extension_context_{}", name)
+}
+
+fn extension_has_autodiff_name(name: &syn::Ident) -> syn::Ident {
+    format_ident!("__burn_extension_has_autodiff_{}", name)
+}
+
 /// Generate the autodiff routing state for every active tensor input.
 ///
 /// `__ad_ctx` determines the output association and validates checkpointing compatibility;
 /// `__has_autodiff_float_input` determines whether execution needs the autodiff backend. Computing
-/// them together avoids walking tensor containers twice.
+/// them together avoids a second traversal for the two values. Alignment runs before merging when a
+/// scoped operand is present, so lower-level scoped operands in borrowed, container, quantization,
+/// or extension inputs can be promoted instead of rejected as unrelated.
 pub fn operation_autodiff_routing(
     operation: &Operation,
     paths: &RoutingPaths,
@@ -317,8 +382,179 @@ pub fn operation_autodiff_routing(
     let dispatch_root = &paths.dispatch_root;
     let extension_trait = &paths.extension_trait;
     let context = quote!(#dispatch_root::DispatchAutodiffContext);
-    let enabled = quote!(#context::Enabled(_));
     let mut can_have_float = false;
+    let owned_floats: Vec<_> = operation
+        .inputs
+        .iter()
+        .filter(|input| {
+            matches!(
+                &input.kind,
+                InputKind::Tensor {
+                    kind: TensorKind::Float,
+                    borrowed: false
+                }
+            )
+        })
+        .collect();
+    let borrowed_floats: Vec<_> = operation
+        .inputs
+        .iter()
+        .filter(|input| {
+            matches!(
+                &input.kind,
+                InputKind::Tensor {
+                    kind: TensorKind::Float,
+                    borrowed: true
+                }
+            )
+        })
+        .map(|input| {
+            let local = format_ident!("__burn_owned_{}", input.name);
+            (input, local)
+        })
+        .collect();
+    let has_gathered_alignment = requires_gathered_alignment(&operation.inputs);
+    let borrowed_locals = borrowed_floats
+        .iter()
+        .map(|(_, local)| quote!(let mut #local: Option<#dispatch_root::DispatchTensor> = None;));
+
+    // Alignment must run before contexts are merged. A lower-level scoped operand in a borrowed,
+    // container, quantization, or extension input can only be promoted after the deepest scope is
+    // known; merging first would reject its scope id as unrelated. Operations without gathered
+    // operands compare their direct owned floats directly.
+    let pre_alignment = if has_gathered_alignment {
+        let scoped_checks = operation.inputs.iter().filter_map(|input| {
+            let name = &input.name;
+            match &input.kind {
+                InputKind::Tensor {
+                    kind: TensorKind::Float,
+                    ..
+                } => Some(quote! {
+                    __has_scoped_autodiff_input |= #name.autodiff.is_scoped();
+                }),
+                InputKind::OptionTensor(TensorKind::Float) => Some(quote! {
+                    __has_scoped_autodiff_input |= #name
+                        .as_ref()
+                        .is_some_and(|__tensor| __tensor.autodiff.is_scoped());
+                }),
+                InputKind::VecTensor(TensorKind::Float) => Some(quote! {
+                    __has_scoped_autodiff_input |= #name
+                        .iter()
+                        .any(|__tensor| __tensor.autodiff.is_scoped());
+                }),
+                InputKind::QuantizationParameters => Some(quote! {
+                    __has_scoped_autodiff_input |= #name.scales.autodiff.is_scoped();
+                    __has_scoped_autodiff_input |= #name
+                        .coarser
+                        .as_ref()
+                        .is_some_and(|__tensor| __tensor.autodiff.is_scoped());
+                }),
+                InputKind::Extension(ty) => {
+                    let dispatch_backend = quote!(#dispatch_root::Dispatch);
+                    let target = ir::with_backend(ty, dispatch_backend.clone());
+                    let context_local = extension_context_name(name);
+                    let has_autodiff_local = extension_has_autodiff_name(name);
+                    Some(quote! {
+                        let (#context_local, #has_autodiff_local) =
+                            <#target as #extension_trait<#dispatch_backend>>::autodiff_routing(&#name);
+                        __has_scoped_autodiff_input |= #context_local.is_scoped();
+                    })
+                }
+                _ => None,
+            }
+        });
+        let clones = borrowed_floats.iter().map(|(input, local)| {
+            let name = &input.name;
+            quote!(#local = Some(#name.clone());)
+        });
+        let shadows = borrowed_floats.iter().map(|(input, local)| {
+            let name = &input.name;
+            quote!(let #name = #local.as_ref().unwrap_or(#name);)
+        });
+        let pushes = operation.inputs.iter().filter_map(|input| {
+            let name = &input.name;
+            match &input.kind {
+                InputKind::Tensor {
+                    kind: TensorKind::Float,
+                    borrowed: false,
+                } => Some(quote! {
+                    __burn_autodiff_inputs.push(&mut #name);
+                }),
+                InputKind::Tensor {
+                    kind: TensorKind::Float,
+                    borrowed: true,
+                } => {
+                    let local = format_ident!("__burn_owned_{}", name);
+                    Some(quote! {
+                        if let Some(__tensor) = #local.as_mut() {
+                            __burn_autodiff_inputs.push(__tensor);
+                        }
+                    })
+                }
+                InputKind::OptionTensor(TensorKind::Float) => Some(quote! {
+                    if let Some(__tensor) = #name.as_mut() {
+                        __burn_autodiff_inputs.push(__tensor);
+                    }
+                }),
+                InputKind::VecTensor(TensorKind::Float) => Some(quote! {
+                    for __tensor in &mut #name {
+                        __burn_autodiff_inputs.push(__tensor);
+                    }
+                }),
+                InputKind::QuantizationParameters => Some(quote! {
+                    __burn_autodiff_inputs.push(&mut #name.scales);
+                    if let Some(__tensor) = #name.coarser.as_mut() {
+                        __burn_autodiff_inputs.push(__tensor);
+                    }
+                }),
+                InputKind::Extension(ty) => {
+                    let dispatch_backend = quote!(#dispatch_root::Dispatch);
+                    let target = ir::with_backend(ty, dispatch_backend.clone());
+                    Some(quote! {
+                        {
+                            let mut __burn_visit =
+                                |__tensor| __burn_autodiff_inputs.push(__tensor);
+                            <#target as #extension_trait<#dispatch_backend>>::visit_float_tensors_mut(
+                                &mut #name,
+                                &mut __burn_visit,
+                            );
+                        }
+                    })
+                }
+                _ => None,
+            }
+        });
+
+        quote! {
+            let mut __has_scoped_autodiff_input = false;
+            #(#scoped_checks)*
+            if __has_scoped_autodiff_input {
+                #(#clones)*
+                let mut __burn_autodiff_inputs = #dispatch_root::AutodiffInputs::new();
+                #(#pushes)*
+                __burn_autodiff_inputs.align();
+            }
+            #(#shadows)*
+        }
+    } else if owned_floats.len() < 2 {
+        TokenStream::new()
+    } else {
+        let inputs = owned_floats.iter().map(|input| {
+            let name = &input.name;
+            quote!(&mut #name)
+        });
+        let mut needs_alignment = quote!(false);
+        for input in &owned_floats {
+            let name = &input.name;
+            needs_alignment = quote!(#needs_alignment || #name.autodiff.is_scoped());
+        }
+        quote! {
+            if #needs_alignment {
+                let mut __burn_autodiff_pre_inputs = [#(#inputs),*];
+                #dispatch_root::Dispatch::align_autodiff_float_inputs(&mut __burn_autodiff_pre_inputs);
+            }
+        }
+    };
     let merges = operation.inputs.iter().filter_map(|input| {
         let name = &input.name;
         match &input.kind {
@@ -326,7 +562,7 @@ pub fn operation_autodiff_routing(
                 let float = (*kind == TensorKind::Float).then(|| {
                     can_have_float = true;
                     quote! {
-                        __has_autodiff_float_input |= matches!(__input_context, #enabled);
+                        __has_autodiff_float_input |= __input_context.is_autodiff();
                     }
                 });
                 Some(quote! {
@@ -339,7 +575,7 @@ pub fn operation_autodiff_routing(
                 let float = (*kind == TensorKind::Float).then(|| {
                     can_have_float = true;
                     quote! {
-                        __has_autodiff_float_input |= matches!(__input_context, #enabled);
+                        __has_autodiff_float_input |= __input_context.is_autodiff();
                     }
                 });
                 Some(quote! {
@@ -354,7 +590,7 @@ pub fn operation_autodiff_routing(
                 let float = (*kind == TensorKind::Float).then(|| {
                     can_have_float = true;
                     quote! {
-                        __has_autodiff_float_input |= matches!(__input_context, #enabled);
+                        __has_autodiff_float_input |= __input_context.is_autodiff();
                     }
                 });
                 Some(quote! {
@@ -369,11 +605,11 @@ pub fn operation_autodiff_routing(
                 can_have_float = true;
                 Some(quote! {
                 let __input_context = #name.scales.autodiff;
-                __has_autodiff_float_input |= matches!(__input_context, #enabled);
+                __has_autodiff_float_input |= __input_context.is_autodiff();
                 __ad_ctx = __ad_ctx.merge(__input_context);
                 if let Some(__tensor) = #name.coarser.as_ref() {
                     let __input_context = __tensor.autodiff;
-                    __has_autodiff_float_input |= matches!(__input_context, #enabled);
+                    __has_autodiff_float_input |= __input_context.is_autodiff();
                     __ad_ctx = __ad_ctx.merge(__input_context);
                 }
                 })
@@ -382,9 +618,15 @@ pub fn operation_autodiff_routing(
                 can_have_float = true;
                 let dispatch_backend = quote!(#dispatch_root::Dispatch);
                 let target = ir::with_backend(ty, dispatch_backend.clone());
+                let context_local = extension_context_name(name);
+                let has_autodiff_local = extension_has_autodiff_name(name);
                 Some(quote! {
                     let (__input_context, __input_has_autodiff_float) =
-                        <#target as #extension_trait<#dispatch_backend>>::autodiff_routing(&#name);
+                        if __has_scoped_autodiff_input {
+                            <#target as #extension_trait<#dispatch_backend>>::autodiff_routing(&#name)
+                        } else {
+                            (#context_local, #has_autodiff_local)
+                        };
                     __has_autodiff_float_input |= __input_has_autodiff_float;
                     __ad_ctx = __ad_ctx.merge(__input_context);
                 })
@@ -395,6 +637,8 @@ pub fn operation_autodiff_routing(
 
     (
         quote! {
+            #(#borrowed_locals)*
+            #pre_alignment
             let mut __ad_ctx = #context::Disabled;
             let mut __has_autodiff_float_input = false;
             #(#merges)*
@@ -559,13 +803,17 @@ fn extract_input(input: &OperationInput, extraction: &Extraction<'_>) -> TokenSt
         InputKind::VecTensor(kind) => {
             let tensor = format_ident!("__tensor");
             let extract = extract_tensor(&tensor, *kind, false, extraction);
-            // Only the backend-dispatch frontend constructs `VecTensor`; `burn-dispatch` exposes
-            // `alloc`, so this path never leaks into a downstream extension expansion.
+            // Both dispatch frontends construct `VecTensor`. Import `alloc` locally so the
+            // generated expansion also compiles in downstream crates without a root
+            // `extern crate alloc`.
             quote! {
-                let #name = #name.into_iter().map(|__tensor| {
-                    #extract
-                    __tensor
-                }).collect::<alloc::vec::Vec<_>>();
+                let #name = {
+                    extern crate alloc;
+                    #name.into_iter().map(|__tensor| {
+                        #extract
+                        __tensor
+                    }).collect::<alloc::vec::Vec<_>>()
+                };
             }
         }
         InputKind::QuantizationParameters => {
@@ -622,9 +870,10 @@ fn extract_tensor_autodiff(
     let autodiff_trait = &paths.autodiff_trait;
     let context = quote!(#dispatch_root::DispatchAutodiffContext);
     let validate_enabled_float = quote! {
-        let #context::Enabled(_) = #name.autodiff else {
-            panic!("an autodiff float primitive must have an enabled autodiff context")
-        };
+        assert!(
+            #name.autodiff.is_autodiff(),
+            "an autodiff float primitive must have an active autodiff context"
+        );
     };
     let validate_disabled_float = quote! {
         let #context::Disabled = #name.autodiff else {
@@ -937,7 +1186,6 @@ pub fn autodiff_route(
     paths: &RoutingPaths,
     check_backend: bool,
 ) -> TokenStream {
-    let dispatch_root = &paths.dispatch_root;
     let backend_alias = &paths.backend_alias;
     let target = Target::Autodiff { check_backend };
     let inputs = extract_inputs(operation, paths, target, None, None);
@@ -953,7 +1201,6 @@ pub fn autodiff_route(
         quote!(__strategy),
         backend_alias,
         quote! {
-            let __ad_ctx = #dispatch_root::DispatchAutodiffContext::Enabled(__strategy);
             #inputs
             #invoke
             #output
@@ -993,26 +1240,30 @@ pub fn dispatch_backend_routes(
     let enabled = if operation.output.contains_float() {
         quote! {
             #[cfg(feature = "autodiff")]
-            #context::Enabled(__strategy) => {
+            #context::Enabled(__strategy) | #context::Scoped(_, __strategy) => {
                 type #backend_alias = #backend_root::#backend;
                 #concrete_inputs
                 #concrete_invoke
                 #concrete_enabled_output
             }
             #[cfg(not(feature = "autodiff"))]
-            #context::Enabled(_) => panic!("autodiff context requires the `autodiff` feature"),
+            #context::Enabled(_) | #context::Scoped(_, _) => {
+                panic!("autodiff context requires the `autodiff` feature")
+            }
         }
     } else {
         quote! {
             #[cfg(feature = "autodiff")]
-            #context::Enabled(_) => {
+            #context::Enabled(_) | #context::Scoped(_, _) => {
                 type #backend_alias = #backend_root::#backend;
                 #concrete_inputs
                 #concrete_invoke
                 #concrete_enabled
             }
             #[cfg(not(feature = "autodiff"))]
-            #context::Enabled(_) => panic!("autodiff context requires the `autodiff` feature"),
+            #context::Enabled(_) | #context::Scoped(_, _) => {
+                panic!("autodiff context requires the `autodiff` feature")
+            }
         }
     };
     quote!(match __ad_ctx { #disabled #enabled })
@@ -1063,7 +1314,9 @@ pub fn extension_backend_routes(
             #concrete_invoke
             match __ad_ctx {
                 #context::Disabled => #concrete_disabled,
-                #context::Enabled(__strategy) => #concrete_enabled_output,
+                #context::Enabled(__strategy) | #context::Scoped(_, __strategy) => {
+                    #concrete_enabled_output
+                }
             }
         }
     } else {
@@ -1071,7 +1324,9 @@ pub fn extension_backend_routes(
             let __concrete_strategy: Option<#strategy> = match __ad_ctx {
                 #context::Disabled => None,
                 #attr
-                #context::Enabled(__strategy) => Some(__strategy),
+                #context::Enabled(__strategy) | #context::Scoped(_, __strategy) => {
+                    Some(__strategy)
+                }
                 #[allow(unreachable_patterns)]
                 _ => unimplemented!("Autodiff not supported for custom op `{}`", stringify!(#operation_name)),
             };
