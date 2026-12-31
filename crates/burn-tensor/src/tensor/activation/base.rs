@@ -491,9 +491,17 @@ $$
     doc = "`f(x) =`\n- `x for x > 0`\n- `alpha * (exp(x) - 1) for x <= 0`"
 )]
 pub fn elu<const D: usize>(tensor: Tensor<D>, alpha: f64) -> Tensor<D> {
-    let mask = tensor.clone().lower_equal_scalar(0);
-    let scaled = tensor.clone().exp().sub_scalar(1).mul_scalar(alpha);
-    tensor.mask_where(mask, scaled)
+    let mask = tensor.clone().greater_scalar(0);
+    // The positive elements are masked out below, but `exp` is still evaluated on them.
+    // Replace them with `0` before `exp` so the discarded branch stays finite and does not
+    // contribute `inf * 0 = NaN` to the backward pass.
+    let negative = tensor
+        .clone()
+        .mask_fill(mask.clone(), 0.0)
+        .exp()
+        .sub_scalar(1)
+        .mul_scalar(alpha);
+    negative.mask_where(mask, tensor)
 }
 
 /// Applies the Continuously Differentiable Exponential Linear Unit function element-wise.
@@ -520,14 +528,17 @@ $$
 /// # Arguments
 /// - `alpha`: scaling parameter for the negative part.
 pub fn celu<const D: usize>(tensor: Tensor<D>, alpha: f64) -> Tensor<D> {
-    let mask = tensor.clone().lower_equal_scalar(0);
-    let scaled = tensor
+    let mask = tensor.clone().greater_scalar(0);
+    // Replace positive elements with `0` before `exp` so the discarded branch stays finite
+    // and does not contribute `inf * 0 = NaN` to the backward pass.
+    let negative = tensor
         .clone()
+        .mask_fill(mask.clone(), 0.0)
         .div_scalar(alpha)
         .exp()
         .sub_scalar(1)
         .mul_scalar(alpha);
-    tensor.mask_where(mask, scaled)
+    negative.mask_where(mask, tensor)
 }
 
 /// Applies the Scaled Exponential Linear Unit function element-wise
@@ -556,9 +567,15 @@ pub fn selu<const D: usize>(tensor: Tensor<D>) -> Tensor<D> {
     const ALPHA: f64 = 1.6732632423543772848170429916717_f64;
     const GAMMA: f64 = 1.0507009873554804934193349852946_f64;
 
-    let mask = tensor.clone().greater_equal_scalar(0.0);
+    let mask = tensor.clone().greater_scalar(0.0);
     let positive = tensor.clone().mul_scalar(GAMMA);
-    let negative = tensor.exp().sub_scalar(1.0).mul_scalar(ALPHA * GAMMA);
+    // Replace positive elements with `0` before `exp` so the discarded branch stays finite
+    // and does not contribute `inf * 0 = NaN` to the backward pass.
+    let negative = tensor
+        .mask_fill(mask.clone(), 0.0)
+        .exp()
+        .sub_scalar(1.0)
+        .mul_scalar(ALPHA * GAMMA);
 
     negative.mask_where(mask, positive)
 }
