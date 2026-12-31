@@ -187,7 +187,9 @@ impl LaunchCursor {
         }
     }
 
-    fn point_thread_at(attribution: Attribution) {
+    /// Point the calling thread alone at `attribution`, as a thread joining or leaving the run is:
+    /// the fusion workers already follow the run.
+    pub fn point_thread_at(attribution: Attribution) {
         PLACEMENT.with(|placement| placement.borrow_mut().attribution = attribution);
     }
 }
