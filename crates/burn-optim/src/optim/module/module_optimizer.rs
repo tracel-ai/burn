@@ -3,20 +3,24 @@ use burn_core::module::ParamGroup;
 
 use super::global_norm::GlobalNorm;
 use super::group::OptimizerGroup;
-use super::{ModuleLearningRate, OptimizerGroupSettings, ParameterContext};
+use super::{
+    GroupOptimizer, GroupParameter, GroupStepper, GroupUpdate, ModuleLearningRate,
+    OptimizerGroupSettings, ParameterContext,
+};
 use crate::{
     DynOptimizer, DynState, MultiGradientsParams, Optimizer, OptimizerPrecision, OptimizerRecord,
     OptimizerStateStorage, RecordTensor, StateSink, StateSource, WeightStorage,
     grad_clipping::GradientClipping, optim::GradientsParams, optim::state::join_path,
 };
 
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::{vec, vec::Vec};
 use burn::module::{Module, ModuleMapper, Param, ParamId};
 use burn::store::RecordError;
-use burn::tensor::{Bytes, Device, FloatDType, Tensor};
+use burn::tensor::{Bytes, Device, FloatDType, Tensor, kind::BridgeTensor};
 use hashbrown::HashMap;
 
 /// Scalar key (per parameter) under which the parameter's state rank is persisted.
@@ -50,7 +54,7 @@ enum ParameterState {
     },
 }
 
-/// Optimizes a whole module by applying a per-parameter [`Optimizer`](crate::Optimizer) to each of its parameters.
+/// Optimizes a module using per-parameter or [group](crate::GroupOptimizer) updates.
 ///
 /// It is non-generic over the module and optimizer: any `O: Optimizer` is type-erased behind a
 /// dynamic optimizer, and per-parameter states are kept as type-erased states keyed by
@@ -74,6 +78,10 @@ impl<O: DynOptimizer + 'static> From<O> for ModuleOptimizer {
 
 impl ModuleOptimizer {
     /// Set the default optimizer's update dtype, statistic storage, and weight storage.
+    ///
+    /// Explicit precision wraps [`Optimizer::step`] and bypasses
+    /// [`GroupOptimizer::step_group`]. Use native precision for updates that
+    /// depend on other group members.
     pub fn with_precision<O: Optimizer, S: OptimizerStateStorage<O>, W: WeightStorage>(
         optim: O,
         precision: OptimizerPrecision<S, W>,
@@ -157,14 +165,17 @@ impl ModuleOptimizer {
             }
             _ => (grads, None),
         };
-        module.map(&mut ModuleOptimizerMapper {
+        let mut mapper = ModuleOptimizerMapper {
             path: Vec::new(),
+            updates: Vec::new(),
             optimizer_groups: &self.optimizers,
             states: &mut self.param_context,
             grads: &mut grads,
             global_norm,
             lr_module: lr_policy,
-        })
+        };
+        let module = module.map(&mut mapper);
+        mapper.finish(module)
     }
 
     /// Adds an optimizer specific to a parameter group.
@@ -172,6 +183,8 @@ impl ModuleOptimizer {
     /// Pass an [`OptimizerPrecision`] directly, or use [`OptimizerGroupSettings::with_precision`]
     /// followed by [`OptimizerGroupSettings::with_grad_clipping`] to also clip this group's
     /// gradients. Pass `None` or `Some(clipping)` for native precision.
+    /// Only native precision supports [`GroupOptimizer::step_group`]. Explicit
+    /// precision uses the per-parameter [`Optimizer::step`] implementation.
     ///
     /// ### Matching Rules
     /// * **Precedence:** If a parameter matches multiple groups, the *last* group added takes precedence.
@@ -228,6 +241,7 @@ impl ModuleOptimizer {
     ///
     /// Panics if `GlobalNorm` receives a quantized parameter gradient or if a checked checkpoint
     /// is incompatible with the parameter's rank or its state reader.
+    /// A group optimizer must update every supplied parameter and preserve its shape.
     pub fn step<M: Module>(
         &mut self,
         lr_module: impl Into<ModuleLearningRate>,
@@ -253,6 +267,7 @@ impl ModuleOptimizer {
     ///
     /// Panics if `GlobalNorm` receives a quantized gradient contribution or if a checked checkpoint
     /// is incompatible with the parameter's rank or its state reader.
+    /// A group optimizer must update every supplied parameter and preserve its shape.
     pub fn step_multi<M: Module>(
         &mut self,
         lr_module: impl Into<ModuleLearningRate>,
@@ -523,9 +538,25 @@ impl GradAdaptor {
     }
 }
 
+enum GroupExecution<'a> {
+    Streaming(Box<dyn GroupStepper + 'a>),
+    Collected(&'a dyn GroupOptimizer, GroupUpdate),
+}
+
+impl<'a> GroupExecution<'a> {
+    fn new(optimizer: &'a dyn GroupOptimizer) -> Self {
+        match optimizer.streaming() {
+            Some(stepper) => Self::Streaming(stepper),
+            None => Self::Collected(optimizer, GroupUpdate::new()),
+        }
+    }
+}
+
 struct ModuleOptimizerMapper<'a> {
     path: Vec<String>,
     optimizer_groups: &'a [OptimizerGroup],
+    // Indexed by group. Stays unallocated for per-parameter optimizers.
+    updates: Vec<Option<GroupExecution<'a>>>,
     global_norm: Option<GlobalNorm>,
     states: &'a mut HashMap<ParamId, OptimizationContext>,
     grads: &'a mut GradAdaptor,
@@ -578,6 +609,44 @@ impl ModuleOptimizerMapper<'_> {
         };
         Some((group_index, optim.to_device_dyn(state, device)))
     }
+
+    fn store_state(
+        states: &mut HashMap<ParamId, OptimizationContext>,
+        id: ParamId,
+        path: String,
+        group_index: usize,
+        state: Option<DynState>,
+    ) {
+        if let Some(state) = state {
+            states.insert(
+                id,
+                OptimizationContext {
+                    group_index,
+                    path: Some(path),
+                    state: ParameterState::Live(state),
+                },
+            );
+        }
+    }
+
+    fn finish<M: Module>(self, module: M) -> M {
+        let mut writer = GroupWriter::default();
+        for (index, execution) in self.updates.into_iter().enumerate() {
+            let Some(GroupExecution::Collected(optimizer, mut update)) = execution else {
+                continue;
+            };
+            optimizer.step_group(&mut update);
+            for member in update.into_parameters() {
+                let (id, path, tensor, state) = member.into_result();
+                Self::store_state(self.states, id, path, index, state);
+                writer.tensors.insert(id, tensor);
+            }
+        }
+        if writer.tensors.is_empty() {
+            return module;
+        }
+        module.map(&mut writer)
+    }
 }
 
 impl ModuleMapper for ModuleOptimizerMapper<'_> {
@@ -590,69 +659,88 @@ impl ModuleMapper for ModuleOptimizerMapper<'_> {
     }
 
     fn map_float<const D: usize>(&mut self, param: Param<Tensor<D>>) -> Param<Tensor<D>> {
-        let (id, tensor, mapper) = param.consume();
-        let grad = self.grads.remove::<D>(id);
-
-        let tensor = if let Some((grad, device)) = grad {
-            let context = ParameterContext::capture(&tensor);
-
-            let tensor = if tensor.device() != device {
-                tensor.to_device(&device)
+        let id = param.id;
+        let Some((grad, device)) = self.grads.remove::<D>(id) else {
+            return param;
+        };
+        let path = self.path.join(".");
+        let (group_index, state) = match self.prepare_state::<D>(id, &device) {
+            Some((group_index, state)) => (group_index, Some(state)),
+            // An incomplete record follows the same group selection as a new parameter.
+            None => (matching_group(self.optimizer_groups, id, Some(&path)), None),
+        };
+        let group = &self.optimizer_groups[group_index];
+        debug_assert_eq!(
+            grad.device(),
+            device,
+            "The gradient is on the provided device"
+        );
+        let grad = match (&self.global_norm, &group.grad_clipping) {
+            (Some(norm), _) => norm.clip(id, grad, &device, group.compute_dtype),
+            (None, Some(clipping)) => clipping.clip_for_update(grad, group.compute_dtype),
+            (None, None) => grad,
+        };
+        let lr = self.lr_module.lr_from_param(id, Some(&path));
+        let prepare = |tensor: Tensor<D>| {
+            if tensor.device() != device {
+                tensor.to_device(&device).inner()
             } else {
-                tensor
-            };
-
-            let path = self.path.join(".");
-            let (group_index, state) = match self.prepare_state::<D>(id, &device) {
-                Some((group_index, state)) => (group_index, Some(state)),
-                // An incomplete record follows the same group selection as a new parameter.
-                None => (matching_group(self.optimizer_groups, id, Some(&path)), None),
-            };
-            let group = &self.optimizer_groups[group_index];
-            let optim = &group.optim;
-
-            debug_assert_eq!(
-                grad.device(),
-                device,
-                "The gradient is on the provided device"
-            );
-            let clipped_grad = match (&self.global_norm, &group.grad_clipping) {
-                (Some(norm), _) => norm.clip(id, grad, &device, group.compute_dtype),
-                (None, Some(clipping)) => clipping.clip_for_update(grad, group.compute_dtype),
-                (None, None) => grad,
-            };
-
-            debug_assert_eq!(
-                tensor.device(),
-                device,
-                "Tensor and gradients are on the same device."
-            );
-
-            let lr = self.lr_module.lr_from_param(id, Some(path.as_str()));
-            let (tensor, state) = optim.step_dyn(
-                D,
-                lr,
-                tensor.inner().into_bridge(),
-                clipped_grad.into_bridge(),
-                state,
-            );
-
-            if let Some(state) = state {
-                self.states.insert(
-                    id,
-                    OptimizationContext {
-                        group_index,
-                        path: Some(path),
-                        state: ParameterState::Live(state),
-                    },
-                );
+                tensor.inner()
             }
-
-            context.restore(Tensor::from_bridge(tensor), id)
+        };
+        let optimizer = if let Some(group_optimizer) = group.optim.group_optimizer_dyn() {
+            if self.updates.is_empty() {
+                self.updates
+                    .resize_with(self.optimizer_groups.len(), || None);
+            }
+            let execution = self.updates[group_index]
+                .get_or_insert_with(|| GroupExecution::new(group_optimizer));
+            match execution {
+                GroupExecution::Streaming(stepper) => stepper.prepare(lr, D, state.as_ref()),
+                GroupExecution::Collected(_, update) => {
+                    let tensor = prepare(param.base());
+                    update.push(GroupParameter::new(id, path, lr, tensor, grad, state));
+                    return param;
+                }
+            }
         } else {
-            tensor
+            group.optim.as_ref()
         };
 
+        let (_, tensor, mapper) = param.consume();
+        let context = ParameterContext::capture(&tensor);
+        let (tensor, state) = optimizer.step_dyn(
+            D,
+            lr,
+            prepare(tensor).into_bridge(),
+            grad.into_bridge(),
+            state,
+        );
+        Self::store_state(self.states, id, path, group_index, state);
+        let tensor = context.restore(Tensor::from_bridge(tensor), id);
+        Param::from_mapped_value(id, tensor, mapper)
+    }
+}
+
+#[derive(Default)]
+struct GroupWriter {
+    // Keyed by parameter ID so updates stay associated through module traversal.
+    tensors: HashMap<ParamId, BridgeTensor>,
+}
+
+impl ModuleMapper for GroupWriter {
+    fn map_float<const D: usize>(&mut self, param: Param<Tensor<D>>) -> Param<Tensor<D>> {
+        let Some(updated) = self.tensors.remove(&param.id) else {
+            return param;
+        };
+        let (id, tensor, mapper) = param.consume();
+        assert_eq!(
+            updated.shape(),
+            tensor.shape(),
+            "Group optimizer changed the shape of parameter {id}"
+        );
+        let context = ParameterContext::capture(&tensor);
+        let tensor = context.restore(Tensor::from_bridge(updated), id);
         Param::from_mapped_value(id, tensor, mapper)
     }
 }
@@ -954,6 +1042,86 @@ mod tests {
                 "only layer_b params should carry Adam's time scalar after group switch"
             );
         }
+    }
+
+    #[test]
+    fn group_reduction_shares_clipped_gradients_across_ranks_and_rates() {
+        #[derive(Module, Debug)]
+        struct Model {
+            vector: Param<Tensor<1>>,
+            matrix: Param<Tensor<2>>,
+            separate: Param<Tensor<1>>,
+            missing: Param<Tensor<1>>,
+        }
+
+        #[derive(Clone)]
+        struct CoupledOptimizer(Option<Tensor<1>>);
+
+        impl crate::GroupOptimizer for CoupledOptimizer {
+            fn step_group(&self, group: &mut GroupUpdate) {
+                let total = group
+                    .iter()
+                    .map(|p| p.flat_grad().sum())
+                    .reduce(|a, b| a + b);
+                group.step_each(&Self(total));
+            }
+        }
+
+        impl Optimizer for CoupledOptimizer {
+            type State<const D: usize> = ();
+
+            fn group_optimizer(&self) -> Option<&dyn crate::GroupOptimizer> {
+                Some(self)
+            }
+
+            fn step<const D: usize>(
+                &self,
+                lr: crate::LearningRate,
+                tensor: Tensor<D>,
+                grad: Tensor<D>,
+                _: Option<()>,
+            ) -> (Tensor<D>, Option<()>) {
+                let total = self.0.clone().unwrap_or_else(|| grad.clone().sum());
+                (
+                    tensor - (grad * total.unsqueeze::<D>()).mul_scalar(lr),
+                    None,
+                )
+            }
+
+            fn to_device<const D: usize>(_: (), _: &Device) {}
+        }
+
+        let device = Device::default();
+        let train = device.clone().autodiff();
+        let model = Model {
+            vector: Param::from_tensor(Tensor::zeros([1], &train)),
+            matrix: Param::from_tensor(Tensor::zeros([1, 1], &train)),
+            separate: Param::from_tensor(Tensor::zeros([1], &train)),
+            missing: Param::from_tensor(Tensor::ones([1], &train)),
+        };
+        let mut grads = GradientsParams::new();
+        grads.register(model.vector.id, Tensor::<1>::from_floats([1.], &device));
+        grads.register(model.matrix.id, Tensor::<2>::from_floats([[3.]], &device));
+        grads.register(model.separate.id, Tensor::<1>::from_floats([9.], &device));
+
+        let rates = ModuleLearningRate::from_ordered_groups([
+            (ParamGroup::all(), 0.5),
+            (ParamGroup::from_path("matrix"), 0.125),
+        ]);
+        let mut optimizer = ModuleOptimizer::from(CoupledOptimizer(None))
+            .with_grad_clipping(GradientClipping::Value(2.0))
+            .with_group(
+                ParamGroup::from_path("separate"),
+                SgdConfig::new().build(),
+                None,
+            );
+        let model = optimizer.step(rates, model, grads);
+
+        // Only the vector and matrix share the clipped sum of 1 + 2.
+        assert_eq!(model.vector.val().into_scalar::<f32>(), -1.5);
+        assert_eq!(model.matrix.val().into_scalar::<f32>(), -0.75);
+        assert_eq!(model.separate.val().into_scalar::<f32>(), -4.5);
+        assert_eq!(model.missing.val().into_scalar::<f32>(), 1.0);
     }
 
     #[test]
