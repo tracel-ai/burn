@@ -254,7 +254,7 @@ mod tests {
         let grads = loss.clone().sum().backward();
 
         // PyTorch's `gaussian_nll_loss` gives `inf` with a zero variance gradient here.
-        let value = loss.into_data().to_vec::<f32>().unwrap()[0];
+        let value = loss.into_data().try_to_vec::<f32>().unwrap()[0];
         assert!(
             value.is_infinite() && value > 0.0,
             "expected +inf, got {value}"
@@ -263,7 +263,7 @@ mod tests {
             .grad(&grads)
             .unwrap()
             .into_data()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .unwrap()[0];
         assert_eq!(grad, 0.0);
     }
