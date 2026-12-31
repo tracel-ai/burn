@@ -105,24 +105,26 @@ impl NumericMetricsAggregate {
             Direction::Highest => f64::MIN,
         };
 
+        let mut best_epoch = None;
+
         for (i, value) in data.into_iter().enumerate() {
             match &direction {
                 Direction::Lowest => {
                     if value < current_value {
                         current_value = value;
-                        current_epoch = i + 1;
+                        best_epoch = Some(i + 1);
                     }
                 }
                 Direction::Highest => {
                     if value > current_value {
                         current_value = value;
-                        current_epoch = i + 1;
+                        best_epoch = Some(i + 1);
                     }
                 }
             }
         }
 
-        Some(current_epoch)
+        best_epoch
     }
 }
 
@@ -198,6 +200,38 @@ mod tests {
             .unwrap();
 
         assert_eq!(value, 2);
+    }
+
+    #[test]
+    fn should_return_none_when_all_metrics_are_nan() {
+        let mut logger = InMemoryMetricLogger::default();
+        let mut aggregate = NumericMetricsAggregate::default();
+        let metric_name = Arc::new("Loss".to_string());
+        let metric_id = MetricId::new(metric_name.clone());
+        logger.log_metric_definition(MetricDefinition {
+            metric_id: metric_id.clone(),
+            name: metric_name.clone(),
+            attributes: crate::metric::MetricAttributes::None,
+            description: None,
+        });
+
+        for epoch in 1..=2 {
+            let entry = MetricEntry::new(
+                metric_id.clone(),
+                SerializedEntry::new(f64::NAN.to_string(), f64::NAN.to_string()),
+            );
+            logger.log(MetricsUpdate::new(vec![entry], vec![]), epoch, &Split::Train);
+        }
+
+        let value = aggregate.find_epoch(
+            &metric_name,
+            &Split::Train,
+            Aggregate::Mean,
+            Direction::Lowest,
+            &mut [Box::new(logger)],
+        );
+
+        assert_eq!(value, None);
     }
 
     #[test]
