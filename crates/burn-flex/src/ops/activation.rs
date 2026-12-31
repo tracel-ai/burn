@@ -939,9 +939,8 @@ fn layer_norm_rows_f32_no_beta(
     }
 }
 
-/// Scalar fallback row kernel for layer_norm when the `simd` feature is
-/// disabled. Welford mean/variance, then normalize+affine.
-#[cfg(not(feature = "simd"))]
+/// Scalar Welford row kernel for layer_norm. Used when the `simd` feature is
+/// disabled and as the fallback when the SIMD raw sum is non-finite.
 #[inline]
 fn layer_norm_row_f32_scalar(
     input: &[f32],
@@ -1045,6 +1044,12 @@ fn layer_norm_row_f32_simd<S: macerator::Simd>(
         sum += x;
     }
     let mean = sum / n;
+    if !mean.is_finite() {
+        // The raw sum overflowed (or the row holds inf/NaN); fall back to
+        // Welford so the SIMD path matches the scalar kernel.
+        layer_norm_row_f32_scalar(input, output, gamma, beta, epsilon);
+        return;
+    }
     let mean_vec = mean.splat::<S>();
 
     // Pass 2: biased variance, centered to avoid the E[x^2] - E[x]^2
@@ -1600,5 +1605,45 @@ mod tests {
         let t = flex_f32(vec![1.0, 2.0, 3.0, 4.0], &[1, 4]);
         let gamma = flex_f64(vec![1.0; 4], &[4]);
         let _ = crate::ops::activation::layer_norm(t, gamma, None, 1e-5);
+    }
+
+    #[test]
+    fn test_layer_norm_f32_overflowing_sum_matches_welford() {
+        // Raw sum overflows to +/-inf in f32, so a naive sum/n produces NaN
+        // instead of 0 (plus beta). Check both scalar-tail and SIMD-body widths
+        // as well as with/without beta.
+        let cases = [
+            ([f32::MAX, f32::MAX], [1.0, 2.0], None, [0.0, 0.0]),
+            (
+                [f32::MAX, f32::MAX],
+                [1.0, 2.0],
+                Some([0.5, -1.5]),
+                [0.5, -1.5],
+            ),
+            ([f32::MIN, f32::MIN], [1.0, 1.0], None, [0.0, 0.0]),
+        ];
+        for (data, gamma, beta, expected) in cases {
+            let out = crate::ops::activation::layer_norm(
+                flex_f32(data.to_vec(), &[1, 2]),
+                flex_f32(gamma.to_vec(), &[2]),
+                beta.map(|b| flex_f32(b.to_vec(), &[2])),
+                1e-5,
+            );
+            out.into_data()
+                .assert_eq(&TensorData::new(expected.to_vec(), [1, 2]), false);
+        }
+
+        // Width 17 exercises both the SIMD body (8 or 16 lanes) and scalar tail.
+        let wide = vec![f32::MAX; 17];
+        let gamma = vec![2.0; 17];
+        let beta = vec![0.25; 17];
+        let out = crate::ops::activation::layer_norm(
+            flex_f32(wide, &[1, 17]),
+            flex_f32(gamma, &[17]),
+            Some(flex_f32(beta.clone(), &[17])),
+            1e-5,
+        );
+        out.into_data()
+            .assert_eq(&TensorData::new(beta, [1, 17]), false);
     }
 }
