@@ -1,5 +1,5 @@
 use super::*;
-use burn_tensor::TensorData;
+use burn_tensor::{DType, IntDType, TensorData};
 
 #[test]
 fn should_apply_bitwise_and_2d() {
@@ -170,4 +170,48 @@ fn should_apply_bitwise_right_shift_scalar_2d() {
     output
         .into_data()
         .assert_eq(&TensorData::from([[0, 1, 1], [2, 0, 2]]), false);
+}
+
+#[test]
+fn should_sign_extend_bitwise_right_shift() {
+    let device = Default::default();
+
+    for (dtype, width, min, max) in [
+        (IntDType::I8, 8, i8::MIN as i64, i8::MAX as i64),
+        (IntDType::I16, 16, i16::MIN as i64, i16::MAX as i64),
+        (IntDType::I32, 32, i32::MIN as i64, i32::MAX as i64),
+        (IntDType::I64, 64, i64::MIN, i64::MAX),
+    ] {
+        let dtype = DType::from(dtype);
+        if !TestTensorInt::<1>::zeros([1], &device)
+            .device()
+            .supports_dtype(dtype)
+        {
+            continue;
+        }
+
+        // Long enough to go through the vectorized kernel path.
+        let values = [1, -1, -16, -7, min, max, min, -1].repeat(4);
+        let amounts = [5, 5, 2, 1, width - 1, width - 2, 0, width - 1].repeat(4);
+        let expected = [0, -1, -4, -4, -1, 1, min, -1].repeat(4);
+        let input =
+            TestTensorInt::<1>::from_data(TensorData::from(values.as_slice()), (&device, dtype));
+        let rhs =
+            TestTensorInt::<1>::from_data(TensorData::from(amounts.as_slice()), (&device, dtype));
+
+        input
+            .clone()
+            .bitwise_right_shift(rhs)
+            .into_data()
+            .assert_eq(&TensorData::from(expected.as_slice()), false);
+
+        for amount in [0, 1, 5, width - 1] {
+            let expected: Vec<i64> = values.iter().map(|v| v >> amount).collect();
+            input
+                .clone()
+                .bitwise_right_shift_scalar(amount)
+                .into_data()
+                .assert_eq(&TensorData::from(expected.as_slice()), false);
+        }
+    }
 }
