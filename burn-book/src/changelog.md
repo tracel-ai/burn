@@ -1495,6 +1495,10 @@ loading those checkpoints by filtering to `linear_inner` and `linear_outer`.
 - Accumulate masked and weighted cross-entropy means in `f32` for low-precision inputs so
   that large loss sums or valid counts can yield a finite mean in the input dtype.
 
+- Fix `log_softmax` and `CrossEntropyLoss` returning a zero loss and a zero target gradient once
+  the target logit led the others by more than about 16.6 in `f32`.
+  ([#7093](https://github.com/tracel-ai/burn/pull/7093))
+
 #### CTC loss
 
 - Improve half-precision CTC loss accuracy. Fix CTC execution through router and remote backends
