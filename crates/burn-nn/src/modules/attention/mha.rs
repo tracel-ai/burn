@@ -24,8 +24,7 @@ pub struct MultiHeadAttentionConfig {
     /// The number of heads.
     pub n_heads: usize,
     /// The head size. Default: d_model / n_heads
-    #[config(default = "d_model / n_heads")]
-    pub d_k: usize,
+    pub d_k: Option<usize>,
     /// The dropout rate. Default: 0.1
     #[config(default = 0.1)]
     pub dropout: f64,
@@ -136,7 +135,12 @@ pub struct MhaInput {
 impl MultiHeadAttentionConfig {
     /// Initialize a new [multihead attention](MultiHeadAttention) module.
     pub fn init(&self, device: &Device) -> MultiHeadAttention {
-        let d_attention = self.n_heads * self.d_k;
+        let (d_k, d_attention) = match self.d_k {
+            Some(d_k) => {
+                (d_k, self.n_heads * d_k)
+            }
+            None => (self.d_model / self.n_heads, self.d_model)
+        };
 
         let linear_qkv =
             LinearConfig::new(self.d_model, d_attention).with_initializer(self.initializer.clone());
