@@ -711,14 +711,14 @@ impl FromStr for Slice {
             }
             if !end_s.is_empty() {
                 if let Some(end_s) = end_s.strip_prefix('=') {
-                    end = Some(parse_int(end_s)? + 1);
+                    end = handle_signed_inclusive_end(parse_int(end_s)?);
                 } else {
                     end = Some(parse_int(end_s)?);
                 }
             }
         } else {
             start = parse_int(s)?;
-            end = Some(start + 1);
+            end = handle_signed_inclusive_end(start);
         }
 
         if step == 0 {
@@ -794,6 +794,19 @@ mod tests {
         assert_eq!("..;-1".parse::<Slice>(), Ok(Slice::new(0, None, -1)));
 
         assert_eq!("..=3;-2".parse::<Slice>(), Ok(Slice::new(0, Some(4), -2)));
+
+        // An inclusive end of -1 is the last element, an exclusive one stops before it.
+        assert_eq!("-1".parse::<Slice>(), Ok(Slice::new(-1, None, 1)));
+        assert_eq!("-2".parse::<Slice>(), Ok(Slice::new(-2, Some(-1), 1)));
+        assert_eq!("2..=-1".parse::<Slice>(), Ok(Slice::new(2, None, 1)));
+        assert_eq!("2..-1".parse::<Slice>(), Ok(Slice::new(2, Some(-1), 1)));
+        assert_eq!("-1".parse::<Slice>().unwrap().to_range(5), 4..5);
+        assert_eq!("2..=-1".parse::<Slice>().unwrap().to_range(5), 2..5);
+        assert_eq!("2..-1".parse::<Slice>().unwrap().to_range(5), 2..4);
+
+        // The largest index has no exclusive end to store.
+        let max = alloc::format!("2..={}", isize::MAX);
+        assert_eq!(max.parse::<Slice>(), Ok(Slice::new(2, None, 1)));
 
         assert_eq!(
             "..;0".parse::<Slice>(),
