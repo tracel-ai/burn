@@ -1034,6 +1034,35 @@ mod tests {
     }
 
     #[test]
+    fn test_self_attention_custom_d_k() {
+        let [batch_size, seq_length, d_model, n_heads, d_k] = [2, 13, 32, 4, 16];
+
+        let device = Default::default();
+
+        let mha = MultiHeadAttentionConfig::new(d_model, n_heads)
+            .with_d_k(Some(d_k))
+            .init(&device);
+
+        let input = MhaInput::self_attn(Tensor::random(
+            [batch_size, seq_length, d_model],
+            Distribution::Default,
+            &device,
+        ));
+
+        let output = mha.forward(input);
+
+        assert_eq!(
+            output.context.shape(),
+            Shape::new([batch_size, seq_length, d_model]),
+        );
+
+        assert_eq!(
+            output.weights.shape(),
+            Shape::new([batch_size, n_heads, seq_length, seq_length]),
+        );
+    }
+
+    #[test]
     fn display() {
         let config = MultiHeadAttentionConfig::new(2, 4);
         let mha = config.init(&Default::default());
