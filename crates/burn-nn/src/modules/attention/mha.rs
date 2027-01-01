@@ -230,7 +230,7 @@ impl MultiHeadAttention {
     /// from `key`.
     #[compute]
     pub fn forward(&self, input: MhaInput) -> MhaOutput {
-        let [batch_size, seq_length_1, d_model] = input.query.dims();
+        let [batch_size, seq_length_1, _] = input.query.dims();
         let [_, seq_length_2, _] = input.key.dims();
         assert_shape!(input.query, [_, _, self.d_model]);
         assert_shape!(input.key, [batch_size, _, self.d_model]);
@@ -310,7 +310,7 @@ impl MultiHeadAttention {
         cache: &mut MhaCache,
         last_query_only: bool,
     ) -> MhaOutput {
-        let [batch_size, seq_length_1, d_model] = input.query.dims();
+        let [batch_size, seq_length_1, _] = input.query.dims();
         let [_, seq_length_2, _] = input.key.dims();
         assert_shape!(input.query, [_, _, self.d_model]);
         assert_shape!(input.key, [batch_size, _, self.d_model]);
