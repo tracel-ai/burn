@@ -123,10 +123,7 @@ impl BinaryCrossEntropyLoss {
             // Numerically stable by combining `log(sigmoid(x))` with `log_sigmoid(x)`
             (targets_float.neg() + 1.) * logits.clone() - log_sigmoid(logits)
         } else {
-            // - (target * log(input) + (1 - target) * log(1 - input))
-            // https://github.com/tracel-ai/burn/issues/2739: clamp at -100.0 to avoid undefined values
-            (targets_float.clone() - 1) * logits.clone().neg().log1p().clamp_min(-100.0)
-                - targets_float * logits.log().clamp_min(-100.0)
+            Self::probability_loss(logits, targets_float)
         };
 
         if let Some(weights) = &self.weights {
@@ -144,6 +141,30 @@ impl BinaryCrossEntropyLoss {
         }
 
         loss.mean()
+    }
+
+    /// `-(target * log(input) + (1 - target) * log(1 - input))` for probability inputs.
+    ///
+    /// Each log is clamped at `-100` so that a probability of exactly `0` or `1` gives a finite
+    /// loss (<https://github.com/tracel-ai/burn/issues/2739>). Differentiating through that clamp
+    /// would give `0 * inf = NaN` at those probabilities, so, as in PyTorch, the gradient is
+    /// `(input - target) / max(input * (1 - input), eps)` instead.
+    fn probability_loss<const D: usize>(input: Tensor<D>, target: Tensor<D>) -> Tensor<D> {
+        let loss = (target.clone() - 1) * input.clone().neg().log1p().clamp_min(-100.0)
+            - target.clone() * input.clone().log().clamp_min(-100.0);
+
+        let eps = input
+            .dtype()
+            .finfo()
+            .map_or(1e-12, |info| info.min_positive.max(1e-12));
+        let variance = (input.clone() * (input.clone().neg() + 1.)).clamp_min(eps);
+        let grad = ((input.clone() - target) / variance).detach();
+
+        // Same value as `loss`, with `grad` as its derivative with respect to `input`.
+        let surrogate = grad * input;
+        // The difference is exactly zero; it is taken first so a large `grad` cannot round away
+        // the loss value.
+        loss.detach() + (surrogate.clone() - surrogate.detach())
     }
 
     fn assertions<const D: usize>(&self, logits: &Tensor<D>, targets: &Tensor<D, Int>) {
@@ -520,5 +541,42 @@ mod tests {
             alloc::format!("{loss}"),
             "BinaryCrossEntropyLoss {weights: Tensor {rank: 1, shape: [3]}, smoothing: None, logits: false}"
         );
+    }
+
+    #[test]
+    fn probability_gradient_is_finite_at_zero_and_one() {
+        // A probability of exactly 0 or 1 (e.g. a saturated f32 sigmoid) used to give a NaN
+        // gradient. Expected values from PyTorch's `binary_cross_entropy`.
+        let device = burn::tensor::Device::default().autodiff();
+        let probs = Tensor::<1>::from_data(
+            TensorData::from([0.0f32, 1.0, 0.0, 1.0, 0.3, 1e-30]),
+            &device,
+        )
+        .require_grad();
+        let targets = Tensor::<1, Int>::from_data(TensorData::from([1, 0, 0, 1, 1, 1]), &device);
+
+        let loss = BinaryCrossEntropyLossConfig::new()
+            .init(&device)
+            .forward(probs.clone(), targets);
+        loss.clone()
+            .into_data()
+            .assert_approx_eq::<FT>(&TensorData::from([45.046921]), Tolerance::relative(1e-5));
+
+        let grads = loss.backward();
+        probs
+            .grad(&grads)
+            .unwrap()
+            .into_data()
+            .assert_approx_eq::<FT>(
+                &TensorData::from([
+                    -1.6666667e11,
+                    1.6666667e11,
+                    0.0,
+                    0.0,
+                    -0.55555552,
+                    -1.6666667e11,
+                ]),
+                Tolerance::relative(1e-5),
+            );
     }
 }
