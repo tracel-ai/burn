@@ -14,10 +14,12 @@ use burn_std::{
 };
 use cubecl::ir::{ElemType, FloatKind, IntKind, UIntKind};
 
+mod arrivals;
 pub mod autotune;
 mod device;
 mod execution;
 
+pub use arrivals::ArrivalCounterReserver;
 pub use cubecl::throughput::{
     LinkKey, LinkRoute, MemoryAccess, ThroughputError, ThroughputKey, ThroughputMode,
     ThroughputValue,

@@ -2,8 +2,8 @@ use crate::execution::OPEN_MODES;
 use crate::{CubeDevice, tensor::CubeTensor};
 use burn_backend::RandomKey;
 use burn_backend::cubecl::{
-    LinkKey, LinkRoute, dtype_to_storage_type, measure_link_throughput, measure_peak_throughput,
-    transfer_route,
+    ArrivalCounterReserver, LinkKey, LinkRoute, dtype_to_storage_type, measure_link_throughput,
+    measure_peak_throughput, transfer_route,
 };
 use burn_backend::{
     Backend, BackendGraph, BackendTypes, DTypeUsage, DTypeUsageSet, DeviceDescription,
@@ -378,6 +378,7 @@ impl Backend for CubeBackend {
     }
 
     fn memory_cleanup(device: &Self::Device) {
+        ArrivalCounterReserver::cleanup(device);
         let client = device.client();
         // Refused only while a stream records a graph, which keeps its pages
         // for the replay. The memory is released by the next cleanup instead.
@@ -385,6 +386,7 @@ impl Backend for CubeBackend {
     }
 
     fn release_device(device: &Self::Device) -> Result<(), ExecutionError> {
+        ArrivalCounterReserver::release(device);
         device.release().map_err(|err| {
             ExecutionError::with_context(format!("releasing {device:?} failed: {err:?}"))
         })

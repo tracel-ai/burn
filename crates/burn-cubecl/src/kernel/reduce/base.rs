@@ -6,13 +6,14 @@ use crate::{
     ops::numeric::{empty_device_contiguous_dtype, fill_device_dtype, zeros_client},
     tensor::CubeTensor,
 };
-use burn_backend::cubecl::{dtype_to_elem_type, dtype_to_storage_type, elem_type_to_dtype};
+use burn_backend::cubecl::{
+    ArrivalCounterReserver, dtype_to_elem_type, dtype_to_storage_type, elem_type_to_dtype,
+};
 use burn_backend::{DType, TensorMetadata};
 use burn_std::{BoolDType, Metadata};
 use burn_std::{Shape, Strides};
 use cubecl::client::Client;
 use cubecl::prelude::InputScalar;
-use cubecl::std::tensor::TensorHandle;
 use cubek::reduce::{
     Reduce, ReduceElements, ReduceError, ReduceKernel, ReduceOperation, ReduceOutputMode,
     ReduceStrategy, ReduceTensors, ReduceWorkspace,
@@ -494,8 +495,8 @@ fn launch_reduce_into(
     strategy: KernelReduceStrategy,
 ) -> Result<(), ReduceError> {
     let client = input.client.clone();
-    let device = input.device.clone();
     let scratch = ReduceScratch {
+        device: input.device.clone(),
         shape: input.meta.shape().to_vec(),
         axis: dim,
         operation: config,
@@ -510,7 +511,7 @@ fn launch_reduce_into(
         config,
         elements,
     )?;
-    launch_reduce(strategy, &device, tensors, scratch)
+    launch_reduce(strategy, tensors, scratch)
 }
 
 /// Reduce the given `axis` of `input`, returning the values **and** their indices from a
@@ -585,9 +586,9 @@ pub fn reduce_dim_with_indices(
 
     let client = input.client.clone();
 
-    let device = input.device.clone();
     check_indexed_axis_len(input.meta.shape[dim]);
     let scratch = ReduceScratch {
+        device: input.device.clone(),
         shape: input.meta.shape().to_vec(),
         axis: dim,
         operation: config,
@@ -604,13 +605,13 @@ pub fn reduce_dim_with_indices(
         elements,
         dtype_to_elem_type(indices_dtype),
     )?;
-    launch_reduce(strategy, &device, tensors, scratch).map(|_| (values, indices))
+    launch_reduce(strategy, tensors, scratch).map(|_| (values, indices))
 }
 
-/// The reduction a [`ReduceWorkspace`] is sized for. Only a kernel that splits a row across cubes
-/// takes one, and allocating it costs a launch, so it waits until such a kernel runs.
+/// Sizes a [`ReduceWorkspace`] only when the chosen kernel splits a row across cubes.
 #[derive(Debug, Clone)]
 pub(crate) struct ReduceScratch {
+    pub device: CubeDevice,
     pub shape: Vec<usize>,
     pub axis: usize,
     pub operation: ReduceOperation,
@@ -619,7 +620,7 @@ pub(crate) struct ReduceScratch {
 }
 
 impl ReduceScratch {
-    /// A workspace that serves any kernel, its arrival counters zeroed by a launch of their own.
+    /// A workspace that serves any kernel and reuses the stream's arrival counters.
     pub fn allocate(&self, client: &Client) -> ReduceWorkspace {
         let bytes = ReduceWorkspace::bytes_for(
             client,
@@ -631,12 +632,14 @@ impl ReduceScratch {
         );
         // A runtime may refuse an empty allocation: every buffer holds at least one counter.
         let at_least_one = |bytes: u64| (bytes as usize).max(size_of::<u32>());
-        let counters = at_least_one(bytes.arrivals_bytes) / size_of::<u32>();
+        let partials = client.empty(at_least_one(bytes.partials_bytes));
+        let counters = bytes.arrivals_bytes.div_ceil(size_of::<u32>() as u64) as usize;
+        let arrivals =
+            ArrivalCounterReserver::reserve(client, &self.device, &partials, counters, true);
         ReduceWorkspace {
-            partials: client.empty(at_least_one(bytes.partials_bytes)),
+            partials,
             partial_indices: client.empty(at_least_one(bytes.partial_indices_bytes)),
-            arrivals: TensorHandle::zeros(client, [counters], dtype_to_elem_type(DType::U32))
-                .handle,
+            arrivals,
         }
     }
 }
@@ -686,7 +689,7 @@ pub enum KernelReduceStrategy {
 }
 
 /// `tensors` reduced by the kernel `strategy` picks: cubek's rule or pin, or the routine the
-/// autotune measures fastest on `device`.
+/// autotune measures fastest on the device.
 ///
 /// # Errors
 ///
@@ -694,7 +697,6 @@ pub enum KernelReduceStrategy {
 /// never refuses, its floor serving every problem.
 fn launch_reduce(
     strategy: KernelReduceStrategy,
-    #[cfg_attr(not(feature = "autotune"), allow(unused_variables))] device: &CubeDevice,
     tensors: ReduceTensors,
     scratch: ReduceScratch,
 ) -> Result<(), ReduceError> {
@@ -713,7 +715,7 @@ fn launch_reduce(
         }
         #[cfg(feature = "autotune")]
         KernelReduceStrategy::Autotune => {
-            launch_tuned(ReduceTuneInputs { tensors, scratch }, device);
+            launch_tuned(ReduceTuneInputs { tensors, scratch });
             Ok(())
         }
     }

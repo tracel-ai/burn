@@ -210,7 +210,7 @@ fn a_dropped_guard_closes_its_mode() {
 /// A smoke test: it fails on counters left at whatever the memory held only
 /// when the autotune elects the routine that merges on the last arrival, and
 /// the pool hands the counters memory a freed buffer left set. The guard
-/// against that regression is the attention cache's own test in burn-cubecl.
+/// against that regression is the shared counter test in `burn-backend`.
 #[test]
 #[serial]
 fn a_decode_after_a_discarding_pass_matches_the_reference() {
