@@ -545,10 +545,7 @@ impl ModuleMapper for EmaMapper<'_> {
             );
         }
 
-        let is_low_precision = matches!(
-            target_dtype,
-            DType::F16 | DType::BF16 | DType::Flex32
-        );
+        let is_low_precision = matches!(target_dtype, DType::F16 | DType::BF16 | DType::Flex32);
 
         if self.decay == 0.0 {
             let updated = model_tensor.without_autodiff().set_require_grad(false);
@@ -1110,24 +1107,23 @@ mod tests {
             .with_warmup(EmaWarmup::None)
             .init(&model);
 
-        let updated = Param::initialized(
-            model.first.id,
-            Tensor::from_floats([3.0, 3.0], &device),
-        );
+        let updated = Param::initialized(model.first.id, Tensor::from_floats([3.0, 3.0], &device));
         model.first = updated.clone();
         model.second = updated;
 
         ema.update(&model);
 
         let shadow = ema.model();
-        shadow.first.val().into_data().assert_approx_eq::<f32>(
-            &TensorData::from([2.0_f32, 2.0]),
-            Tolerance::absolute(1e-5),
-        );
-        shadow.second.val().into_data().assert_approx_eq::<f32>(
-            &TensorData::from([2.0_f32, 2.0]),
-            Tolerance::absolute(1e-5),
-        );
+        shadow
+            .first
+            .val()
+            .into_data()
+            .assert_approx_eq::<f32>(&TensorData::from([2.0_f32, 2.0]), Tolerance::absolute(1e-5));
+        shadow
+            .second
+            .val()
+            .into_data()
+            .assert_approx_eq::<f32>(&TensorData::from([2.0_f32, 2.0]), Tolerance::absolute(1e-5));
     }
 
     #[test]
