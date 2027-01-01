@@ -136,10 +136,8 @@ impl MultiHeadAttentionConfig {
     /// Initialize a new [multihead attention](MultiHeadAttention) module.
     pub fn init(&self, device: &Device) -> MultiHeadAttention {
         let (d_k, d_attention) = match self.d_k {
-            Some(d_k) => {
-                (d_k, self.n_heads * d_k)
-            }
-            None => (self.d_model / self.n_heads, self.d_model)
+            Some(d_k) => (d_k, self.n_heads * d_k),
+            None => (self.d_model / self.n_heads, self.d_model),
         };
 
         let linear_qkv =
@@ -245,9 +243,10 @@ impl MultiHeadAttention {
         let value = self.attention_linear(input.value, Role::VALUE, &self.value);
 
         let (weights, context) = self.attend(query, key, value, input.mask_pad, input.mask_attn);
-        let context = context
-            .swap_dims(1, 2)
-            .reshape([batch_size, seq_length_1, self.n_heads * self.d_k]);
+        let context =
+            context
+                .swap_dims(1, 2)
+                .reshape([batch_size, seq_length_1, self.n_heads * self.d_k]);
         let context = Role::OUTPUT.run(|| self.output.forward(context));
 
         MhaOutput { weights, context }
@@ -349,9 +348,10 @@ impl MultiHeadAttention {
 
         let seq_length_1 = if last_query_only { 1 } else { seq_length_1 };
         let (weights, context) = self.attend(query, key, value, input.mask_pad, input.mask_attn);
-        let context = context
-            .swap_dims(1, 2)
-            .reshape([batch_size, seq_length_1, self.n_heads * self.d_k]);
+        let context =
+            context
+                .swap_dims(1, 2)
+                .reshape([batch_size, seq_length_1, self.n_heads * self.d_k]);
 
         let context = cache
             .output
