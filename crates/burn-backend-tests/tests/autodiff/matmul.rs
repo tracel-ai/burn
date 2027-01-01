@@ -1,5 +1,5 @@
 use super::*;
-use burn_tensor::TensorData;
+use burn_tensor::{DType, FloatDType, TensorData, Tolerance};
 
 #[test]
 fn should_diff_matmul() {
@@ -116,4 +116,47 @@ fn should_diff_matmul_broadcast_lhs_single_column() {
         ]),
         false,
     );
+}
+
+#[test]
+fn should_diff_matmul_followed_by_flex32_cast() {
+    // Regression for #6742: an F32 matmul backward epilogue fused with an unrelated
+    // F32 -> Flex32 cast previously assigned both values to block local 0 in `locals.l_f32`,
+    // overwriting the rhs gradient.
+    let device = AutodiffDevice::new();
+    if !device.supports_dtype(DType::Flex32) {
+        return;
+    }
+    let options = (&device, DType::F32);
+
+    let lhs_data = TensorData::new(
+        (0..60).map(|i| ((i % 11) as f32 - 5.0) * 0.25).collect(),
+        [2, 5, 6],
+    );
+    let rhs_data = TensorData::new(
+        (0..36).map(|i| ((i % 7) as f32 - 3.0) * 0.3).collect(),
+        [2, 6, 3],
+    );
+
+    let grads = || {
+        let lhs = TestTensor::<3>::from_data(lhs_data.clone(), options).require_grad();
+        let rhs = TestTensor::<3>::from_data(rhs_data.clone(), options).require_grad();
+        let grads = lhs.clone().matmul(rhs.clone()).sum().backward();
+        [lhs.grad(&grads).unwrap(), rhs.grad(&grads).unwrap()]
+    };
+
+    let reference = grads().map(|t| t.into_data());
+
+    let lazy = grads();
+    // Queue an unrelated F32 -> Flex32 cast chain with the same shape as `grad_rhs` before
+    // reading the gradients back so fusion folds it into the matmul backward epilogue.
+    let cast = TestTensor::<3>::from_data(rhs_data.clone(), options)
+        .cast(FloatDType::Flex32)
+        .add_scalar(1.0);
+
+    let got = lazy.map(|t| t.into_data());
+    assert_eq!(cast.dtype(), DType::Flex32);
+
+    got[0].assert_approx_eq::<f32>(&reference[0], Tolerance::default());
+    got[1].assert_approx_eq::<f32>(&reference[1], Tolerance::default());
 }
