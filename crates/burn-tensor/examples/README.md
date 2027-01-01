@@ -23,7 +23,7 @@ left-to-right contraction stages. `Tensor::einsum` accepts runtime strings.
 Both use the same parser and executor and support broadcasting, ellipses,
 diagonals, and multiple operands. Scalar tensors use shape `[1]`.
 
-The executor follows the [Python reference](https://github.com/Mikyx-1/pytorch-einsum-reference).
+The executor follows the Python reference.
 It uses existing Burn operations and does not search for an optimized contraction
 order. Float and Int operands must share their dtype and device; quantized
 operands are unsupported.

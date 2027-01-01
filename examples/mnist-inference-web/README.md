@@ -88,11 +88,11 @@ There are several planned enhancements in place:
 ## Acknowledgements
 
 Two online MNIST demos inspired and helped build this demo:
-[MNIST Draw](https://mco-mnist-draw-rwpxka3zaa-ue.a.run.app/) by Marc (@mco-gh) and
+MNIST Draw by Marc (@mco-gh) and
 [MNIST Web Demo](https://ufal.mff.cuni.cz/~straka/courses/npfl129/2223/demos/mnist_web.html) (no
 code was copied but helped tremendously with an implementation approach).
 
 ## Resources
 
 1. [Rust 🦀 and WebAssembly](https://rustwasm.github.io/docs/book/)
-2. [wasm-bindgen](https://rustwasm.github.io/wasm-bindgen/)
+2. [wasm-bindgen](https://rustwasm.github.io/docs/wasm-bindgen/)
