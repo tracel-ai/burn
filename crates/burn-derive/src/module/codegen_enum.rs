@@ -380,7 +380,7 @@ impl EnumVariant {
         match &self.fields {
             VariantFields::Single(_) => None,
             VariantFields::Named(_) => Some((
-                field.member.to_token_stream().to_string(),
+                field.field_type.saved_name(&field.member),
                 format!("Variant:{enum_name}::{}", self.ident),
             )),
         }

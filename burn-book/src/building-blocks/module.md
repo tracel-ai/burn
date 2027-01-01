@@ -35,6 +35,9 @@ configuration and runtime state, including generic fields. Skipped fields still 
 `Clone + Debug + Send`; they are cloned but excluded from traversal, checkpoints, device movement
 and training/validation transitions.
 
+Weights are saved and loaded under their field's name. Use `#[module(rename = "...")]` to pick
+another one, for example to match an existing checkpoint.
+
 Bounds are inferred from field types, so a child `Wrapper<T>` needs `Module + ModuleDisplay`
 without requiring `T` to implement those traits. For a generic child `M` and configuration `C`,
 mark the `C` field with `#[module(skip)]`. Your own `Forward` bounds are preserved; the derive

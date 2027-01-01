@@ -82,6 +82,11 @@ pub fn ir_backend_derive(input: TokenStream) -> TokenStream {
 /// The field must implement: `Debug + Clone + Send`.
 /// A `Param` field cannot be skipped.
 ///
+/// ## `#[module(rename = "...")]`
+///
+/// Saves and loads a field under another name, for example the one a checkpoint uses. Names must
+/// be unique within a struct.
+///
 /// # Example
 ///
 /// ```ignore
