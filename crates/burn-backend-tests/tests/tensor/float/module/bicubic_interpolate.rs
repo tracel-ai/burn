@@ -226,3 +226,21 @@ fn test_bicubic_non_default_spline_parameter() {
         Tolerance::default(),
     );
 }
+
+#[test]
+fn test_bicubic_align_corners_output_width_one() {
+    let device = Default::default();
+    let input = TestTensor::<4>::from_data([[[[10., 100.], [30., 300.]]]], &device);
+    let output = interpolate(
+        input,
+        InterpolateOptions::new(InterpolateMode::Bicubic {
+            coordinate_transform: CoordinateTransformMode::AlignCorners,
+            a: -0.75,
+        })
+        .with_output_size([3, 1]),
+    );
+    output.into_data().assert_approx_eq::<FloatElem>(
+        &burn_tensor::TensorData::from([[[[10.], [20.], [30.]]]]),
+        Tolerance::default(),
+    );
+}
