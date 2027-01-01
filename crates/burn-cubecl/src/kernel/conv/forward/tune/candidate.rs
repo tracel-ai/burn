@@ -4,10 +4,9 @@
 use super::base::ConvForwardCall;
 use crate::{
     kernel::conv::{
-        ConvCandidates, ConvKernel, ConvRaceKey, GEMM_KERNELS, GemmKind, KernelCandidate,
-        TileCandidate, cause, conv_im2col, conv_im2col_1x1, conv_tile,
+        ConvCandidates, ConvKernel, ConvRaceKey, KernelCandidate, TileCandidate, cause, conv_group,
+        conv_im2col, conv_im2col_1x1, conv_tile,
         forward::depthwise::{conv_depthwise, skips_filter},
-        forward::implicit_gemm::*,
         register,
         unit::conv_unit,
     },
@@ -15,7 +14,7 @@ use crate::{
 };
 use burn_backend::cubecl::dtype_to_storage_type;
 use cubek::convolution::{
-    AcceleratedTileKind, DepthwiseStrategy, DepthwiseTiling, UnitStrategy, UnitTiling,
+    DepthwiseStrategy, DepthwiseTiling, UnitStrategy, UnitTiling,
     components::{ConvSetupError, ConvolutionOperation},
 };
 use cubek::std::Hardware;
@@ -71,16 +70,17 @@ pub enum Kernel {
     Im2col1x1,
     Im2col,
     Unit(UnitStrategy),
-    Gemm(GemmKind, AcceleratedTileKind),
 }
 
 /// Adds the tile settings and the other kernels to `autotune` as one group.
 pub fn register_candidates<const N: usize>(
-    autotune: ConvCandidates<ConvForwardCall<N>>,
+    mut autotune: ConvCandidates<ConvForwardCall<N>>,
     predictor: &Predictor,
 ) -> ConvCandidates<ConvForwardCall<N>> {
+    let group = conv_group(&mut autotune);
     register(
         autotune,
+        &group,
         predictor,
         ConvolutionOperation::Forward,
         kernels(&Arc::new(predictor.hardware().clone())),
@@ -91,7 +91,7 @@ pub fn register_candidates<const N: usize>(
 
 fn kernels(hw: &Arc<Hardware>) -> Vec<ForwardKernel> {
     let named = |name, kernel| KernelCandidate::new(name, kernel, hw);
-    let mut kernels = vec![
+    vec![
         // Several depthwise tilings, because which one wins swings with the window's depth and
         // the block's width in a way the shape does not predict.
         named(
@@ -140,9 +140,7 @@ fn kernels(hw: &Arc<Hardware>) -> Vec<ForwardKernel> {
             "conv_unit_tall",
             Kernel::Unit(UnitStrategy::Fixed(UnitTiling::TALL)),
         ),
-    ];
-    kernels.extend(GEMM_KERNELS.map(|(name, kind, tile)| named(name, Kernel::Gemm(kind, tile))));
-    kernels
+    ]
 }
 
 impl ConvKernel for Kernel {
@@ -160,7 +158,6 @@ impl ConvKernel for Kernel {
             Kernel::Im2col1x1 => key.is_ungrouped() && key.is_pointwise(),
             Kernel::Im2col => key.is_ungrouped() && key.lowers_f32() && key.taps() > 1,
             Kernel::Unit(_) => key.served_by_unit(hw),
-            Kernel::Gemm(kind, tile) => key.served_by_gemm(hw, *kind, *tile),
         }
     }
 }
@@ -186,15 +183,6 @@ fn launch_kernel<const N: usize>(
             Kernel::Im2col1x1 => conv_im2col_1x1::<N>(input, weight, bias, options, out),
             Kernel::Im2col => conv_im2col::<N>(input, weight, bias, options, out),
             Kernel::Unit(strategy) => conv_unit::<N>(input, weight, bias, options, out, strategy),
-            Kernel::Gemm(GemmKind::Sync, tile) => {
-                conv_gemm_simple_sync::<N>(input, weight, bias, options, out, tile)
-            }
-            Kernel::Gemm(GemmKind::Async, tile) => {
-                conv_gemm_simple_async::<N>(input, weight, bias, options, out, tile)
-            }
-            Kernel::Gemm(GemmKind::Tma, tile) => {
-                conv_gemm_simple_tma::<N>(input, weight, bias, options, out, tile)
-            }
         }
         .map_err(|why: ConvSetupError| candidate.refusal(cause(why)))
     })

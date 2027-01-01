@@ -3,15 +3,15 @@
 use super::base::{MatmulTuneCall, RoutineIdentity};
 use crate::tune::{CandidateIdentity, CheckedOutput};
 use cubecl::tune::Tunable;
-use cubek::matmul::kernels::tensor::{PlainTensor, StoredRead, StoredTensor};
-use cubek::matmul::kernels::{
+use cubek::matmul::{
     CandidateGroup, MatmulCandidate, MatmulDequantizer, MatmulKey, MatmulRoutineSettings,
-    MatmulTensors, UnitRegistersMatmulRoutineSettings,
+    MatmulTensors, StoredRead, StoredTensor, UnitRegistersMatmulRoutineSettings,
 };
 use cubek::microkernel::matmul::MatmulOperand;
 use cubek::microkernel::matmul::cube::MatmulPlaneLayout;
 use cubek::std::Hardware;
-use cubek::std::matmul_dimensions::{K, M, N};
+use cubek::std::matmul_dimensions::{M, N};
+use cubek::std::tensor::PlainTensor;
 
 /// Every matmul autotune's floor: [`UnitRegistersMatmulRoutineSettings`], using as many planes as
 /// fit the device's `cube_dim.y` budget on single-unit-plane hardware and its default setting
@@ -66,7 +66,6 @@ fn decode_input(
         MatmulOperand::Lhs => input.clone().renamed(M, N),
         MatmulOperand::Rhs | MatmulOperand::Out => input.clone(),
     };
-    let laid_along_k = matrix.packing().is_some_and(|p| p.operand.lined() == K);
     match MatmulDequantizer::launch_on(
         &call.hw,
         &call.client,
@@ -80,7 +79,6 @@ fn decode_input(
                 MatmulOperand::Lhs => decoded.transposed(),
                 MatmulOperand::Rhs | MatmulOperand::Out => decoded,
             };
-            let _ = laid_along_k;
             Ok(StoredTensor::plain(oriented))
         }
         Err(why) if why.is_broken() => Err(why),

@@ -3,7 +3,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use burn_backend::RandomKey;
 #[cfg(cube_backend)]
-use burn_backend::cubecl::{Device as CubeDevice, RuntimeId};
+use burn_backend::{
+    DeviceId,
+    cubecl::{Device as CubeDevice, RuntimeId},
+};
 
 // The cubecl runtimes — `cpu` among them — enumerate through `cube_devices` rather than a
 // `vec![]` literal, so only the backends that still list a fixed device need this.
@@ -1167,10 +1170,43 @@ pub(crate) fn cube_devices(runtime: RuntimeId) -> Vec<CubeDevice> {
         return Vec::new();
     }
 
-    CubeDevice::enumerate_all()
-        .into_iter()
-        .filter(|device| device.runtime() == runtime)
-        .collect()
+    match runtime {
+        RuntimeId::Wgpu => CubeDevice::enumerate_all()
+            .into_iter()
+            .filter(|device| device.runtime() == runtime)
+            .collect(),
+        // Listing every runtime would load every graphics driver, which wakes sleeping cards.
+        RuntimeId::Cuda | RuntimeId::Hip | RuntimeId::Metal | RuntimeId::Cpu => {
+            CubeDevice::enumerate(runtime.stamp(DeviceId::new(0, 0)))
+                .into_iter()
+                .map(CubeDevice::from_id)
+                .collect()
+        }
+    }
+}
+
+#[cfg(all(test, cube_backend))]
+mod enumeration {
+    use super::*;
+
+    /// A runtime asked alone answers with the devices a listing of every runtime has of it.
+    #[test]
+    fn a_runtime_asked_alone_lists_what_the_whole_listing_has_of_it() {
+        for runtime in [
+            RuntimeId::Cuda,
+            RuntimeId::Hip,
+            RuntimeId::Metal,
+            RuntimeId::Wgpu,
+            RuntimeId::Cpu,
+        ] {
+            let of_all: Vec<CubeDevice> = CubeDevice::enumerate_all()
+                .into_iter()
+                .filter(|device| cube_runtime_enabled(runtime) && device.runtime() == runtime)
+                .collect();
+
+            assert_eq!(cube_devices(runtime), of_all, "{runtime:?}");
+        }
+    }
 }
 
 #[cfg(all(test, feature = "autodiff", feature = "flex"))]

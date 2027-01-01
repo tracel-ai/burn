@@ -191,8 +191,9 @@ const MICROKERNEL_GROUP: &str = "microkernel";
 const SHUFFLE_GROUP: &str = "shuffle";
 const FRAGMENT_GROUP: &str = "fragment";
 
-/// Fragment-based split-K kernels raced in their own group during single-query decode.
-const ONE_QUERY_FRAGMENT_KERNELS: [AttentionKernel; 2] = [
+/// Fragment-based split-K kernels raced in their own group so patience inside the primary group
+/// never starves inter-cube split-KV fragment attention.
+const SPLIT_FRAGMENT_KERNELS: [AttentionKernel; 2] = [
     AttentionKernel::HypercubeLastArrivalFragment,
     AttentionKernel::HypercubeFragmentPartial,
 ];
@@ -316,7 +317,6 @@ fn many_queries_kernels(predictor: &Predictor) -> Vec<AttentionKernel> {
             CubeShuffle,
             HypercubeLastArrivalShuffle,
             HypercubeShufflePartial,
-            HypercubeFragmentPartial,
             HypercubeStreamFragment,
         ],
         predictor,
@@ -336,7 +336,7 @@ fn one_query_shuffle_kernels(predictor: &Predictor) -> Vec<AttentionKernel> {
 }
 
 fn one_query_fragment_launchers(predictor: &Predictor) -> Vec<AttentionCandidateLauncher> {
-    let mut launchers = AttentionCandidateLauncher::list(&ONE_QUERY_FRAGMENT_KERNELS, predictor);
+    let mut launchers = AttentionCandidateLauncher::list(&SPLIT_FRAGMENT_KERNELS, predictor);
     let staged_decode = AttentionCandidateLauncher::list(&[AttentionKernel::CubeStaged], predictor)
         .into_iter()
         .filter(|launcher| match launcher.candidate.settings() {
@@ -366,15 +366,32 @@ fn forward_autotune(candidates: Vec<AttentionCandidate>) -> ForwardAutotune {
     )
 }
 
+/// Builds the multi-query prefill tunable set, racing split-KV fragment kernels in their own
+/// `group_ending_alone` group at equal `priority` so patience inside the primary staged/shuffle
+/// group never starves inter-cube split-KV attention.
 fn many_queries_tunables(
     predictor: &Predictor,
     priority: GroupPriority,
 ) -> TunableSet<AttentionKey, AttentionTuneInputs, ()> {
-    let launchers = AttentionCandidateLauncher::list(&many_queries_kernels(predictor), predictor);
-    let mut autotune = forward_autotune(candidates_of(&launchers));
-    let routines = autotune.group(MICROKERNEL_GROUP, priority);
+    let primary_launchers =
+        AttentionCandidateLauncher::list(&many_queries_kernels(predictor), predictor);
+    let fragment_launchers = AttentionCandidateLauncher::list(&SPLIT_FRAGMENT_KERNELS, predictor);
+    let mut race_candidates = candidates_of(&primary_launchers);
+    race_candidates.extend(candidates_of(&fragment_launchers));
+    let mut autotune = forward_autotune(race_candidates);
+    let routines = autotune.group_ending_alone(MICROKERNEL_GROUP, priority);
+    let fragment = autotune.group_ending_alone(FRAGMENT_GROUP, priority);
     autotune
-        .prioritized(&routines, launchers, AttentionCandidateLauncher::launch)
+        .prioritized(
+            &routines,
+            primary_launchers,
+            AttentionCandidateLauncher::launch,
+        )
+        .prioritized(
+            &fragment,
+            fragment_launchers,
+            AttentionCandidateLauncher::launch,
+        )
         .floor(unit_lead())
         .finish()
 }
@@ -558,7 +575,7 @@ mod tests {
     /// dim 128, one batch.
     fn key(heads: usize, kv_heads: usize, seq: usize) -> AttentionKey {
         let visibility = AttentionVisibility::Causal {
-            queries: QueryPlacement::Last,
+            anchor: QueryPlacement::Last,
         };
         AttentionKey::new(
             AttentionKeyElements::one(F16),
@@ -612,6 +629,33 @@ mod tests {
         let without_planes = Predictor::described(devices::wgpu_no_subgroups());
         assert!(!many_queries_kernels(&with_planes).contains(&AttentionKernel::Unit));
         assert!(many_queries_kernels(&without_planes).contains(&AttentionKernel::Unit));
+    }
+
+    #[test]
+    fn many_queries_tunables_include_last_arrival_fragment_in_separate_group() {
+        for hw in [
+            offering(devices::h100()),
+            offering(devices::m2_pro()),
+            offering(devices::strix_halo()),
+            devices::wgpu_no_subgroups(),
+            devices::cpu_12(),
+        ] {
+            let predictor = Predictor::described(hw);
+            let primary_kernels = many_queries_kernels(&predictor);
+            assert!(!primary_kernels.contains(&AttentionKernel::HypercubeFragmentPartial));
+            assert!(!primary_kernels.contains(&AttentionKernel::HypercubeLastArrivalFragment));
+            let primary_count =
+                AttentionCandidateLauncher::list(&primary_kernels, &predictor).len();
+            let fragment_count =
+                AttentionCandidateLauncher::list(&SPLIT_FRAGMENT_KERNELS, &predictor).len();
+            let built = tunables(
+                AttentionRace::ManyQueries,
+                &predictor,
+                GroupPriority::DEFAULT,
+            );
+            // Candidates: primary + split-KV fragment + floor (`unit_lead`) + group layout marker.
+            assert_eq!(built.len(), primary_count + fragment_count + 2);
+        }
     }
 
     #[test]
@@ -688,9 +732,10 @@ mod tests {
     }
 
     #[test]
-    fn one_query_fragment_launchers_include_sixteen_decode_cube_staged_settings_on_manual_mma() {
+    fn one_query_fragment_launchers_include_thirty_four_decode_cube_staged_settings_on_manual_mma()
+    {
         let mma_hw = devices::offering_mma(
-            devices::without_matrix_instructions(devices::rtx_pro_6000()),
+            devices::without_matrix_instructions(devices::h100()),
             [MmaConfig {
                 a_type: F16,
                 b_type: F16,
@@ -705,14 +750,14 @@ mod tests {
             .into_iter()
             .filter(|launcher| launcher.strategy().kernel() == AttentionKernel::CubeStaged)
             .collect();
-        assert_eq!(staged_on_mma.len(), 16);
+        assert_eq!(staged_on_mma.len(), 34);
         let decode_key = key(32, 8, 1);
         assert!(
             staged_on_mma.iter().all(|launcher| {
                 launcher.blueprint(&decode_key).is_some()
                     && launcher.priority(&decode_key) > CandidatePriority::LAST
             }),
-            "all sixteen decode CubeStaged candidates should prepare and rank above LAST"
+            "all thirty-four decode CubeStaged candidates should prepare and rank above LAST"
         );
     }
 
@@ -855,7 +900,7 @@ mod tests {
             tensor(),
             tensor(),
             PlainTensor::from_u32s(&client, &[1], &[1]),
-            AttentionScoring::standard(AttentionVisibility::Attended),
+            AttentionScoring::standard(AttentionVisibility::All),
             tensor(),
         )
         .expect("one query over one key");
@@ -974,7 +1019,7 @@ mod tests {
             value,
             PlainTensor::from_u32s(&client, &[1, 2], &[0, 0]),
             PlainTensor::from_u32s(&client, &[1], &[4]),
-            AttentionScoring::standard(AttentionVisibility::Attended),
+            AttentionScoring::standard(AttentionVisibility::All),
             PlainTensor::from_handle(out.clone()),
         )
         .expect("paged cpu tensors");

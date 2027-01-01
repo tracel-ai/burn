@@ -1,18 +1,17 @@
 use super::optimization::{ReduceOptimizationInfo, ReduceOptimizationTuneArg, reduce_operation};
-use crate::elector::elected_reduce;
 use crate::{
     CubeFusionHandle,
-    engine::trace::TuneOutput,
-    tune::{FusionInputGen, TuneInput},
+    elector::InstalledElector,
+    engine::trace::{FuseTrace, TuneOutput},
+    tune::{ComposedCandidate, FusedLauncher, LaunchTarget},
 };
-use burn_backend::cubecl::autotune::{RACED_PRIORITY, raced_group};
 use burn_backend::cubecl::dtype_to_storage_type;
 use burn_fusion::stream::Context;
 use burn_ir::{TensorId, TensorIr};
 use cubecl::{
     AutotuneKey, CubeTuneId,
     tile::Geometry,
-    tune::{LocalTuner, Tunable, TunableSet, local_tuner},
+    tune::{LocalTuner, local_tuner},
 };
 use cubek::reduce::{ReduceElements, ReduceKey};
 use hashbrown::HashMap;
@@ -39,62 +38,81 @@ pub fn fused_reduce_autotune(
     context: &mut Context<CubeFusionHandle>,
 ) {
     static TUNER: LocalTuner<FusedReduceAutotuneKey, CubeTuneId> = local_tuner!();
+    const CANDIDATE: ComposedCandidate =
+        ComposedCandidate::new("fused_reduce_fallback", "fused_reduce_tile");
 
     // Until the backend's reduce autotune has elected a routine for the unfused reduce, the fused launch
     // has nothing to run. The fallback runs alone, outside a round, and its unfused reduce settles
     // that election; a round raced before it would settle the fused key on the fallback for good.
     let reduce_key = reduce_key(&arg.info, &context.tensors);
-    if elected_reduce(&arg.info.client, &arg.info.device, &reduce_key).is_none() {
+    if InstalledElector::global()
+        .elect_reduce(&arg.info.client, &arg.info.device, &reduce_key)
+        .is_none()
+    {
         arg.execute_fallback(context);
         return;
     }
 
-    let tune_id = CubeTuneId::new(&arg.info.client, &arg.info.device);
-    let tunables = TUNER.init(&tune_id, || {
-        // The fallback first: it always runs, and its unfused reduce settles the key the fused
-        // one elects its routine from.
-        let raced = raced_group("kernels");
-        TunableSet::new(create_key, FusionInputGen)
-            .with(
-                Tunable::new("fused_reduce_fallback", tune_fallback)
-                    .group(&raced, |_| RACED_PRIORITY),
-            )
-            .with(Tunable::new("fused_reduce_tile", tune_fused).group(&raced, |_| RACED_PRIORITY))
-    });
-
-    TUNER.execute(
-        &tune_id,
-        &arg.info.client.clone(),
-        tunables,
-        TuneInput::new(context, arg),
+    let client = arg.info.client.clone();
+    let device = arg.info.device.clone();
+    CANDIDATE.execute(
+        &TUNER,
+        &client,
+        &device,
+        context,
+        ReduceFusedLauncher { arg, reduce_key },
     );
 }
 
-/// Creates the autotune key from the reduce's operands and the fusion blocks' statistics.
-pub(crate) fn create_key(input: &TuneInput<ReduceOptimizationTuneArg>) -> FusedReduceAutotuneKey {
-    let opt = input.optimization();
-    assert!(
-        input.is_original(),
-        "Forked context not supported for key generation"
-    );
-    // Assume the fusion contains at least a read and a write block.
-    let read_block = &opt.info.trace.blocks[0];
-    let write_block = &opt.info.trace.blocks[1];
-
-    FusedReduceAutotuneKey::new(
-        reduce_key(&opt.info, input.tensors()),
-        read_block.reads.len() + write_block.reads.len(),
-        read_block.writes.len() + write_block.writes.len(),
-        read_block.ops.len() + write_block.ops.len(),
-    )
+/// [`FusedLauncher`] adapter racing a fused tile reduce against its unfused fallback.
+struct ReduceFusedLauncher {
+    arg: ReduceOptimizationTuneArg,
+    reduce_key: ReduceKey,
 }
 
-/// The unfused reduce's key, as the backend's reduce autotune states it: the problem the operands state,
-/// not the widths they are read at.
+impl FusedLauncher for ReduceFusedLauncher {
+    type Key = FusedReduceAutotuneKey;
+
+    fn trace(&self) -> &FuseTrace {
+        &self.arg.info.trace
+    }
+
+    fn key(&self, _context: &Context<CubeFusionHandle>) -> FusedReduceAutotuneKey {
+        // Assume the fusion contains at least a read and a write block.
+        let read_block = &self.arg.info.trace.blocks[0];
+        let write_block = &self.arg.info.trace.blocks[1];
+
+        FusedReduceAutotuneKey::new(
+            self.reduce_key.clone(),
+            read_block.reads.len() + write_block.reads.len(),
+            read_block.writes.len() + write_block.writes.len(),
+            read_block.ops.len() + write_block.ops.len(),
+        )
+    }
+
+    fn launch_fused(
+        &self,
+        context: &mut Context<CubeFusionHandle>,
+        _target: LaunchTarget,
+    ) -> Result<TuneOutput, String> {
+        self.arg
+            .execute_fused(context)
+            .map_err(|error| format!("{error:?}"))
+    }
+
+    fn launch_fallback(&self, context: &mut Context<CubeFusionHandle>) -> TuneOutput {
+        self.arg.execute_fallback(context)
+    }
+}
+
+/// The unfused reduce's key, as the backend's reduce autotune states it: the problem the operands
+/// state, not the widths they are read at.
+///
+/// Assumes both the reduce input and output tensors are registered in `tensors`.
 fn reduce_key(info: &ReduceOptimizationInfo, tensors: &HashMap<TensorId, TensorIr>) -> ReduceKey {
     let reduce = &info.reduce;
-    let input = tensors.get(&reduce.op.input.id).unwrap();
-    let out = tensors.get(&reduce.op.out.id).unwrap();
+    let input = &tensors[&reduce.op.input.id];
+    let out = &tensors[&reduce.op.out.id];
     let key = ReduceKey::stated(
         &Geometry::row_major(&input.shape),
         &Geometry::row_major(&out.shape),
@@ -112,24 +130,4 @@ fn reduce_key(info: &ReduceOptimizationInfo, tensors: &HashMap<TensorId, TensorI
         has_workspace: true,
         ..key
     }
-}
-
-/// The reduce on its elected routine, through the trace's read block, then the write block; on the
-/// original inputs, the fallback where it does not run fused, since that run's result is the one
-/// kept.
-fn tune_fused(input: TuneInput<ReduceOptimizationTuneArg>) -> Result<TuneOutput, String> {
-    let is_original = input.is_original();
-    input.execute(|context, opt| match opt.execute_fused(context) {
-        Ok(output) => Ok(output),
-        Err(_) if is_original => Ok(opt.execute_fallback(context)),
-        Err(error) => Err(format!("{error:?}")),
-    })
-}
-
-/// Executes the fallback path for a reduction optimization.
-fn tune_fallback(input: TuneInput<ReduceOptimizationTuneArg>) -> Result<TuneOutput, String> {
-    input.execute(|ctx, opt| {
-        opt.execute_fallback(ctx);
-    });
-    Ok(TuneOutput::UnChecked)
 }
