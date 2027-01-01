@@ -1,6 +1,6 @@
 use burn_backend::{ElementConversion, Scalar, ops::IntTensorOps};
 use burn_dispatch::Dispatch;
-use burn_std::{IntRange, IntRangeArg};
+use burn_std::{DType, IntRange, IntRangeArg};
 
 use crate::{
     check,
@@ -163,6 +163,9 @@ impl<const D: usize> Tensor<D, Int> {
     }
 
     /// Applies the bitwise left shift operation with the integers in the tensor.
+    ///
+    /// Each shift amount is taken modulo the bit width of the tensor's dtype, like
+    /// `wrapping_shl`. For `I32`, `-1` shifts by 31 and `32` shifts by 0.
     pub fn bitwise_left_shift(self, other: Self) -> Self {
         Self::new(bitwise_left_shift_impl(self.primitive, other.primitive))
     }
@@ -173,8 +176,17 @@ impl<const D: usize> Tensor<D, Int> {
     }
 
     /// Applies the bitwise left shift operation with the scalar.
+    ///
+    /// The shift amount is taken modulo the bit width of the tensor's dtype, like
+    /// `wrapping_shl`. For `I32`, `-1` shifts by 31 and `32` shifts by 0.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `other` cannot be converted to the tensor's kind of integer, such as a negative
+    /// value for an unsigned tensor.
     pub fn bitwise_left_shift_scalar(self, other: impl ElementConversion) -> Self {
-        let other = Scalar::new(other, &self.dtype());
+        let dtype = self.dtype();
+        let other = wrap_shift_amount(Scalar::new(other, &dtype), &dtype);
         Self::new(bitwise_left_shift_scalar_impl(self.primitive, other))
     }
 
@@ -274,6 +286,15 @@ fn bitwise_left_shift_impl(lhs: BridgeTensor, rhs: BridgeTensor) -> BridgeTensor
 }
 fn bitwise_right_shift_impl(lhs: BridgeTensor, rhs: BridgeTensor) -> BridgeTensor {
     BridgeTensor::int(Dispatch::bitwise_right_shift(lhs.into(), rhs.into()))
+}
+/// Reduces a shift amount modulo the bit width of `dtype`, so backends receive one in range.
+fn wrap_shift_amount(amount: Scalar, dtype: &DType) -> Scalar {
+    let mask = dtype.size() as u64 * 8 - 1;
+    match amount {
+        Scalar::Int(value) => Scalar::Int(value & mask as i64),
+        Scalar::UInt(value) => Scalar::UInt(value & mask),
+        other => other,
+    }
 }
 fn bitwise_left_shift_scalar_impl(p: BridgeTensor, other: Scalar) -> BridgeTensor {
     BridgeTensor::int(Dispatch::bitwise_left_shift_scalar(p.into(), other))

@@ -86,7 +86,10 @@ impl<T: Int, N: Size> BinaryOpInt<T, N> for BitwiseShrOp {
 #[cube]
 impl<T: Int, N: Size> BinaryOpInt<T, N> for BitwiseShlOp {
     fn execute(lhs: Vector<T, N>, rhs: Vector<T, N>) -> Vector<T, N> {
-        lhs << rhs
+        // A negative amount, or one of at least the bit width, has no portable meaning, so only
+        // the low bits are used. This matches `wrapping_shl`.
+        let mask = T::from_int(T::size_bits().comptime() as i64 - 1);
+        lhs << (rhs & Vector::new(mask))
     }
 }
 
