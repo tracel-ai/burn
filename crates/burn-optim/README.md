@@ -6,8 +6,9 @@
 [![Documentation](https://docs.rs/burn-optim/badge.svg)](https://docs.rs/burn-optim)
 [![license](https://shields.io/badge/license-MIT%2FApache--2.0-blue)](https://github.com/tracel-ai/burn/blob/main/LICENSE-MIT)
 
-Applications use these through `burn::optim`, `burn::lr_scheduler` and `burn::grad_clipping`. An
-optimizer is built from its config and applied to a module with gradients from a backward pass:
+Applications use these through `burn::optim`, `burn::ema`, `burn::lr_scheduler` and
+`burn::grad_clipping`. An optimizer is built from its config and applied to a module with gradients
+from a backward pass:
 
 ```rust,ignore
 use burn::optim::{AdamConfig, GradientsParams};
@@ -19,6 +20,7 @@ model = optimizer.step(learning_rate, model, grads);
 
 - Optimizers: SGD, Adam, AdamW, Adagrad, Adafactor, Adan, LAMB, L-BFGS, Lion, Muon and RMSprop,
   with momentum, weight decay and gradient accumulation helpers.
+- `ema`: exponential moving average (`ExponentialMovingAverage` / `Ema`) of module parameters.
 - `lr_scheduler`: constant, step, exponential, linear, cosine, Noam, and sequential or composed
   schedules.
 - `grad_clipping`: clipping by value or by norm.
