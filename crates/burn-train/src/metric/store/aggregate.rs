@@ -100,31 +100,25 @@ impl NumericMetricsAggregate {
             return None;
         }
 
-        let mut current_value = match &direction {
-            Direction::Lowest => f64::MAX,
-            Direction::Highest => f64::MIN,
-        };
-
-        let mut best_epoch = None;
+        let mut best: Option<(usize, f64)> = None;
 
         for (i, value) in data.into_iter().enumerate() {
-            match &direction {
-                Direction::Lowest => {
-                    if value < current_value {
-                        current_value = value;
-                        best_epoch = Some(i + 1);
-                    }
-                }
-                Direction::Highest => {
-                    if value > current_value {
-                        current_value = value;
-                        best_epoch = Some(i + 1);
-                    }
-                }
+            if value.is_nan() {
+                continue;
+            }
+            let is_better = match best {
+                None => true,
+                Some((_, current_value)) => match &direction {
+                    Direction::Lowest => value < current_value,
+                    Direction::Highest => value > current_value,
+                },
+            };
+            if is_better {
+                best = Some((i + 1, value));
             }
         }
 
-        best_epoch
+        best.map(|(epoch, _)| epoch)
     }
 }
 
@@ -204,34 +198,83 @@ mod tests {
 
     #[test]
     fn should_return_none_when_all_metrics_are_nan() {
-        let mut logger = InMemoryMetricLogger::default();
-        let mut aggregate = NumericMetricsAggregate::default();
-        let metric_name = Arc::new("Loss".to_string());
-        let metric_id = MetricId::new(metric_name.clone());
-        logger.log_metric_definition(MetricDefinition {
-            metric_id: metric_id.clone(),
-            name: metric_name.clone(),
-            attributes: crate::metric::MetricAttributes::None,
-            description: None,
-        });
+        for direction in [Direction::Lowest, Direction::Highest] {
+            let mut logger = InMemoryMetricLogger::default();
+            let mut aggregate = NumericMetricsAggregate::default();
+            let metric_name = Arc::new("Loss".to_string());
+            let metric_id = MetricId::new(metric_name.clone());
+            logger.log_metric_definition(MetricDefinition {
+                metric_id: metric_id.clone(),
+                name: metric_name.clone(),
+                attributes: crate::metric::MetricAttributes::None,
+                description: None,
+            });
 
-        for epoch in 1..=2 {
-            let entry = MetricEntry::new(
-                metric_id.clone(),
-                SerializedEntry::new(f64::NAN.to_string(), f64::NAN.to_string()),
+            for epoch in 1..=2 {
+                let entry = MetricEntry::new(
+                    metric_id.clone(),
+                    SerializedEntry::new(f64::NAN.to_string(), f64::NAN.to_string()),
+                );
+                logger.log(
+                    MetricsUpdate::new(vec![entry], vec![]),
+                    epoch,
+                    &Split::Train,
+                );
+            }
+
+            let value = aggregate.find_epoch(
+                &metric_name,
+                &Split::Train,
+                Aggregate::Mean,
+                direction,
+                &mut [Box::new(logger)],
             );
-            logger.log(MetricsUpdate::new(vec![entry], vec![]), epoch, &Split::Train);
+
+            assert_eq!(value, None);
         }
+    }
 
-        let value = aggregate.find_epoch(
-            &metric_name,
-            &Split::Train,
-            Aggregate::Mean,
-            Direction::Lowest,
-            &mut [Box::new(logger)],
-        );
+    #[test]
+    fn should_find_epoch_with_extreme_and_infinite_values() {
+        for (direction, values) in [
+            (Direction::Lowest, [f64::NAN, f64::MAX]),
+            (Direction::Lowest, [f64::INFINITY, f64::INFINITY]),
+            (Direction::Highest, [f64::NAN, f64::MIN]),
+            (Direction::Highest, [f64::NEG_INFINITY, f64::NEG_INFINITY]),
+        ] {
+            let mut logger = InMemoryMetricLogger::default();
+            let mut aggregate = NumericMetricsAggregate::default();
+            let metric_name = Arc::new("Loss".to_string());
+            let metric_id = MetricId::new(metric_name.clone());
+            logger.log_metric_definition(MetricDefinition {
+                metric_id: metric_id.clone(),
+                name: metric_name.clone(),
+                attributes: crate::metric::MetricAttributes::None,
+                description: None,
+            });
 
-        assert_eq!(value, None);
+            for (idx, value) in values.into_iter().enumerate() {
+                let entry = MetricEntry::new(
+                    metric_id.clone(),
+                    SerializedEntry::new(value.to_string(), value.to_string()),
+                );
+                logger.log(
+                    MetricsUpdate::new(vec![entry], vec![]),
+                    idx + 1,
+                    &Split::Train,
+                );
+            }
+
+            let expected = if values[0].is_nan() { Some(2) } else { Some(1) };
+            let found = aggregate.find_epoch(
+                &metric_name,
+                &Split::Train,
+                Aggregate::Mean,
+                direction,
+                &mut [Box::new(logger)],
+            );
+            assert_eq!(found, expected);
+        }
     }
 
     #[test]
