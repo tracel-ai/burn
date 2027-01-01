@@ -156,7 +156,7 @@ impl MultiHeadAttentionConfig {
             dropout: DropoutConfig::new(self.dropout).init(),
             activation: Gelu::new(),
             n_heads: self.n_heads,
-            d_k: self.d_k,
+            d_k,
             min_float: self.min_float,
             quiet_softmax: self.quiet_softmax,
             d_model: self.d_model,
