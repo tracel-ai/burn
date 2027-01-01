@@ -1,4 +1,6 @@
 use super::kernel::{TOUCHED_PER_WRITTEN, touch_vectors};
+use super::probes_peaks;
+use core::time::Duration;
 use cubecl::calculate_cube_count_elemwise;
 use cubecl::client::Client;
 use cubecl::config::{CubeClRuntimeConfig, RuntimeConfig};
@@ -160,7 +162,8 @@ where
 
 /// A family's [`Roofline`] as cubecl's bounds generator: the roofline at the
 /// configured level's threshold. A level that measures everything states an
-/// unbounded threshold, which is a bound that never gives a time limit.
+/// unbounded threshold, which is a bound that never gives a time limit. A CPU
+/// runtime, whose peaks are not probed, states no bound at all.
 pub(super) struct Bounded<F>(pub(super) Arc<F>);
 
 impl<K, I, F> BoundsGenerator<K, I> for Bounded<F>
@@ -178,6 +181,12 @@ where
             ceiling,
             work,
         } = (self.0)(key, inputs);
+        if !probes_peaks(&client) {
+            return Bounds {
+                bounds: Vec::new(),
+                launch_overhead: Duration::ZERO,
+            };
+        }
         // cubecl reads a list of bounds as the slowest of them — the time
         // limit is the longest — which is what lets a family name both walls
         // and have the key pick.

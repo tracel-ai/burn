@@ -44,6 +44,7 @@ pub use group::*;
 pub(crate) use instruction::{MatrixLists, PRODUCT_ACCUMULATOR};
 pub use prediction::{Arithmetic, Peaks, Prediction};
 pub use predictor::Predictor;
+pub(crate) use predictor::probes_peaks;
 pub use priority::*;
 pub use roofline::*;
 pub use worker::WorkerLimits;

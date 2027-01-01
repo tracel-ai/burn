@@ -2,7 +2,7 @@
 //! a product costs, against the ceiling each autotune's routines are bound by.
 
 use super::base::MatmulTuneCall;
-use crate::tune::{Arithmetic, Ceiling, MatrixLists, PRODUCT_ACCUMULATOR, Roofline};
+use crate::tune::{Arithmetic, Ceiling, MatrixLists, PRODUCT_ACCUMULATOR, Roofline, probes_peaks};
 use cubecl::client::Client;
 use cubecl::ir::{ElemType, FloatKind};
 use cubecl::std::throughput::faster_peak_key;
@@ -177,13 +177,16 @@ fn many_rows_ceiling(hw: &Hardware, key: &MatmulKey) -> Ceiling {
 }
 
 /// [`many_rows_ceiling`] of `key` on `client`'s device, `hw`, its arithmetic in packed dot products
-/// where `key` contracts in them ([`packed_dot_key`]) and the device runs them faster.
+/// where `key` contracts in them ([`packed_dot_key`]) and the device runs them faster. A device
+/// whose peaks are not probed (a CPU runtime) keeps the plain arithmetic.
 fn many_rows_measured_ceiling(client: &Client, hw: &Hardware, key: &MatmulKey) -> Ceiling {
     match (many_rows_ceiling(hw, key), packed_dot_key(hw, key)) {
-        (Ceiling::Either { compute, memory }, Some(packed_dot)) => Ceiling::Either {
-            compute: faster_peak_key(client, compute, packed_dot),
-            memory,
-        },
+        (Ceiling::Either { compute, memory }, Some(packed_dot)) if probes_peaks(client) => {
+            Ceiling::Either {
+                compute: faster_peak_key(client, compute, packed_dot),
+                memory,
+            }
+        }
         (ceiling, _) => ceiling,
     }
 }

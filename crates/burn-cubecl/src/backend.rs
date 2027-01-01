@@ -467,9 +467,12 @@ impl Backend for CubeBackend {
     }
 
     /// Runs cubecl's probe of every peak its estimates read, each kept in cubecl's throughput
-    /// cache.
+    /// cache. A CPU runtime's estimates read none, so there is nothing to probe there.
     fn measure_device_peaks(device: &Self::Device) {
-        burn_backend::cubecl::measure_device_peaks(&device.client());
+        let client = device.client();
+        if crate::tune::probes_peaks(&client) {
+            burn_backend::cubecl::measure_device_peaks(&client);
+        }
     }
 
     /// Runs cubecl's link probe over the route a transfer between the two takes.

@@ -9,12 +9,22 @@ use cubek::compose::{Candidate, PreparedLaunch, StagePlan};
 use cubek::std::Hardware;
 use cubek::std::microkernel::KernelEstimate;
 
+/// Whether cubecl's throughput probes are run on `client`'s device.
+///
+/// They are not on a CPU runtime, where each unit of a cube is a thread and the threads of a cube
+/// meet at a spinning barrier: a probe launching thousands of cubes can run for minutes, stalling
+/// the first operation that autotunes.
+pub(crate) fn probes_peaks(client: &Client) -> bool {
+    client.properties().hardware.num_cpu_cores.is_none()
+}
+
 /// The device a family's candidates are listed for, and the client its peaks are probed on
 /// where there is a device to probe.
 ///
 /// A candidate list is also built on devices no process holds — the descriptions a test lists a
 /// family's candidates on — and there nothing can be timed, so every candidate with a demand
-/// estimate is first and a round is its list.
+/// estimate is first and a round is its list. The same holds on a device whose peaks are not
+/// probed (a CPU runtime).
 ///
 /// # Assumptions
 ///
@@ -23,10 +33,10 @@ use cubek::std::microkernel::KernelEstimate;
 ///
 /// # Guarantees
 ///
-/// - When built with [`Self::on_device`], priority queries time estimates against the device's
-///   measured peaks.
-/// - When built with [`Self::described`], every launch with a demand estimate receives
-///   [`CandidatePriority::FIRST`].
+/// - When built with [`Self::on_device`] for a device whose peaks are probed, priority queries
+///   time estimates against its measured peaks.
+/// - When built with [`Self::described`], or with [`Self::on_device`] for a CPU runtime, every
+///   launch with a demand estimate receives [`CandidatePriority::FIRST`].
 #[derive(Clone)]
 pub struct Predictor {
     inner: LaunchPredictor,
@@ -40,16 +50,17 @@ impl core::fmt::Debug for Predictor {
 }
 
 impl Predictor {
-    /// The device `client` runs on, its peaks probed on it.
+    /// The device `client` runs on, its peaks probed on it unless it is a CPU runtime.
     ///
     /// # Guarantees
     ///
-    /// Probes device peaks on `client` for subsequent priority queries.
+    /// Probes device peaks on `client` for subsequent priority queries; holds no client on a CPU
+    /// runtime.
     pub fn on_device(client: &Client) -> Self {
         Self {
             inner: LaunchPredictor {
                 hw: Hardware::from_client(client),
-                client: Some(client.clone()),
+                client: probes_peaks(client).then(|| client.clone()),
             },
         }
     }

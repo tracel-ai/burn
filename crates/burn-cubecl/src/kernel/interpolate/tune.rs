@@ -3,13 +3,15 @@ use crate::{
     kernel::interpolate::{execute_interpolate, map_options},
     ops::permute_nchw_to_nhwc_shape,
     tensor::CubeTensor,
+    tune::probes_peaks,
 };
 use burn_backend::cubecl::autotune::{RACED_PRIORITY, raced_group};
 use burn_backend::cubecl::{autotune::with_roofline_bounds, dtype_to_elem_type};
 use burn_backend::ops::InterpolateOptions;
+use core::time::Duration;
 use cubecl::{
     std::throughput::roofline_bounds,
-    tune::{LocalTuner, Tunable, TunableSet, local_tuner},
+    tune::{Bounds, LocalTuner, Tunable, TunableSet, local_tuner},
 };
 use cubek::interpolate::{
     InterpolateStrategy,
@@ -81,6 +83,13 @@ fn with_bounds<Out: 'static>(
     with_roofline_bounds(
         set,
         |_key, (input, output_size, options): &Inputs, thresholds| {
+            // No bound, so no time limit, where peaks are not probed (a CPU runtime).
+            if !probes_peaks(&input.client) {
+                return Bounds {
+                    bounds: Vec::new(),
+                    launch_overhead: Duration::ZERO,
+                };
+            }
             let problem = forward_problem(input, output_size, options);
             let cost = InterpolateCost::new(
                 InterpolateProblem::Forward(problem),
