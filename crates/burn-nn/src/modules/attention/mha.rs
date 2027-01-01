@@ -23,6 +23,8 @@ pub struct MultiHeadAttentionConfig {
     pub d_model: usize,
     /// The number of heads.
     pub n_heads: usize,
+    /// The head size. Default: d_model / n_heads
+    pub d_k: Option<usize>,
     /// The dropout rate. Default: 0.1
     #[config(default = 0.1)]
     pub dropout: f64,
@@ -65,10 +67,10 @@ pub struct MultiHeadAttentionConfig {
 ///
 /// # Params
 ///
-/// - `query`: [`Linear`] layer with `d_model` input and output features.
-/// - `key`: [`Linear`] layer with `d_model` input and output features.
-/// - `value`: [`Linear`] layer with `d_model` input and output features.
-/// - `output`: [`Linear`] layer with `d_model` input and output features.
+/// - `query`: [`Linear`] layer with `d_model` input and `n_heads * d_k` output features.
+/// - `key`: [`Linear`] layer with `d_model` input and `n_heads * d_k` output features.
+/// - `value`: [`Linear`] layer with `d_model` input and `n_heads * d_k` output features.
+/// - `output`: [`Linear`] layer with `n_heads * d_k` input and `d_model` output features.
 ///
 /// Should be created with [MultiHeadAttentionConfig].
 #[derive(Module, Debug)]
@@ -133,18 +135,26 @@ pub struct MhaInput {
 impl MultiHeadAttentionConfig {
     /// Initialize a new [multihead attention](MultiHeadAttention) module.
     pub fn init(&self, device: &Device) -> MultiHeadAttention {
-        let linear_cfg = LinearConfig::new(self.d_model, self.d_model)
-            .with_initializer(self.initializer.clone());
+        let (d_k, d_attention) = match self.d_k {
+            Some(d_k) => (d_k, self.n_heads * d_k),
+            None => (self.d_model / self.n_heads, self.d_model),
+        };
+
+        let linear_qkv =
+            LinearConfig::new(self.d_model, d_attention).with_initializer(self.initializer.clone());
+
+        let linear_output =
+            LinearConfig::new(d_attention, self.d_model).with_initializer(self.initializer.clone());
 
         MultiHeadAttention {
-            query: linear_cfg.clone().with_bias(self.query_bias).init(device),
-            key: linear_cfg.clone().with_bias(self.key_bias).init(device),
-            value: linear_cfg.clone().with_bias(self.value_bias).init(device),
-            output: linear_cfg.clone().with_bias(self.output_bias).init(device),
+            query: linear_qkv.clone().with_bias(self.query_bias).init(device),
+            key: linear_qkv.clone().with_bias(self.key_bias).init(device),
+            value: linear_qkv.clone().with_bias(self.value_bias).init(device),
+            output: linear_output.with_bias(self.output_bias).init(device),
             dropout: DropoutConfig::new(self.dropout).init(),
             activation: Gelu::new(),
             n_heads: self.n_heads,
-            d_k: self.d_model / self.n_heads,
+            d_k,
             min_float: self.min_float,
             quiet_softmax: self.quiet_softmax,
             d_model: self.d_model,
@@ -222,7 +232,7 @@ impl MultiHeadAttention {
     /// from `key`.
     #[compute]
     pub fn forward(&self, input: MhaInput) -> MhaOutput {
-        let [batch_size, seq_length_1, d_model] = input.query.dims();
+        let [batch_size, seq_length_1, _] = input.query.dims();
         let [_, seq_length_2, _] = input.key.dims();
         assert_shape!(input.query, [_, _, self.d_model]);
         assert_shape!(input.key, [batch_size, _, self.d_model]);
@@ -233,9 +243,10 @@ impl MultiHeadAttention {
         let value = self.attention_linear(input.value, Role::VALUE, &self.value);
 
         let (weights, context) = self.attend(query, key, value, input.mask_pad, input.mask_attn);
-        let context = context
-            .swap_dims(1, 2)
-            .reshape([batch_size, seq_length_1, d_model]);
+        let context =
+            context
+                .swap_dims(1, 2)
+                .reshape([batch_size, seq_length_1, self.n_heads * self.d_k]);
         let context = Role::OUTPUT.run(|| self.output.forward(context));
 
         MhaOutput { weights, context }
@@ -302,7 +313,7 @@ impl MultiHeadAttention {
         cache: &mut MhaCache,
         last_query_only: bool,
     ) -> MhaOutput {
-        let [batch_size, seq_length_1, d_model] = input.query.dims();
+        let [batch_size, seq_length_1, _] = input.query.dims();
         let [_, seq_length_2, _] = input.key.dims();
         assert_shape!(input.query, [_, _, self.d_model]);
         assert_shape!(input.key, [batch_size, _, self.d_model]);
@@ -337,9 +348,10 @@ impl MultiHeadAttention {
 
         let seq_length_1 = if last_query_only { 1 } else { seq_length_1 };
         let (weights, context) = self.attend(query, key, value, input.mask_pad, input.mask_attn);
-        let context = context
-            .swap_dims(1, 2)
-            .reshape([batch_size, seq_length_1, d_model]);
+        let context =
+            context
+                .swap_dims(1, 2)
+                .reshape([batch_size, seq_length_1, self.n_heads * self.d_k]);
 
         let context = cache
             .output
@@ -1019,6 +1031,35 @@ mod tests {
             .context
             .into_data()
             .assert_approx_eq::<f32>(&output_2.into_data(), Tolerance::rel_abs(5e-3, 1e-3));
+    }
+
+    #[test]
+    fn test_self_attention_custom_d_k() {
+        let [batch_size, seq_length, d_model, n_heads, d_k] = [2, 13, 32, 4, 16];
+
+        let device = Default::default();
+
+        let mha = MultiHeadAttentionConfig::new(d_model, n_heads)
+            .with_d_k(Some(d_k))
+            .init(&device);
+
+        let input = MhaInput::self_attn(Tensor::random(
+            [batch_size, seq_length, d_model],
+            Distribution::Default,
+            &device,
+        ));
+
+        let output = mha.forward(input);
+
+        assert_eq!(
+            output.context.shape(),
+            Shape::new([batch_size, seq_length, d_model]),
+        );
+
+        assert_eq!(
+            output.weights.shape(),
+            Shape::new([batch_size, n_heads, seq_length, seq_length]),
+        );
     }
 
     #[test]
