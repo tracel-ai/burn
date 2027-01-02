@@ -666,11 +666,7 @@ fn select_indices<C: Numeric, N: Size>(
     #[comptime] output: FuseArg,
     #[comptime] config: &FuseBlockConfig,
 ) {
-    let (vector_size_ref, stride_dim_ref, shape_dim_ref) = (
-        locals.ref_vector_size,
-        locals.ref_strides[dim],
-        locals.ref_shape[dim],
-    );
+    let vector_size = locals.ref_vector_size;
 
     let pos_input = comptime! {
         match input {
@@ -684,111 +680,35 @@ fn select_indices<C: Numeric, N: Size>(
     };
 
     let stride_input_dim = global_stride(inputs, dim, pos_input);
+    // The indices have a single dimension, which the launch pads on the left.
+    let shape_indices = global_shape(inputs, config.rank - 1, pos_indices);
+    let stride_indices = global_stride(inputs, config.rank - 1, pos_indices);
 
     let mut index = 0;
-    let mut result = Vector::empty();
+    let mut result = Vector::<C, N>::empty();
 
-    if comptime![dim != config.rank - 1] {
-        // In this scenario the select is actually broadcasted along the axis we're working on.
-        //
-        // Therefore the same indices are used to fetch multiple entries in the input tensor.
-
-        if comptime![dim > 0] {
-            let index_before = global_offset(
-                inputs,
-                &*outputs,
-                &*locals,
-                write_pos,
-                input.clone(),
-                comptime![Some((0, dim))],
-                config,
-            );
-            index += index_before;
+    // The coordinates wrap around the select's own output shape, which another fused operation
+    // can broadcast: the input's shape, with the number of indices along `dim`.
+    let offset_ref = write_pos * vector_size;
+    #[unroll]
+    for axis in 0..config.rank {
+        if axis != dim {
+            let coordinate =
+                offset_ref / locals.ref_strides[axis] % global_shape(inputs, axis, pos_input);
+            index += coordinate * global_stride(inputs, axis, pos_input);
         }
+    }
 
-        if comptime![dim + 1 < config.rank] {
-            let index_after = global_offset(
-                inputs,
-                &*outputs,
-                &*locals,
-                write_pos,
-                input.clone(),
-                comptime![Some((dim + 1, config.rank))],
-                config,
-            );
-            index += index_after;
-        }
-
-        let stride_input_vector = global_stride(inputs, comptime![config.rank - 1], pos_input);
-        let write_pos_input = write_pos * vector_size_ref;
-        let coordinate_dim = write_pos_input / stride_dim_ref % shape_dim_ref;
-        let offset_dim = read_input::<u32, Const<1>>(
-            inputs,
-            &*locals,
-            pos_indices,
-            coordinate_dim,
-            LayoutInfo::IsRef,
-            config,
-            None,
-        );
-
-        index += offset_dim.extract(0usize) as usize * stride_input_dim;
-
+    if comptime![dim == config.rank - 1] {
+        // Every lane has its own index.
         #[unroll]
-        for i in 0..vector_size_ref {
-            let input = read_input::<C, Const<1>>(
-                inputs,
-                &*locals,
-                pos_input,
-                index + i * stride_input_vector,
-                LayoutInfo::IsRef,
-                config,
-                None,
-            );
-            result.insert(i, input.extract(0usize));
-        }
-    } else {
-        // In this scenario the select is actually performed on the last dimension we're working on.
-        //
-        // Therefore we need to fetch multiple indices that correspond to different entries in the
-        // input tensor.
-
-        if comptime![dim > 0] {
-            let index_before = global_offset(
-                inputs,
-                &*outputs,
-                &*locals,
-                write_pos,
-                input.clone(),
-                comptime![Some((0, dim))],
-                config,
-            );
-            index += index_before;
-        }
-
-        if comptime![dim + 1 < config.rank] {
-            let index_after = global_offset(
-                inputs,
-                &*outputs,
-                &*locals,
-                write_pos,
-                input,
-                comptime![Some((dim + 1, config.rank))],
-                config,
-            );
-            index += index_after;
-        }
-
-        let write_pos_indices = write_pos * vector_size_ref;
-
-        #[unroll]
-        for i in 0..vector_size_ref {
-            let coordinate_dim = (write_pos_indices + i) / stride_dim_ref % shape_dim_ref;
+        for i in 0..vector_size {
+            let coordinate_dim = (offset_ref + i) / locals.ref_strides[dim] % shape_indices;
             let offset_dim = read_input::<u32, Const<1>>(
                 inputs,
                 &*locals,
                 pos_indices,
-                coordinate_dim,
+                coordinate_dim * stride_indices,
                 LayoutInfo::IsRef,
                 config,
                 None,
@@ -799,6 +719,40 @@ fn select_indices<C: Numeric, N: Size>(
                 &*locals,
                 pos_input,
                 index + (offset_dim.extract(0usize) as usize * stride_input_dim),
+                LayoutInfo::IsRef,
+                config,
+                None,
+            );
+            result.insert(i, input.extract(0usize));
+        }
+    } else {
+        // Every lane shares the same index.
+        let coordinate_dim = offset_ref / locals.ref_strides[dim] % shape_indices;
+        let offset_dim = read_input::<u32, Const<1>>(
+            inputs,
+            &*locals,
+            pos_indices,
+            coordinate_dim * stride_indices,
+            LayoutInfo::IsRef,
+            config,
+            None,
+        );
+        index += offset_dim.extract(0usize) as usize * stride_input_dim;
+
+        // A singleton last dimension repeats across vector lanes when it is broadcast.
+        let stride_input_vector = select(
+            global_shape(inputs, config.rank - 1, pos_input) == 1,
+            0usize,
+            global_stride(inputs, config.rank - 1, pos_input),
+        );
+
+        #[unroll]
+        for i in 0..vector_size {
+            let input = read_input::<C, Const<1>>(
+                inputs,
+                &*locals,
+                pos_input,
+                index + i * stride_input_vector,
                 LayoutInfo::IsRef,
                 config,
                 None,
