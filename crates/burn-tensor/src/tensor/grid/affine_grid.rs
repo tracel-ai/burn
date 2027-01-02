@@ -1,4 +1,3 @@
-use crate::ElementConversion;
 use crate::s;
 use crate::tensor::{Int, Tensor};
 use alloc::vec;
@@ -30,14 +29,16 @@ pub fn affine_grid_2d(transform: Tensor<3>, dims: [usize; 4]) -> Tensor<4> {
         .expand([height, width]);
 
     // from ints (0..(width-1)) and (0..(height-1)), to (-1.0..1.0)
-    let x = x
-        .float()
-        .div_scalar(((width - 1) as f32 / 2.0).elem::<f32>())
-        .sub_scalar((1_f32).elem::<f32>());
-    let y = y
-        .float()
-        .div_scalar(((height - 1) as f32 / 2.0).elem::<f32>())
-        .sub_scalar((1_f32).elem::<f32>());
+    let normalize = |coords: Tensor<2, Int>, size: usize| {
+        let coords = coords.float();
+        if size == 1 {
+            // A single position is the center of the axis, which is already 0
+            return coords;
+        }
+        coords.div_scalar((size - 1) as f32 / 2.0).sub_scalar(1_f32)
+    };
+    let x = normalize(x, width);
+    let y = normalize(y, height);
 
     // Broadcast to batch dimension
     let x = x.unsqueeze_dim::<3>(0).expand([batch_size, height, width]); // [B, H, W]
