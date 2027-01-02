@@ -11,6 +11,7 @@
   - [Backend](./project-architecture/backend.md)
 - [Guides for Contributors](./guides/README.md)
   - [Adding a New Operation to Burn](./guides/adding-a-new-operation-to-burn.md)
+  - [API Docs Source Links](./guides/api-docs-source-links.md)
   - [Submitting Examples to Burn](./guides/submitting-examples.md)
 - [Frequently Encountered Issues](./frequently-encountered-issues/README.md)
   - [Issues Related To Adding Operators](./frequently-encountered-issues/issues-while-adding-ops.md)
