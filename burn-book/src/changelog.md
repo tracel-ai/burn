@@ -1205,6 +1205,8 @@ own a random generator.
 
 - Fix in-place CubeCL operations panicking in debug builds on tensors with a zero-sized dimension.
   ([#6348](https://github.com/tracel-ai/burn/pull/6348))
+- Fix `adaptive_avg_pool3d` panicking on CubeCL backends when an output dimension is zero. It now
+  returns an empty tensor, matching Flex. ([#7052](https://github.com/tracel-ai/burn/pull/7052))
 
 ### Modules
 

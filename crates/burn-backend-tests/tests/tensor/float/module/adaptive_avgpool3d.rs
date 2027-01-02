@@ -139,6 +139,15 @@ fn test_adaptive_avg_pool3d_bigger_output() {
     );
 }
 
+#[test]
+fn test_adaptive_avg_pool3d_zero_output_size() {
+    let x = TestTensor::<5>::ones([1, 2, 4, 3, 2], &Default::default());
+
+    let output = adaptive_avg_pool3d(x, [0, 2, 1]);
+
+    assert_eq!(output.into_data().shape().as_slice(), &[1, 2, 0, 2, 1]);
+}
+
 struct AdaptiveAvgPool3dTestCase {
     batch_size: usize,
     channels: usize,
