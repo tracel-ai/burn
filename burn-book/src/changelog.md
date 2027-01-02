@@ -38,6 +38,11 @@ See CONTRIBUTING.md#changelog for entry guidance. -->
   ([#6861](https://github.com/tracel-ai/burn/pull/6861))
   [@Ammar-S-Malik](https://github.com/Ammar-S-Malik)
 
+- The gradient of `div_scalar` keeps `f64` precision. It used the reciprocal of the scalar in `f32`,
+  which gave zero or infinity for scalars outside the `f32` range.
+  ([#7104](https://github.com/tracel-ai/burn/pull/7104))
+  [@carlosrobert0](https://github.com/carlosrobert0)
+
 #### Backend extensions
 
 Backend extensions run on the remote backend without handwritten remote code: listing `Remote`

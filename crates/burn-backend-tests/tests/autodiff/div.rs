@@ -42,6 +42,26 @@ fn should_diff_div_scalar() {
 }
 
 #[test]
+fn should_diff_div_scalar_in_f64() {
+    let device = AutodiffDevice::new();
+    if !device.supports_dtype(DType::F64) {
+        return;
+    }
+    let options = (&device, DType::F64);
+    for divisor in [3.0_f64, 1e40, 1e-40] {
+        let tensor = TestTensor::<1>::from_data([1.0_f64], options).require_grad();
+        let grads = tensor.clone().div_scalar(divisor).backward();
+
+        let grad = tensor.grad(&grads).unwrap();
+        assert_eq!(grad.dtype(), DType::F64);
+        grad.into_data().assert_approx_eq::<f64>(
+            &TensorData::from([1.0 / divisor]),
+            Tolerance::relative(1e-12),
+        );
+    }
+}
+
+#[test]
 fn test_div_complex_1() {
     let data_1 = TensorData::from([[1.0, 7.0], [13.0, -3.0]]);
     let data_2 = TensorData::from([[4.0, 7.0], [2.0, 3.0]]);
