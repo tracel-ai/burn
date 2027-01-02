@@ -68,19 +68,20 @@ impl<O: NumOperations> StreamOptimizer<O> {
             return;
         }
 
-        match self.merge_blocks(operation, false) {
-            MergeBlockStep::Full | MergeBlockStep::NoNeed => {}
-            MergeBlockStep::Fail | MergeBlockStep::Partial => {
-                // The operation ties together blocks that couldn't be merged into one. Instead of
-                // giving up on the segment, give the operation its own block that *depends* on the
-                // blocks it reads from — the block set becomes a dependency DAG.
-                self.on_dependent_op(operation);
-                if self.stopped {
-                    return;
-                }
-                self.length += 1;
+        // The operation gets its own block, depending on the ones it reads from, when a closed block
+        // would claim it or when it ties together blocks that can't be merged.
+        if self.is_claimed_by_closed_block(operation)
+            || matches!(
+                self.merge_blocks(operation, false),
+                MergeBlockStep::Fail | MergeBlockStep::Partial
+            )
+        {
+            self.on_dependent_op(operation);
+            if self.stopped {
                 return;
             }
+            self.length += 1;
+            return;
         }
 
         if let Some(max_blocks) = self.max_blocks {
@@ -202,6 +203,21 @@ impl<O: NumOperations> StreamOptimizer<O> {
             .iter()
             .filter(|b| b.kind() == BlockKind::Compute)
             .count()
+    }
+
+    /// Whether a closed block would take an operation that open blocks could still fuse.
+    fn is_claimed_by_closed_block(&self, operation: &OperationIr) -> bool {
+        let nodes = operation.nodes();
+
+        !matches!(operation, OperationIr::Drop(_))
+            && self
+                .max_blocks
+                .is_none_or(|max| self.compute_block_count() < max)
+            && self.blocks.iter().any(|b| b.still_optimizing())
+            && self
+                .blocks
+                .iter()
+                .any(|b| !b.still_optimizing() && b.contains_tensors(&nodes))
     }
 
     fn register_external_drop(&mut self, operation: &OperationIr) {
@@ -924,6 +940,29 @@ mod tests {
                 fused_with(0, vec![0, 1], 2),
                 fused_with(1, vec![2, 3], 2),
             ]),
+        );
+    }
+
+    /// An op reading from a closed block can still fuse with an open one.
+    #[test]
+    fn op_reading_from_a_closed_block_fuses_with_an_open_one() {
+        let m = add(1, 2, 3);
+        let unfusable = add(10, 11, 12);
+        let g = add(12, 13, 14); // Reads the unfusable op's output.
+        let s = add(3, 14, 15); // Ties `m` and `g` together.
+        let never = add(300, 301, 302);
+        let ops = vec![m.clone(), unfusable, g.clone(), s.clone()];
+
+        let mut opt = optimizer(vec![vec![m, g.clone(), s], vec![g, never]]);
+        for op in &ops {
+            opt.register(op);
+        }
+
+        let res = opt.optimize(&ops);
+        assert_eq!(res.ordering, vec![1, 0, 2, 3]);
+        assert_eq!(
+            res.strategy,
+            composed(vec![unfused(vec![1]), fused_with(0, vec![0, 2, 3], 3)]),
         );
     }
 
