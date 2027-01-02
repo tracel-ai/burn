@@ -38,6 +38,12 @@ See CONTRIBUTING.md#changelog for entry guidance. -->
   ([#6861](https://github.com/tracel-ai/burn/pull/6861))
   [@Ammar-S-Malik](https://github.com/Ammar-S-Malik)
 
+- The `sqrt` gradient now uses `grad / (2 * sqrt(x))`, preserving the sign of zero when the
+  backend's `sqrt` does.
+  ([#7000](https://github.com/tracel-ai/burn/pull/7000),
+  [issue #6901](https://github.com/tracel-ai/burn/issues/6901))
+  [@onenewcode](https://github.com/onenewcode)
+
 #### Backend extensions
 
 Backend extensions run on the remote backend without handwritten remote code: listing `Remote`
