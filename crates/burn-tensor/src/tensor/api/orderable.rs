@@ -1,11 +1,10 @@
-use alloc::{boxed::Box, vec::Vec};
 use burn_backend::{ElementConversion, Scalar};
-use burn_std::{AsIndex, IndexingUpdateOp, IntDType};
+use burn_std::{AsIndex, DType, IndexingUpdateOp, IntDType};
 
 use crate::check::unwrap_dim_index;
 use crate::kind::Ordered;
 use crate::ops::Kind;
-use crate::{Bool, Float, Int, TensorData, check};
+use crate::{Bool, Device, Float, Int, check};
 use crate::{Tensor, check::TensorCheck};
 
 impl<const D: usize, K> Tensor<D, K>
@@ -337,10 +336,21 @@ where
     /// ```
     pub fn one_hot<const D2: usize>(self, num_classes: usize) -> Tensor<D2, K> {
         check!(TensorCheck::quantized_unsupported("One Hot", self.dtype()));
-        let classes = one_hot_classes(&self.to_data(), num_classes);
-        check!(TensorCheck::one_hot_tensor(&self, num_classes, &classes));
+        check!(TensorCheck::one_hot_num_classes(num_classes));
         check!(TensorCheck::one_hot_tensor_rank(D, D2));
-        self.one_hot_from_classes(num_classes, 1.0, 0.0, D, &classes)
+        // No index to reject
+        if self.shape().num_elements() == 0 {
+            return self.one_hot_fill(num_classes, 1.0, 0.0, D);
+        }
+        let classes = OneHotClasses::new(self.clone(), num_classes);
+        // Rejecting out-of-range indices requires a blocking read, unlike `one_hot_fill`
+        let out_of_range = classes.out_of_range.clone().any().into_scalar();
+        check!(TensorCheck::one_hot_indices(
+            &self,
+            num_classes,
+            out_of_range
+        ));
+        self.one_hot_from_classes(num_classes, 1.0, 0.0, D, classes)
     }
 
     /// Create a one-hot encoded tensor with configurable `num_classes`, `on_value`, `off_value`, and `axis` including high-ranked tensors.
@@ -390,12 +400,15 @@ where
         check!(TensorCheck::quantized_unsupported("One Hot", self.dtype()));
         let axis = unwrap_dim_index(axis.try_dim_index(D + 1), "One Hot");
 
-        let classes = if num_classes == 0 {
-            Vec::new()
-        } else {
-            one_hot_classes(&self.to_data(), num_classes)
-        };
-        self.one_hot_from_classes(num_classes, on_value, off_value, axis, &classes)
+        // Without classes or indices the output is empty and there is nothing to scatter
+        if num_classes == 0 || self.shape().num_elements() == 0 {
+            let mut shape = self.shape();
+            shape.insert(axis, num_classes);
+            return Tensor::full(shape, off_value, (&self.device(), self.dtype()));
+        }
+
+        let classes = OneHotClasses::new(self.clone(), num_classes);
+        self.one_hot_from_classes(num_classes, on_value, off_value, axis, classes)
     }
 
     fn one_hot_from_classes<const D2: usize>(
@@ -404,47 +417,27 @@ where
         on_value: f32,
         off_value: f32,
         axis: usize,
-        classes: &[Option<usize>],
+        classes: OneHotClasses<D>,
     ) -> Tensor<D2, K> {
-        // Initialize shape from the current tensor dimensions and prepare for modification
-        let index_shape = self.shape();
-        let mut shape = index_shape.clone();
         let device = self.device();
         let dtype = self.dtype();
 
         // Insert the new dimension for the one-hot representation
+        let mut shape = self.shape();
         shape.insert(axis, num_classes);
 
         // Initialize the output tensor with the off_value
-        let output = Tensor::full(shape.clone(), off_value, (&device, dtype));
+        let output = Tensor::full(shape, off_value, (&device, dtype));
 
-        // Every index is out of range: the one-hot dimension is empty and there is nothing to scatter
-        if num_classes == 0 {
-            return output;
-        }
-
-        // Out-of-range positions get class 0 and scatter off_value there, so their row is unchanged
-        let out_of_range: Vec<bool> = classes.iter().map(Option::is_none).collect();
-        let class_indices: Vec<i64> = classes.iter().map(|c| c.unwrap_or(0) as i64).collect();
-        let adjusted_indices: Tensor<D, Int> =
-            Tensor::from_data(TensorData::new(class_indices, index_shape.clone()), &device);
-        let out_of_range: Tensor<D, Bool> =
-            Tensor::from_data(TensorData::new(out_of_range, index_shape), &device);
-
-        // Unsqueeze the indices tensor along the specified axis
-        let indices_unsqueezed: Tensor<D2, Int> = adjusted_indices.unsqueeze_dim(axis);
+        // Unsqueeze the class indices along the specified axis
+        let indices: Tensor<D2, Int> = classes.indices.unsqueeze_dim(axis);
 
         // Out-of-range positions scatter off_value, so their row stays unchanged
-        let on_values = Tensor::full(indices_unsqueezed.shape(), on_value, (&device, dtype))
-            .mask_fill(out_of_range.unsqueeze_dim(axis), off_value);
+        let on_values = Tensor::full(indices.shape(), on_value, (&device, dtype))
+            .mask_fill(classes.out_of_range.unsqueeze_dim(axis), off_value);
 
         // Scatter on_value at the appropriate indices to create the one-hot representation
-        output.scatter(
-            axis,
-            indices_unsqueezed,
-            on_values,
-            IndexingUpdateOp::Assign,
-        )
+        output.scatter(axis, indices, on_values, IndexingUpdateOp::Assign)
     }
 
     /// Applies element wise greater comparison and returns a boolean tensor.
@@ -1309,39 +1302,82 @@ fn or_where_nan<const D: usize, K: Ordered>(
     }
 }
 
-/// The one-hot class of each index, or `None` when the index is outside
-/// `[-num_classes, num_classes)`.
-///
-/// Indices are converted to integers first, truncating fractional values toward zero as ONNX
-/// `OneHot` does; values that can't be converted (NaN, infinities, beyond `i64`) are out of range.
-/// The class bounds are then checked on the integers, so they never depend on the index dtype.
-fn one_hot_classes(indices: &TensorData, num_classes: usize) -> Vec<Option<usize>> {
-    // Every float in [-2^63, 2^63) converts to an i64
-    const I64_RANGE: f64 = 9_223_372_036_854_775_808.0;
+/// The one-hot class of each index, computed on the device.
+struct OneHotClasses<const D: usize> {
+    /// The class in `[0, num_classes)`, or 0 where the index is out of range.
+    indices: Tensor<D, Int>,
+    /// Where the index is outside `[-num_classes, num_classes)`.
+    out_of_range: Tensor<D, Bool>,
+}
 
-    let integers: Box<dyn Iterator<Item = Option<i64>>> = if indices.dtype().is_float() {
-        // NaN fails the range check; `as` truncates in-range values toward zero
-        Box::new(indices.iter::<f64>().map(|value| {
-            (-I64_RANGE..I64_RANGE)
-                .contains(&value)
-                .then_some(value as i64)
-        }))
-    } else if indices.dtype().is_uint() {
-        Box::new(indices.iter::<u64>().map(|value| i64::try_from(value).ok()))
-    } else {
-        Box::new(indices.iter::<i64>().map(Some))
-    };
+impl<const D: usize> OneHotClasses<D> {
+    /// Resolves non-empty `indices` to classes, for `num_classes > 0`.
+    ///
+    /// Indices are converted to integers first, truncating fractional values toward zero as ONNX
+    /// `OneHot` does. The bounds are then checked on the integers, so float rounding can't move
+    /// them.
+    fn new<K: Ordered>(indices: Tensor<D, K>, num_classes: usize) -> Self {
+        let class_dtype = one_hot_class_dtype(&indices.device(), num_classes);
+        let num_classes = num_classes as i64;
 
-    let num_classes = i64::try_from(num_classes).unwrap_or(i64::MAX);
-    integers
-        .map(|index| {
-            let index = index?;
-            let class = if index < 0 {
-                index + num_classes
-            } else {
-                index
-            };
-            (0..num_classes).contains(&class).then_some(class as usize)
+        let indices = match K::KIND {
+            Kind::Float => {
+                one_hot_int_indices(Tensor::new(indices.primitive), num_classes, class_dtype)
+            }
+            _ => Tensor::<D, Int>::new(indices.primitive),
+        };
+
+        // Compare in the index dtype, since casting first could wrap an index into range. Bounds
+        // that dtype can't represent are clamped to its limits, which no index exceeds.
+        let index_dtype = indices.dtype();
+        let max = IntDType::from(index_dtype).max_value();
+        let last_class = max.min(num_classes as u64 - 1);
+        let mut out_of_range = indices.clone().greater_elem(last_class);
+        if !index_dtype.is_uint() {
+            let min = -(max as i64) - 1;
+            let below = indices.clone().lower_elem(min.max(-num_classes));
+            out_of_range = out_of_range.bool_or(below);
+        }
+
+        let indices = indices.mask_fill(out_of_range.clone(), 0).cast(class_dtype);
+        let negative = indices.clone().lower_elem(0);
+        let from_end = indices.clone().add_scalar(num_classes);
+
+        Self {
+            indices: indices.mask_where(negative, from_end),
+            out_of_range,
+        }
+    }
+}
+
+/// Truncates float indices to `dtype`, mapping the values it can't represent (NaN, infinities and
+/// large magnitudes) to `num_classes`, which is out of range.
+fn one_hot_int_indices<const D: usize>(
+    indices: Tensor<D, Float>,
+    num_classes: i64,
+    dtype: IntDType,
+) -> Tensor<D, Int> {
+    // A power of two, so exact in every float dtype or infinite in those that can't reach it
+    let limit = dtype.max_value() as f64 + 1.0;
+    // Comparisons with NaN are false
+    let unrepresentable = indices.clone().abs().lower_elem(limit).bool_not();
+    // Casting an unrepresentable value is undefined on some backends, so replace it first
+    indices
+        .mask_fill(unrepresentable.clone(), 0)
+        .cast(dtype)
+        .mask_fill(unrepresentable, num_classes)
+}
+
+/// An integer dtype holding every value in `[-num_classes, num_classes]`: the device's default
+/// unless it is unsigned or too narrow.
+fn one_hot_class_dtype(device: &Device, num_classes: usize) -> IntDType {
+    let default = device.get_or_init_settings().int_dtype;
+    [default, IntDType::I32, IntDType::I64]
+        .into_iter()
+        .find(|&dtype| {
+            !DType::from(dtype).is_uint()
+                && num_classes as u64 <= dtype.max_value()
+                && (dtype == default || device.supports_dtype(dtype))
         })
-        .collect()
+        .unwrap_or(default)
 }
