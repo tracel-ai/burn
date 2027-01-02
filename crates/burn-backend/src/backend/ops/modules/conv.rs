@@ -1099,6 +1099,17 @@ fn conv1d_weight_grad_groups<B: Backend>(
             ConvOptions::new(options.dilation, options.padding_begin(), options.stride, 1),
         );
         weight_grad_tmp = B::float_swap_dims(weight_grad_tmp, 0, 1);
+        let [_, _, kernel_size_tmp] = weight_grad_tmp.shape().dims();
+
+        if kernel_size_tmp != kernel_size {
+            let slices = vec![
+                Slice::from(0..increment_co),
+                Slice::from(0..increment_ci),
+                Slice::from(0..kernel_size),
+            ];
+            weight_grad_tmp = B::float_slice(weight_grad_tmp, &slices);
+        }
+
         weight_grad = B::float_slice_assign(
             weight_grad,
             &[
