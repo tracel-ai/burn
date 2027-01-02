@@ -136,6 +136,10 @@ conflicts with it (E0119); delete the handwritten one.
 
 #### Compilation and autotuning
 
+- Keep CubeCL forward convolutions whose im2col workspace exceeds 128 MiB in a separate
+  autotune bucket, so a cached im2col candidate does not cause a slower fallback on larger shapes.
+  ([#6870](https://github.com/tracel-ai/burn/issues/6870))
+
 - Include the preceding `CompileOnly` pass's statistics in the following
   `CompileAndAutotune` pass on CubeCL backends, so deferred completions appear in its snapshot.
 

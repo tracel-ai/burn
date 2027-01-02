@@ -28,6 +28,7 @@ pub(super) fn create_key<const N: usize>(call: &ConvDataCall<N>) -> ConvRaceKey 
         out_grad.meta.shape()[0],
         false,
         out_grad.dtype,
+        false,
         lhs_shape_align,
         lhs_stride_align,
         rhs_shape_align,

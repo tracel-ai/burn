@@ -190,10 +190,14 @@ pub fn conv_im2col<const N: usize>(
 }
 
 fn fits_workspace(input: &CubeTensor, rows: usize, cols: usize) -> bool {
+    !im2col_workspace_too_large(rows, cols, input.dtype.size())
+}
+
+pub(crate) fn im2col_workspace_too_large(rows: usize, cols: usize, element_size: usize) -> bool {
     const MAX_WORKSPACE_BYTES: usize = 128 * 1024 * 1024;
     rows.checked_mul(cols)
-        .and_then(|elems| elems.checked_mul(input.dtype.size()))
-        .is_some_and(|bytes| bytes <= MAX_WORKSPACE_BYTES)
+        .and_then(|elems| elems.checked_mul(element_size))
+        .is_none_or(|bytes| bytes > MAX_WORKSPACE_BYTES)
 }
 
 fn forward_columns(input: &CubeTensor, rows: usize, cols: usize) -> CubeTensor {
