@@ -866,7 +866,7 @@ whose tensors are split over `devices` (crate `burn-shard`).
 #### Affine grid
 
 - `affine_grid_2d` places the only position of a height or width of 1 at the center of the axis
-  instead of returning NaN. ([#NNNN](https://github.com/tracel-ai/burn/pull/NNNN))
+  instead of returning NaN. ([#7105](https://github.com/tracel-ai/burn/pull/7105))
   [@carlosrobert0](https://github.com/carlosrobert0)
 
 #### Binary element-wise operations
