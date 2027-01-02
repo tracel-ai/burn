@@ -1013,6 +1013,11 @@ data from codes and scales already in their stored encoding, without decoding th
   float and quantized `matmul` operations. Both passes use the backend's quantized matmul.
   ([#6503](https://github.com/tracel-ai/burn/pull/6503))
 
+#### Random distributions
+
+- `Tensor::random` and `Tensor::random_like` now reject Bernoulli probabilities that are NaN or
+  outside `[0, 1]` before sampling on any backend.
+
 #### Random operation keys
 
 Random operations now reserve a `RandomKey` when requested, before shard, fusion, or remote queues
