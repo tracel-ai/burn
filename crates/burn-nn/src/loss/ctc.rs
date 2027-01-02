@@ -164,7 +164,8 @@ impl CTCLoss {
     ///   sequence in `targets`.
     /// - `reduction`: The reduction strategy to apply to the loss tensor containing the CTC loss values for
     ///   each sample (e.g., mean, sum). For the mean reduction strategy, the output losses will be divided
-    ///   by the target lengths and then the mean over the batch is taken. This follows PyTorch's behavior.
+    ///   by the target lengths (an empty target counts as length 1) and then the mean over the batch is
+    ///   taken. This follows PyTorch's behavior.
     ///
     /// # Returns
     ///
@@ -195,8 +196,9 @@ impl CTCLoss {
         match reduction {
             Reduction::Auto | Reduction::Mean => {
                 // Following PyTorch's behavior where the output losses are divided
-                // by the target lengths and then the mean over the batch is taken
-                let target_lengths_float = target_lengths.float();
+                // by the target lengths and then the mean over the batch is taken.
+                // Empty targets count as length 1 to avoid dividing by zero.
+                let target_lengths_float = target_lengths.clamp_min(1).float();
                 ctc_loss_tensor.div(target_lengths_float).mean()
             }
             Reduction::Sum => ctc_loss_tensor.sum(),
@@ -374,6 +376,33 @@ mod tests {
 
         loss.into_data().assert_approx_eq::<f32>(
             &TensorData::from([-(5.0_f32 / 27.0).ln()]),
+            Tolerance::default(),
+        );
+    }
+
+    #[test]
+    fn test_ctc_loss_mean_reduction_empty_target() {
+        // T=2, N=2, C=2, uniform P = 1/2, targets [1] and [].
+        // Losses are -ln(3/4) (3 valid paths) and -ln(1/4) (all blanks).
+        // The empty target is divided by 1, like in PyTorch.
+        let device = Default::default();
+        let ctc = CTCLossConfig::new().init();
+
+        let log_probs = Tensor::<3>::full([2, 2, 2], 0.5_f32.ln(), &device);
+        let targets = Tensor::<2, Int>::from_data([[1_i32], [0]], &device);
+        let input_lengths = Tensor::<1, Int>::from_data([2_i32, 2], &device);
+        let target_lengths = Tensor::<1, Int>::from_data([1_i32, 0], &device);
+
+        let loss = ctc.forward_with_reduction(
+            log_probs,
+            targets,
+            input_lengths,
+            target_lengths,
+            Reduction::Mean,
+        );
+
+        loss.into_data().assert_approx_eq::<f32>(
+            &TensorData::from([-(0.75_f32.ln() + 0.25_f32.ln()) / 2.0]),
             Tolerance::default(),
         );
     }

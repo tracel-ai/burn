@@ -1503,6 +1503,11 @@ loading those checkpoints by filtering to `linear_inner` and `linear_outer`.
   [#6001](https://github.com/tracel-ai/burn/pull/6001),
   [#6029](https://github.com/tracel-ai/burn/pull/6029))
 
+- The mean reduction of `CTCLoss` is finite when a target is empty. An empty target now counts as
+  length 1, as in PyTorch, instead of dividing by zero.
+  ([#7103](https://github.com/tracel-ai/burn/pull/7103))
+  [@carlosrobert0](https://github.com/carlosrobert0)
+
 #### Dataloader prefetch
 
 A multi-threaded dataloader now queues at most two finished batches per worker ahead of the
