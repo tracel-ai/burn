@@ -40,7 +40,7 @@ See CONTRIBUTING.md#changelog for entry guidance. -->
 
 - The gradient of `div_scalar` keeps `f64` precision. It used the reciprocal of the scalar in `f32`,
   which gave zero or infinity for scalars outside the `f32` range.
-  ([#NNNN](https://github.com/tracel-ai/burn/pull/NNNN))
+  ([#7104](https://github.com/tracel-ai/burn/pull/7104))
   [@carlosrobert0](https://github.com/carlosrobert0)
 
 #### Backend extensions
