@@ -40,3 +40,22 @@ fn should_diff_sign() {
     grad.to_data()
         .assert_eq(&TensorData::from([0., 0., 0., 0., 0.]), false);
 }
+
+#[test]
+fn should_diff_sign_with_non_finite_grad() {
+    let device = AutodiffDevice::new();
+    let x = TestTensor::<1>::from_data([-2.0, -1.0, 0.0, 1.0, 2.0], &device).require_grad();
+    // Multiplying upstream inf/-inf/NaN by 0 produces NaN instead of 0.
+    let weights = TestTensor::<1>::from_data(
+        [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 1.0, -2.0],
+        &device,
+    );
+
+    let loss = (x.clone().sign() * weights).sum();
+    let grads = loss.backward();
+
+    x.grad(&grads)
+        .unwrap()
+        .to_data()
+        .assert_eq(&TensorData::from([0., 0., 0., 0., 0.]), false);
+}
