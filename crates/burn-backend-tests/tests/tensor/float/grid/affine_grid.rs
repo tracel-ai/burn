@@ -80,3 +80,15 @@ fn test_affine_grid_translation() {
 
     output.into_data().assert_eq(&expected.into_data(), false);
 }
+
+#[test]
+fn test_affine_grid_single_row_or_column() {
+    // An axis with a single position maps to its center
+    let output = affine_grid_2d(create_identity_transform(1), [1, 1, 1, 3]);
+    let expected = TestTensor::<4>::from([[[[-1f32, 0.], [0., 0.], [1., 0.]]]]);
+    output.into_data().assert_eq(&expected.into_data(), false);
+
+    let output = affine_grid_2d(create_identity_transform(1), [1, 1, 3, 1]);
+    let expected = TestTensor::<4>::from([[[[0f32, -1.]], [[0., 0.]], [[0., 1.]]]]);
+    output.into_data().assert_eq(&expected.into_data(), false);
+}

@@ -863,6 +863,12 @@ whose tensors are split over `devices` (crate `burn-shard`).
 
 ### Tensors
 
+#### Affine grid
+
+- `affine_grid_2d` places the only position of a height or width of 1 at the center of the axis
+  instead of returning NaN. ([#NNNN](https://github.com/tracel-ai/burn/pull/NNNN))
+  [@carlosrobert0](https://github.com/carlosrobert0)
+
 #### Binary element-wise operations
 
 - Element-wise arithmetic and comparisons now panic at the tensor API boundary when operand
